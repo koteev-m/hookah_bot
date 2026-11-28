@@ -125,8 +125,9 @@ At the start of a new task:
 2. Read relevant code, canonical doc sections and applicable skills; expand only for a
    specific gap or risk. Do not copy the full history or runbook into each prompt.
 3. Verify mutable claims against the task's actual Git state and applicable evidence.
-4. Keep stable rules here, model policy in `docs/MODEL_WORKFLOW.md`, and detailed evidence
-   in its existing artifacts. Read model policy when selecting/changing a model or its settings.
+4. Keep stable rules here, execution/delegation policy in `docs/MODEL_WORKFLOW.md`, technical
+   model defaults in project `.codex/` configuration, and detailed evidence in existing artifacts.
+   Read the workflow policy when selecting/changing an agent or its settings.
 5. Update the checkpoint only when the product/release stage, blocker or next step changes.
    At such boundaries record task/goal; worktree/branch/base; state; decisions; checks/results and
    evidence links; unfinished operations; authorization scope; blocker and next step. Use short
@@ -139,6 +140,9 @@ remain implementation evidence.
 
 ## Workflow
 
+- The main Codex owns investigation, planning, implementation, validation, fixes and the final
+  result. Finish ordinary authorized tasks without mandatory intermediate reports or approval
+  of each technical step; keep progress updates concise when useful or required by the client.
 - For small reversible ambiguity, make a reasonable assumption and continue. Ask when uncertainty
   materially changes the result, safety, an irreversible action, a product/architecture contract,
   or authorization for an external or mutating action. Mandatory constraints still bind.
@@ -162,9 +166,10 @@ remain implementation evidence.
 - Continue after clarification or a recoverable local blocker when execution state and the
   contract permit. A new chat, Goal, worktree or run needs a concrete reason, not just a FAIL.
   Terminal release states, fresh-evidence gates and consumed one-time permissions still bind.
-- Do not automatically add agents, subagents, worktrees, Goal mode or audit passes. Use them only
-  when permitted and when parallel work, independent review or isolation materially helps.
-  Read model/effort policy in `docs/MODEL_WORKFLOW.md`; quality/safety rules apply to every model.
+- Delegate bounded work to project subagents when the benefit materially justifies complexity,
+  risk and total cost; follow `docs/MODEL_WORKFLOW.md`. Routine work stays with the main Codex.
+  Use Plan Mode, Goal Mode, worktrees and additional tools only for a practical need and within
+  existing authorization and client rules; no automatic orchestration or extra audit passes.
 
 ## Review evidence
 
