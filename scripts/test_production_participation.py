@@ -15,6 +15,75 @@ import production_traffic as traffic
 
 
 class CutoverPolicy(unittest.TestCase):
+    def test_locked_entry_with_retained_successor_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            root = Path(tmp).resolve()
+            gate = root / "open"
+            stack.enter_context(patch.object(profile, "GATE", gate))
+            args = SimpleNamespace(participation_cutover=True, approved_sha="b"*40, compatible_from="a"*40,
+                                   run=32, attempt=1, digest="sha256:"+"c"*64)
+            old, new = root / "old", root / "new"
+            for plan in (old, new):
+                profile.publish_plan(plan, b"{}")
+            recipient = root / "recipient.txt"
+            recipient.write_text("fixture-recipient")
+            db = {"container": "source", "cluster_and_db": "123|456"}
+            binding = dict(db, recipient=recipient.read_text(), successor_review_sha256="e"*64)
+            binding_path = root / "postgres-binding.json"
+            binding_path.write_text(json.dumps(binding))
+            receipt = {"mode": "install-successor", "registered": True, "pristine": db,
+                       "target": {"path": str(old)}, "recipient": recipient.read_text(),
+                       "retirement_review_sha256": binding["successor_review_sha256"]}
+            path = root / ".install-intent"
+            path.touch(mode=0o600)
+            path.write_text(json.dumps(receipt))
+            original = path.read_bytes(), binding_path.read_bytes()
+            operation = stack.enter_context(patch.object(release, "ParticipationCutover")).return_value
+            operation.old, operation.new = old, new
+            operation.config = {"AGE_RECIPIENT_FILE": recipient}
+            operation.run.return_value = "acceptance"
+            observed = stack.enter_context(patch.object(profile, "database_identity", return_value=db))
+            for phase, plan, transition in [(None, old, None), ("closing", old, None),
+                                            ("cold-backup", old, None), ("replacement", old, None),
+                                            ("migration", new, old), ("acceptance", new, None),
+                                            ("opening", new, None), ("done", new, None)]:
+                with self.subTest(phase=phase):
+                    operation.record = {"phase": phase} if phase else {}
+                    self.assertEqual(release.run_locked_update(args), "acceptance")
+                    observed.assert_called_with(plan, transition)
+                    self.assertEqual((path.read_bytes(), binding_path.read_bytes()), original)
+            operation.run.reset_mock()
+            operation.record = {}
+            for changed in ({"registered": False}, {"mode": "install-db"}, {"retirement_review_sha256": "f"*64},
+                            {"pristine": {"container": "other"}}, {"recipient": "another"},
+                            {"target": {"path": "/foreign/operator/plan"}}):
+                with self.subTest(changed=changed):
+                    path.write_text(json.dumps({**receipt, **changed}))
+                    with self.assertRaises(profile.Refused):
+                        release.run_locked_update(args)
+            path.unlink()
+            with self.assertRaisesRegex(profile.Refused, "missing successor"):
+                release.run_locked_update(args)
+            path.touch(mode=0o600)
+            path.write_bytes(original[0])
+            observed.return_value = {**db, "container": "foreign"}
+            with self.assertRaisesRegex(profile.Refused, "differs from installation binding"):
+                release.run_locked_update(args)
+            observed.return_value = db
+            args.participation_cutover = False
+            with self.assertRaises(profile.Refused):
+                release.run_locked_update(args)
+            args.participation_cutover = True
+            gate.with_name("recovery-hold").touch()
+            with self.assertRaises(profile.Refused):
+                release.run_locked_update(args)
+            operation.run.assert_not_called()
+            self.assertEqual((path.read_bytes(), binding_path.read_bytes()), original)
+            gate.with_name("recovery-hold").unlink()
+            path.unlink()
+            binding_path.write_text(json.dumps(dict(db, recipient=recipient.read_text())))
+            self.assertEqual(release.run_locked_update(args), "acceptance")
+
     def test_offline_only_exact_pair_and_history(self):
         rows = [dict(r, success=True) for r in profile.history_for(profile.source_manifest())]
         for version in (142, 143, 147):
