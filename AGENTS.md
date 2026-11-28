@@ -125,8 +125,9 @@ At the start of a new task:
 2. Read relevant code, canonical doc sections and applicable skills; expand only for a
    specific gap or risk. Do not copy the full history or runbook into each prompt.
 3. Verify mutable claims against the task's actual Git state and applicable evidence.
-4. Keep stable rules here, model policy in `docs/MODEL_WORKFLOW.md`, and detailed evidence
-   in its existing artifacts. Read model policy when selecting/changing a model or its settings.
+4. Keep stable rules here, execution/delegation policy in `docs/MODEL_WORKFLOW.md`, technical
+   model defaults in project `.codex/` configuration, and detailed evidence in existing artifacts.
+   Read the workflow policy when selecting/changing an agent or its settings.
 5. Update the checkpoint only when the product/release stage, blocker or next step changes.
    At such boundaries record task/goal; worktree/branch/base; state; decisions; checks/results and
    evidence links; unfinished operations; authorization scope; blocker and next step. Use short
@@ -139,6 +140,12 @@ remain implementation evidence.
 
 ## Workflow
 
+- The main Codex owns investigation, planning, implementation, validation, fixes and the final
+  result. Finish ordinary authorized tasks without mandatory intermediate reports or approval
+  of each technical step; keep progress updates concise when useful or required by the client.
+- Reuse permissions already granted within their agreed purpose, environment, actions and risks.
+  Ask again only when those boundaries change, permission is consumed/expired, or a binding
+  platform/Skill rule requires it. Do not weaken existing publication or release gates.
 - For small reversible ambiguity, make a reasonable assumption and continue. Ask when uncertainty
   materially changes the result, safety, an irreversible action, a product/architecture contract,
   or authorization for an external or mutating action. Mandatory constraints still bind.
@@ -152,6 +159,9 @@ remain implementation evidence.
 - Runtime behavior changes require validation matching `docs/TESTING_QA_SMOKE_STRATEGY.md`.
 - Docs-only changes require docs sanity checks, not staging deploy.
 - Do not deploy, push, SSH or stage/commit unless explicitly asked.
+- When the user explicitly authorizes implementation, commit, an ordinary push and creation of
+  a Draft PR, complete that sequence in one task. Run the required checks and follow the
+  publication sequence below. Obtain any approval required by the platform or applicable Skill.
 - Handoff/checklist commands describe the applicable process, not permission to execute it.
   Bound authorization by purpose, environment, allowed actions and risks; do not invent a
   universal session-count limit. Existing operation/environment limits still apply.
@@ -162,9 +172,10 @@ remain implementation evidence.
 - Continue after clarification or a recoverable local blocker when execution state and the
   contract permit. A new chat, Goal, worktree or run needs a concrete reason, not just a FAIL.
   Terminal release states, fresh-evidence gates and consumed one-time permissions still bind.
-- Do not automatically add agents, subagents, worktrees, Goal mode or audit passes. Use them only
-  when permitted and when parallel work, independent review or isolation materially helps.
-  Read model/effort policy in `docs/MODEL_WORKFLOW.md`; quality/safety rules apply to every model.
+- Delegate bounded work to project subagents when the benefit materially justifies complexity,
+  risk and total cost; follow `docs/MODEL_WORKFLOW.md`. Routine work stays with the main Codex.
+  Use Plan Mode, Goal Mode, worktrees and additional tools only for a practical need and within
+  existing authorization and client rules; no automatic orchestration or extra audit passes.
 
 ## Review evidence
 
@@ -262,8 +273,10 @@ Use `docs/DEPLOYMENT_RUNBOOK.md` for release model, staging deploy, rollback,
 environment, logs, incident response and Codex/ChatGPT handoff.
 
 - Docs-only: no staging deploy.
-- After a separately authorized push, verify that the exact remote branch SHA equals the published
-  commit, then STOP. If exact identity cannot be confirmed, report it as unverified and stop.
+- After an authorized push, verify that the exact remote branch SHA equals the published commit.
+  If exact identity cannot be confirmed, report it as unverified and stop.
+- If the task explicitly authorizes a Draft PR, create it after SHA verification, report the
+  verified SHA and Draft PR link, and stop. Otherwise, report the verified SHA and stop.
 - Codex does not wait for or monitor GitHub Actions after push: no `gh run watch`, polling loops,
   repeated `gh run view`, workflow waiting or delegated CI monitoring. The user/ChatGPT tracks CI.
   A terminal red run gets a separate bounded Codex diagnosis task. Workflow rerun, cancel or
@@ -271,6 +284,7 @@ environment, logs, incident response and Codex/ChatGPT handoff.
 - Required Actions must be green for the exact release SHA before release/deploy; a later authorized
   release task consumes that completed evidence. This gate is distinct from CI monitoring.
   Staging smoke is required when runtime behavior changes.
+- Merge and deploy each require separate explicit authorization and all applicable checks.
 - Do not claim production readiness from local-only checks.
 
 ## Final Response Checklist
