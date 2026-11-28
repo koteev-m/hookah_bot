@@ -1,5 +1,18 @@
 # Product Spec v1 — Telegram Hookah Platform (Multi-tenant)
 
+## Automatic venue time zone
+
+Bot and Mini App use the same server catalogue to resolve the venue’s country, city and optional
+region to an IANA time zone. Venue creation and city edits persist location and time zone in one
+transaction. Address, contact, name and description edits keep the existing zone. Unknown and
+ambiguous locations prompt for a correction or region. There is no manual time-zone input.
+
+An unpublished draft can move to another zone before it has time-zone-dependent records. Once
+a venue has operated or has dependent records, self-service changes are permitted within the
+saved zone. A change that would replace its zone is refused with support guidance and the
+current card and history are preserved. Existing time zones are preserved by the migration.
+See [Venue operations](VENUE_OPERATIONS.md#automatic-venue-time-zone).
+
 ## Analytics & Statistics implementation boundary
 
 Stage 1 domain facts: **LOCAL IMPLEMENTED / INDEPENDENT REVIEW PASS** (owner-supplied review).

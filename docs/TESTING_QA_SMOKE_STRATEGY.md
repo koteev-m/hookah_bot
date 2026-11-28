@@ -1,5 +1,20 @@
 # Testing / QA Smoke Strategy
 
+## Automatic venue time zone
+
+Run `VenueTimezoneTest`, the onboarding, card, booking and staff module HTTP tests, the
+focused Bot location tests, and the Mini App build and browser smoke. Run the PostgreSQL
+V147→V148 case with an existing accounting period and confirm the original UTC instant,
+stored zone and card survive a refused move. Exercise a booking near midnight in a UTC
+test process and a venue east of Moscow. Check exact city matches, geographic homonyms,
+unknown inputs, updates without location, and retry after a refused save.
+
+On an authorized staging release, create an unpublished venue through each onboarding
+channel. Verify a same-zone card edit and a cross-zone move before any operations.
+Publish a test venue and verify the cross-zone denial. Open its Mini App on a device
+configured in a different zone and compare booking, seating, staff schedule, promotion
+times and accounting to the venue clock. Verify that no operational history is rewritten.
+
 ## Production R2, PDF worker and media recovery
 
 Run the production Python contracts and the existing PDF admission contracts. The PG media lifecycle

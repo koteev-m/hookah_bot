@@ -111,7 +111,7 @@ internal fun seatingZone(
 ): ZoneId {
     val id = c.rows("SELECT timezone FROM venue_settings WHERE venue_id = ?", venue) { it.getString(1) }.singleOrNull()
     // Same documented venue default as booking display; never the server or browser timezone.
-    return if (id.isNullOrBlank()) ZoneId.of("Europe/Moscow") else ZoneId.of(id)
+    return id?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneId.of("Europe/Moscow")
 }
 
 internal fun localInstant(

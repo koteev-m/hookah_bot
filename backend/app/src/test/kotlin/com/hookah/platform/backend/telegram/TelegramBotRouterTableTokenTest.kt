@@ -1071,15 +1071,6 @@ class TelegramBotRouterTableTokenTest {
                 markedDoneAt = null,
             )
         }
-        coEvery { venueSettingsRepository.updateTimezoneFromLocation(any(), any(), any()) } answers {
-            VenueSettings(
-                venueId = invocation.args[0] as Long,
-                notifyOrdersEnabled = true,
-                notifyStaffCallsEnabled = true,
-                notifyCancellationsEnabled = true,
-                timezone = "Europe/Moscow",
-            )
-        }
         coEvery { aiAssistantService.draftText(any()) } returns
             AiAssistantAnswer("Черновик. Проверьте текст перед публикацией.\n\nНазвание: Тестовый черновик")
         coEvery { aiAssistantService.summarizeVenue(any()) } returns
@@ -1102,15 +1093,6 @@ class TelegramBotRouterTableTokenTest {
                 notifyCancellationsEnabled = true,
                 timezone = "Europe/Moscow",
                 publicReviewUrl = null,
-            )
-        }
-        coEvery { venueSettingsRepository.getOrCreate(any(), any()) } answers {
-            VenueSettings(
-                venueId = invocation.args[0] as Long,
-                notifyOrdersEnabled = true,
-                notifyStaffCallsEnabled = true,
-                notifyCancellationsEnabled = true,
-                timezone = "Europe/Moscow",
             )
         }
         coEvery { venueAccessRepository.hasVenueRole(any()) } returns false
@@ -9260,7 +9242,7 @@ class TelegramBotRouterTableTokenTest {
     @Test
     fun `owner can open venue timezone setting`() =
         runBlocking {
-            coEvery { venueSettingsRepository.getOrCreate(10L, any()) } returns
+            coEvery { venueSettingsRepository.find(10L) } returns
                 VenueSettings(
                     venueId = 10L,
                     notifyOrdersEnabled = true,
@@ -9288,7 +9270,7 @@ class TelegramBotRouterTableTokenTest {
                     match {
                         it.contains("🕒 Часовой пояс") &&
                             it.contains("Часовой пояс: Asia/Novosibirsk") &&
-                            it.contains("Определяется автоматически по городу/адресу")
+                            it.contains("Определяется автоматически по стране и городу")
                     },
                     match { markup ->
                         markup is InlineKeyboardMarkup &&
@@ -9305,7 +9287,7 @@ class TelegramBotRouterTableTokenTest {
     @Test
     fun `legacy notifications screen explains automatic staff chat notifications`() =
         runBlocking {
-            coEvery { venueSettingsRepository.getOrCreate(10L, any()) } returns
+            coEvery { venueSettingsRepository.find(10L) } returns
                 VenueSettings(
                     venueId = 10L,
                     notifyOrdersEnabled = true,
@@ -9402,7 +9384,7 @@ class TelegramBotRouterTableTokenTest {
             )
 
             coVerify(exactly = 0) { dialogStateRepository.set(any(), any()) }
-            coVerify(exactly = 0) { venueSettingsRepository.updateTimezone(any(), any(), any()) }
+            coVerify(exactly = 0) { platformVenueRepository.updateVenueCity(any(), any()) }
             coVerify {
                 outboxEnqueuer.enqueueAnswerCallbackQuery(
                     chatId = 100,
@@ -9442,7 +9424,7 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
-            coVerify(exactly = 0) { venueSettingsRepository.updateTimezone(any(), any(), any()) }
+            coVerify(exactly = 0) { platformVenueRepository.updateVenueCity(any(), any()) }
             coVerify { dialogStateRepository.clear(100) }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
@@ -15693,11 +15675,6 @@ class TelegramBotRouterTableTokenTest {
 
             coVerifyOrder {
                 platformVenueRepository.updateVenueAddress(venueId = 10L, address = "Новый Арбат, 24")
-                venueSettingsRepository.updateTimezoneFromLocation(
-                    venueId = 10L,
-                    city = "Москва",
-                    address = "Новый Арбат, 24",
-                )
                 outboxEnqueuer.enqueueSendMessage(100, "✅ Адрес обновлён.", null)
                 outboxEnqueuer.enqueueSendMessage(
                     100,
@@ -15760,11 +15737,6 @@ class TelegramBotRouterTableTokenTest {
 
             coVerifyOrder {
                 platformVenueRepository.updateVenueCity(venueId = 10L, city = "Томск")
-                venueSettingsRepository.updateTimezoneFromLocation(
-                    venueId = 10L,
-                    city = "Томск",
-                    address = "Новый Арбат, 24",
-                )
                 outboxEnqueuer.enqueueSendMessage(100, "✅ Город обновлён.", null)
                 outboxEnqueuer.enqueueSendMessage(
                     100,

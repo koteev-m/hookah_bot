@@ -22,7 +22,11 @@ import kotlinx.serialization.json.encodeToJsonElement
 import java.sql.Connection
 import java.sql.ResultSet
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import javax.sql.DataSource
+
+private val accountingOpenedFormat = DateTimeFormatter.ofPattern("dd.MM.yyyy, HH:mm")
 
 const val VENUE_EVENT_CAPACITY = 256
 const val VENUE_DASHBOARD_MAX_BYTES = 131072
@@ -89,6 +93,7 @@ data class VenueDashboardSnapshot(
     val unavailableItems: Long? = null,
     val unavailableOptions: Long? = null,
     val accountingOpenedAt: String? = null,
+    val accountingOpenedAtDisplay: String? = null,
     val staffChatLinked: Boolean? = null,
     val venueStatus: String,
     val subscriptionStatus: String? = null,
@@ -218,6 +223,12 @@ class VenueDashboardRepository(private val dataSource: DataSource?) {
                     }
                     val tablesAllowed = VenuePermission.TABLE_VIEW in permissions
                     val menuAllowed = VenuePermission.MENU_VIEW in permissions
+                    val accountingOpened =
+                        c.read(
+                            "SELECT opened_at, timezone FROM venue_accounting_shifts " +
+                                "WHERE venue_id = ? AND status = 'OPEN'",
+                            venueId,
+                        ) { it.getTimestamp(1).toInstant() to it.getString(2) }.singleOrNull()
                     val snapshot =
                         VenueDashboardSnapshot(
                             venueId = venueId,
@@ -285,12 +296,13 @@ class VenueDashboardRepository(private val dataSource: DataSource?) {
                                 } else {
                                     null
                                 },
-                            accountingOpenedAt =
-                                c.read(
-                                    "SELECT opened_at FROM venue_accounting_shifts " +
-                                        "WHERE venue_id = ? AND status = 'OPEN'",
-                                    venueId,
-                                ) { it.getTimestamp(1).toInstant().toString() }.singleOrNull(),
+                            accountingOpenedAt = accountingOpened?.first?.toString(),
+                            accountingOpenedAtDisplay =
+                                accountingOpened?.let { (openedAt, timezone) ->
+                                    runCatching {
+                                        accountingOpenedFormat.format(openedAt.atZone(ZoneId.of(timezone)))
+                                    }.getOrNull()
+                                },
                             staffChatLinked = scope.third.takeIf { VenuePermission.STAFF_CHAT_LINK in permissions },
                             venueStatus = scope.second,
                             subscriptionStatus =

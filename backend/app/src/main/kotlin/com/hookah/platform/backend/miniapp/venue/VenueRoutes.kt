@@ -169,6 +169,7 @@ data class VenuePublicCardSettingsResponse(
     val routeUrl: String? = null,
     val guestContact: String? = null,
     val cardDescription: String? = null,
+    val region: String? = null,
 )
 
 @Serializable
@@ -182,6 +183,7 @@ data class VenuePublicCardSettingsUpdateRequest(
     val longitude: Double? = null,
     val guestContact: String? = null,
     val cardDescription: String? = null,
+    val preserveAddress: Boolean = false,
 )
 
 @Serializable
@@ -488,6 +490,7 @@ fun Route.venueRoutes(
                     longitude = coordinates.second,
                     guestContact = guestContact,
                     cardDescription = cardDescription,
+                    preserveAddress = request.preserveAddress,
                 ) ?: throw NotFoundException()
             call.respond(settings.toResponse())
         }
@@ -1130,6 +1133,7 @@ private fun VenuePublicCardSettings.toResponse(): VenuePublicCardSettingsRespons
             venueId = venueId,
             name = name,
             city = city,
+            region = region,
             address = address,
             countryCode = countryCode,
             formattedAddress = formattedAddress,
@@ -1151,6 +1155,7 @@ private fun VenuePublicCardSettings.locationDisplay(): VenueLocationDisplay =
         formattedAddress = formattedAddress,
         latitude = latitude,
         longitude = longitude,
+        region = region,
     )
 
 private fun buildStaffChatTelegramCommand(

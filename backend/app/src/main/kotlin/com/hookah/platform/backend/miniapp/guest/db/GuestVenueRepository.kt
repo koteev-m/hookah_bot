@@ -26,7 +26,7 @@ class GuestVenueRepository(private val dataSource: DataSource?) {
                 append(
                     """
                     SELECT v.id, v.name, v.city, v.address, v.country_code, v.formatted_address,
-                           v.latitude, v.longitude, v.guest_contact, v.card_description, v.status
+                           v.latitude, v.longitude, v.guest_contact, v.card_description, v.status, v.location_region
                     FROM venues v
                     LEFT JOIN venue_subscriptions vs ON vs.venue_id = v.id
                     WHERE v.status = ? AND v.catalog_listed = TRUE
@@ -99,7 +99,7 @@ class GuestVenueRepository(private val dataSource: DataSource?) {
                     connection.prepareStatement(
                         """
                         SELECT id, name, city, address, country_code, formatted_address,
-                               latitude, longitude, guest_contact, card_description, status
+                               latitude, longitude, guest_contact, card_description, status, location_region
                         FROM venues
                         WHERE id = ?
                         """.trimIndent(),
@@ -134,6 +134,7 @@ class GuestVenueRepository(private val dataSource: DataSource?) {
             guestContact = rs.getString("guest_contact"),
             cardDescription = rs.getString("card_description"),
             status = status,
+            region = rs.getString("location_region"),
         )
     }
 
@@ -155,4 +156,5 @@ data class VenueShort(
     val status: VenueStatus,
     val guestContact: String? = null,
     val cardDescription: String? = null,
+    val region: String? = null,
 )

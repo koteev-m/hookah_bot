@@ -214,7 +214,7 @@ class VenueOnboardingRoutesTest {
                         """
                         {
                           "venueName": "Smoke One",
-                          "city": "New York",
+                          "city": "Нижний Новгород",
                           "contact": "@Owner",
                           "comment": "Call Me"
                         }
@@ -239,7 +239,7 @@ class VenueOnboardingRoutesTest {
                         """
                         {
                           "venueName": "  smoke   one  ",
-                          "city": "  new   york  ",
+                          "city": "  нижний   новгород  ",
                           "contact": "  @owner  ",
                           "comment": "  call   me  "
                         }
@@ -255,7 +255,7 @@ class VenueOnboardingRoutesTest {
             assertEquals(false, retry.created)
             assertEquals(first.application.id, retry.application.id)
             assertEquals("Smoke One", retry.application.venueName)
-            assertEquals("New York", retry.application.city)
+            assertEquals("Нижний Новгород", retry.application.city)
             assertEquals("@Owner", retry.application.contact)
             assertEquals("Call Me", retry.application.comment)
             assertEquals("PENDING", retry.application.status)

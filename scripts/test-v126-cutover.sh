@@ -8293,6 +8293,8 @@ extra = {
     'h2/V147__shift_extension_request_keys.sql': '5945fbea072190bf1ae499f4fcfda18ef700096baf5ae05723c9aeba9d08df03',
     'postgresql/V147__shift_extension_terms_revision.sql': '8e6f7b1f9990154b7a3ebfb55b9c7ff360b5e9c13cac470228f7811ffcba4193',
     'h2/V148__shift_extension_terms_revision.sql': '8e6f7b1f9990154b7a3ebfb55b9c7ff360b5e9c13cac470228f7811ffcba4193',
+    'postgresql/V148__venue_location_region.sql': 'fd83c624625c36655835f7a15ed75c798822b88902551002af36af0790fbd747',
+    'h2/V149__venue_location_region.sql': 'fd83c624625c36655835f7a15ed75c798822b88902551002af36af0790fbd747',
 }
 paths = {p.relative_to(root).as_posix(): p for p in root.rglob('*') if not p.is_dir() or p.is_symlink()}
 if set(paths) != set(historical) | set(extra):
@@ -8421,7 +8423,9 @@ PY
     postgresql/V146__shift_extension_request_keys.sql \
     h2/V147__shift_extension_request_keys.sql \
     postgresql/V147__shift_extension_terms_revision.sql \
-    h2/V148__shift_extension_terms_revision.sql; do
+    h2/V148__shift_extension_terms_revision.sql \
+    postgresql/V148__venue_location_region.sql \
+    h2/V149__venue_location_region.sql; do
     printf '\n-- forbidden reviewed tail drift\n' >> "${fixture}/${addition}"
     expect_failure "changed reviewed tail SQL rejects lineage: ${addition}" 'reviewed migration drift' \
       verify_current_migration_lineage "${fixture}"
@@ -8455,7 +8459,9 @@ PY
     postgresql/V146__shift_extension_request_keys.sql \
     h2/V147__shift_extension_request_keys.sql \
     postgresql/V147__shift_extension_terms_revision.sql \
-    h2/V148__shift_extension_terms_revision.sql; do
+    h2/V148__shift_extension_terms_revision.sql \
+    postgresql/V148__venue_location_region.sql \
+    h2/V149__venue_location_region.sql; do
     rm "${fixture}/${addition}"
     expect_failure "missing reviewed menu SQL rejects lineage: ${addition}" 'migration inventory drift' \
       verify_current_migration_lineage "${fixture}"

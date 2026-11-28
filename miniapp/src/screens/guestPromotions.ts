@@ -6,7 +6,7 @@ function formatPromotionDateTime(value: string, timezone?: string | null): strin
   if (Number.isNaN(date.getTime())) return value
   try {
     return date.toLocaleString('ru-RU', {
-      ...(timezone ? { timeZone: timezone } : {}),
+      timeZone: timezone || 'Europe/Moscow',
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
@@ -14,7 +14,7 @@ function formatPromotionDateTime(value: string, timezone?: string | null): strin
       minute: '2-digit'
     })
   } catch {
-    return date.toLocaleString('ru-RU')
+    return value
   }
 }
 

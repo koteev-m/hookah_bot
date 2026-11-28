@@ -23,7 +23,7 @@ export function venueApplicationFields(prefix: string, commentLabel: string) {
   venueName.autocomplete = 'organization'
   const city = document.createElement('input')
   city.className = 'venue-input'
-  city.placeholder = 'Например, Казань'
+  city.placeholder = 'Например, Россия, Казань'
   city.maxLength = 120
   city.required = true
   city.autocomplete = 'address-level2'
@@ -39,7 +39,7 @@ export function venueApplicationFields(prefix: string, commentLabel: string) {
   append(
     formGrid,
     labeledControl(`${prefix}-venue-name`, 'Название заведения', venueName),
-    labeledControl(`${prefix}-city`, 'Город', city),
+    labeledControl(`${prefix}-city`, 'Страна и город (регион при необходимости)', city),
     labeledControl(`${prefix}-contact`, 'Контакт для связи', contact),
     labeledControl(`${prefix}-comment`, commentLabel, comment)
   )

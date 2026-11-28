@@ -1,6 +1,9 @@
 package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.location.VenueGeography
+import com.hookah.platform.backend.location.initializeVenueLocality
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -183,6 +186,7 @@ class VenueConnectionRequestRepository(
                 if (equivalent != null) {
                     return@transaction VenueConnectionRequestSubmitResult.Success(equivalent, created = false)
                 }
+                VenueGeography.fromText(city)
                 val requestId =
                     connection.prepareStatement(
                         """
@@ -374,6 +378,7 @@ class VenueConnectionRequestRepository(
             ) {
                 return@mutateApplicantRequest VenueConnectionRequestMutationResult.Success(current)
             }
+            if (current.city != city) VenueGeography.fromText(city)
             connection.prepareStatement(
                 """
                 UPDATE venue_connection_requests
@@ -541,8 +546,18 @@ class VenueConnectionRequestRepository(
                     )
                 }
 
-                val venueId = insertDraftVenue(connection, request, ownerAccount.id)
-                insertVenueSettings(connection, venueId, request.city)
+                val locality =
+                    try {
+                        VenueGeography.fromText(request.city)
+                    } catch (error: InvalidInputException) {
+                        throw InvalidInputException(
+                            "${error.message} Закройте одобренную заявку без создания " +
+                                "и попросите владельца подать новую с уточнением.",
+                            error.details,
+                        )
+                    }
+                val venueId = insertDraftVenue(connection, request.copy(city = locality.city), ownerAccount.id)
+                connection.initializeVenueLocality(venueId, locality)
                 insertOwnerMembership(connection, venueId, applicantId, actorUserId)
                 applyCommercialTerms(connection, venueId, request, actorUserId)
                 connection.prepareStatement(
@@ -1051,32 +1066,6 @@ class VenueConnectionRequestRepository(
             statement.setLong(1, venueId)
             statement.setLong(2, ownerUserId)
             statement.setLong(3, actorUserId)
-            statement.executeUpdate()
-        }
-    }
-
-    private fun insertVenueSettings(
-        connection: Connection,
-        venueId: Long,
-        city: String?,
-    ) {
-        connection.prepareStatement(
-            """
-            INSERT INTO venue_settings (
-                venue_id,
-                notify_orders_enabled,
-                notify_staff_calls_enabled,
-                notify_cancellations_enabled,
-                timezone
-            )
-            VALUES (?, TRUE, TRUE, TRUE, ?)
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, venueId)
-            statement.setString(
-                2,
-                VenueSettingsRepository.resolveInferredVenueTimezone(city = city, address = null),
-            )
             statement.executeUpdate()
         }
     }

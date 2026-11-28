@@ -170,9 +170,9 @@ class PostgresMigrationSmokeTest {
                     statement.executeUpdate()
                 }
                 runBlocking {
-                    VenueSettingsRepository(dataSource).updateTimezone(
+                    VenueSettingsRepository(dataSource).toggleNotification(
                         venueId = lazyVenueId,
-                        timezone = "Asia/Tomsk",
+                        setting = com.hookah.platform.backend.telegram.db.VenueNotificationSetting.ORDERS,
                         fallbackTimezone = "Europe/Moscow",
                     )
                 }

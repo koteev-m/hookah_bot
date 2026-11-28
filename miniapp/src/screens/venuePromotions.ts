@@ -480,7 +480,7 @@ function formatDateTime(value: string | null | undefined, timezone: string): str
       minute: '2-digit'
     })
   } catch {
-    return date.toLocaleString('ru-RU')
+    return value
   }
 }
 

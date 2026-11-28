@@ -198,6 +198,7 @@ private fun VenueShort.locationDisplay(): VenueLocationDisplay =
         formattedAddress = formattedAddress,
         latitude = latitude,
         longitude = longitude,
+        region = region,
     )
 
 private fun ContentType?.toGuestMediaContentType(mediaType: String): ContentType =

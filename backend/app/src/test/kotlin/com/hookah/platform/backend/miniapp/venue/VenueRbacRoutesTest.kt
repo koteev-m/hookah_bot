@@ -502,7 +502,7 @@ class VenueRbacRoutesTest {
             ) = client.put("/api/venue/$venueId/public-card") {
                 headers { append(HttpHeaders.Authorization, "Bearer ${issueToken(config, user)}") }
                 contentType(ContentType.Application.Json)
-                val request = VenuePublicCardSettingsUpdateRequest(name = name, city = "Новый город")
+                val request = VenuePublicCardSettingsUpdateRequest(name = name, city = "City", address = "Address")
                 setBody(json.encodeToString(VenuePublicCardSettingsUpdateRequest.serializer(), request))
             }
 
@@ -538,7 +538,7 @@ class VenueRbacRoutesTest {
             val card = json.decodeFromString(VenuePublicCardSettingsResponse.serializer(), saved.bodyAsText())
             assertEquals(venueId, card.venueId)
             assertEquals("Новое имя", card.name)
-            assertEquals("Новый город", card.city)
+            assertEquals("City", card.city)
             DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
                 connection.createStatement().use {
                     it.executeQuery(
@@ -575,6 +575,13 @@ class VenueRbacRoutesTest {
             client.get("/health")
 
             val venueId = seedVenueMembership(jdbcUrl, TELEGRAM_USER_ID, "MANAGER")
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.createStatement().use {
+                    it.executeUpdate(
+                        "INSERT INTO venue_settings (venue_id, timezone) VALUES ($venueId, 'Europe/Moscow')",
+                    )
+                }
+            }
             val token = issueToken(config)
             val request =
                 VenuePublicCardSettingsUpdateRequest(
@@ -712,7 +719,7 @@ class VenueRbacRoutesTest {
         }
 
     @Test
-    fun `blank public card fields are normalized to null`() =
+    fun `blank optional public card fields are normalized to null and city is retained`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("venue-public-card-blank")
             val config = buildConfig(jdbcUrl)
@@ -742,7 +749,7 @@ class VenueRbacRoutesTest {
             assertEquals(HttpStatusCode.OK, response.status)
             val payload =
                 json.decodeFromString(VenuePublicCardSettingsResponse.serializer(), response.bodyAsText())
-            assertEquals(null, payload.city)
+            assertEquals("City", payload.city)
             assertEquals(null, payload.address)
             assertEquals(null, payload.guestContact)
             assertEquals(null, payload.cardDescription)

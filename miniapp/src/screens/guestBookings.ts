@@ -82,22 +82,10 @@ function bookingStatusLabel(status: string): string {
   }
 }
 
-function formatBookingTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return value
-  }
-  return date.toLocaleString('ru-RU', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit'
-  })
-}
-
 function displayBookingTime(booking: GuestBookingResponse): string {
-  return booking.scheduledAtDisplay || formatBookingTime(booking.scheduledAt)
+  if (booking.scheduledAtDisplay) return booking.scheduledAtDisplay
+  const [year, month, day] = bookingDateValue(booking).split('-')
+  return day ? `${day}.${month}.${year}, ${bookingTimeValue(booking)}` : booking.scheduledAt
 }
 
 function displayBookingStatus(booking: GuestBookingResponse): string {
@@ -133,41 +121,15 @@ function shouldShowHoldDeadline(booking: GuestBookingResponse): boolean {
   return HOLD_STATUS_SET.has(booking.status.toLowerCase()) && Boolean(booking.arrivalDeadlineTimeDisplay)
 }
 
-function defaultDateValue(): string {
-  const date = new Date()
-  date.setDate(date.getDate() + 1)
-  return date.toISOString().slice(0, 10)
-}
-
 function bookingDateValue(booking: GuestBookingResponse): string {
-  if (booking.scheduledLocalDate) return booking.scheduledLocalDate
-  const date = new Date(booking.scheduledAt)
-  if (Number.isNaN(date.getTime())) return defaultDateValue()
-  return date.toISOString().slice(0, 10)
+  return booking.scheduledLocalDate || booking.scheduledAt.slice(0, 10)
 }
 
 function bookingTimeValue(booking: GuestBookingResponse): string {
-  if (booking.scheduledLocalTime) return booking.scheduledLocalTime
-  const date = new Date(booking.scheduledAt)
-  if (Number.isNaN(date.getTime())) return '19:00'
-  return date.toISOString().slice(11, 16)
+  return booking.scheduledLocalTime || booking.scheduledAt.slice(11, 16)
 }
 
-function extractIsoOffset(value: string): string | null {
-  const match = value.match(/(Z|[+-]\d{2}:\d{2})$/)
-  return match?.[1] ?? null
-}
-
-function buildScheduledAt(dateValue: string, timeValue: string, offset: string | null = null): string | null {
-  if (!dateValue || !timeValue) {
-    return null
-  }
-  const date = new Date(`${dateValue}T${timeValue}:00${offset ?? ''}`)
-  if (Number.isNaN(date.getTime())) {
-    return null
-  }
-  return date.toISOString()
-}
+type BookingChange = { scheduledLocalDate: string; scheduledLocalTime: string; partySize: number; comment: string | null }
 
 function isChangedBooking(booking: GuestBookingResponse): boolean {
   return booking.status.toLowerCase() === 'changed'
@@ -201,9 +163,8 @@ function buildDom(root: HTMLDivElement, venueId: number | null): GuestBookingRef
   const dateInput = document.createElement('input')
   dateInput.type = 'date'
   dateInput.className = 'venue-input'
-  dateInput.value = defaultDateValue()
 
-  const timeLabel = el('p', { className: 'field-label', text: 'Время' })
+  const timeLabel = el('p', { className: 'field-label', text: 'Время заведения' })
   const timeInput = document.createElement('input')
   timeInput.type = 'time'
   timeInput.className = 'venue-input'
@@ -329,7 +290,7 @@ function renderBookings(
   bookingThreadReconciliation: Map<number, BookingThreadReconciliationState>,
   onCancel: (booking: GuestBookingResponse) => void,
   onConfirm: (booking: GuestBookingResponse) => void,
-  onChange: (booking: GuestBookingResponse, payload: { scheduledAt: string; partySize: number | null; comment: string | null }) => void,
+  onChange: (booking: GuestBookingResponse, payload: BookingChange) => void,
   onOpenConversation: (
     booking: GuestBookingResponse,
     button: HTMLButtonElement,
@@ -475,7 +436,7 @@ function renderBookings(
       changeForm,
       el('p', { className: 'field-label', text: 'Новая дата' }),
       dateInput,
-      el('p', { className: 'field-label', text: 'Новое время' }),
+      el('p', { className: 'field-label', text: 'Новое время заведения' }),
       timeInput,
       el('p', { className: 'field-label', text: 'Количество гостей' }),
       partyInput,
@@ -499,13 +460,15 @@ function renderBookings(
       actions.appendChild(cancelButton)
     }
     saveChangeButton.addEventListener('click', () => {
-      const scheduledAt = buildScheduledAt(dateInput.value, timeInput.value, extractIsoOffset(booking.scheduledAt))
+      const scheduledLocalDate = dateInput.value
+      const scheduledLocalTime = timeInput.value
       const partySize = Number(partyInput.value)
-      if (!scheduledAt || !Number.isInteger(partySize) || partySize < 1 || partySize > 30) {
+      if (!scheduledLocalDate || !scheduledLocalTime || !Number.isInteger(partySize) || partySize < 1 || partySize > 30) {
         return
       }
       onChange(booking, {
-        scheduledAt,
+        scheduledLocalDate,
+        scheduledLocalTime,
         partySize,
         comment: commentInput.value.trim() || null
       })
@@ -540,6 +503,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   let openingConversationBookingId: number | null = null
   let abortController: AbortController | null = null
   let currentBookings: GuestBookingResponse[] = []
+  let suggestedBookingDate = ''
   let bookingThreadReconciliation = new Map<number, BookingThreadReconciliationState>()
 
   const setLoading = (loading: boolean) => {
@@ -550,7 +514,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   }
 
   const resetForm = () => {
-    refs.dateInput.value = defaultDateValue()
+    refs.dateInput.value = suggestedBookingDate
     refs.timeInput.value = '19:00'
     refs.partySizeInput.value = '2'
     refs.commentInput.value = ''
@@ -618,6 +582,13 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
         )
       }
       return
+    }
+    if (venueId && result.data.suggestedBookingDate) {
+      suggestedBookingDate = result.data.suggestedBookingDate
+      if (!refs.dateInput.value) {
+        refs.dateInput.value = suggestedBookingDate
+        refs.dateInput.dispatchEvent(new Event('change'))
+      }
     }
     currentBookings = result.data.items
     bookingThreadReconciliation = bookingThreadStates(currentBookings.map((booking) => booking.bookingId), 'LOADING')
@@ -750,8 +721,9 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       if (outcome === 'blocked') return
       if (outcome === 'success') { showToast('Заявка на выбранный стол отправлена'); resetForm(); await loadBookings(); return }
     }
-    const scheduledAt = buildScheduledAt(refs.dateInput.value, refs.timeInput.value)
-    if (!scheduledAt) {
+    const scheduledLocalDate = refs.dateInput.value
+    const scheduledLocalTime = refs.timeInput.value
+    if (!scheduledLocalDate || !scheduledLocalTime) {
       refs.status.textContent = 'Выберите дату и время.'
       return
     }
@@ -767,7 +739,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
     setLoading(true)
     const result = await guestCreateBooking(
       backendUrl,
-      { venueId, scheduledAt, partySize, comment: comment || null },
+      { venueId, scheduledLocalDate, scheduledLocalTime, partySize, comment: comment || null },
       deps,
       controller.signal
     )
@@ -840,7 +812,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
 
   const changeBooking = async (
     booking: GuestBookingResponse,
-    payload: { scheduledAt: string; partySize: number | null; comment: string | null }
+    payload: BookingChange
   ) => {
     if (isLoading || openingConversationBookingId !== null) return
     abortController?.abort()

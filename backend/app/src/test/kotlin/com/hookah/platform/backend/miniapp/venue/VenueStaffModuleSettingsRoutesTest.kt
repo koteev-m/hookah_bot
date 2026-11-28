@@ -9,7 +9,7 @@ import com.hookah.platform.backend.miniapp.venue.staff.TodayStaffSource
 import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffModuleSettingsRepository
 import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffModuleSettingsWrite
 import com.hookah.platform.backend.moduleWithOverrides
-import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
+import com.hookah.platform.backend.platform.PlatformVenueRepository
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -313,6 +313,11 @@ class VenueStaffModuleSettingsRoutesTest {
 
             val ownerId = 94_101L
             val venueId = createVenueWithMember(jdbcUrl, ownerId, "OWNER")
+            h2DataSource(jdbcUrl).connection.use { connection ->
+                connection.createStatement().use {
+                    it.executeUpdate("UPDATE venues SET status = 'DRAFT' WHERE id = $venueId")
+                }
+            }
             val token = issueToken(config, ownerId)
             val defaults = readSettings(client.getSettings(venueId, token))
             val staffSaved =
@@ -326,11 +331,7 @@ class VenueStaffModuleSettingsRoutesTest {
             val staffUpdatedAt = Instant.parse(staffSaved.updatedAt)
             assertEquals(fixedNow, staffUpdatedAt)
 
-            VenueSettingsRepository(h2DataSource(jdbcUrl)).updateTimezone(
-                venueId = venueId,
-                timezone = "Asia/Tomsk",
-                fallbackTimezone = VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE,
-            )
+            PlatformVenueRepository(h2DataSource(jdbcUrl)).updateVenueCity(venueId, "Томск")
 
             val afterUnrelatedWrite = readSettings(client.getSettings(venueId, token))
             val unrelatedUpdatedAt = Instant.parse(afterUnrelatedWrite.updatedAt)

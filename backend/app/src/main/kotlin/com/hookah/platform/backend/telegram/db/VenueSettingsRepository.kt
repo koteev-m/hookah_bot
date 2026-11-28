@@ -3,6 +3,7 @@ package com.hookah.platform.backend.telegram.db
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingVenue
+import com.hookah.platform.backend.miniapp.venue.seating.seatingPolicyTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
@@ -12,7 +13,6 @@ import java.sql.SQLException
 import java.sql.Timestamp
 import java.time.Instant
 import java.time.ZoneId
-import java.util.Locale
 import javax.sql.DataSource
 
 data class VenueSettings(
@@ -52,62 +52,6 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
     companion object {
         const val DEFAULT_AUTO_TIMEZONE = "Europe/Moscow"
         const val MAX_PUBLIC_REVIEW_URL_LENGTH = 2048
-
-        private val cityTimezoneRules =
-            listOf(
-                CityTimezoneRule("Asia/Tomsk", listOf("томск")),
-                CityTimezoneRule(
-                    "Europe/Moscow",
-                    listOf(
-                        "москва",
-                        "москов",
-                        "санкт петербург",
-                        "спб",
-                        "петербург",
-                        "питер",
-                        "казань",
-                        "нижний новгород",
-                        "ростов",
-                        "краснодар",
-                        "сочи",
-                    ),
-                ),
-                CityTimezoneRule(
-                    "Asia/Yekaterinburg",
-                    listOf("екатеринбург", "свердловск", "челябинск", "уфа", "пермь", "тюмень"),
-                ),
-                CityTimezoneRule("Asia/Novosibirsk", listOf("новосибирск", "барнаул")),
-                CityTimezoneRule("Asia/Omsk", listOf("омск")),
-                CityTimezoneRule("Asia/Krasnoyarsk", listOf("красноярск")),
-                CityTimezoneRule("Asia/Irkutsk", listOf("иркутск")),
-                CityTimezoneRule("Asia/Yakutsk", listOf("якутск")),
-                CityTimezoneRule("Asia/Vladivostok", listOf("владивосток")),
-            )
-
-        fun inferVenueTimezone(
-            city: String?,
-            address: String?,
-        ): String? {
-            val source = normalizeLocationForTimezone(listOfNotNull(city, address).joinToString(" "))
-            if (source.isBlank()) return null
-            return cityTimezoneRules.firstOrNull { rule ->
-                rule.matches.any { value -> source.contains(value) }
-            }?.timezone
-        }
-
-        fun resolveInferredVenueTimezone(
-            city: String?,
-            address: String?,
-            fallback: String = DEFAULT_AUTO_TIMEZONE,
-        ): String = inferVenueTimezone(city, address) ?: fallback
-
-        private fun normalizeLocationForTimezone(value: String): String =
-            value
-                .lowercase(Locale.ROOT)
-                .replace('ё', 'е')
-                .replace(Regex("""[^\p{L}\p{Nd}]+"""), " ")
-                .replace(Regex("""\s+"""), " ")
-                .trim()
     }
 
     suspend fun find(venueId: Long): VenueSettings? {
@@ -116,26 +60,6 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
             try {
                 ds.connection.use { connection ->
                     selectSettings(connection, venueId)
-                }
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
-            }
-        }
-    }
-
-    suspend fun getOrCreate(
-        venueId: Long,
-        fallbackTimezone: String,
-    ): VenueSettings {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    selectSettings(connection, venueId)
-                        ?: run {
-                            insertDefaults(connection, venueId, fallbackTimezone)
-                            selectSettings(connection, venueId) ?: defaultSettings(venueId, fallbackTimezone)
-                        }
                 }
             } catch (e: SQLException) {
                 throw DatabaseUnavailableException()
@@ -187,56 +111,9 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
         }
     }
 
-    suspend fun updateTimezone(
-        venueId: Long,
-        timezone: String,
-        fallbackTimezone: String,
-    ): VenueSettings {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
-        return withContext(Dispatchers.IO) {
-            try {
-                com.hookah.platform.backend.miniapp.venue.seating.seatingPolicyTransaction(ds, venueId) { connection ->
-                    val existing =
-                        selectSettings(connection, venueId)
-                            ?: run {
-                                insertDefaults(connection, venueId, fallbackTimezone)
-                                selectSettings(connection, venueId) ?: defaultSettings(venueId, fallbackTimezone)
-                            }
-                    connection.prepareStatement(
-                        """
-                        UPDATE venue_settings
-                        SET timezone = ?,
-                            updated_at = $MONOTONIC_UPDATED_AT_SQL
-                        WHERE venue_id = ?
-                        """.trimIndent(),
-                    ).use { statement ->
-                        statement.setString(1, timezone)
-                        statement.setLong(2, venueId)
-                        statement.executeUpdate()
-                    }
-                    selectSettings(connection, venueId) ?: existing.copy(timezone = timezone)
-                }
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
-            }
-        }
-    }
-
-    suspend fun updateTimezoneFromLocation(
-        venueId: Long,
-        city: String?,
-        address: String?,
-        fallbackTimezone: String = DEFAULT_AUTO_TIMEZONE,
-    ): VenueSettings =
-        updateTimezone(
-            venueId = venueId,
-            timezone = resolveInferredVenueTimezone(city, address, fallbackTimezone),
-            fallbackTimezone = fallbackTimezone,
-        )
-
     suspend fun resolveZoneId(
         venueId: Long,
-        fallback: ZoneId = ZoneId.systemDefault(),
+        fallback: ZoneId = ZoneId.of(DEFAULT_AUTO_TIMEZONE),
     ): ZoneId {
         val ds = dataSource ?: return fallback
         val raw =
@@ -259,7 +136,7 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
 
     suspend fun resolveZoneIds(
         venueIds: Collection<Long>,
-        fallback: ZoneId = ZoneId.systemDefault(),
+        fallback: ZoneId = ZoneId.of(DEFAULT_AUTO_TIMEZONE),
     ): Map<Long, ZoneId> {
         val ids = venueIds.distinct()
         if (ids.isEmpty()) return emptyMap()
@@ -360,8 +237,8 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             try {
-                ds.connection.use { connection ->
-                    ensureSettings(connection, venueId, DEFAULT_AUTO_TIMEZONE)
+                seatingPolicyTransaction(ds, venueId) { connection ->
+                    ensureSettings(connection, venueId)
                     connection.prepareStatement(
                         """
                         UPDATE venue_settings
@@ -374,7 +251,7 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
                         statement.setLong(2, venueId)
                         statement.executeUpdate()
                     }
-                    selectSettings(connection, venueId) ?: defaultSettings(venueId, DEFAULT_AUTO_TIMEZONE)
+                    selectSettings(connection, venueId) ?: defaultSettings(venueId, null)
                 }
             } catch (e: SQLException) {
                 throw DatabaseUnavailableException()
@@ -386,8 +263,8 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             try {
-                ds.connection.use { connection ->
-                    ensureSettings(connection, venueId, DEFAULT_AUTO_TIMEZONE)
+                seatingPolicyTransaction(ds, venueId) { connection ->
+                    ensureSettings(connection, venueId)
                     connection.prepareStatement(
                         """
                         UPDATE venue_settings
@@ -399,7 +276,7 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
                         statement.setLong(1, venueId)
                         statement.executeUpdate()
                     }
-                    selectSettings(connection, venueId) ?: defaultSettings(venueId, DEFAULT_AUTO_TIMEZONE)
+                    selectSettings(connection, venueId) ?: defaultSettings(venueId, null)
                 }
             } catch (e: SQLException) {
                 throw DatabaseUnavailableException()
@@ -603,7 +480,7 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
     private fun insertDefaults(
         connection: Connection,
         venueId: Long,
-        timezone: String,
+        timezone: String?,
     ) {
         connection.prepareStatement(
             """
@@ -626,12 +503,11 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
     private fun ensureSettings(
         connection: Connection,
         venueId: Long,
-        fallbackTimezone: String,
     ): VenueSettings =
         selectSettings(connection, venueId)
             ?: run {
-                insertDefaults(connection, venueId, fallbackTimezone)
-                selectSettings(connection, venueId) ?: defaultSettings(venueId, fallbackTimezone)
+                insertDefaults(connection, venueId, null)
+                selectSettings(connection, venueId) ?: defaultSettings(venueId, null)
             }
 
     private fun count(
@@ -667,7 +543,7 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
 
     private fun defaultSettings(
         venueId: Long,
-        timezone: String,
+        timezone: String?,
     ): VenueSettings =
         VenueSettings(
             venueId = venueId,
@@ -819,8 +695,3 @@ private enum class CtaTimestampUpdate {
     CLICKED,
     DONE,
 }
-
-private data class CityTimezoneRule(
-    val timezone: String,
-    val matches: List<String>,
-)

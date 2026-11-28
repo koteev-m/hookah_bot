@@ -24,6 +24,7 @@ data class VenueLocationDisplay(
     val formattedAddress: String? = null,
     val latitude: Double? = null,
     val longitude: Double? = null,
+    val region: String? = null,
 )
 
 fun formatVenueDisplayAddress(location: VenueLocationDisplay): String? {
@@ -39,11 +40,13 @@ fun formatVenueDisplayAddress(location: VenueLocationDisplay): String? {
     }
 
     val country = location.countryCode?.trim().orEmpty().uppercase().ifBlank { null }
+    val region = location.region?.trim().orEmpty().ifBlank { null }
     val city = location.city?.trim().orEmpty().ifBlank { null }
     val address = location.address?.trim().orEmpty().ifBlank { null }
     val parts =
         buildList {
             if (country != null && country != "RU") add(country)
+            if (region != null) add(region)
             if (city != null) add(city)
             if (address != null && (city == null || !address.contains(city, ignoreCase = true))) add(address)
         }
@@ -64,15 +67,17 @@ fun buildYandexVenueRouteUrl(location: VenueLocationDisplay): String {
 
 private fun buildRouteAddress(location: VenueLocationDisplay): String? {
     val formatted = location.formattedAddress?.trim().orEmpty().ifBlank { null }
-    if (formatted != null) return formatted
+    if (formatted != null && location.region.isNullOrBlank()) return formatted
 
     val countryCode = location.countryCode?.trim().orEmpty().uppercase().ifBlank { null }
     val country = countryCode?.let { routeCountryNames[it] ?: it }
+    val region = location.region?.trim().orEmpty().ifBlank { null }
     val city = location.city?.trim().orEmpty().ifBlank { null }
     val address = location.address?.trim().orEmpty().ifBlank { null }
     val parts =
         buildList {
             if (country != null) add(country)
+            if (region != null) add(region)
             if (city != null) add(city)
             if (address != null && (city == null || !address.contains(city, ignoreCase = true))) add(address)
         }

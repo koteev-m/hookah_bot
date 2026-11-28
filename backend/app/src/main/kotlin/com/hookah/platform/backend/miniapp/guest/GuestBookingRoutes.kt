@@ -26,6 +26,7 @@ import com.hookah.platform.backend.miniapp.venue.checkBookingStart
 import com.hookah.platform.backend.miniapp.venue.formatScheduleTime
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import com.hookah.platform.backend.miniapp.venue.requireVenueId
+import com.hookah.platform.backend.miniapp.venue.seating.localInstant
 import com.hookah.platform.backend.telegram.BookingStaffNotification
 import com.hookah.platform.backend.telegram.BookingStaffNotificationEvent
 import com.hookah.platform.backend.telegram.ReplyKeyboardRemove
@@ -46,6 +47,7 @@ import io.ktor.server.routing.route
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -115,7 +117,13 @@ fun Route.guestBookingRoutes(
                     venueId,
                     defaultBookingDisplayZoneId(),
                 )
-            val scheduledAt = parseBookingInstant(request.scheduledAt)
+            val scheduledAt =
+                parseBookingInstant(
+                    request.scheduledAt,
+                    request.scheduledLocalDate,
+                    request.scheduledLocalTime,
+                    venueZoneId,
+                )
             requireBookingWithinVenueHours(
                 venueBookingHoursRepository = venueBookingHoursRepository,
                 venueId = venueId,
@@ -169,7 +177,13 @@ fun Route.guestBookingRoutes(
                     defaultBookingDisplayZoneId(),
                 )
             ensureGuestActionAvailable(venueId, guestVenueRepository, subscriptionRepository)
-            val scheduledAt = parseBookingInstant(request.scheduledAt)
+            val scheduledAt =
+                parseBookingInstant(
+                    request.scheduledAt,
+                    request.scheduledLocalDate,
+                    request.scheduledLocalTime,
+                    venueZoneId,
+                )
             requireBookingWithinVenueHours(
                 venueBookingHoursRepository = venueBookingHoursRepository,
                 venueId = venueId,
@@ -321,6 +335,7 @@ fun Route.guestBookingRoutes(
             call.respond(
                 GuestBookingListResponse(
                     items = bookings.map { it.toResponse(venueName, zoneId) },
+                    suggestedBookingDate = LocalDate.now(zoneId).plusDays(1).toString(),
                 ),
             )
         }
@@ -438,8 +453,17 @@ private fun normalizeBookingComment(value: String?): String? {
     return trimmed
 }
 
-private fun parseBookingInstant(value: String): Instant {
-    val trimmed = value.trim()
+private fun parseBookingInstant(
+    value: String?,
+    date: String?,
+    time: String?,
+    zoneId: ZoneId,
+): Instant {
+    if (date != null || time != null) {
+        if (value != null) throw InvalidInputException("Укажите дату и время в одном формате.")
+        return localInstant(if (date != null && time != null) "${date}T$time" else null, zoneId)
+    }
+    val trimmed = value.orEmpty().trim()
     if (trimmed.isEmpty()) {
         throw InvalidInputException("scheduledAt must not be blank")
     }

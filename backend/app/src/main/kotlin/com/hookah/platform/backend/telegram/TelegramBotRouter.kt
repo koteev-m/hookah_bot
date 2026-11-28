@@ -16,10 +16,12 @@ import com.hookah.platform.backend.api.OrderIdempotencyPayloadMismatchException
 import com.hookah.platform.backend.api.ServiceSuspendedException
 import com.hookah.platform.backend.api.ShiftExtensionTermsChangedException
 import com.hookah.platform.backend.api.SubscriptionBlockedException
+import com.hookah.platform.backend.api.VenueTimezoneChangeConflictException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
 import com.hookah.platform.backend.api.captureFinalOrderBatchOutcome
 import com.hookah.platform.backend.booking.formatBookingDisplayLabel
+import com.hookah.platform.backend.location.VenueGeography
 import com.hookah.platform.backend.location.VenueLocationDisplay
 import com.hookah.platform.backend.location.buildYandexVenueRouteUrl
 import com.hookah.platform.backend.location.formatVenueDisplayAddress
@@ -236,7 +238,6 @@ import com.hookah.platform.backend.telegram.db.VenuePromotionRuleRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import com.hookah.platform.backend.telegram.db.VenuePromotionTemplateType
 import com.hookah.platform.backend.telegram.db.VenueRepository
-import com.hookah.platform.backend.telegram.db.VenueSettings
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import com.hookah.platform.backend.telegram.db.VenueStatsReport
 import com.hookah.platform.backend.telegram.db.VenueStatsRepository
@@ -8048,13 +8049,13 @@ class TelegramBotRouter internal constructor(
         orderId: Long,
         displayNumber: Int?,
         displayDate: LocalDate?,
-        zoneId: ZoneId = ZoneId.systemDefault(),
+        zoneId: ZoneId? = null,
     ): String {
         val number = displayNumber ?: return "Заказ #$orderId"
         val suffix =
-            when (displayDate) {
-                null -> ""
-                LocalDate.now(zoneId) -> " · сегодня"
+            when {
+                displayDate == null -> ""
+                zoneId != null && displayDate == LocalDate.now(zoneId) -> " · сегодня"
                 else -> " · ${displayDate.format(bookingDateConfirmFormatter)}"
             }
         return "Заказ №$number$suffix"
@@ -13836,7 +13837,7 @@ class TelegramBotRouter internal constructor(
                 payload = payload,
             ),
         )
-        enqueueMessage(chatId, "Введите город.")
+        enqueueMessage(chatId, VenueGeography.INPUT_HINT)
     }
 
     private suspend fun proceedVenueConnectionCity(
@@ -13855,6 +13856,12 @@ class TelegramBotRouter internal constructor(
         val city = normalizeVenueConnectionRequiredField(text, maxLength = 120)
         if (city == null) {
             enqueueMessage(chatId, "Введите корректный город (до 120 символов).")
+            return
+        }
+        try {
+            VenueGeography.fromText(city)
+        } catch (error: InvalidInputException) {
+            enqueueMessage(chatId, error.message)
             return
         }
         val username = from?.username?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
@@ -14078,6 +14085,9 @@ class TelegramBotRouter internal constructor(
                         comment = comment,
                         source = VenueOnboardingSource.TELEGRAM_BOT,
                     )
+                } catch (error: InvalidInputException) {
+                    restartVenueConnectionLocation(chatId, state, error)
+                    return
                 } catch (e: DatabaseUnavailableException) {
                     enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                     return
@@ -14110,6 +14120,9 @@ class TelegramBotRouter internal constructor(
                     comment = comment,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
                 )
+            } catch (error: InvalidInputException) {
+                restartVenueConnectionLocation(chatId, state, error)
+                return
             } catch (e: DatabaseUnavailableException) {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
@@ -14128,6 +14141,15 @@ class TelegramBotRouter internal constructor(
                     "Не удалось подтвердить право на отправку заявки. Нажмите /start и попробуйте снова.",
                 )
         }
+    }
+
+    private suspend fun restartVenueConnectionLocation(
+        chatId: Long,
+        state: DialogState,
+        error: InvalidInputException,
+    ) {
+        dialogStateRepository.set(chatId, state.copy(state = DialogStateType.VENUE_CONNECT_WAIT_CITY))
+        enqueueMessage(chatId, "${error.message}\n${VenueGeography.INPUT_HINT}")
     }
 
     private suspend fun startVenueConnectionEdit(
@@ -14760,6 +14782,9 @@ class TelegramBotRouter internal constructor(
                     actorUserId = userId,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
                 )
+            } catch (error: InvalidInputException) {
+                enqueueMessage(chatId, error.message)
+                return
             } catch (e: DatabaseUnavailableException) {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
@@ -15010,7 +15035,7 @@ class TelegramBotRouter internal constructor(
                         ),
                 ),
             )
-            enqueueMessage(chatId, "Введите город заведения.\nОтправьте «—», чтобы отменить.")
+            enqueueMessage(chatId, "${VenueGeography.INPUT_HINT}\nОтправьте «—», чтобы отменить.")
             return
         }
         if (fieldKey.equals("address", ignoreCase = true)) {
@@ -16256,6 +16281,12 @@ class TelegramBotRouter internal constructor(
                     venueId = venueId,
                     city = normalized,
                 )
+            } catch (error: InvalidInputException) {
+                enqueueMessage(chatId, error.message)
+                return
+            } catch (error: VenueTimezoneChangeConflictException) {
+                enqueueMessage(chatId, error.message)
+                return
             } catch (e: DatabaseUnavailableException) {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
@@ -16265,11 +16296,6 @@ class TelegramBotRouter internal constructor(
             enqueueMessage(chatId, "Заведение не найдено.")
             return
         }
-        updateVenueTimezoneFromLocationBestEffort(
-            venueId = venueId,
-            city = updated.city,
-            address = updated.address,
-        )
         dialogStateRepository.clear(chatId)
         enqueueMessage(chatId, "✅ Город обновлён.")
         showVenueOwnerVenueCardByUserId(chatId, ownerUserId)
@@ -16324,11 +16350,6 @@ class TelegramBotRouter internal constructor(
             enqueueMessage(chatId, "Заведение не найдено.")
             return
         }
-        updateVenueTimezoneFromLocationBestEffort(
-            venueId = venueId,
-            city = updated.city,
-            address = updated.address,
-        )
         dialogStateRepository.clear(chatId)
         enqueueMessage(chatId, "✅ Адрес обновлён.")
         showVenueOwnerVenueCardByUserId(chatId, ownerUserId)
@@ -21333,8 +21354,14 @@ class TelegramBotRouter internal constructor(
     ) {
         val venueId = parseVenueSettingsVenueId(chatId, data, "venue_settings_timezone:") ?: return
         resolveVenueSettingsRole(chatId, userId, venueId) ?: return
-        val settings = loadVenueSettings(chatId, venueId) ?: return
-        val timezone = settings.timezone?.takeIf { it.isNotBlank() } ?: systemTimezoneId()
+        val settings =
+            try {
+                venueSettingsRepository.find(venueId)
+            } catch (_: DatabaseUnavailableException) {
+                enqueueMessage(chatId, "База недоступна, попробуйте позже.")
+                return
+            }
+        val timezone = settings?.timezone?.takeIf { it.isNotBlank() } ?: "Не определён"
         enqueueMessage(
             chatId,
             """
@@ -21342,7 +21369,7 @@ class TelegramBotRouter internal constructor(
 
             Часовой пояс: $timezone
 
-            Определяется автоматически по городу/адресу заведения. Если город определён неверно, измените город или обратитесь в поддержку.
+            Определяется автоматически по стране и городу заведения. Если город определён неверно, измените город или обратитесь в поддержку.
 
             Он влияет на дневную нумерацию заказов и броней, время бронирований и статистику за сегодня.
             """.trimIndent(),
@@ -21370,7 +21397,7 @@ class TelegramBotRouter internal constructor(
             chatId,
             """
             Часовой пояс определяется автоматически по городу заведения.
-            Измените город или адрес в карточке заведения, если часовой пояс определён неверно.
+            Проверьте страну и город в карточке заведения. Для одноимённых городов укажите регион.
             """.trimIndent(),
             TelegramKeyboards.inlineVenueSettingsTimezoneActions(venueId),
         )
@@ -21579,20 +21606,6 @@ class TelegramBotRouter internal constructor(
         return true
     }
 
-    private suspend fun loadVenueSettings(
-        chatId: Long,
-        venueId: Long,
-    ): VenueSettings? =
-        try {
-            venueSettingsRepository.getOrCreate(
-                venueId = venueId,
-                fallbackTimezone = systemTimezoneId(),
-            )
-        } catch (e: DatabaseUnavailableException) {
-            enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-            null
-        }
-
     private fun formatVenueSettingStatus(
         label: String,
         enabled: Boolean,
@@ -21698,8 +21711,6 @@ class TelegramBotRouter internal constructor(
             .replace("<", "&lt;")
             .replace(">", "&gt;")
 
-    private fun systemTimezoneId(): String = ZoneId.systemDefault().id
-
     private suspend fun resolveVenueZoneId(venueId: Long): ZoneId =
         try {
             venueSettingsRepository.resolveZoneId(
@@ -21715,22 +21726,6 @@ class TelegramBotRouter internal constructor(
             venueId,
             ZoneId.of(VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE),
         )
-
-    private suspend fun updateVenueTimezoneFromLocationBestEffort(
-        venueId: Long,
-        city: String?,
-        address: String?,
-    ) {
-        runCatching {
-            venueSettingsRepository.updateTimezoneFromLocation(
-                venueId = venueId,
-                city = city,
-                address = address,
-            )
-        }.onFailure { error ->
-            logBestEffort("update venue timezone from location", error)
-        }
-    }
 
     private suspend fun parseVenueSettingsVenueId(
         chatId: Long,
@@ -22550,14 +22545,15 @@ class TelegramBotRouter internal constructor(
             )
             return
         }
+        val zoneId = resolveVenueZoneId(venueId)
         enqueueMessage(
             chatId,
-            buildVenueStaffOrderQueueText(queueItems),
+            buildVenueStaffOrderQueueText(queueItems, zoneId),
             TelegramKeyboards.inlineVenueStaffOrdersRootActions(
                 venueId = venueId,
                 orderButtons =
                     queueItems.map { item ->
-                        item.orderId to buildVenueStaffOrderQueueButtonLabel(item)
+                        item.orderId to buildVenueStaffOrderQueueButtonLabel(item, zoneId)
                     },
             ),
         )
@@ -24559,7 +24555,7 @@ class TelegramBotRouter internal constructor(
             }
         enqueueMessage(
             chatId,
-            buildVenueStaffOrderDetailsText(detail),
+            buildVenueStaffOrderDetailsText(detail, resolveVenueZoneId(venueId)),
             TelegramKeyboards.inlineVenueStaffOrderActions(
                 venueId = venueId,
                 orderId = orderId,
@@ -25958,7 +25954,10 @@ class TelegramBotRouter internal constructor(
             else -> status
         }
 
-    private fun buildVenueStaffOrderQueueText(items: List<OrderQueueItem>): String =
+    private fun buildVenueStaffOrderQueueText(
+        items: List<OrderQueueItem>,
+        zoneId: ZoneId,
+    ): String =
         buildString {
             append("🧾 Заказы")
             append("\n\n")
@@ -25968,6 +25967,7 @@ class TelegramBotRouter internal constructor(
                         item.orderId,
                         item.displayNumber,
                         item.displayDate,
+                        zoneId,
                     )} · Стол ${item.tableNumber}",
                 )
                 append("\n  Статус: ${humanizeVenueOrderWorkflowStatus(item.status)}")
@@ -25993,7 +25993,10 @@ class TelegramBotRouter internal constructor(
             }
         }.trimEnd()
 
-    private fun buildVenueStaffOrderQueueButtonLabel(item: OrderQueueItem): String {
+    private fun buildVenueStaffOrderQueueButtonLabel(
+        item: OrderQueueItem,
+        zoneId: ZoneId,
+    ): String {
         val reordersCount = (item.activeBatchesCount - 1).coerceAtLeast(0)
         val reorderSuffix =
             if (reordersCount > 0) {
@@ -26005,17 +26008,19 @@ class TelegramBotRouter internal constructor(
             item.orderId,
             item.displayNumber,
             item.displayDate,
+            zoneId,
         )} · Стол ${item.tableNumber} · ${humanizeVenueOrderWorkflowStatus(item.status)}$reorderSuffix"
     }
 
     private fun buildVenueStaffOrderDetailsText(
         detail: com.hookah.platform.backend.miniapp.venue.orders.OrderDetail,
+        zoneId: ZoneId,
     ): String {
         val currentBatch = currentVenueOrderBatch(detail)
         val currentBatchItems = currentBatch?.items.orEmpty().filter { item -> isActiveBillItem(item) }
         val isReorder = !isCurrentBatchFirstInOrder(detail, currentBatch)
         return buildString {
-            append(formatTelegramOrderDisplayLabel(detail.orderId, detail.displayNumber, detail.displayDate))
+            append(formatTelegramOrderDisplayLabel(detail.orderId, detail.displayNumber, detail.displayDate, zoneId))
             append("\nСтол: ${detail.tableNumber}")
             append('\n').append(currentBatch?.let { orderBatchGuestLine(it) } ?: orderDetailGuestSummaryLine(detail))
             append("\nСтатус: ${humanizeVenueOrderWorkflowStatus(detail.status)}")
@@ -28229,6 +28234,7 @@ class TelegramBotRouter internal constructor(
             formattedAddress = formattedAddress,
             latitude = latitude,
             longitude = longitude,
+            region = region,
         )
 
     private fun isBotTestCatalogSeedingEnabled(): Boolean {
