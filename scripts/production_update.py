@@ -716,6 +716,28 @@ def verify_backup(plan, config):
             and 0 <= time.time() - points.timestamp(name) <= 8 * 3600, "external point differs from current production")
 
 
+def run_locked_update(args):
+    require(not os.path.lexists(profile.GATE.with_name("recovery-hold")), "production recovery in progress")
+    intent = profile.GATE.with_name(".install-intent")
+    if not args.participation_cutover:
+        require(not os.path.lexists(intent), "installation in progress")
+        return Update(args, flags(args)).run()
+    if os.path.lexists(intent):
+        receipt = private_json(intent)
+        require(receipt.get("mode") == "install-successor" and receipt.get("registered") is True,
+                "installation in progress")
+    operation = ParticipationCutover(args, flags(args))
+    phase = operation.record.get("phase")
+    target_started = phase in ("migration", "acceptance", "opening", "done")
+    plan = operation.new if target_started else operation.old
+    profile.verify_plan_pin(plan)
+    # A registered successor retains its receipt for the lifetime of the binding.
+    # Only the journalled migration phase can resume with intermediate Flyway history.
+    profile.verified_database(plan, operation.config["AGE_RECIPIENT_FILE"].read_text().strip(),
+                              transition_from=operation.old if phase == "migration" else None)
+    return operation.run()
+
+
 def server(args):
     require(os.geteuid() == 0 and re.fullmatch(r"HT-[A-Z0-9][A-Z0-9-]*", args.task_id)
             and Path.cwd().resolve() == ROOT and ROOT.parent == Path("/opt/hookah-production/releases")
@@ -726,10 +748,7 @@ def server(args):
         require(ROOT.name == args.approved_sha, "wrong participation operator release")
     require(args.operator_digest == operator_digest(), "STOP_PROJECT_CONTEXT_CONTAMINATION: operator checkout differs")
     with profile.host.operator_lock():
-        require(not any(os.path.lexists(profile.GATE.with_name(n)) for n in ("recovery-hold", ".install-intent")),
-                "recovery or installation in progress")
-        controller = ParticipationCutover if args.participation_cutover else Update
-        result = controller(args, flags(args)).run()
+        result = run_locked_update(args)
     print("HT-RESULT " + result, flush=True)
     return 0 if result in ("done", "acceptance") else 2
 
