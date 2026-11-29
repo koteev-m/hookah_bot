@@ -739,7 +739,7 @@ class TelegramBotRouterTableTokenTest {
         coEvery { auditLogRepository.appendJson(any(), any(), any(), any(), any()) } returns Unit
         coEvery { staffCallRepository.resolveActiveCallsForClosedOrder(any(), any()) } returns emptyList()
         coEvery { staffChatNotifier.rememberOrderMessageNow(any(), any(), any(), any()) } returns false
-        coEvery { staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any()) } returns null
+        coEvery { staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any(), any()) } returns null
         coEvery {
             ordersRepository.previewGuestOrderBatch(
                 any(),
@@ -10381,9 +10381,10 @@ class TelegramBotRouterTableTokenTest {
                                 button.text == "💬 Чат персонала" &&
                                     button.callbackData == "venue_staff_chat_root:10"
                             } &&
-                            it.inlineKeyboard.flatten().none { button ->
-                                button.text == "🔔 Уведомления"
-                            } &&
+                            it.inlineKeyboard.flatten().count { button ->
+                                button.text == "🔔 Уведомления" &&
+                                    button.callbackData == "venue_settings_notifications:10"
+                            } == 1 &&
                             it.inlineKeyboard.flatten().none { button ->
                                 button.text == "⚙️ Настройки"
                             } &&
@@ -37066,7 +37067,7 @@ class TelegramBotRouterTableTokenTest {
                     orderId = 19L,
                     guestDisplayName = "Максим",
                 )
-            coEvery { staffChatNotifier.refreshOrderActivityCardNow(10L, 19L, 6L) } returns
+            coEvery { staffChatNotifier.refreshOrderActivityCardNow(10L, 19L, 6L, 88L) } returns
                 StaffChatNotificationResult.SENT_OR_QUEUED
 
             router.process(
@@ -37082,11 +37083,12 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
-            coVerify {
+            coVerify(exactly = 1) {
                 staffChatNotifier.refreshOrderActivityCardNow(
                     venueId = 10L,
                     orderId = 19L,
                     includeStaffCallId = 6L,
+                    expectedCardMessageId = 88L,
                 )
             }
             coVerify(exactly = 0) {
@@ -37094,11 +37096,11 @@ class TelegramBotRouterTableTokenTest {
                     10L,
                     -777L,
                     88L,
-                    match { it.contains("🛎 Вызов персонала") },
+                    any(),
                     any(),
                 )
             }
-            coVerify {
+            coVerify(exactly = 1) {
                 auditLogRepository.appendJson(
                     actorUserId = 501L,
                     action = STAFF_CALL_ACK_AUDIT_ACTION,
@@ -37710,7 +37712,7 @@ class TelegramBotRouterTableTokenTest {
                 )
             }
             coVerify(exactly = 0) {
-                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any())
+                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any(), any())
             }
         }
 
@@ -37750,7 +37752,7 @@ class TelegramBotRouterTableTokenTest {
             )
 
             coVerify(exactly = 0) {
-                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any())
+                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any(), any())
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
@@ -37852,7 +37854,7 @@ class TelegramBotRouterTableTokenTest {
             )
 
             coVerify(exactly = 0) {
-                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any())
+                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any(), any())
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(

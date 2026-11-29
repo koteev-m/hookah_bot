@@ -1395,6 +1395,44 @@ class StaffChatNotifierTest {
         }
 
     @Test
+    fun `staff call callback edits only the bound live order card`() =
+        runBlocking {
+            val venueOrdersRepository: VenueOrdersRepository = mockk()
+            val staffCallRepository: StaffCallRepository = mockk()
+            val notifier = notifierWithActivity(venueOrdersRepository, staffCallRepository)
+            coEvery { notificationRepository.findOrderMessage(2L) } returns StaffChatOrderMessage(2L, 1L, 777L, 55L)
+            coEvery { venueOrdersRepository.loadOrderDetail(1L, 2L) } returns orderDetail(tabId = 91L)
+            coEvery { venueSettingsRepository.find(1L) } returns null
+            coEvery { venueRepository.findVenueById(1L) } returns VenueShort(1L, "Venue", 777L)
+            coEvery { staffCallRepository.listOrderActivity(1L, 2L, 8L, 5) } returns
+                listOf(
+                    StaffOrderActivityItem(
+                        staffCallId = 8L,
+                        reason = StaffCallReason.COME,
+                        comment = null,
+                        status = StaffCallStatus.ACK,
+                        createdAt = Instant.parse("2026-06-05T12:35:00Z"),
+                    ),
+                )
+            val payload = slot<String>()
+            coEvery {
+                notificationRepository.enqueueOrderMessage(2L, 1L, 777L, "editMessageText", capture(payload))
+            } returns true
+
+            assertEquals(null, notifier.refreshOrderActivityCardNow(1L, 2L, 8L, expectedCardMessageId = 56L))
+            coVerify(exactly = 0) { venueOrdersRepository.loadOrderDetail(1L, 2L) }
+            coVerify(exactly = 0) { notificationRepository.enqueueOrderMessage(any(), any(), any(), any(), any()) }
+
+            assertEquals(
+                StaffChatNotificationResult.SENT_OR_QUEUED,
+                notifier.refreshOrderActivityCardNow(1L, 2L, 8L, expectedCardMessageId = 55L),
+            )
+            assertTrue(payload.captured.contains("\"message_id\":55"), payload.captured)
+            assertTrue(payload.captured.contains("Вызов в работе"), payload.captured)
+            assertTrue(payload.captured.contains("sc_call_done:1:8"), payload.captured)
+        }
+
+    @Test
     fun `completed generic staff calls are omitted from live order activity section`() {
         val text =
             buildStaffOrderLiveMessageText(

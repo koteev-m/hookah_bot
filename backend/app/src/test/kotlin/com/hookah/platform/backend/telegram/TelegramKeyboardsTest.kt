@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.telegram
 
 import com.hookah.platform.backend.miniapp.venue.orders.OrderWorkflowStatus
+import com.hookah.platform.backend.telegram.db.VenueSettings
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -1670,6 +1671,23 @@ class TelegramKeyboardsTest {
         )
         assertEquals("venue_staff_chat_root:10", buttons[3].callbackData)
         assertEquals("owner_venue_hub_setup:10", buttons[4].callbackData)
+    }
+
+    @Test
+    fun `notification switches show saved states and target only their own setting and venue`() {
+        val settings = VenueSettings(10L, false, true, false, null)
+        val switches =
+            TelegramKeyboards.inlineVenueSettingsNotificationActions(settings.venueId, settings)
+                .inlineKeyboard.flatten().take(3)
+
+        assertEquals(
+            listOf(
+                "Заказы и дозаказы · Выкл." to "venue_settings_toggle_orders:10:true",
+                "Вызовы персонала и запросы счёта · Вкл." to "venue_settings_toggle_staff_calls:10:false",
+                "Отмены бронирований · Выкл." to "venue_settings_toggle_cancellations:10:true",
+            ),
+            switches.map { it.text to it.callbackData },
+        )
     }
 
     @Test

@@ -23741,9 +23741,12 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await page.setViewportSize(viewport)
     await installTelegramWebApp(page, 123456789)
     await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
+    await page.route('**/api/venue/1/notification-settings', route =>
+      route.fulfill(jsonResponse({ orders: true, staffCalls: false, cancellations: true }))
+    )
     await page.goto('?mode=venue#/settings')
     const catalog = page.locator('.venue-settings-catalog')
-    await expect(catalog.getByRole('link')).toHaveText(['Карточка заведения', 'Часы работы', 'Меню', 'Залы и столы', 'Правила посадки', 'Столы и QR', 'Команда и доступ', 'Бронирование', 'Продление времени', 'Акции'])
+    await expect(catalog.getByRole('link')).toHaveText(['Карточка заведения', 'Часы работы', 'Меню', 'Залы и столы', 'Правила посадки', 'Столы и QR', 'Команда и доступ', 'Уведомления', 'Бронирование', 'Продление времени', 'Акции'])
     await expect(page.locator('.venue-settings')).toHaveCount(0)
     await expectNoHorizontalOverflow(page)
     await page.screenshot({ path: testInfo.outputPath(`owner-catalog-${viewport.width}.png`), fullPage: true, animations: 'disabled' })
@@ -23753,6 +23756,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       ['Меню', 'menu', 'Меню'],
       ['Столы и QR', 'tables', 'Столы'],
       ['Команда и доступ', 'settings/team', 'Команда и доступ'],
+      ['Уведомления', 'settings/notifications', 'Уведомления'],
       ['Бронирование', 'settings/booking', 'Бронирование'],
       ['Продление времени', 'settings/extension', 'Продление времени'],
       ['Акции', 'promotions', 'Акции']
@@ -23762,13 +23766,20 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await expect(page.locator('.screen-root h2').first()).toContainText(heading)
       await expect(page.locator('.venue-owner-nav [data-nav-route="settings"]')).toHaveAttribute('aria-current', 'page')
       if (route.startsWith('settings/')) {
-        await expect(page.locator('.venue-settings > section.card')).toHaveCount(route === 'settings/card' ? 2 : 1)
+        await expect(page.locator('.venue-settings.card, .venue-settings > section.card')).toHaveCount(route === 'settings/card' ? 2 : 1)
         await expect(page.getByText('Настройки загружены.', { exact: true })).toHaveCount(0)
         await expect(page.getByRole('button', { name: 'Вернуться в обзор' })).toHaveCount(0)
       }
       if (route === 'settings/card') {
         await expect(page.getByPlaceholder('Город, регион при необходимости')).toHaveValue('Москва')
         await page.screenshot({ path: testInfo.outputPath(`owner-card-${viewport.width}.png`), fullPage: true, animations: 'disabled' })
+      }
+      if (route === 'settings/notifications') {
+        await expect(page.getByRole('checkbox')).toHaveCount(3)
+        await expect(page.getByRole('checkbox', { name: 'Заказы и дозаказы' })).toBeChecked()
+        await expect(page.getByRole('checkbox', { name: 'Вызовы персонала и запросы счёта' })).not.toBeChecked()
+        await expect(page.getByRole('checkbox', { name: 'Отмены бронирований' })).toBeChecked()
+        await expect(page.getByRole('link', { name: 'Подключение чата персонала' })).toHaveAttribute('href', '#/chat')
       }
       if (route === 'settings/hours') {
         await expect(page.locator('.venue-schedule-day')).toHaveCount(7)
