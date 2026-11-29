@@ -373,6 +373,28 @@ Allowed events:
   an enabled linked staff-chat;
 - staff-chat link/test diagnostics.
 
+### Venue notification settings
+
+Owner → Настройки → Уведомления in Venue Mini App and Owner Bot use the same existing
+`venue_settings` row. Each switch saves one explicit value for the selected venue.
+
+| Switch | Staff-chat delivery controlled |
+| --- | --- |
+| Заказы и дозаказы | New orders and add-batches, their radar messages and order-driven live-card updates. |
+| Вызовы персонала и запросы счёта | Standalone calls and bill requests, or the equivalent call-driven live-card update. With calls disabled, later order-driven snapshots omit call summaries and actions. |
+| Отмены бронирований | Guest and venue cancellation notices on flows that already notify the staff group. |
+
+The previous policy sent these events to a linked group regardless of the stored flags.
+This change makes existing values effective. All three default to enabled for venues
+without a settings row. Existing values are preserved, including previously saved
+disabled flags. Group linking and outbound policy still apply. The switches apply when
+the notifier handles a new event. Messages already queued or sent are retained.
+
+New or changed booking notices, booking attendance, the fact-only booking-thread
+alert, private guest booking messages and staff-chat test sends retain their own
+rules. The flags govern delivery only. Order, call and booking writes and their
+Venue queues remain authoritative. Device sound stays in «Требуют внимания».
+
 Booking notification buttons are state-aware:
 - `PENDING`: confirm, cancel, message; no `Гость пришёл` / `Не пришёл`.
 - `CONFIRMED`: `Гость пришёл`, `Не пришёл`, cancel, message.

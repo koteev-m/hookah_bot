@@ -17,6 +17,7 @@ import com.hookah.platform.backend.miniapp.guest.api.GuestBillRequestRequest
 import com.hookah.platform.backend.miniapp.guest.api.GuestBillRequestResponse
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabsResponse
 import com.hookah.platform.backend.miniapp.guest.api.MenuResponse
+import com.hookah.platform.backend.miniapp.guest.api.StaffCallRequest
 import com.hookah.platform.backend.miniapp.guest.db.GuestOrderContextCheckpoint
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
@@ -51,7 +52,9 @@ import com.hookah.platform.backend.telegram.db.GuestOrderWriteCheckpoint
 import com.hookah.platform.backend.telegram.db.OrderBatchItemInput
 import com.hookah.platform.backend.telegram.db.OrdersRepository
 import com.hookah.platform.backend.telegram.db.PromotionApplicationRepository
+import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.StaffChatNotificationRepository
+import com.hookah.platform.backend.telegram.db.VenueNotificationSetting
 import com.hookah.platform.backend.telegram.db.VenuePromotionRuleRepository
 import com.hookah.platform.backend.telegram.db.VenueRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
@@ -59,6 +62,7 @@ import com.hookah.platform.backend.test.assertApiErrorEnvelope
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -75,6 +79,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -2513,6 +2518,218 @@ class GuestOrderRoutesTest {
             assertTrue(outbox.payloadJson.contains("📱 Открыть Mini App"), outbox.payloadJson)
             assertTrue(outbox.payloadJson.contains("\"url\":\"https://mini.app/miniapp/?mode=venue&venueId=$venueId\""))
             assertFalse(outbox.payloadJson.contains("\"web_app\""), outbox.payloadJson)
+        }
+
+    @Test
+    fun `venue notification settings isolate tenants and leave guest operations in Venue queues`() =
+        testApplication {
+            val jdbcUrl = buildJdbcUrl("venue-notification-parity")
+            val config = buildConfig(jdbcUrl, platformOwnerId = 8_005L)
+            val dataSource = h2DataSource(jdbcUrl)
+            val repository = VenueSettingsRepository(dataSource)
+            val trafficPolicy = TelegramTrafficPolicy.unrestricted()
+            val notifier =
+                StaffChatNotifier(
+                    venueRepository = VenueRepository(dataSource),
+                    notificationRepository = StaffChatNotificationRepository(dataSource, trafficPolicy),
+                    venueSettingsRepository = repository,
+                    isTelegramActive = { true },
+                    trafficPolicy = trafficPolicy,
+                    scope = CoroutineScope(Dispatchers.Default),
+                    json = json,
+                    venueOrdersRepository = VenueOrdersRepository(dataSource),
+                    staffCallRepository = StaffCallRepository(dataSource),
+                )
+            environment { this.config = config }
+            application { moduleWithOverrides(ModuleOverrides(staffChatNotifier = notifier)) }
+            assertEquals(HttpStatusCode.OK, client.get("/health").status)
+
+            val venueId = seedVenue(jdbcUrl, VenueStatus.PUBLISHED.dbValue)
+            val otherId = seedVenue(jdbcUrl, VenueStatus.PUBLISHED.dbValue)
+            val ownerId = 8_001L
+            val otherOwnerId = 8_002L
+            val managerId = 8_003L
+            val staffId = 8_004L
+            val chatId = -700_001L
+            linkStaffChat(jdbcUrl, venueId, chatId)
+            seedSubscription(jdbcUrl, venueId, "ACTIVE")
+            dataSource.connection.use { connection ->
+                val sql = "INSERT INTO venue_members (venue_id, user_id, role) VALUES (?, ?, ?)"
+                connection.prepareStatement(sql).use { insert ->
+                    val members =
+                        listOf(
+                            Triple(venueId, ownerId, "OWNER"),
+                            Triple(otherId, otherOwnerId, "OWNER"),
+                            Triple(venueId, managerId, "MANAGER"),
+                            Triple(venueId, staffId, "STAFF"),
+                        )
+                    for ((id, userId, role) in members) {
+                        ensureUser(connection, userId)
+                        insert.setLong(1, id)
+                        insert.setLong(2, userId)
+                        insert.setString(3, role)
+                        insert.executeUpdate()
+                    }
+                }
+                connection.prepareStatement(
+                    """
+                    INSERT INTO venue_booking_hours (venue_id, weekday, opens_at, closes_at, is_closed)
+                    VALUES (?, ?, TIME '00:00:00', TIME '00:00:00', FALSE)
+                    """.trimIndent(),
+                ).use { insert ->
+                    insert.setLong(1, venueId)
+                    for (weekday in 1..7) {
+                        insert.setInt(2, weekday)
+                        insert.addBatch()
+                    }
+                    insert.executeBatch()
+                }
+            }
+
+            val settings = "/api/venue/$venueId/notification-settings"
+            val owner = issueToken(config, ownerId)
+            val guest = issueToken(config)
+
+            suspend fun get(
+                path: String,
+                token: String = owner,
+            ) = client.get(path) { headers { append(HttpHeaders.Authorization, "Bearer $token") } }
+
+            suspend fun put(
+                setting: String,
+                body: String,
+                token: String = owner,
+            ) = client.put("$settings/$setting") {
+                headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+
+            suspend fun post(
+                path: String,
+                body: String,
+            ) = client.post(path) {
+                headers { append(HttpHeaders.Authorization, "Bearer $guest") }
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+
+            suspend fun HttpResponse.payload() =
+                bodyAsText().let {
+                    assertEquals(HttpStatusCode.OK, status, it)
+                    json.parseToJsonElement(it).jsonObject
+                }
+
+            fun staffOutboxCount(): Int =
+                dataSource.connection.use { connection ->
+                    val sql = "SELECT COUNT(*) FROM telegram_outbox WHERE chat_id = ?"
+                    connection.prepareStatement(sql).use { statement ->
+                        statement.setLong(1, chatId)
+                        statement.executeQuery().use { rows ->
+                            check(rows.next())
+                            rows.getInt(1)
+                        }
+                    }
+                }
+
+            assertEquals(HttpStatusCode.Unauthorized, client.get(settings).status)
+            for (userId in listOf(otherOwnerId, managerId, staffId, 8_005L, TELEGRAM_USER_ID)) {
+                val token = issueToken(config, userId)
+                assertEquals(HttpStatusCode.Forbidden, get("$settings?venueId=$otherId", token).status)
+                assertEquals(
+                    HttpStatusCode.Forbidden,
+                    put("orders?venueId=$otherId", """{"enabled":false}""", token).status,
+                )
+            }
+            val defaults = get(settings).payload()
+            assertEquals(setOf("orders", "staffCalls", "cancellations"), defaults.keys)
+            assertTrue(defaults.values.all { it.jsonPrimitive.boolean })
+            assertNull(repository.find(venueId))
+            assertEquals(HttpStatusCode.BadRequest, put("orders", """{"enabled":"false"}""").status)
+            assertEquals(HttpStatusCode.BadRequest, put("orders", """{"enabled":false,"venueId":$otherId}""").status)
+            assertEquals(HttpStatusCode.BadRequest, put("unknown?setting=orders", """{"enabled":false}""").status)
+            val firstSave = put("orders?venueId=$otherId&setting=staffCalls", """{"enabled":false}""").payload()
+            assertFalse(firstSave.getValue("orders").jsonPrimitive.boolean)
+            assertTrue(firstSave.getValue("staffCalls").jsonPrimitive.boolean)
+            for (setting in defaults.keys) {
+                assertFalse(put(setting, """{"enabled":false}""").payload().getValue(setting).jsonPrimitive.boolean)
+            }
+            val otherSettings =
+                get("/api/venue/$otherId/notification-settings", issueToken(config, otherOwnerId)).payload()
+            assertEquals(defaults, otherSettings)
+            assertNull(repository.find(otherId))
+            assertNull(repository.find(venueId)?.timezone)
+
+            val tableId = seedTable(jdbcUrl, venueId, 14)
+            seedTableToken(jdbcUrl, tableId, "notifications-table")
+            val sessionId = seedTableSession(jdbcUrl, venueId, tableId)
+            val personalTabId = seedPersonalTab(jdbcUrl, venueId, sessionId, TELEGRAM_USER_ID)
+            val categoryId = seedMenuCategory(jdbcUrl, venueId)
+            val itemId = seedMenuItem(jdbcUrl, venueId, categoryId, "Temporary tea", priceMinor = 1_000)
+            val order =
+                post(
+                    "/api/guest/order/add-batch",
+                    json.encodeToString(
+                        AddBatchRequest.serializer(),
+                        AddBatchRequest(
+                            expectedVisitGeneration = "0",
+                            tableToken = "notifications-table",
+                            tableSessionId = sessionId,
+                            tabId = personalTabId,
+                            idempotencyKey = "notifications-off",
+                            items = listOf(AddBatchItemDto(itemId = itemId, qty = 1)),
+                            comment = null,
+                        ),
+                    ),
+                ).payload()
+            val orderId = order.getValue("orderId").jsonPrimitive.content
+            val call =
+                post(
+                    "/api/guest/staff-call",
+                    json.encodeToString(
+                        StaffCallRequest.serializer(),
+                        StaffCallRequest(
+                            tableToken = "notifications-table",
+                            tableSessionId = sessionId,
+                            reason = "COALS",
+                            expectedVisitGeneration = "0",
+                        ),
+                    ),
+                ).payload()
+            val callId = call.getValue("staffCallId").jsonPrimitive.content
+            assertEquals(0, staffOutboxCount())
+            assertTrue(
+                get("/api/venue/orders/queue?venueId=$venueId").payload().getValue("items").jsonArray.any {
+                    it.jsonObject.getValue("orderId").jsonPrimitive.content == orderId
+                },
+            )
+            assertTrue(
+                get("/api/venue/$venueId/staff-calls").payload().getValue("items").jsonArray.any {
+                    it.jsonObject.getValue("id").jsonPrimitive.content == callId
+                },
+            )
+
+            val booking =
+                post(
+                    "/api/guest/booking/create",
+                    """{"venueId":$venueId,"scheduledAt":"2038-01-10T18:30:00Z","partySize":2}""",
+                ).payload()
+            val bookingId = booking.getValue("bookingId").jsonPrimitive.content
+            assertTrue(
+                get("/api/venue/bookings?venueId=$venueId").payload().getValue("items").jsonArray.any {
+                    it.jsonObject.getValue("bookingId").jsonPrimitive.content == bookingId
+                },
+            )
+            assertEquals(1, staffOutboxCount())
+            val canceled = post("/api/guest/booking/cancel?venueId=$venueId", """{"bookingId":$bookingId}""").payload()
+            assertEquals("canceled", canceled.getValue("status").jsonPrimitive.content)
+            assertEquals(1, staffOutboxCount())
+
+            repository.setNotification(venueId, VenueNotificationSetting.ORDERS, true)
+            val reloaded = get(settings).payload()
+            assertTrue(reloaded.getValue("orders").jsonPrimitive.boolean)
+            assertFalse(reloaded.getValue("staffCalls").jsonPrimitive.boolean)
+            assertFalse(reloaded.getValue("cancellations").jsonPrimitive.boolean)
         }
 
     @Test

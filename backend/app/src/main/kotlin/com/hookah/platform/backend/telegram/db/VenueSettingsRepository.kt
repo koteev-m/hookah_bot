@@ -24,10 +24,18 @@ data class VenueSettings(
     val publicReviewUrl: String? = null,
 )
 
-enum class VenueNotificationSetting {
-    ORDERS,
-    STAFF_CALLS,
-    CANCELLATIONS,
+enum class VenueNotificationSetting(val column: String) {
+    ORDERS("notify_orders_enabled"),
+    STAFF_CALLS("notify_staff_calls_enabled"),
+    CANCELLATIONS("notify_cancellations_enabled"),
+    ;
+
+    fun isEnabled(settings: VenueSettings?): Boolean =
+        when (this) {
+            ORDERS -> settings?.notifyOrdersEnabled
+            STAFF_CALLS -> settings?.notifyStaffCallsEnabled
+            CANCELLATIONS -> settings?.notifyCancellationsEnabled
+        } ?: true
 }
 
 data class VenueOperationalResetResult(
@@ -71,30 +79,35 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
         venueId: Long,
         setting: VenueNotificationSetting,
         fallbackTimezone: String,
+    ): VenueSettings = writeNotification(venueId, setting, enabled = null, fallbackTimezone)
+
+    suspend fun setNotification(
+        venueId: Long,
+        setting: VenueNotificationSetting,
+        enabled: Boolean,
+    ): VenueSettings = writeNotification(venueId, setting, enabled, fallbackTimezone = null)
+
+    private suspend fun writeNotification(
+        venueId: Long,
+        setting: VenueNotificationSetting,
+        enabled: Boolean?,
+        fallbackTimezone: String?,
     ): VenueSettings {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             try {
-                ds.connection.use { connection ->
-                    val current =
-                        selectSettings(connection, venueId)
-                            ?: run {
-                                insertDefaults(connection, venueId, fallbackTimezone)
-                                selectSettings(connection, venueId) ?: defaultSettings(venueId, fallbackTimezone)
-                            }
-                    val (column, nextValue) =
-                        when (setting) {
-                            VenueNotificationSetting.ORDERS ->
-                                "notify_orders_enabled" to !current.notifyOrdersEnabled
-                            VenueNotificationSetting.STAFF_CALLS ->
-                                "notify_staff_calls_enabled" to !current.notifyStaffCallsEnabled
-                            VenueNotificationSetting.CANCELLATIONS ->
-                                "notify_cancellations_enabled" to !current.notifyCancellationsEnabled
-                        }
+                seatingPolicyTransaction(ds, venueId) { connection ->
+                    val current = selectSettings(connection, venueId)
+                    val wasEnabled = setting.isEnabled(current)
+                    val nextValue = enabled ?: !wasEnabled
+                    if (wasEnabled == nextValue) {
+                        return@seatingPolicyTransaction current ?: defaultSettings(venueId, fallbackTimezone)
+                    }
+                    if (current == null) insertDefaults(connection, venueId, fallbackTimezone)
                     connection.prepareStatement(
                         """
                         UPDATE venue_settings
-                        SET $column = ?,
+                        SET ${setting.column} = ?,
                             updated_at = $MONOTONIC_UPDATED_AT_SQL
                         WHERE venue_id = ?
                         """.trimIndent(),
@@ -103,7 +116,7 @@ class VenueSettingsRepository(private val dataSource: DataSource?) {
                         statement.setLong(2, venueId)
                         statement.executeUpdate()
                     }
-                    selectSettings(connection, venueId) ?: defaultSettings(venueId, fallbackTimezone)
+                    checkNotNull(selectSettings(connection, venueId))
                 }
             } catch (e: SQLException) {
                 throw DatabaseUnavailableException()

@@ -846,12 +846,6 @@ class TelegramBotRouter internal constructor(
     private fun VenueBotRole.hasPermission(permission: VenuePermission): Boolean =
         VenuePermissions.forRole(toVenueRole()).contains(permission)
 
-    private enum class VenueStaffNotificationKind {
-        ORDERS,
-        STAFF_CALLS,
-        CANCELLATIONS,
-    }
-
     private enum class FavoriteVenuesSource(
         val backText: String,
         val backCallbackData: String,
@@ -21174,17 +21168,23 @@ class TelegramBotRouter internal constructor(
     ) {
         val venueId = parseVenueSettingsVenueId(chatId, data, "venue_settings_notifications:") ?: return
         resolveVenueSettingsRole(chatId, userId, venueId) ?: return
+        val settings =
+            try {
+                venueSettingsRepository.find(venueId)
+            } catch (_: DatabaseUnavailableException) {
+                enqueueMessage(chatId, "Не удалось загрузить уведомления. Откройте раздел ещё раз.")
+                return
+            }
         enqueueMessage(
             chatId,
             """
             🔔 Уведомления
 
-            В v1 уведомления включены автоматически, если подключён чат персонала.
-            Заказы, дозаказы, вызовы персонала, брони и отмены будут приходить в staff chat.
-
-            Проверьте подключение в разделе «💬 Чат персонала».
+            Выберите, какие события отправлять в привязанный чат персонала.
+            Заказы, вызовы и брони остаются в рабочих очередях кабинета.
+            Звук на устройстве настраивается отдельно в Mini App.
             """.trimIndent(),
-            TelegramKeyboards.inlineVenueSettingsNotificationActions(venueId),
+            TelegramKeyboards.inlineVenueSettingsNotificationActions(venueId, settings, showSettings = true),
         )
     }
 
@@ -21342,8 +21342,18 @@ class TelegramBotRouter internal constructor(
                 VenueNotificationSetting.STAFF_CALLS -> "venue_settings_toggle_staff_calls:"
                 VenueNotificationSetting.CANCELLATIONS -> "venue_settings_toggle_cancellations:"
             }
-        val venueId = parseVenueSettingsVenueId(chatId, data, prefix) ?: return
+        val parts = data.removePrefix(prefix).split(':', limit = 2)
+        val venueId = parseVenueSettingsVenueId(chatId, "$prefix${parts.first()}", prefix) ?: return
         resolveVenueSettingsRole(chatId, userId, venueId) ?: return
+        val enabled = parts.getOrNull(1)?.toBooleanStrictOrNull()
+        if (enabled != null) {
+            try {
+                venueSettingsRepository.setNotification(venueId, setting, enabled)
+            } catch (_: DatabaseUnavailableException) {
+                enqueueMessage(chatId, "Не удалось сохранить настройку. Попробуйте ещё раз.")
+                return
+            }
+        }
         showVenueSettingsNotifications(chatId, userId, "venue_settings_notifications:$venueId")
     }
 
@@ -21605,11 +21615,6 @@ class TelegramBotRouter internal constructor(
         }
         return true
     }
-
-    private fun formatVenueSettingStatus(
-        label: String,
-        enabled: Boolean,
-    ): String = "${if (enabled) "✅" else "❌"} $label: ${if (enabled) "включены" else "выключены"}"
 
     private suspend fun ensureVenueStaffChatSetupAllowed(
         chatId: Long,
@@ -35325,7 +35330,7 @@ class TelegramBotRouter internal constructor(
                 context,
                 "🆕 Быстрый заказ (чат)\n${context.table.venueName}\n" +
                     "Стол №${context.table.tableNumber}\nТекст: $text",
-                VenueStaffNotificationKind.ORDERS,
+                VenueNotificationSetting.ORDERS,
             )
         }
     }
@@ -35717,7 +35722,7 @@ class TelegramBotRouter internal constructor(
                 type = staffCallNotificationTypeFor(reason = reason, comment = comment),
                 guestDisplayName = loadGuestDisplayName(context.userId),
             ),
-            VenueStaffNotificationKind.STAFF_CALLS,
+            VenueNotificationSetting.STAFF_CALLS,
         )
     }
 
@@ -35740,38 +35745,23 @@ class TelegramBotRouter internal constructor(
     private suspend fun notifyStaffChat(
         context: ResolvedChatContext,
         message: String,
-        kind: VenueStaffNotificationKind,
+        kind: VenueNotificationSetting,
     ) {
         val chatId = context.table.staffChatId ?: return
-        if (!isVenueStaffNotificationEnabled(context.table.venueId, kind, staffChatLinked = true)) return
+        val settings =
+            try {
+                venueSettingsRepository.find(context.table.venueId)
+            } catch (e: DatabaseUnavailableException) {
+                logBestEffort("load venue notification settings", e)
+                null
+            }
+        if (!kind.isEnabled(settings)) return
         scope.launch {
             enqueueVenueGroupMessageWithoutReplyKeyboard(
                 venueId = context.table.venueId,
                 chatId = chatId,
                 text = message,
             )
-        }
-    }
-
-    private suspend fun isVenueStaffNotificationEnabled(
-        venueId: Long,
-        kind: VenueStaffNotificationKind,
-        staffChatLinked: Boolean,
-    ): Boolean {
-        if (staffChatLinked) {
-            return true
-        }
-        val settings =
-            try {
-                venueSettingsRepository.find(venueId)
-            } catch (e: DatabaseUnavailableException) {
-                logBestEffort("load venue notification settings", e)
-                null
-            } ?: return true
-        return when (kind) {
-            VenueStaffNotificationKind.ORDERS -> settings.notifyOrdersEnabled
-            VenueStaffNotificationKind.STAFF_CALLS -> settings.notifyStaffCallsEnabled
-            VenueStaffNotificationKind.CANCELLATIONS -> settings.notifyCancellationsEnabled
         }
     }
 

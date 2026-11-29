@@ -1,3 +1,4 @@
+import type { VenueNotificationSettingsDto } from './venueDtos'
 import type { MenuFeaturedResponse } from './venueDtos'
 import { requestApi, requestBinary, type RequestDependencies } from './request'
 import type { OwnerBillingOverviewResponse } from './billingDtos'
@@ -188,6 +189,33 @@ export async function venueCancelConnectionApplication(
     backendUrl,
     `/api/venue/ownership/applications/${requestId}/cancel`,
     { method: 'POST', signal },
+    deps
+  )
+}
+
+export function venueGetNotificationSettings(
+  backendUrl: string,
+  venueId: number,
+  deps: RequestDependencies,
+  signal: AbortSignal
+) {
+  return requestApi<VenueNotificationSettingsDto>(
+    backendUrl, `/api/venue/${venueId}/notification-settings`, { signal }, deps
+  )
+}
+
+export function venueSetNotificationSetting(
+  backendUrl: string,
+  venueId: number,
+  setting: keyof VenueNotificationSettingsDto,
+  enabled: boolean,
+  deps: RequestDependencies,
+  signal: AbortSignal
+) {
+  return requestApi<VenueNotificationSettingsDto>(
+    backendUrl,
+    `/api/venue/${venueId}/notification-settings/${setting}`,
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }), signal },
     deps
   )
 }

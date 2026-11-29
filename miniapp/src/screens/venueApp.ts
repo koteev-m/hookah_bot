@@ -27,6 +27,7 @@ import { renderVenueOrdersScreen } from './venueOrders'
 import { renderVenueOwnershipScreen } from './venueOwnership'
 import { renderVenuePromotionsScreen } from './venuePromotions'
 import { renderVenueSettingsCatalog, SETTINGS_SECTIONS, type VenueSettingsSection } from './venueSettingsCatalog'
+import { renderVenueNotificationSettings } from './venueNotificationSettings'
 import { renderVenueSettingsScreen, type VenueSettingsDraftState } from './venueSettings'
 import { renderVenueShiftExtensionsScreen } from './venueShiftExtensions'
 import { renderVenueStaffScreen } from './venueStaff'
@@ -1136,6 +1137,9 @@ export function mountVenueApp(options: VenueAppOptions) {
         if (route.settingsSection && !SETTINGS_SECTIONS.includes(route.settingsSection)) {
           append(screenRoot, el('h2', { text: 'Раздел не найден' }))
           return () => undefined
+        }
+        if (route.settingsSection === 'notifications') {
+          return renderVenueNotificationSettings(screenRoot, backendUrl, isDebug, access)
         }
         const key = settingsDraftKey(access, route.settingsSection)
         const retained = drafts.get(key)

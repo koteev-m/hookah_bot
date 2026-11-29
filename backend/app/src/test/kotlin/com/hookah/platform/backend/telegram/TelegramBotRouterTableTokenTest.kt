@@ -250,6 +250,7 @@ import com.hookah.platform.backend.telegram.db.VenueInfoSectionMediaAttachment
 import com.hookah.platform.backend.telegram.db.VenueInfoSectionMediaRepository
 import com.hookah.platform.backend.telegram.db.VenueInfoSectionsRepository
 import com.hookah.platform.backend.telegram.db.VenueMenuSectionImagesRepository
+import com.hookah.platform.backend.telegram.db.VenueNotificationSetting
 import com.hookah.platform.backend.telegram.db.VenueOnboardingSource
 import com.hookah.platform.backend.telegram.db.VenuePromotion
 import com.hookah.platform.backend.telegram.db.VenuePromotionLifecycleMutation
@@ -9285,7 +9286,7 @@ class TelegramBotRouterTableTokenTest {
         }
 
     @Test
-    fun `legacy notifications screen explains automatic staff chat notifications`() =
+    fun `notification screen shows shared venue settings and explicit actions`() =
         runBlocking {
             coEvery { venueSettingsRepository.find(10L) } returns
                 VenueSettings(
@@ -9314,9 +9315,9 @@ class TelegramBotRouterTableTokenTest {
                     100,
                     match {
                         it.contains("🔔 Уведомления") &&
-                            it.contains("уведомления включены автоматически") &&
-                            it.contains("Заказы, дозаказы, вызовы персонала, брони и отмены") &&
-                            it.contains("💬 Чат персонала") &&
+                            it.contains("привязанный чат персонала") &&
+                            it.contains("рабочих очередях") &&
+                            it.contains("Звук на устройстве") &&
                             !it.contains("Часовой пояс") &&
                             !it.contains("Статистика и отчёты")
                     },
@@ -9330,11 +9331,55 @@ class TelegramBotRouterTableTokenTest {
                                 it.text == "↩️ Назад к настройке заведения" &&
                                     it.callbackData == "owner_venue_hub_setup:10"
                             } &&
+                            markup.inlineKeyboard.flatten().any {
+                                it.text == "Вызовы персонала · Выкл." &&
+                                    it.callbackData == "venue_settings_toggle_staff_calls:10:true"
+                            } &&
+                            markup.inlineKeyboard.flatten().any {
+                                it.callbackData == "venue_settings_toggle_orders:10:false"
+                            } &&
                             markup.inlineKeyboard.flatten().none {
                                 it.text.contains("Часовой пояс") ||
                                     it.text.contains("Переключить") ||
                                     it.text.contains("Нумерация") ||
                                     it.text.contains("Статистика")
+                            }
+                    },
+                )
+            }
+        }
+
+    @Test
+    fun `notification action saves explicit value and redraws persisted settings`() =
+        runBlocking {
+            val saved = VenueSettings(10L, false, true, true, "Europe/Moscow")
+            val setting = VenueNotificationSetting.ORDERS
+            coEvery { venueSettingsRepository.setNotification(10L, setting, false) } returns saved
+            coEvery { venueSettingsRepository.find(10L) } returns saved
+
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_001_082_3,
+                    callbackQuery =
+                        CallbackQuery(
+                            id = "cb-disable-orders",
+                            from = User(id = 200L),
+                            message = Message(messageId = 20_001_082_3, chat = Chat(id = 100, type = "private")),
+                            data = "venue_settings_toggle_orders:10:false",
+                        ),
+                ),
+            )
+
+            coVerify(exactly = 1) { venueSettingsRepository.setNotification(10L, setting, false) }
+            coVerify {
+                outboxEnqueuer.enqueueSendMessage(
+                    100,
+                    match { it.contains("🔔 Уведомления") },
+                    match { markup ->
+                        markup is InlineKeyboardMarkup &&
+                            markup.inlineKeyboard.flatten().any {
+                                it.text == "Заказы и дозаказы · Выкл." &&
+                                    it.callbackData == "venue_settings_toggle_orders:10:true"
                             }
                     },
                 )
@@ -9357,11 +9402,11 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
-            coVerify(exactly = 0) { venueSettingsRepository.toggleNotification(any(), any(), any()) }
+            coVerify(exactly = 0) { venueSettingsRepository.setNotification(any(), any(), any()) }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
                     100,
-                    match { it.contains("уведомления включены автоматически") },
+                    match { it.contains("привязанный чат персонала") },
                     match { it is InlineKeyboardMarkup },
                 )
             }

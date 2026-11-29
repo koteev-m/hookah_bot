@@ -122,6 +122,7 @@ import com.hookah.platform.backend.miniapp.venue.tables.venueTableRoutes
 import com.hookah.platform.backend.miniapp.venue.venueBillingRoutes
 import com.hookah.platform.backend.miniapp.venue.venueGuestPreviewRoutes
 import com.hookah.platform.backend.miniapp.venue.venueInfoMediaRoutes
+import com.hookah.platform.backend.miniapp.venue.venueNotificationSettingsRoutes
 import com.hookah.platform.backend.miniapp.venue.venuePublicationRoutes
 import com.hookah.platform.backend.miniapp.venue.venueRoutes
 import com.hookah.platform.backend.miniapp.venue.venueStaffCallRoutes
@@ -1629,6 +1630,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     billingOverviewService = billingOverviewService,
                     auditLogRepository = auditLogRepository,
                 )
+                venueNotificationSettingsRoutes(venueAccessRepository, venueSettingsRepository)
                 venueStaffModuleSettingsRoutes(
                     venueAccessRepository = venueAccessRepository,
                     settingsRepository = venueStaffModuleSettingsRepository,

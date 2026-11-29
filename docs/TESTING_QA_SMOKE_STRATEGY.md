@@ -15,6 +15,19 @@ Publish a test venue and verify the cross-zone denial. Open its Mini App on a de
 configured in a different zone and compare booking, seating, staff schedule, promotion
 times and accounting to the venue clock. Verify that no operational history is rewritten.
 
+## Venue staff-chat notification settings
+
+Run the Venue notification HTTP integration in `GuestOrderRoutesTest`, the
+`StaffChatNotifierTest` suite, the Bot notification callback tests, and the
+Playwright cases matching `venue notification settings`. Use synthetic venues and a
+local outbox. Check Owner-only access, per-venue persistence, independent flags and
+retained order, call and booking operations with delivery disabled. Verify that a lost
+save response is recovered by reloading settings and that device sound is separate.
+
+On a separately authorized staging build, verify both settings entry points and
+new delivery to a test group with the switches on and off. Confirm existing queued
+messages are unaffected and check the Venue queues in real Telegram WebView.
+
 ## Production R2, PDF worker and media recovery
 
 Run the production Python contracts and the existing PDF admission contracts. The PG media lifecycle

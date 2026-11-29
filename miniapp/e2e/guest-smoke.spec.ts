@@ -35213,3 +35213,77 @@ test.describe('shared WebView visit selection', () => {
     expect(await viewDrafts(next)).toEqual(drafts.map(d => d.value))
   })
 })
+
+test('venue notification settings save one flag and reload the selected venue', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockGuestApi(page)
+  await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
+  await mockOwnerUx(page)
+  const state: Record<string, Record<string, boolean>> = {
+    '1': { orders: true, staffCalls: false, cancellations: true },
+    '2': { orders: true, staffCalls: true, cancellations: true }
+  }
+  const writes: Array<[string, string | undefined, unknown]> = []
+  let failNextSave = false
+  await page.route('**/api/venue/*/notification-settings**', route => {
+    const [, , , venue, , key] = new URL(route.request().url()).pathname.split('/')
+    const values = state[venue]
+    if (route.request().method() === 'PUT') {
+      const input = route.request().postDataJSON()
+      writes.push([venue, key, input])
+      values[key] = input.enabled
+      if (failNextSave) {
+        failNextSave = false
+        return route.fulfill({ status: 503, json: { error: { code: 'DATABASE_UNAVAILABLE' } } })
+      }
+    }
+    return route.fulfill({ json: values })
+  })
+
+  await page.goto('?mode=venue&venueId=1#/settings')
+  await page.getByRole('link', { name: 'Уведомления', exact: true }).click()
+  const orders = page.getByRole('checkbox', { name: 'Заказы и дозаказы' })
+  const calls = page.getByRole('checkbox', { name: 'Вызовы персонала и запросы счёта' })
+  const cancellations = page.getByRole('checkbox', { name: 'Отмены бронирований' })
+  await expect(orders).toBeChecked()
+  await expect(calls).not.toBeChecked()
+  await expect(cancellations).toBeChecked()
+  await expect(page.getByText(/Звук на этом устройстве настраивается отдельно/)).toBeVisible()
+
+  await orders.uncheck()
+  await expect(page.getByText('Сохранено.', { exact: true })).toBeVisible()
+  expect(writes).toEqual([['1', 'orders', { enabled: false }]])
+  await page.reload()
+  await expect(orders).not.toBeChecked()
+  await expect(calls).not.toBeChecked()
+
+  failNextSave = true
+  await calls.check()
+  await expect(page.getByText(/Не удалось подтвердить сохранение/)).toBeVisible()
+  await page.getByRole('button', { name: 'Загрузить настройки снова' }).click()
+  await expect(calls).toBeChecked()
+  await expect(orders).not.toBeChecked()
+
+  await page.goto('?mode=venue&venueId=2#/settings/notifications')
+  await expect(orders).toBeChecked()
+  await expect(calls).toBeChecked()
+  expect(writes).toEqual([['1', 'orders', { enabled: false }], ['1', 'staffCalls', { enabled: true }]])
+})
+
+test('venue notification settings are hidden for a manager and direct navigation is denied', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
+  const permissions = ownerUxPermissions.filter(permission => permission !== 'VENUE_SETTINGS')
+  await mockVenueShiftExtensionApi(page, { role: 'MANAGER', permissions })
+  let requests = 0
+  await page.route('**/api/venue/*/notification-settings**', route => {
+    requests++
+    return route.fulfill({ status: 403, json: {} })
+  })
+  await page.goto('?mode=venue#/settings')
+  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Уведомления', exact: true })).toHaveCount(0)
+  await page.evaluate(() => { location.hash = '#/settings/notifications' })
+  await expect(page.getByText('Уведомления заведения может менять только владелец.')).toBeVisible()
+  expect(requests).toBe(0)
+})

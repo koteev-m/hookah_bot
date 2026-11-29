@@ -1,6 +1,8 @@
 package com.hookah.platform.backend.telegram
 
 import com.hookah.platform.backend.miniapp.venue.orders.OrderWorkflowStatus
+import com.hookah.platform.backend.telegram.db.VenueNotificationSetting
+import com.hookah.platform.backend.telegram.db.VenueSettings
 
 data class StaffChatStaffCallInlineAction(
     val text: String,
@@ -7383,23 +7385,50 @@ object TelegramKeyboards {
                 ),
         )
 
-    fun inlineVenueSettingsNotificationActions(venueId: Long): InlineKeyboardMarkup =
+    fun inlineVenueSettingsNotificationActions(
+        venueId: Long,
+        settings: VenueSettings? = null,
+        showSettings: Boolean = false,
+    ): InlineKeyboardMarkup =
         InlineKeyboardMarkup(
             inlineKeyboard =
-                listOf(
-                    listOf(
-                        InlineKeyboardButton(
-                            text = "💬 Чат персонала",
-                            callbackData = "venue_staff_chat_root:$venueId",
+                buildList {
+                    if (showSettings) {
+                        val toggles =
+                            listOf(
+                                Triple(VenueNotificationSetting.ORDERS, "orders", "Заказы и дозаказы"),
+                                Triple(VenueNotificationSetting.STAFF_CALLS, "staff_calls", "Вызовы персонала"),
+                                Triple(VenueNotificationSetting.CANCELLATIONS, "cancellations", "Отмены бронирований"),
+                            )
+                        for ((setting, key, label) in toggles) {
+                            val enabled = setting.isEnabled(settings)
+                            add(
+                                listOf(
+                                    InlineKeyboardButton(
+                                        text = "$label · ${if (enabled) "Вкл." else "Выкл."}",
+                                        callbackData = "venue_settings_toggle_$key:$venueId:${!enabled}",
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                    add(
+                        listOf(
+                            InlineKeyboardButton(
+                                text = "💬 Чат персонала",
+                                callbackData = "venue_staff_chat_root:$venueId",
+                            ),
                         ),
-                    ),
-                    listOf(
-                        InlineKeyboardButton(
-                            text = "↩️ Назад к настройке заведения",
-                            callbackData = "owner_venue_hub_setup:$venueId",
+                    )
+                    add(
+                        listOf(
+                            InlineKeyboardButton(
+                                text = "↩️ Назад к настройке заведения",
+                                callbackData = "owner_venue_hub_setup:$venueId",
+                            ),
                         ),
-                    ),
-                ),
+                    )
+                },
         )
 
     fun inlineVenueSettingsDevResetActions(venueId: Long): InlineKeyboardMarkup =

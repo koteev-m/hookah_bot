@@ -752,7 +752,7 @@ class StaffChatNotifierTest {
         }
 
     @Test
-    fun `booking cancellation notification is sent when staff chat is linked and cancellation setting is disabled`() =
+    fun `booking cancellation is skipped when the venue disables cancellation notifications`() =
         runBlocking {
             coEvery { venueSettingsRepository.find(1L) } returns
                 VenueSettings(
@@ -795,8 +795,8 @@ class StaffChatNotifierTest {
                     venueZoneId = ZoneId.of("Europe/Moscow"),
                 )
 
-            assertEquals(StaffChatNotificationResult.SENT_OR_QUEUED, result)
-            coVerify {
+            assertEquals(StaffChatNotificationResult.SKIPPED_DISABLED, result)
+            coVerify(exactly = 0) {
                 notificationRepository.tryClaimAndEnqueue(
                     -2_000_000_000_000L - (7L * 10L) - BookingStaffNotificationEvent.VENUE_CANCELLED.dedupeCode,
                     777L,
@@ -1913,7 +1913,7 @@ class StaffChatNotifierTest {
     }
 
     @Test
-    fun `notifyNewBatch is still sent when staff chat is linked and order notifications are disabled`() =
+    fun `notifyNewBatch skips linked chat when order notifications are disabled`() =
         runBlocking {
             coEvery { venueSettingsRepository.find(1L) } returns
                 VenueSettings(
@@ -1944,8 +1944,8 @@ class StaffChatNotifierTest {
                     ),
                 )
 
-            assertEquals(StaffChatNotificationResult.SENT_OR_QUEUED, result)
-            coVerify { notificationRepository.tryClaimAndEnqueue(10L, 777L, "sendMessage", any()) }
+            assertEquals(StaffChatNotificationResult.SKIPPED_DISABLED, result)
+            coVerify(exactly = 0) { notificationRepository.tryClaimAndEnqueue(10L, 777L, "sendMessage", any()) }
         }
 
     @Test
