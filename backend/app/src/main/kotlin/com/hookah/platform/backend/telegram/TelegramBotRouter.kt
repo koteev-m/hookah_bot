@@ -21157,7 +21157,6 @@ class TelegramBotRouter internal constructor(
         userId: Long,
         venueId: Long,
     ) {
-        resolveVenueSettingsRole(chatId, userId, venueId) ?: return
         showVenueSettingsNotifications(chatId, userId, "venue_settings_notifications:$venueId")
     }
 
@@ -21180,11 +21179,14 @@ class TelegramBotRouter internal constructor(
             """
             🔔 Уведомления
 
-            Выберите, какие события отправлять в привязанный чат персонала.
-            Заказы, вызовы и брони остаются в рабочих очередях кабинета.
-            Звук на устройстве настраивается отдельно в Mini App.
+            Переключатели управляют отправкой в привязанный чат персонала.
+            «Заказы и дозаказы» также управляет обновлениями карточек заказа и продлениями в них.
+            Новые и изменённые брони, отметки гостя, сигналы из переписки по брони
+            и тестовые сообщения поступают по своим правилам.
+            События остаются в рабочих очередях.
+            Звук и системные оповещения устройства настраиваются в «Требуют внимания» в Mini App.
             """.trimIndent(),
-            TelegramKeyboards.inlineVenueSettingsNotificationActions(venueId, settings, showSettings = true),
+            TelegramKeyboards.inlineVenueSettingsNotificationActions(venueId, settings),
         )
     }
 
@@ -23247,7 +23249,9 @@ class TelegramBotRouter internal constructor(
             return
         }
         if (!result.applied) {
-            refreshStaffChatStaffCallMessage(chatId, messageId, venueId, result)
+            if (!refreshCanonicalStaffCallCard(venueId, messageId, result)) {
+                refreshStaffChatStaffCallMessage(chatId, messageId, venueId, result)
+            }
             enqueueCallbackAnswer(chatId, callbackQueryId, text = "Уже обработано")
             return
         }
@@ -23272,17 +23276,9 @@ class TelegramBotRouter internal constructor(
                 StaffCallStatus.ACK -> TelegramKeyboards.inlineStaffChatStaffCallDone(venueId, staffCallId)
                 else -> null
             }
-        if (result.orderId != null) {
-            val refreshed =
-                staffChatNotifier?.refreshOrderActivityCardNow(
-                    venueId = venueId,
-                    orderId = result.orderId,
-                    includeStaffCallId = result.staffCallId,
-                )
-            if (refreshed != null) {
-                enqueueCallbackAnswer(chatId, callbackQueryId, text = "Готово")
-                return
-            }
+        if (refreshCanonicalStaffCallCard(venueId, messageId, result)) {
+            enqueueCallbackAnswer(chatId, callbackQueryId, text = "Готово")
+            return
         }
         editStaffChatStaffCallMessage(
             chatId = chatId,
@@ -23601,6 +23597,21 @@ class TelegramBotRouter internal constructor(
             batches = listOf(batch),
             nextStatus = nextStatus,
         )
+    }
+
+    private suspend fun refreshCanonicalStaffCallCard(
+        venueId: Long,
+        messageId: Long?,
+        result: StaffCallStatusUpdateResult,
+    ): Boolean {
+        val orderId = result.orderId ?: return false
+        if (messageId == null) return false
+        return staffChatNotifier?.refreshOrderActivityCardNow(
+            venueId = venueId,
+            orderId = orderId,
+            includeStaffCallId = result.staffCallId,
+            expectedCardMessageId = messageId,
+        ) != null
     }
 
     private suspend fun refreshStaffChatStaffCallMessage(
@@ -35753,7 +35764,7 @@ class TelegramBotRouter internal constructor(
                 venueSettingsRepository.find(context.table.venueId)
             } catch (e: DatabaseUnavailableException) {
                 logBestEffort("load venue notification settings", e)
-                null
+                return
             }
         if (!kind.isEnabled(settings)) return
         scope.launch {
@@ -36137,7 +36148,7 @@ class TelegramBotRouter internal constructor(
                     chatId = chatId,
                     text =
                         "✅ Чат привязан к заведению ${consumeResult.venueName}. " +
-                            "Уведомления о заказах будут приходить сюда.",
+                            "Сюда поступают уведомления по настройкам заведения.",
                 )
             }
 

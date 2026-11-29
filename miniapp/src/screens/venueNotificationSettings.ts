@@ -24,7 +24,7 @@ export function renderVenueNotificationSettings(
   }
 
   append(card, el('p', {
-    text: 'Выберите, что отправлять в привязанный чат персонала. Заказы, вызовы и брони по-прежнему видны в рабочих очередях.'
+    text: 'Переключатели управляют отправкой в привязанный чат персонала. События остаются в рабочих очередях.'
   }))
   const chatLink = el('a', { text: 'Подключение чата персонала' })
   chatLink.href = '#/chat'
@@ -40,14 +40,19 @@ export function renderVenueNotificationSettings(
     append(group, label)
     return { key, input }
   })
+  const deliveryHelp = el('p', {
+    className: 'venue-settings-toggle-help',
+    text: '«Заказы и дозаказы» также управляет обновлениями карточек заказа и продлениями в них. ' +
+      'Новые и изменённые брони, отметки гостя, сигналы из переписки по брони и тестовые сообщения поступают по своим правилам.'
+  })
   const soundHelp = el('p', {
     className: 'venue-settings-toggle-help',
-    text: 'Звук на этом устройстве настраивается отдельно в меню «Требуют внимания».'
+    text: 'Звук и системные оповещения этого устройства настраиваются в меню «Требуют внимания».'
   })
   const status = el('p')
   status.setAttribute('role', 'status')
   const retry = el('button', { className: 'button-secondary', text: 'Загрузить настройки снова' })
-  append(card, group, soundHelp, status, retry)
+  append(card, group, deliveryHelp, soundHelp, status, retry)
 
   const controller = new AbortController()
   const deps = { isDebug, getAccessToken, clearSession }
@@ -56,12 +61,16 @@ export function renderVenueNotificationSettings(
     group.disabled = false
     group.hidden = false
   }
+  let busy = false
   const load = async () => {
+    if (busy || controller.signal.aborted) return
+    busy = true
     group.disabled = true
     group.hidden = true
     retry.hidden = true
     status.textContent = 'Загрузка…'
     const result = await venueGetNotificationSettings(backendUrl, access.venueId, deps, controller.signal)
+    busy = false
     if (controller.signal.aborted) return
     if (result.ok) {
       paint(result.data)
@@ -72,11 +81,18 @@ export function renderVenueNotificationSettings(
     }
   }
   retry.addEventListener('click', () => void load())
+  const refreshVisible = () => {
+    if (document.visibilityState === 'visible') void load()
+  }
+  document.addEventListener('visibilitychange', refreshVisible)
   for (const { key, input } of controls) {
     input.addEventListener('change', async () => {
+      if (busy) return
+      busy = true
       group.disabled = true
       status.textContent = 'Сохранение…'
       const result = await venueSetNotificationSetting(backendUrl, access.venueId, key, input.checked, deps, controller.signal)
+      busy = false
       if (controller.signal.aborted) return
       if (result.ok) {
         paint(result.data)
@@ -89,5 +105,8 @@ export function renderVenueNotificationSettings(
     })
   }
   void load()
-  return () => controller.abort()
+  return () => {
+    document.removeEventListener('visibilitychange', refreshVisible)
+    controller.abort()
+  }
 }

@@ -9317,7 +9317,7 @@ class TelegramBotRouterTableTokenTest {
                         it.contains("🔔 Уведомления") &&
                             it.contains("привязанный чат персонала") &&
                             it.contains("рабочих очередях") &&
-                            it.contains("Звук на устройстве") &&
+                            it.contains("Звук и системные оповещения устройства") &&
                             !it.contains("Часовой пояс") &&
                             !it.contains("Статистика и отчёты")
                     },
@@ -9332,7 +9332,7 @@ class TelegramBotRouterTableTokenTest {
                                     it.callbackData == "owner_venue_hub_setup:10"
                             } &&
                             markup.inlineKeyboard.flatten().any {
-                                it.text == "Вызовы персонала · Выкл." &&
+                                it.text == "Вызовы персонала и запросы счёта · Выкл." &&
                                     it.callbackData == "venue_settings_toggle_staff_calls:10:true"
                             } &&
                             markup.inlineKeyboard.flatten().any {

@@ -1005,6 +1005,67 @@ class TelegramOutboxWorkerTest {
         }
 
     @Test
+    fun `two pending full cards deliver one send and one edit to the original canonical message`() =
+        runBlocking {
+            val database = PostgresTestEnv.createDatabase()
+            PostgresTestEnv.createDataSource(database).use { dataSource ->
+                val chatId = -1000098765L
+                val orderId = dataSource.connection.use { createLiveOrderFixture(it, staffChatId = chatId) }
+                val repository = TelegramOutboxRepository(dataSource, trafficPolicy)
+                val staffChatRepository = StaffChatNotificationRepository(dataSource, trafficPolicy)
+                val json = Json { ignoreUnknownKeys = true }
+                val apiClient: TelegramApiClient = mockk()
+                val worker =
+                    TelegramOutboxWorker(
+                        repository = repository,
+                        apiClientProvider = { apiClient },
+                        json = json,
+                        rateLimiter = TelegramRateLimiter { },
+                        config = TelegramOutboxConfig(batchSize = 10),
+                        scope = this,
+                    )
+                coEvery { apiClient.dispatchOutbox(chatId, "sendMessage", any()) } returns
+                    TelegramCallResult.Success(messageIdResult(333L))
+                coEvery { apiClient.dispatchOutbox(chatId, "editMessageText", any()) } returns
+                    TelegramCallResult.Success(responseJson = null)
+
+                for (key in listOf(10L, 11L)) {
+                    assertEquals(
+                        StaffChatNotificationClaim.CLAIMED,
+                        staffChatRepository.tryClaimAndEnqueueOrderMessage(
+                            notificationKey = key,
+                            orderId = orderId,
+                            venueId = 1L,
+                            chatId = chatId,
+                            method = "sendMessage",
+                            payloadJson = json.encodeToString(SendMessagePayload(chatId, "batch $key")),
+                        ),
+                    )
+                }
+
+                worker.processOnce()
+                coVerify(exactly = 0) { apiClient.dispatchOutbox(chatId, "editMessageText", any()) }
+                assertEquals(333L, staffChatRepository.findOrderMessage(orderId)?.messageId)
+                // An action received on a radar/legacy message must not replace the established ID.
+                assertTrue(staffChatRepository.upsertOrderMessage(orderId, 1L, chatId, messageId = 444L))
+
+                worker.processOnce()
+                coVerify(exactly = 1) { apiClient.dispatchOutbox(chatId, "sendMessage", any()) }
+                coVerify(exactly = 1) {
+                    apiClient.dispatchOutbox(
+                        chatId,
+                        "editMessageText",
+                        match {
+                            json.decodeFromJsonElement(EditMessageTextPayload.serializer(), it) ==
+                                EditMessageTextPayload(chatId, 333L, "batch 11")
+                        },
+                    )
+                }
+                assertEquals(333L, staffChatRepository.findOrderMessage(orderId)?.messageId)
+            }
+        }
+
+    @Test
     fun `live order edit failure queues fallback message and stores fallback message id`() =
         runBlocking {
             val database = PostgresTestEnv.createDatabase()

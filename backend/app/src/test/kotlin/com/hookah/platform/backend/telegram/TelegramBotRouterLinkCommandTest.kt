@@ -254,7 +254,7 @@ class TelegramBotRouterLinkCommandTest {
                 outboxEnqueuer.enqueueVenueSendMessage(
                     1L,
                     -700L,
-                    "✅ Чат привязан к заведению Venue. Уведомления о заказах будут приходить сюда.",
+                    "✅ Чат привязан к заведению Venue. Сюда поступают уведомления по настройкам заведения.",
                     any(),
                 )
             }
@@ -302,7 +302,7 @@ class TelegramBotRouterLinkCommandTest {
                 outboxEnqueuer.enqueueVenueSendMessage(
                     10L,
                     -700L,
-                    "✅ Чат привязан к заведению Venue. Уведомления о заказах будут приходить сюда.",
+                    "✅ Чат привязан к заведению Venue. Сюда поступают уведомления по настройкам заведения.",
                     any(),
                 )
             }
@@ -363,7 +363,7 @@ class TelegramBotRouterLinkCommandTest {
                 outboxEnqueuer.enqueueVenueSendMessage(
                     10L,
                     -700L,
-                    "✅ Чат привязан к заведению Venue. Уведомления о заказах будут приходить сюда.",
+                    "✅ Чат привязан к заведению Venue. Сюда поступают уведомления по настройкам заведения.",
                     any(),
                 )
             }

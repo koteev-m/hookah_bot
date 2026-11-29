@@ -1061,6 +1061,12 @@ object TelegramKeyboards {
                     ),
                     listOf(
                         InlineKeyboardButton(
+                            text = "🔔 Уведомления",
+                            callbackData = "venue_settings_notifications:$venueId",
+                        ),
+                    ),
+                    listOf(
+                        InlineKeyboardButton(
                             text = "💬 Чат персонала",
                             callbackData = "venue_staff_chat_root:$venueId",
                         ),
@@ -5816,11 +5822,6 @@ object TelegramKeyboards {
         page: Int,
     ): String = "vf_o:${compactCallbackId(venueId)}:${compactCallbackId(feedbackId)}:$filter:$page"
 
-    fun inlineVenueSettingsRootActions(
-        venueId: Long,
-        showDevReset: Boolean,
-    ): InlineKeyboardMarkup = inlineVenueSettingsNotificationActions(venueId)
-
     fun inlineVenueStaffChatActions(
         venueId: Long,
         isLinked: Boolean,
@@ -7387,49 +7388,39 @@ object TelegramKeyboards {
 
     fun inlineVenueSettingsNotificationActions(
         venueId: Long,
-        settings: VenueSettings? = null,
-        showSettings: Boolean = false,
-    ): InlineKeyboardMarkup =
-        InlineKeyboardMarkup(
-            inlineKeyboard =
-                buildList {
-                    if (showSettings) {
-                        val toggles =
-                            listOf(
-                                Triple(VenueNotificationSetting.ORDERS, "orders", "Заказы и дозаказы"),
-                                Triple(VenueNotificationSetting.STAFF_CALLS, "staff_calls", "Вызовы персонала"),
-                                Triple(VenueNotificationSetting.CANCELLATIONS, "cancellations", "Отмены бронирований"),
-                            )
-                        for ((setting, key, label) in toggles) {
-                            val enabled = setting.isEnabled(settings)
-                            add(
-                                listOf(
-                                    InlineKeyboardButton(
-                                        text = "$label · ${if (enabled) "Вкл." else "Выкл."}",
-                                        callbackData = "venue_settings_toggle_$key:$venueId:${!enabled}",
-                                    ),
-                                ),
-                            )
-                        }
-                    }
-                    add(
-                        listOf(
-                            InlineKeyboardButton(
-                                text = "💬 Чат персонала",
-                                callbackData = "venue_staff_chat_root:$venueId",
-                            ),
-                        ),
-                    )
-                    add(
-                        listOf(
-                            InlineKeyboardButton(
-                                text = "↩️ Назад к настройке заведения",
-                                callbackData = "owner_venue_hub_setup:$venueId",
-                            ),
-                        ),
-                    )
-                },
-        )
+        settings: VenueSettings?,
+    ): InlineKeyboardMarkup {
+        val toggles =
+            listOf(
+                Triple(VenueNotificationSetting.ORDERS, "orders", "Заказы и дозаказы"),
+                Triple(VenueNotificationSetting.STAFF_CALLS, "staff_calls", "Вызовы персонала и запросы счёта"),
+                Triple(VenueNotificationSetting.CANCELLATIONS, "cancellations", "Отмены бронирований"),
+            ).map { (setting, key, label) ->
+                val enabled = setting.isEnabled(settings)
+                listOf(
+                    InlineKeyboardButton(
+                        text = "$label · ${if (enabled) "Вкл." else "Выкл."}",
+                        callbackData = "venue_settings_toggle_$key:$venueId:${!enabled}",
+                    ),
+                )
+            }
+        val links =
+            listOf(
+                listOf(
+                    InlineKeyboardButton(
+                        text = "💬 Чат персонала",
+                        callbackData = "venue_staff_chat_root:$venueId",
+                    ),
+                ),
+                listOf(
+                    InlineKeyboardButton(
+                        text = "↩️ Назад к настройке заведения",
+                        callbackData = "owner_venue_hub_setup:$venueId",
+                    ),
+                ),
+            )
+        return InlineKeyboardMarkup(inlineKeyboard = toggles + links)
+    }
 
     fun inlineVenueSettingsDevResetActions(venueId: Long): InlineKeyboardMarkup =
         InlineKeyboardMarkup(

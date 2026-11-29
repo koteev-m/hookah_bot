@@ -954,6 +954,7 @@ class TelegramKeyboardsTest {
                 "🍽 Заказное меню",
                 "🪑 Столы и QR",
                 "👥 Персонал",
+                "🔔 Уведомления",
                 "💬 Чат персонала",
                 "⏱ Сколько держим бронь",
                 "✅ Готовность к публикации",
@@ -965,13 +966,13 @@ class TelegramKeyboardsTest {
         assertEquals("owner_venue_order_menu_root:10", buttons[1].callbackData)
         assertEquals("owner_venue_tables_root:10", buttons[2].callbackData)
         assertEquals("owner_venue_staff_root:10", buttons[3].callbackData)
-        assertEquals("venue_staff_chat_root:10", buttons[4].callbackData)
-        assertEquals("venue_booking_hold_settings:10", buttons[5].callbackData)
-        assertEquals("owner_venue_publish_readiness:10", buttons[6].callbackData)
-        assertEquals("owner_venue_hub:10", buttons[7].callbackData)
+        assertEquals("venue_settings_notifications:10", buttons[4].callbackData)
+        assertEquals("venue_staff_chat_root:10", buttons[5].callbackData)
+        assertEquals("venue_booking_hold_settings:10", buttons[6].callbackData)
+        assertEquals("owner_venue_publish_readiness:10", buttons[7].callbackData)
+        assertEquals("owner_venue_hub:10", buttons[8].callbackData)
         assertFalse(buttons.any { it.text == "📣 Акции" || it.callbackData == "vp_root:10" })
         assertFalse(buttons.any { it.text == "⚙️ Настройки" })
-        assertFalse(buttons.any { it.text == "🔔 Уведомления" })
     }
 
     @Test
@@ -1652,35 +1653,23 @@ class TelegramKeyboardsTest {
     }
 
     @Test
-    fun `venue settings legacy root renders staff chat and setup back only`() {
-        val markup = TelegramKeyboards.inlineVenueSettingsRootActions(venueId = 10L, showDevReset = false)
-        val buttons = markup.inlineKeyboard.flatten()
-        val texts = buttons.map { it.text }
+    fun `notification keyboard shows three switches with an independent staff chat link`() {
+        val buttons =
+            TelegramKeyboards.inlineVenueSettingsNotificationActions(venueId = 10L, settings = null)
+                .inlineKeyboard.flatten()
 
         assertEquals(
-            listOf("💬 Чат персонала", "↩️ Назад к настройке заведения"),
-            texts,
+            listOf(
+                "Заказы и дозаказы · Вкл.",
+                "Вызовы персонала и запросы счёта · Вкл.",
+                "Отмены бронирований · Вкл.",
+                "💬 Чат персонала",
+                "↩️ Назад к настройке заведения",
+            ),
+            buttons.map { it.text },
         )
-        assertFalse(texts.contains("🕒 Часовой пояс"))
-        assertFalse(texts.contains("🧾 Нумерация заказов"))
-        assertFalse(texts.contains("📊 Статистика и отчёты"))
-        assertFalse(texts.any { it.contains("Тестовые данные") || it.contains("тестовые данные") })
-        assertEquals("venue_staff_chat_root:10", buttons[0].callbackData)
-        assertEquals("owner_venue_hub_setup:10", buttons[1].callbackData)
-    }
-
-    @Test
-    fun `venue notification settings legacy keyboard has no toggles`() {
-        val buttons = TelegramKeyboards.inlineVenueSettingsNotificationActions(venueId = 10L).inlineKeyboard.flatten()
-        val texts = buttons.map { it.text }
-
-        assertEquals(true, texts.contains("💬 Чат персонала"))
-        assertEquals("↩️ Назад к настройке заведения", buttons.last().text)
-        assertEquals("owner_venue_hub_setup:10", buttons.last().callbackData)
-        assertFalse(texts.any { it.contains("Переключить") })
-        assertFalse(texts.any { it.contains("Часовой пояс") })
-        assertFalse(texts.any { it.contains("Статистика") })
-        assertFalse(texts.any { it.contains("Нумерация") })
+        assertEquals("venue_staff_chat_root:10", buttons[3].callbackData)
+        assertEquals("owner_venue_hub_setup:10", buttons[4].callbackData)
     }
 
     @Test

@@ -284,76 +284,70 @@ class StaffChatNotifier(
     }
 
     suspend fun notifyStaffCallNow(event: StaffCallNotification): StaffChatNotificationResult {
-        if (
-            event.orderId != null &&
-            isOrderLinkEligibleStaffCall(
-                reason = event.reason,
-                comment = event.comment,
-                type = event.type,
+        val key = staffCallNotificationKey(event.staffCallId)
+        val standalone: suspend () -> StaffChatNotificationResult = {
+            notifyTextNow(
+                venueId = event.venueId,
+                notificationKey = key,
+                setting = VenueNotificationSetting.STAFF_CALLS,
+                messageBuilder = { venue ->
+                    buildStaffCallNotificationText(
+                        venueName = venue.name,
+                        tableLabel = event.tableLabel,
+                        reason = event.reason,
+                        comment = event.comment,
+                        type = event.type,
+                        guestDisplayName = event.guestDisplayName,
+                    )
+                },
+                replyMarkup = TelegramKeyboards.inlineStaffChatStaffCallAck(event.venueId, event.staffCallId),
             )
-        ) {
-            val liveResult =
-                notifyOrderActivityCardNow(
-                    venueId = event.venueId,
-                    orderId = event.orderId,
-                    notificationKey = staffCallNotificationKey(event.staffCallId),
-                    includeStaffCallId = event.staffCallId,
-                    change = StaffBillUpdateChange.STATUS_UPDATED,
-                    setting = VenueNotificationSetting.STAFF_CALLS,
-                )
-            if (liveResult != null) {
-                return liveResult
-            }
         }
-        return notifyTextNow(
+        if (event.orderId == null || !isOrderLinkEligibleStaffCall(event.reason, event.comment, event.type)) {
+            return standalone()
+        }
+        return notifyOrderActivityCardNow(
             venueId = event.venueId,
-            notificationKey = staffCallNotificationKey(event.staffCallId),
+            orderId = event.orderId,
+            notificationKey = key,
+            includeStaffCallId = event.staffCallId,
+            change = StaffBillUpdateChange.STATUS_UPDATED,
             setting = VenueNotificationSetting.STAFF_CALLS,
-            messageBuilder = { venue ->
-                buildStaffCallNotificationText(
-                    venueName = venue.name,
-                    tableLabel = event.tableLabel,
-                    reason = event.reason,
-                    comment = event.comment,
-                    type = event.type,
-                    guestDisplayName = event.guestDisplayName,
-                )
-            },
-            replyMarkup = TelegramKeyboards.inlineStaffChatStaffCallAck(event.venueId, event.staffCallId),
-        )
+            standalone = standalone,
+        ) ?: standalone()
     }
 
     suspend fun notifyBillRequestNow(event: StaffBillRequestNotification): StaffChatNotificationResult {
-        val liveResult =
-            notifyOrderActivityCardNow(
+        val key = staffCallNotificationKey(event.staffCallId)
+        val standalone: suspend () -> StaffChatNotificationResult = {
+            notifyTextNow(
                 venueId = event.venueId,
-                orderId = event.orderId,
-                notificationKey = staffCallNotificationKey(event.staffCallId),
-                includeStaffCallId = event.staffCallId,
-                change = StaffBillUpdateChange.STATUS_UPDATED,
+                notificationKey = key,
                 setting = VenueNotificationSetting.STAFF_CALLS,
+                messageBuilder = { venue ->
+                    buildStaffBillRequestNotificationText(
+                        venueName = venue.name,
+                        tableLabel = event.tableLabel,
+                        orderDisplayLabel = event.orderDisplayLabel,
+                        accountLabel = event.accountLabel,
+                        billTotalMinor = event.billTotalMinor,
+                        billCurrency = event.billCurrency,
+                        paymentMethod = event.paymentMethod,
+                        guestDisplayName = event.guestDisplayName,
+                    )
+                },
+                replyMarkup = TelegramKeyboards.inlineStaffChatStaffCallAck(event.venueId, event.staffCallId),
             )
-        if (liveResult != null) {
-            return liveResult
         }
-        return notifyTextNow(
+        return notifyOrderActivityCardNow(
             venueId = event.venueId,
-            notificationKey = staffCallNotificationKey(event.staffCallId),
+            orderId = event.orderId,
+            notificationKey = key,
+            includeStaffCallId = event.staffCallId,
+            change = StaffBillUpdateChange.STATUS_UPDATED,
             setting = VenueNotificationSetting.STAFF_CALLS,
-            messageBuilder = { venue ->
-                buildStaffBillRequestNotificationText(
-                    venueName = venue.name,
-                    tableLabel = event.tableLabel,
-                    orderDisplayLabel = event.orderDisplayLabel,
-                    accountLabel = event.accountLabel,
-                    billTotalMinor = event.billTotalMinor,
-                    billCurrency = event.billCurrency,
-                    paymentMethod = event.paymentMethod,
-                    guestDisplayName = event.guestDisplayName,
-                )
-            },
-            replyMarkup = TelegramKeyboards.inlineStaffChatStaffCallAck(event.venueId, event.staffCallId),
-        )
+            standalone = standalone,
+        ) ?: standalone()
     }
 
     suspend fun notifyBookingNow(
@@ -471,17 +465,36 @@ class StaffChatNotifier(
         includeStaffCallId: Long?,
         change: StaffBillUpdateChange?,
         setting: VenueNotificationSetting = VenueNotificationSetting.ORDERS,
+        standalone: (suspend () -> StaffChatNotificationResult)? = null,
+        expectedCardMessageId: Long? = null,
     ): StaffChatNotificationResult? {
-        val detail =
-            runCatching { venueOrdersRepository?.loadOrderDetail(venueId = venueId, orderId = orderId) }
-                .onFailure { e ->
+        if (expectedCardMessageId != null) {
+            val card =
+                try {
+                    notificationRepository.findOrderMessage(orderId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
                     logger.warn(
-                        "Staff chat data load failed operation=order_detail error_type={}",
-                        e::class.simpleName ?: "unknown",
+                        "Staff chat data load failed operation=order_message error_type={}",
+                        e::class.simpleName,
                     )
+                    return StaffChatNotificationResult.FAILED_ENQUEUE
                 }
-                .getOrNull()
-                ?: return null
+            if (card?.venueId != venueId || card.messageId != expectedCardMessageId) return null
+        }
+        val detail =
+            try {
+                venueOrdersRepository?.loadOrderDetail(venueId = venueId, orderId = orderId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn("Staff chat data load failed operation=order_detail error_type={}", e::class.simpleName)
+                null
+            }
+        if (detail == null) {
+            return if (expectedCardMessageId == null) null else StaffChatNotificationResult.FAILED_ENQUEUE
+        }
         return notifyLiveOrderMessageNow(
             event =
                 StaffOrderLiveMessage(
@@ -500,6 +513,7 @@ class StaffChatNotifier(
                 ),
             notificationKey = notificationKey,
             setting = setting,
+            standalone = standalone,
         )
     }
 
@@ -507,6 +521,7 @@ class StaffChatNotifier(
         venueId: Long,
         orderId: Long,
         includeStaffCallId: Long? = null,
+        expectedCardMessageId: Long? = null,
     ): StaffChatNotificationResult? =
         notifyOrderActivityCardNow(
             venueId = venueId,
@@ -514,6 +529,13 @@ class StaffChatNotifier(
             notificationKey = null,
             includeStaffCallId = includeStaffCallId,
             change = StaffBillUpdateChange.STATUS_UPDATED,
+            setting =
+                if (includeStaffCallId == null) {
+                    VenueNotificationSetting.ORDERS
+                } else {
+                    VenueNotificationSetting.STAFF_CALLS
+                },
+            expectedCardMessageId = expectedCardMessageId,
         )
 
     suspend fun rememberOrderMessageNow(
@@ -535,6 +557,7 @@ class StaffChatNotifier(
         radarText: String? = null,
         checkoutChatId: Long? = null,
         setting: VenueNotificationSetting = VenueNotificationSetting.ORDERS,
+        standalone: (suspend () -> StaffChatNotificationResult)? = null,
     ): StaffChatNotificationResult {
         val logKey = notificationKey ?: event.orderId
         if (!isTelegramActive()) {
@@ -551,12 +574,23 @@ class StaffChatNotifier(
             logResult(event.venueId, logKey, StaffChatNotificationResult.SKIPPED_TRAFFIC_POLICY)
             return StaffChatNotificationResult.SKIPPED_TRAFFIC_POLICY
         }
-        val settings = loadNotificationSettings(event.venueId)
+        val settings =
+            readNotificationSettings(event.venueId).getOrElse {
+                return notificationSettingsReadFailed(event.venueId, logKey, it)
+            }
         if (!setting.isEnabled(settings)) {
             logResult(event.venueId, logKey, StaffChatNotificationResult.SKIPPED_DISABLED)
             return StaffChatNotificationResult.SKIPPED_DISABLED
         }
-        val venueZoneId = resolveVenueZoneId(event.venueId)
+        if (setting == VenueNotificationSetting.STAFF_CALLS && !VenueNotificationSetting.ORDERS.isEnabled(settings)) {
+            // A full order snapshot or a replacement card would expose muted order updates.
+            return standalone?.invoke() ?: StaffChatNotificationResult.SKIPPED_DISABLED
+        }
+        val existingMessage =
+            notificationRepository.findOrderMessage(event.orderId)?.takeIf {
+                it.chatId == chatId && it.venueId == event.venueId
+            }
+        val venueZoneId = resolveVenueZoneId(settings)
         val activities =
             if (VenueNotificationSetting.STAFF_CALLS.isEnabled(settings)) {
                 loadStaffOrderActivities(event)
@@ -593,7 +627,6 @@ class StaffChatNotifier(
                         activities = activities,
                     ),
             )
-        val existingMessage = notificationRepository.findOrderMessage(event.orderId)
         val (method, payloadJson) =
             if (existingMessage?.messageId != null) {
                 "editMessageText" to
@@ -780,9 +813,15 @@ class StaffChatNotifier(
             logResult(venueId, notificationKey, StaffChatNotificationResult.SKIPPED_TRAFFIC_POLICY)
             return StaffChatNotificationResult.SKIPPED_TRAFFIC_POLICY
         }
-        if (setting != null && !setting.isEnabled(loadNotificationSettings(venueId))) {
-            logResult(venueId, notificationKey, StaffChatNotificationResult.SKIPPED_DISABLED)
-            return StaffChatNotificationResult.SKIPPED_DISABLED
+        if (setting != null) {
+            val settings =
+                readNotificationSettings(venueId).getOrElse {
+                    return notificationSettingsReadFailed(venueId, notificationKey, it)
+                }
+            if (!setting.isEnabled(settings)) {
+                logResult(venueId, notificationKey, StaffChatNotificationResult.SKIPPED_DISABLED)
+                return StaffChatNotificationResult.SKIPPED_DISABLED
+            }
         }
         val message = messageBuilder(venue)
         val payloadJson =
@@ -870,29 +909,28 @@ class StaffChatNotifier(
         return result
     }
 
-    private suspend fun loadNotificationSettings(venueId: Long): VenueSettings? =
+    private suspend fun readNotificationSettings(venueId: Long): Result<VenueSettings?> =
         try {
-            venueSettingsRepository?.find(venueId)
+            Result.success(venueSettingsRepository?.find(venueId))
         } catch (e: DatabaseUnavailableException) {
-            logger.warn(
-                "Staff chat data load failed operation=notification_settings error_type={}",
-                e::class.simpleName,
-            )
-            null
+            Result.failure(e)
         }
 
-    private suspend fun resolveVenueZoneId(venueId: Long): ZoneId {
-        val timezone =
-            runCatching { venueSettingsRepository?.find(venueId)?.timezone }
-                .onFailure { e ->
-                    logger.warn(
-                        "Staff chat data load failed operation=venue_timezone error_type={}",
-                        e::class.simpleName ?: "unknown",
-                    )
-                }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE
+    private fun notificationSettingsReadFailed(
+        venueId: Long,
+        notificationKey: Long,
+        error: Throwable,
+    ): StaffChatNotificationResult {
+        logger.warn(
+            "Staff chat data load failed operation=notification_settings venue_id={} error_type={}",
+            venueId,
+            error::class.simpleName,
+        )
+        return StaffChatNotificationResult.FAILED_ENQUEUE.also { logResult(venueId, notificationKey, it) }
+    }
+
+    private fun resolveVenueZoneId(settings: VenueSettings?): ZoneId {
+        val timezone = settings?.timezone?.takeIf { it.isNotBlank() } ?: VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE
         return runCatching { ZoneId.of(timezone) }
             .onFailure { logger.warn("Staff chat venue timezone is invalid") }
             .getOrDefault(defaultStaffChatVenueZoneId)

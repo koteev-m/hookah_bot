@@ -35248,7 +35248,11 @@ test('venue notification settings save one flag and reload the selected venue', 
   await expect(orders).toBeChecked()
   await expect(calls).not.toBeChecked()
   await expect(cancellations).toBeChecked()
-  await expect(page.getByText(/Звук на этом устройстве настраивается отдельно/)).toBeVisible()
+  await expect(page.getByText(/Звук и системные оповещения этого устройства/)).toBeVisible()
+  await page.getByRole('link', { name: 'Подключение чата персонала' }).click()
+  await expect(orders).toHaveCount(0)
+  await page.getByRole('link', { name: 'Настройки уведомлений заведения' }).click()
+  await expect(orders).toBeChecked()
 
   await orders.uncheck()
   await expect(page.getByText('Сохранено.', { exact: true })).toBeVisible()
@@ -35267,6 +35271,10 @@ test('venue notification settings save one flag and reload the selected venue', 
   await page.goto('?mode=venue&venueId=2#/settings/notifications')
   await expect(orders).toBeChecked()
   await expect(calls).toBeChecked()
+  state['2'].orders = false
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(orders).toBeVisible()
+  await expect(orders).not.toBeChecked()
   expect(writes).toEqual([['1', 'orders', { enabled: false }], ['1', 'staffCalls', { enabled: true }]])
 })
 

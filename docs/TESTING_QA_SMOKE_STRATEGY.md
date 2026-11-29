@@ -24,6 +24,14 @@ local outbox. Check Owner-only access, per-venue persistence, independent flags 
 retained order, call and booking operations with delivery disabled. Verify that a lost
 save response is recovered by reloading settings and that device sound is separate.
 
+Build the production Mini App and execute the opt-in `VenueNotificationParityPostgresTest`
+with `RUN_VENUE_NOTIFICATION_BROWSER=1`, Chromium and a disposable PostgreSQL 17 database.
+The test verifies migration V148, drives real loopback Ktor HTTP and signed synthetic
+Telegram updates, and inspects committed settings, operational rows, outbox and mock Bot API
+deliveries. Include the focused `TelegramOutboxWorkerTest` cases for a pending first card
+and a rejected edit. On Docker 29 run Testcontainers with process-local
+`JAVA_TOOL_OPTIONS=-Dapi.version=1.44`.
+
 On a separately authorized staging build, verify both settings entry points and
 new delivery to a test group with the switches on and off. Confirm existing queued
 messages are unaffected and check the Venue queues in real Telegram WebView.

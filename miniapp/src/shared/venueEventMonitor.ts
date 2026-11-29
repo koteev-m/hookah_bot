@@ -81,7 +81,7 @@ export function mountVenueEventMonitor(options: {
   const settings = el('details')
   const settingsControls = el('div', { className: 'button-row' })
   append(settingsControls, testButton, volumeLabel, notifications)
-  append(settings, el('summary', { text: 'Настройки оповещений' }), settingsControls,
+  append(settings, el('summary', { text: 'Оповещения на этом устройстве' }), settingsControls,
     el('p', { className: 'venue-alert-help', text: 'Сигнал состоит из трёх тонов и длится около секунды; не более двух повторов с интервалом от минуты. Приглушение действует только на этом устройстве и не выполняет заказ или вызов. Системные уведомления доступны только в активном Mini App и не содержат данных гостей.' }))
   const details = el('details')
   details.open = true
@@ -95,7 +95,7 @@ export function mountVenueEventMonitor(options: {
   close.onclick = () => dialog.close()
   const dialogBody = el('div', { className: 'venue-alert-dialog-body' })
   append(dialogBody, el('h2', { text: 'Задачи заведения' }), close, controls, details, recent, settings,
-    el('p', { className: 'venue-alert-help', text: 'Счётчик отражает задачи: дозаказ и вызов одного стола — две задачи. Mini App и чат персонала показывают одни задачи. Открытие и приглушение не принимают заказ. После действия состояние обновляется при следующей синхронизации, обычно до 15 секунд. Фоновый звук закрытого Mini App не гарантируется.' }))
+    el('p', { className: 'venue-alert-help', text: 'Счётчик отражает задачи: дозаказ и вызов одного стола — две задачи. Список показывает рабочие задачи независимо от отправки в чат персонала. Открытие и приглушение не принимают заказ. После действия состояние обновляется при следующей синхронизации, обычно до 15 секунд. Фоновый звук закрытого Mini App не гарантируется.' }))
   dialog.append(dialogBody)
   heading.onclick = () => { if (!dialog.open) dialog.showModal() }
   list.addEventListener('click', event => { if ((event.target as Element).closest('a')) dialog.close() })

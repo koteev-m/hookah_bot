@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.telegram
 
+import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
 import com.hookah.platform.backend.miniapp.venue.orders.OrderBatchDetail
 import com.hookah.platform.backend.miniapp.venue.orders.OrderBatchItemDetail
@@ -11,6 +12,7 @@ import com.hookah.platform.backend.miniapp.venue.orders.OrderDetail
 import com.hookah.platform.backend.miniapp.venue.orders.OrderPendingShiftExtension
 import com.hookah.platform.backend.miniapp.venue.orders.OrderWorkflowStatus
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
+import com.hookah.platform.backend.miniapp.venue.orders.toOrderBillSnapshot
 import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.StaffCallStatus
 import com.hookah.platform.backend.telegram.db.StaffChatNotificationClaim
@@ -1946,6 +1948,45 @@ class StaffChatNotifierTest {
 
             assertEquals(StaffChatNotificationResult.SKIPPED_DISABLED, result)
             coVerify(exactly = 0) { notificationRepository.tryClaimAndEnqueue(10L, 777L, "sendMessage", any()) }
+        }
+
+    @Test
+    fun `settings read failure queues neither a live order card nor a standalone call`() =
+        runBlocking {
+            coEvery { venueRepository.findVenueById(1L) } returns VenueShort(1L, "Venue", 777L)
+            coEvery { venueSettingsRepository.find(1L) } throws DatabaseUnavailableException()
+
+            assertEquals(
+                StaffChatNotificationResult.FAILED_ENQUEUE,
+                notifier.notifyNewBatchNow(
+                    NewBatchNotification(
+                        venueId = 1L,
+                        orderId = 2L,
+                        batchId = 10L,
+                        tableLabel = "1",
+                        itemsSummary = null,
+                        comment = null,
+                        status = OrderWorkflowStatus.NEW,
+                        bill = orderDetail(tabId = 91L).toOrderBillSnapshot(),
+                        updatedAt = Instant.parse("2026-06-05T12:35:00Z"),
+                    ),
+                ),
+            )
+            assertEquals(
+                StaffChatNotificationResult.FAILED_ENQUEUE,
+                notifier.notifyStaffCallNow(
+                    StaffCallNotification(
+                        venueId = 1L,
+                        staffCallId = 8L,
+                        tableLabel = "7",
+                        reason = StaffCallReason.COME,
+                        comment = null,
+                        tableSessionId = 90L,
+                    ),
+                ),
+            )
+            coVerify(exactly = 0) { notificationRepository.findOrderMessage(any()) }
+            coVerify(exactly = 0) { notificationRepository.tryClaimAndEnqueue(any(), any(), any(), any()) }
         }
 
     @Test
