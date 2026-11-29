@@ -53,7 +53,7 @@ export type VenueSettingsOptions = {
   isDebug: boolean
   venueId: number
   access: VenueAccessDto
-  section?: VenueSettingsSection
+  section?: Exclude<VenueSettingsSection, 'notifications'>
   setLeaveGuard?: (guard: () => boolean) => void
   setDraftState?: (state: VenueSettingsDraftState) => void
   onDraftChange?: () => void

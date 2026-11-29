@@ -355,7 +355,7 @@ open class StaffChatNotificationRepository(
                                 chat_id = ?,
                                 message_id =
                                     CASE
-                                        WHEN venue_id = ? AND chat_id = ? THEN COALESCE(?, message_id)
+                                        WHEN venue_id = ? AND chat_id = ? THEN COALESCE(message_id, ?)
                                         ELSE ?
                                     END,
                                 updated_at = CURRENT_TIMESTAMP

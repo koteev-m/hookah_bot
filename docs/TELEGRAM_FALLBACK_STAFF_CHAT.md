@@ -373,6 +373,40 @@ Allowed events:
   an enabled linked staff-chat;
 - staff-chat link/test diagnostics.
 
+### Venue notification settings
+
+Owner → Настройки → Уведомления in Venue Mini App and Owner Bot use the same existing
+`venue_settings` row. Each switch saves one explicit value for the selected venue.
+
+| Switch | Staff-chat delivery controlled |
+| --- | --- |
+| Заказы и дозаказы | New orders and add-batches, their radar messages and order-driven live-card updates, including shift extensions on that card. |
+| Вызовы персонала и запросы счёта | Calls and bill requests. With orders off, they use standalone messages even if an older order card exists. When both flags are enabled, linked calls and bill requests can update the card. With calls off, order snapshots omit call summaries and actions. |
+| Отмены бронирований | Guest and venue cancellation notices on flows that already notify the staff group. |
+
+The previous policy sent these events to a linked group regardless of the stored flags.
+This change makes existing values effective. All three default to enabled for venues
+without a settings row. Existing values are preserved, including previously saved
+disabled flags. Group linking and outbound policy still apply. The switches apply when
+the notifier handles a new event. Messages already queued or sent are retained.
+A settings read error suppresses the affected delivery and is logged as a failure.
+The existing checkout outbox retries that failure. A confirmed disabled flag completes
+the delivery decision without enqueueing a Telegram message or replaying it on re-enable.
+
+A new batch with an already bound live card may produce a short radar message and a
+card edit. That pair shares one claim, and callbacks from the radar leave the canonical
+card ID intact. Full-card envelopes queued before the first Telegram response are
+processed in order. The first successful send establishes the card and later envelopes
+update it. These events share the initial notification signal. Repeats of the same
+batch use the original claim.
+
+New or changed booking notices, booking attendance, the fact-only booking-thread
+alert, private guest booking messages and staff-chat test sends retain their own
+rules. The flags govern delivery only. Order, call and booking writes and their
+Venue queues remain authoritative. Device sound and system notifications stay in
+«Требуют внимания» → «Оповещения на этом устройстве». Group connection and test
+delivery stay in «Чат персонала».
+
 Booking notification buttons are state-aware:
 - `PENDING`: confirm, cancel, message; no `Гость пришёл` / `Не пришёл`.
 - `CONFIRMED`: `Гость пришёл`, `Не пришёл`, cancel, message.

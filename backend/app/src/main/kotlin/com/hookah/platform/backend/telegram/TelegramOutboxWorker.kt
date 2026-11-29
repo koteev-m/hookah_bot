@@ -14,6 +14,8 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.Instant
@@ -139,13 +141,23 @@ class TelegramOutboxWorker(
             markSent(message, TelegramCallResult.Success(responseJson = null))
             return
         }
+        var dispatchedMessage = message
         val result =
             try {
                 if (message.method == "venueInfo") {
                     venueInfoDispatch?.invoke(message, payload, apiClient) ?: TelegramCallResult.TrafficDenied
                 } else if (message.chatId < 0 && message.method in setOf("sendMessage", "editMessageText")) {
-                    repository.dispatchClaimedStaffMessage(message) {
-                        apiClient.dispatchOutbox(message.chatId, message.method, payload)
+                    repository.dispatchClaimedStaffMessage(message) { canonicalMessageId ->
+                        val cardPayload =
+                            if (canonicalMessageId != null && payload is JsonObject) {
+                                JsonObject(payload + ("message_id" to JsonPrimitive(canonicalMessageId))).also {
+                                    dispatchedMessage =
+                                        message.copy(method = "editMessageText", payloadJson = it.toString())
+                                }
+                            } else {
+                                payload
+                            }
+                        apiClient.dispatchOutbox(message.chatId, dispatchedMessage.method, cardPayload)
                     } ?: return
                 } else {
                     apiClient.dispatchOutbox(
@@ -162,12 +174,12 @@ class TelegramOutboxWorker(
             }
 
         when (result) {
-            is TelegramCallResult.Success -> markSent(message, result)
+            is TelegramCallResult.Success -> markSent(dispatchedMessage, result)
             is TelegramCallResult.Failure ->
                 if (result.origin == TelegramCallResult.Failure.Origin.LOCAL_ENVELOPE_VALIDATION) {
                     rejectLocalValidation(message, LocalValidationFailure.INVALID_ENVELOPE)
                 } else {
-                    handleFailure(message, result)
+                    handleFailure(dispatchedMessage, result)
                 }
             TelegramCallResult.TrafficDenied ->
                 rejectLocalValidation(message, LocalValidationFailure.TRAFFIC_POLICY_DENIED)

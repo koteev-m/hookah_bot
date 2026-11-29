@@ -1255,3 +1255,10 @@ export type MenuFeaturedResponse = {
   appliedVersion: string
   replayed: boolean
 }
+
+
+export type VenueNotificationSettingsDto = {
+  orders: boolean
+  staffCalls: boolean
+  cancellations: boolean
+}

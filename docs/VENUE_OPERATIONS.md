@@ -1091,6 +1091,11 @@ Target settings groups:
 - Operations: timezone, order numbering, notification toggles, staff-chat settings.
 - Owner-only: billing/subscription, dangerous lifecycle request, owner access.
 
+Staff-chat notifications are configured in «Настройки» → «Уведомления». Owner can
+change the three shared server flags for an own venue. The event queues stay active for
+venue operators. Device sound remains in «Требуют внимания». See
+[Telegram staff-chat delivery rules](TELEGRAM_FALLBACK_STAFF_CHAT.md#venue-notification-settings).
+
 Closed public review setting:
 - `Ссылка для отзывов` is edited by Owner only; Staff has no access. Telegram bot and Venue Mini App read/write the same backend setting and must not create duplicate storage.
 - Description: `Эту кнопку покажем гостю только после оценки 5/5. Гость сам решает, переходить ли на Яндекс.Карты.`

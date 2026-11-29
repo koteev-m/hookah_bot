@@ -1,7 +1,7 @@
 import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { append, el } from '../shared/ui/dom'
 
-export const SETTINGS_SECTIONS = ['card', 'hours', 'team', 'booking', 'extension'] as const
+export const SETTINGS_SECTIONS = ['card', 'hours', 'team', 'booking', 'extension', 'notifications'] as const
 export type VenueSettingsSection = typeof SETTINGS_SECTIONS[number]
 
 export function renderVenueSettingsCatalog(root: HTMLElement, access: VenueAccessDto) {
@@ -18,6 +18,7 @@ export function renderVenueSettingsCatalog(root: HTMLElement, access: VenueAcces
     ['Правила посадки', 'seating-rules', managesCard],
     ['Столы и QR', 'tables', can('TABLE_VIEW')],
     ['Команда и доступ', 'settings/team', managesCard || can('STAFF_MODULE_SETTINGS_MANAGE')],
+    ['Уведомления', 'settings/notifications', can('VENUE_SETTINGS')],
     ['Бронирование', 'settings/booking', can('BOOKING_MANAGE')],
     ['Продление времени', 'settings/extension', can('SHIFT_EXTENSION_SETTINGS')],
     ['Акции', 'promotions', managesCard]

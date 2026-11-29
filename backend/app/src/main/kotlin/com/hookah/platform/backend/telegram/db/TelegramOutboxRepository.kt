@@ -34,6 +34,7 @@ data class TelegramOutboxMessage(
     val attempts: Int,
     val staffLiveOrderId: Long? = null,
     val staffOrderRadar: Boolean = false,
+    val staffOrderFallback: Boolean = false,
 )
 
 class TelegramOutboxRepository(
@@ -358,6 +359,7 @@ class TelegramOutboxRepository(
 
     companion object {
         const val STAFF_ORDER_RADAR_DEDUPE_PREFIX = "staff-order-radar:"
+        private const val STAFF_ORDER_FALLBACK_DEDUPE_PREFIX = "staff-order-fallback:"
         const val GUEST_ORDER_ENTRY_DEDUPE_PREFIX = "guest-qr-order-entry:"
 
         private val strictJson = Json { ignoreUnknownKeys = false }
@@ -440,6 +442,7 @@ class TelegramOutboxRepository(
                             } else {
                                 ""
                             }
+                        // Serialize full-card delivery per order and destination. Radar has its own message identity.
                         val selectSql =
                             """
                             SELECT o.id,
@@ -465,6 +468,29 @@ class TelegramOutboxRepository(
                                         AND earlier_guest_entry.id < o.id
                                         AND earlier_guest_entry.dedupe_key LIKE '$GUEST_ORDER_ENTRY_DEDUPE_PREFIX%'
                                         AND earlier_guest_entry.status IN ('NEW', 'SENDING')
+                                  )
+                              )
+                              AND (
+                                  COALESCE(o.dedupe_key, '') LIKE '$STAFF_ORDER_RADAR_DEDUPE_PREFIX%'
+                                  OR NOT EXISTS (
+                                      SELECT 1
+                                      FROM telegram_staff_chat_order_outbox_links current_link
+                                      JOIN telegram_staff_chat_order_outbox_links prior_link
+                                        ON prior_link.order_id = current_link.order_id
+                                      JOIN telegram_outbox earlier_card ON earlier_card.id = prior_link.outbox_id
+                                      WHERE current_link.outbox_id = o.id
+                                        AND earlier_card.chat_id = o.chat_id
+                                        AND earlier_card.status IN ('NEW', 'SENDING')
+                                        AND COALESCE(earlier_card.dedupe_key, '')
+                                            NOT LIKE '$STAFF_ORDER_RADAR_DEDUPE_PREFIX%'
+                                        AND (
+                                            CASE WHEN earlier_card.dedupe_key
+                                                LIKE '$STAFF_ORDER_FALLBACK_DEDUPE_PREFIX%'
+                                                 THEN 0 ELSE 1 END, earlier_card.id
+                                        ) < (
+                                            CASE WHEN o.dedupe_key LIKE '$STAFF_ORDER_FALLBACK_DEDUPE_PREFIX%'
+                                                 THEN 0 ELSE 1 END, o.id
+                                        )
                                   )
                               )
                               AND (o.method <> 'venueInfo' OR NOT EXISTS (
@@ -505,6 +531,7 @@ class TelegramOutboxRepository(
                                     val attempts = resultSet.getInt("attempts") + 1
                                     val staffLiveOrderId =
                                         resultSet.getLong("staff_live_order_id").takeIf { !resultSet.wasNull() }
+                                    val dedupeKey = resultSet.getString("dedupe_key")
                                     items.add(
                                         TelegramOutboxMessage(
                                             id = id,
@@ -514,8 +541,9 @@ class TelegramOutboxRepository(
                                             attempts = attempts,
                                             staffLiveOrderId = staffLiveOrderId,
                                             staffOrderRadar =
-                                                resultSet.getString("dedupe_key")
-                                                    ?.startsWith(STAFF_ORDER_RADAR_DEDUPE_PREFIX) == true,
+                                                dedupeKey?.startsWith(STAFF_ORDER_RADAR_DEDUPE_PREFIX) == true,
+                                            staffOrderFallback =
+                                                dedupeKey?.startsWith(STAFF_ORDER_FALLBACK_DEDUPE_PREFIX) == true,
                                         ),
                                     )
                                 }
@@ -594,7 +622,7 @@ class TelegramOutboxRepository(
     // row through the bounded Bot API call so a different worker/process also observes that fence.
     internal suspend fun <T> dispatchClaimedStaffMessage(
         message: TelegramOutboxMessage,
-        send: suspend () -> T,
+        send: suspend (canonicalMessageId: Long?) -> T,
     ): T? =
         withContext(Dispatchers.IO) {
             val ds = dataSource ?: throw DatabaseUnavailableException()
@@ -611,7 +639,25 @@ class TelegramOutboxRepository(
                             it.setInt(3, message.attempts)
                             it.executeQuery().use { rows -> rows.next() }
                         }
-                    if (active) send() else null
+                    if (!active) return@use null
+                    val orderId = message.staffLiveOrderId
+                    val canonicalId =
+                        if (orderId != null && !message.staffOrderRadar && !message.staffOrderFallback) {
+                            connection.prepareStatement(
+                                """
+                                SELECT message_id FROM telegram_staff_chat_order_messages WHERE order_id=? AND chat_id=?
+                                """.trimIndent(),
+                            ).use {
+                                it.setLong(1, orderId)
+                                it.setLong(2, message.chatId)
+                                it.executeQuery().use { rows ->
+                                    if (rows.next()) rows.getLong(1).takeUnless { rows.wasNull() } else null
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                    send(canonicalId)
                 } finally {
                     connection.rollback()
                 }
@@ -737,7 +783,7 @@ class TelegramOutboxRepository(
         orderId: Long,
         chatId: Long,
         payloadJson: String,
-        sourceEnvelopeId: Long? = null,
+        sourceEnvelopeId: Long,
     ) {
         if (!allowsOutboundChat(chatId)) return
         val ds = dataSource ?: throw DatabaseUnavailableException()
@@ -750,32 +796,32 @@ class TelegramOutboxRepository(
                             connection.rollback()
                             return@use
                         }
-                        if (sourceEnvelopeId != null) {
-                            val active =
-                                connection.prepareStatement(
-                                    "SELECT id FROM telegram_outbox WHERE id=? AND chat_id=? " +
-                                        "AND status='SENDING' FOR UPDATE",
-                                ).use {
-                                    it.setLong(1, sourceEnvelopeId)
-                                    it.setLong(2, chatId)
-                                    it.executeQuery().use { rows -> rows.next() }
-                                }
-                            if (!active) {
-                                connection.rollback()
-                                return@use
+                        val active =
+                            connection.prepareStatement(
+                                "SELECT id FROM telegram_outbox WHERE id=? AND chat_id=? " +
+                                    "AND status='SENDING' FOR UPDATE",
+                            ).use {
+                                it.setLong(1, sourceEnvelopeId)
+                                it.setLong(2, chatId)
+                                it.executeQuery().use { rows -> rows.next() }
                             }
+                        val dedupeKey = "$STAFF_ORDER_FALLBACK_DEDUPE_PREFIX$sourceEnvelopeId"
+                        if (!active || findOutboxEnvelope(connection, dedupeKey) != null) {
+                            connection.rollback()
+                            return@use
                         }
                         val outboxId =
                             connection.prepareStatement(
                                 """
-                                INSERT INTO telegram_outbox (chat_id, method, payload_json)
-                                VALUES (?, ?, ?)
+                                INSERT INTO telegram_outbox (chat_id, method, payload_json, dedupe_key)
+                                VALUES (?, ?, ?, ?)
                                 """.trimIndent(),
                                 java.sql.Statement.RETURN_GENERATED_KEYS,
                             ).use { statement ->
                                 statement.setLong(1, chatId)
                                 statement.setString(2, "sendMessage")
                                 statement.setString(3, payloadJson)
+                                statement.setString(4, dedupeKey)
                                 statement.executeUpdate()
                                 statement.generatedKeys.use { keys ->
                                     if (keys.next()) {

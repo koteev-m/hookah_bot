@@ -250,6 +250,7 @@ import com.hookah.platform.backend.telegram.db.VenueInfoSectionMediaAttachment
 import com.hookah.platform.backend.telegram.db.VenueInfoSectionMediaRepository
 import com.hookah.platform.backend.telegram.db.VenueInfoSectionsRepository
 import com.hookah.platform.backend.telegram.db.VenueMenuSectionImagesRepository
+import com.hookah.platform.backend.telegram.db.VenueNotificationSetting
 import com.hookah.platform.backend.telegram.db.VenueOnboardingSource
 import com.hookah.platform.backend.telegram.db.VenuePromotion
 import com.hookah.platform.backend.telegram.db.VenuePromotionLifecycleMutation
@@ -738,7 +739,7 @@ class TelegramBotRouterTableTokenTest {
         coEvery { auditLogRepository.appendJson(any(), any(), any(), any(), any()) } returns Unit
         coEvery { staffCallRepository.resolveActiveCallsForClosedOrder(any(), any()) } returns emptyList()
         coEvery { staffChatNotifier.rememberOrderMessageNow(any(), any(), any(), any()) } returns false
-        coEvery { staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any()) } returns null
+        coEvery { staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any(), any()) } returns null
         coEvery {
             ordersRepository.previewGuestOrderBatch(
                 any(),
@@ -9285,7 +9286,7 @@ class TelegramBotRouterTableTokenTest {
         }
 
     @Test
-    fun `legacy notifications screen explains automatic staff chat notifications`() =
+    fun `notification screen shows shared venue settings and explicit actions`() =
         runBlocking {
             coEvery { venueSettingsRepository.find(10L) } returns
                 VenueSettings(
@@ -9314,9 +9315,9 @@ class TelegramBotRouterTableTokenTest {
                     100,
                     match {
                         it.contains("🔔 Уведомления") &&
-                            it.contains("уведомления включены автоматически") &&
-                            it.contains("Заказы, дозаказы, вызовы персонала, брони и отмены") &&
-                            it.contains("💬 Чат персонала") &&
+                            it.contains("привязанный чат персонала") &&
+                            it.contains("рабочих очередях") &&
+                            it.contains("Звук и системные оповещения устройства") &&
                             !it.contains("Часовой пояс") &&
                             !it.contains("Статистика и отчёты")
                     },
@@ -9330,11 +9331,55 @@ class TelegramBotRouterTableTokenTest {
                                 it.text == "↩️ Назад к настройке заведения" &&
                                     it.callbackData == "owner_venue_hub_setup:10"
                             } &&
+                            markup.inlineKeyboard.flatten().any {
+                                it.text == "Вызовы персонала и запросы счёта · Выкл." &&
+                                    it.callbackData == "venue_settings_toggle_staff_calls:10:true"
+                            } &&
+                            markup.inlineKeyboard.flatten().any {
+                                it.callbackData == "venue_settings_toggle_orders:10:false"
+                            } &&
                             markup.inlineKeyboard.flatten().none {
                                 it.text.contains("Часовой пояс") ||
                                     it.text.contains("Переключить") ||
                                     it.text.contains("Нумерация") ||
                                     it.text.contains("Статистика")
+                            }
+                    },
+                )
+            }
+        }
+
+    @Test
+    fun `notification action saves explicit value and redraws persisted settings`() =
+        runBlocking {
+            val saved = VenueSettings(10L, false, true, true, "Europe/Moscow")
+            val setting = VenueNotificationSetting.ORDERS
+            coEvery { venueSettingsRepository.setNotification(10L, setting, false) } returns saved
+            coEvery { venueSettingsRepository.find(10L) } returns saved
+
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_001_082_3,
+                    callbackQuery =
+                        CallbackQuery(
+                            id = "cb-disable-orders",
+                            from = User(id = 200L),
+                            message = Message(messageId = 20_001_082_3, chat = Chat(id = 100, type = "private")),
+                            data = "venue_settings_toggle_orders:10:false",
+                        ),
+                ),
+            )
+
+            coVerify(exactly = 1) { venueSettingsRepository.setNotification(10L, setting, false) }
+            coVerify {
+                outboxEnqueuer.enqueueSendMessage(
+                    100,
+                    match { it.contains("🔔 Уведомления") },
+                    match { markup ->
+                        markup is InlineKeyboardMarkup &&
+                            markup.inlineKeyboard.flatten().any {
+                                it.text == "Заказы и дозаказы · Выкл." &&
+                                    it.callbackData == "venue_settings_toggle_orders:10:true"
                             }
                     },
                 )
@@ -9357,11 +9402,11 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
-            coVerify(exactly = 0) { venueSettingsRepository.toggleNotification(any(), any(), any()) }
+            coVerify(exactly = 0) { venueSettingsRepository.setNotification(any(), any(), any()) }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
                     100,
-                    match { it.contains("уведомления включены автоматически") },
+                    match { it.contains("привязанный чат персонала") },
                     match { it is InlineKeyboardMarkup },
                 )
             }
@@ -10336,9 +10381,10 @@ class TelegramBotRouterTableTokenTest {
                                 button.text == "💬 Чат персонала" &&
                                     button.callbackData == "venue_staff_chat_root:10"
                             } &&
-                            it.inlineKeyboard.flatten().none { button ->
-                                button.text == "🔔 Уведомления"
-                            } &&
+                            it.inlineKeyboard.flatten().count { button ->
+                                button.text == "🔔 Уведомления" &&
+                                    button.callbackData == "venue_settings_notifications:10"
+                            } == 1 &&
                             it.inlineKeyboard.flatten().none { button ->
                                 button.text == "⚙️ Настройки"
                             } &&
@@ -37021,7 +37067,7 @@ class TelegramBotRouterTableTokenTest {
                     orderId = 19L,
                     guestDisplayName = "Максим",
                 )
-            coEvery { staffChatNotifier.refreshOrderActivityCardNow(10L, 19L, 6L) } returns
+            coEvery { staffChatNotifier.refreshOrderActivityCardNow(10L, 19L, 6L, 88L) } returns
                 StaffChatNotificationResult.SENT_OR_QUEUED
 
             router.process(
@@ -37037,11 +37083,12 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
-            coVerify {
+            coVerify(exactly = 1) {
                 staffChatNotifier.refreshOrderActivityCardNow(
                     venueId = 10L,
                     orderId = 19L,
                     includeStaffCallId = 6L,
+                    expectedCardMessageId = 88L,
                 )
             }
             coVerify(exactly = 0) {
@@ -37049,11 +37096,11 @@ class TelegramBotRouterTableTokenTest {
                     10L,
                     -777L,
                     88L,
-                    match { it.contains("🛎 Вызов персонала") },
+                    any(),
                     any(),
                 )
             }
-            coVerify {
+            coVerify(exactly = 1) {
                 auditLogRepository.appendJson(
                     actorUserId = 501L,
                     action = STAFF_CALL_ACK_AUDIT_ACTION,
@@ -37665,7 +37712,7 @@ class TelegramBotRouterTableTokenTest {
                 )
             }
             coVerify(exactly = 0) {
-                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any())
+                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any(), any())
             }
         }
 
@@ -37705,7 +37752,7 @@ class TelegramBotRouterTableTokenTest {
             )
 
             coVerify(exactly = 0) {
-                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any())
+                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any(), any())
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
@@ -37807,7 +37854,7 @@ class TelegramBotRouterTableTokenTest {
             )
 
             coVerify(exactly = 0) {
-                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any())
+                staffChatNotifier.refreshOrderActivityCardNow(any(), any(), any(), any())
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(

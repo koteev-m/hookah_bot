@@ -70,7 +70,7 @@ fun Route.guestBookingRoutes(
     guestBookingRepository: GuestBookingRepository,
     venueRepository: VenueRepository,
     outboxEnqueuer: TelegramOutboxEnqueuer,
-    staffChatNotifier: StaffChatNotifier? = null,
+    staffChatNotifier: StaffChatNotifier,
     userRepository: UserRepository = UserRepository(null),
     venueSettingsRepository: VenueSettingsRepository = VenueSettingsRepository(null),
     venueBookingHoursRepository: VenueBookingHoursRepository,
@@ -139,12 +139,9 @@ fun Route.guestBookingRoutes(
                     comment = normalizeBookingComment(request.comment),
                     venueZoneId = venueZoneId,
                 )
-            notifyVenueStaffAboutBooking(
-                staffChatNotifier = staffChatNotifier,
-                venueRepository = venueRepository,
-                outboxEnqueuer = outboxEnqueuer,
+            staffChatNotifier.notifyBookingNow(
                 venueZoneId = venueZoneId,
-                notification =
+                event =
                     BookingStaffNotification(
                         venueId = created.venueId,
                         bookingId = created.id,
@@ -200,12 +197,9 @@ fun Route.guestBookingRoutes(
                     comment = normalizeBookingComment(request.comment),
                     venueZoneId = venueZoneId,
                 ) ?: throw NotFoundException()
-            notifyVenueStaffAboutBooking(
-                staffChatNotifier = staffChatNotifier,
-                venueRepository = venueRepository,
-                outboxEnqueuer = outboxEnqueuer,
+            staffChatNotifier.notifyBookingNow(
                 venueZoneId = venueZoneId,
-                notification =
+                event =
                     BookingStaffNotification(
                         venueId = updated.venueId,
                         bookingId = updated.id,
@@ -243,12 +237,9 @@ fun Route.guestBookingRoutes(
                     venueId = venueId,
                     userId = userId,
                 ) ?: throw NotFoundException()
-            notifyVenueStaffAboutBooking(
-                staffChatNotifier = staffChatNotifier,
-                venueRepository = venueRepository,
-                outboxEnqueuer = outboxEnqueuer,
+            staffChatNotifier.notifyBookingNow(
                 venueZoneId = venueZoneId,
-                notification =
+                event =
                     BookingStaffNotification(
                         venueId = canceled.venueId,
                         bookingId = canceled.id,
@@ -340,49 +331,6 @@ fun Route.guestBookingRoutes(
             )
         }
     }
-}
-
-private suspend fun notifyVenueStaffAboutBooking(
-    staffChatNotifier: StaffChatNotifier?,
-    venueRepository: VenueRepository,
-    outboxEnqueuer: TelegramOutboxEnqueuer,
-    venueZoneId: ZoneId,
-    notification: BookingStaffNotification,
-) {
-    if (staffChatNotifier != null) {
-        staffChatNotifier.notifyBookingNow(
-            event = notification,
-            venueZoneId = venueZoneId,
-        )
-        return
-    }
-    val venue = venueRepository.findVenueById(notification.venueId) ?: return
-    val chatId = venue.staffChatId ?: return
-    val title =
-        when (notification.event) {
-            BookingStaffNotificationEvent.CREATED -> "📅 Новое бронирование"
-            BookingStaffNotificationEvent.UPDATED -> "📅 Обновлено бронирование"
-            BookingStaffNotificationEvent.CANCELLED -> "📅 Гость отменил бронирование"
-            BookingStaffNotificationEvent.VENUE_CANCELLED -> "❌ Бронирование отменено заведением"
-        }
-    val text =
-        buildString {
-            append(title)
-            append('\n').append(
-                formatBookingDisplayLabel(
-                    bookingId = notification.bookingId,
-                    displayNumber = notification.displayNumber,
-                    scheduledAt = notification.scheduledAt,
-                    venueZoneId = venueZoneId,
-                ),
-            )
-            append('\n').append("Гость: ").append(notification.guestDisplayName?.takeIf { it.isNotBlank() } ?: "Гость")
-        }
-    outboxEnqueuer.enqueueVenueSendMessage(
-        venueId = notification.venueId,
-        chatId = chatId,
-        text = text,
-    )
 }
 
 private suspend fun notifyVenueStaffAboutGuestAttendance(

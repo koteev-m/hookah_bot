@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.telegram
 
+import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
 import com.hookah.platform.backend.miniapp.venue.orders.OrderBatchDetail
 import com.hookah.platform.backend.miniapp.venue.orders.OrderBatchItemDetail
@@ -11,6 +12,7 @@ import com.hookah.platform.backend.miniapp.venue.orders.OrderDetail
 import com.hookah.platform.backend.miniapp.venue.orders.OrderPendingShiftExtension
 import com.hookah.platform.backend.miniapp.venue.orders.OrderWorkflowStatus
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
+import com.hookah.platform.backend.miniapp.venue.orders.toOrderBillSnapshot
 import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.StaffCallStatus
 import com.hookah.platform.backend.telegram.db.StaffChatNotificationClaim
@@ -752,7 +754,7 @@ class StaffChatNotifierTest {
         }
 
     @Test
-    fun `booking cancellation notification is sent when staff chat is linked and cancellation setting is disabled`() =
+    fun `booking cancellation is skipped when the venue disables cancellation notifications`() =
         runBlocking {
             coEvery { venueSettingsRepository.find(1L) } returns
                 VenueSettings(
@@ -795,8 +797,8 @@ class StaffChatNotifierTest {
                     venueZoneId = ZoneId.of("Europe/Moscow"),
                 )
 
-            assertEquals(StaffChatNotificationResult.SENT_OR_QUEUED, result)
-            coVerify {
+            assertEquals(StaffChatNotificationResult.SKIPPED_DISABLED, result)
+            coVerify(exactly = 0) {
                 notificationRepository.tryClaimAndEnqueue(
                     -2_000_000_000_000L - (7L * 10L) - BookingStaffNotificationEvent.VENUE_CANCELLED.dedupeCode,
                     777L,
@@ -1393,6 +1395,44 @@ class StaffChatNotifierTest {
         }
 
     @Test
+    fun `staff call callback edits only the bound live order card`() =
+        runBlocking {
+            val venueOrdersRepository: VenueOrdersRepository = mockk()
+            val staffCallRepository: StaffCallRepository = mockk()
+            val notifier = notifierWithActivity(venueOrdersRepository, staffCallRepository)
+            coEvery { notificationRepository.findOrderMessage(2L) } returns StaffChatOrderMessage(2L, 1L, 777L, 55L)
+            coEvery { venueOrdersRepository.loadOrderDetail(1L, 2L) } returns orderDetail(tabId = 91L)
+            coEvery { venueSettingsRepository.find(1L) } returns null
+            coEvery { venueRepository.findVenueById(1L) } returns VenueShort(1L, "Venue", 777L)
+            coEvery { staffCallRepository.listOrderActivity(1L, 2L, 8L, 5) } returns
+                listOf(
+                    StaffOrderActivityItem(
+                        staffCallId = 8L,
+                        reason = StaffCallReason.COME,
+                        comment = null,
+                        status = StaffCallStatus.ACK,
+                        createdAt = Instant.parse("2026-06-05T12:35:00Z"),
+                    ),
+                )
+            val payload = slot<String>()
+            coEvery {
+                notificationRepository.enqueueOrderMessage(2L, 1L, 777L, "editMessageText", capture(payload))
+            } returns true
+
+            assertEquals(null, notifier.refreshOrderActivityCardNow(1L, 2L, 8L, expectedCardMessageId = 56L))
+            coVerify(exactly = 0) { venueOrdersRepository.loadOrderDetail(1L, 2L) }
+            coVerify(exactly = 0) { notificationRepository.enqueueOrderMessage(any(), any(), any(), any(), any()) }
+
+            assertEquals(
+                StaffChatNotificationResult.SENT_OR_QUEUED,
+                notifier.refreshOrderActivityCardNow(1L, 2L, 8L, expectedCardMessageId = 55L),
+            )
+            assertTrue(payload.captured.contains("\"message_id\":55"), payload.captured)
+            assertTrue(payload.captured.contains("Вызов в работе"), payload.captured)
+            assertTrue(payload.captured.contains("sc_call_done:1:8"), payload.captured)
+        }
+
+    @Test
     fun `completed generic staff calls are omitted from live order activity section`() {
         val text =
             buildStaffOrderLiveMessageText(
@@ -1913,7 +1953,7 @@ class StaffChatNotifierTest {
     }
 
     @Test
-    fun `notifyNewBatch is still sent when staff chat is linked and order notifications are disabled`() =
+    fun `notifyNewBatch skips linked chat when order notifications are disabled`() =
         runBlocking {
             coEvery { venueSettingsRepository.find(1L) } returns
                 VenueSettings(
@@ -1944,8 +1984,47 @@ class StaffChatNotifierTest {
                     ),
                 )
 
-            assertEquals(StaffChatNotificationResult.SENT_OR_QUEUED, result)
-            coVerify { notificationRepository.tryClaimAndEnqueue(10L, 777L, "sendMessage", any()) }
+            assertEquals(StaffChatNotificationResult.SKIPPED_DISABLED, result)
+            coVerify(exactly = 0) { notificationRepository.tryClaimAndEnqueue(10L, 777L, "sendMessage", any()) }
+        }
+
+    @Test
+    fun `settings read failure queues neither a live order card nor a standalone call`() =
+        runBlocking {
+            coEvery { venueRepository.findVenueById(1L) } returns VenueShort(1L, "Venue", 777L)
+            coEvery { venueSettingsRepository.find(1L) } throws DatabaseUnavailableException()
+
+            assertEquals(
+                StaffChatNotificationResult.FAILED_ENQUEUE,
+                notifier.notifyNewBatchNow(
+                    NewBatchNotification(
+                        venueId = 1L,
+                        orderId = 2L,
+                        batchId = 10L,
+                        tableLabel = "1",
+                        itemsSummary = null,
+                        comment = null,
+                        status = OrderWorkflowStatus.NEW,
+                        bill = orderDetail(tabId = 91L).toOrderBillSnapshot(),
+                        updatedAt = Instant.parse("2026-06-05T12:35:00Z"),
+                    ),
+                ),
+            )
+            assertEquals(
+                StaffChatNotificationResult.FAILED_ENQUEUE,
+                notifier.notifyStaffCallNow(
+                    StaffCallNotification(
+                        venueId = 1L,
+                        staffCallId = 8L,
+                        tableLabel = "7",
+                        reason = StaffCallReason.COME,
+                        comment = null,
+                        tableSessionId = 90L,
+                    ),
+                ),
+            )
+            coVerify(exactly = 0) { notificationRepository.findOrderMessage(any()) }
+            coVerify(exactly = 0) { notificationRepository.tryClaimAndEnqueue(any(), any(), any(), any()) }
         }
 
     @Test

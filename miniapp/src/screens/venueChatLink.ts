@@ -276,6 +276,11 @@ export function renderVenueChatLinkScreen(options: VenueChatLinkOptions) {
 
   const canLink = access.permissions.includes('STAFF_CHAT_LINK')
   const canUnlink = access.role === 'OWNER'
+  if (access.permissions.includes('VENUE_SETTINGS')) {
+    const settingsLink = el('a', { text: 'Настройки уведомлений заведения' })
+    settingsLink.href = '#/settings/notifications'
+    refs.statusDescription.after(settingsLink)
+  }
 
   const hideError = () => {
     refs.error.hidden = true
@@ -353,7 +358,7 @@ export function renderVenueChatLinkScreen(options: VenueChatLinkOptions) {
 
     if (linked) {
       refs.statusTitle.textContent = 'Чат персонала подключён'
-      refs.statusDescription.textContent = 'Сюда будут приходить операционные уведомления заведения.'
+      refs.statusDescription.textContent = 'Группа получает уведомления по настройкам и правилам заведения.'
       refs.chatMeta.textContent = `Чат: ${status?.maskedChatId ?? fallbackMaskChatId(status?.chatId)}`
       refs.codeSection.hidden = true
       currentFullCode = null
@@ -367,7 +372,7 @@ export function renderVenueChatLinkScreen(options: VenueChatLinkOptions) {
     refs.statusDescription.textContent =
       codeUncertain
         ? 'Результат создания кода не подтверждён. Прежний код мог перестать работать. Полный код недоступен; при необходимости явно создайте новый.'
-        : 'Подключите Telegram-группу, чтобы получать уведомления о заказах, бронях, вызовах и продлениях.'
+        : 'Подключите Telegram-группу для получения уведомлений по правилам заведения.'
     refs.chatMeta.textContent = ''
     refs.refreshButton.hidden = !hasUsableCode && !generatedCodeExpired
 
