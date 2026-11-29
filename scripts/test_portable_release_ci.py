@@ -20,7 +20,8 @@ class PortableResultGateTest(unittest.TestCase):
     def test_existing_browser_job_requires_the_build_suite_and_result_gate(self):
         root = Path(__file__).resolve().parent.parent
         workflow = (root / '.github/workflows/ci.yml').read_text()
-        job = workflow.split('  miniapp-e2e-smoke:\n', 1)[1].split('\n  docker:', 1)[0]
+        job = workflow.split('  miniapp:\n', 1)[1].split('\n  miniapp-e2e-smoke:', 1)[0]
+        other = workflow.split('  miniapp-e2e-smoke:\n', 1)[1].split('\n  docker:', 1)[0]
         self.assertIn('VITE_BACKEND_PUBLIC_URL: https://unexpected-api.invalid', job)
         self.assertIn('NODE_ENV: production', job)
         self.assertIn('run: npm run e2e:portable -- --reporter=list,json', job)
@@ -28,7 +29,18 @@ class PortableResultGateTest(unittest.TestCase):
         self.assertIn('if: ${{ !cancelled() }}\n        run: python3 -B scripts/check_portable_release_results.py miniapp/playwright-portable-results.json', job)
         self.assertLess(job.index('Build portable Mini App release'), job.index('Run portable release on Chromium'))
         self.assertLess(job.index('Run portable release on Chromium'), job.index('Assert portable release browser results'))
-        self.assertLess(job.index('Assert portable release browser results'), job.index('Run full Mini App browser smoke'))
+        self.assertLess(job.index('Assert portable release browser results'), job.index('Run Mini App browser smoke shard'))
+        for shard, body in enumerate((job, other), 1):
+            self.assertIn(f'--shard={shard}/2 --workers=2 --retries=0', body)
+            smoke = body.split(f'      - name: Run Mini App browser smoke shard {shard}/2\n', 1)[1]
+            self.assertIn('REPORT_DIR="$RUNNER_TEMP/miniapp-smoke"', smoke)
+            self.assertIn('test -s "$REPORT_DIR/list-all.json"', smoke)
+            self.assertIn('test -s "$REPORT_DIR/list-$shard.json"', smoke)
+            self.assertIn(f'check_miniapp_smoke_results.py "$RUNNER_TEMP/miniapp-smoke" {shard}', smoke)
+            self.assertNotIn('${{ runner.temp }}', smoke)
+            self.assertNotIn('    needs:', body)
+        self.assertNotIn('Build portable Mini App release', other)
+        self.assertNotIn('npm run build', other)
         self.assertNotIn('continue-on-error', job)
 
     def test_each_case_and_each_engine_are_mandatory(self):

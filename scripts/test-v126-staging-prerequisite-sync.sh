@@ -3,6 +3,18 @@ set -euo pipefail
 export LC_ALL=C
 umask 077
 
+if (($# > 1)); then
+  printf '%s\n' 'usage: test-v126-staging-prerequisite-sync.sh [--core|--post-sync-tail]' >&2
+  exit 2
+fi
+case "${1:-}" in
+  '') fixture_part=all ;;
+  --core) fixture_part=core ;;
+  --post-sync-tail) fixture_part=post-sync-tail ;;
+  *) printf '%s\n' 'invalid prerequisite fixture group' >&2; exit 2 ;;
+esac
+readonly fixture_part
+
 readonly RELEASE_SHA='a648e75179975c97daa4b3dae03070e6476d8a9a'
 readonly RELEASE_TREE='14f2400434c8546f5aba7c4bcc94fd20622625d1'
 readonly V125_SOURCE='f577934691a1a7a79ba327c54e2055425142b7be'
@@ -611,16 +623,84 @@ run_process_prewrite_matrix() {
   done
 }
 
-python3 "${source_root}/scripts/test-v126-health-headers.py"
+run_post_sync_failures() {
+  local first="$1" last="$2" batch_start ordinal pid
+  local -a pids
+  # Every named post-sync check stops at the first failure and preserves its status. Cases are
+  # isolated and run in bounded batches; ordering and predecessor validation within each case remain serial.
+  for ((batch_start=first; batch_start<=last; batch_start+=4)); do
+    printf 'HT12R_BATCH START first=%s last=%s\n' "${batch_start}" "$((batch_start + 3))"
+    pids=()
+    for ((ordinal=batch_start; ordinal<=batch_start+3; ordinal++)); do
+      (
+        root="$(make_case "check-${ordinal}")"
+        code=$((80 + ordinal))
+        run_case "${root}" "${code}" V126_PREREQ_FIXTURE_FAIL_CHECK="${ordinal}" V126_PREREQ_FIXTURE_FAIL_STATUS="${code}"
+        run_id="$(< "${root}/run-id")"
+        name="$(awk -F '\t' -v n="${ordinal}" '$1==n {print $2}' "${source_root}/scripts/v126-staging-prerequisite-sync-checks.tsv")"
+        [[ -f "${root}/remote/backups/${run_id}/checkpoints/phases/$(printf 'C%02d' "${ordinal}")-${name}.failed.json" ]]
+        next=$((ordinal + 1))
+        if ((next <= 40)); then
+          next_name="$(awk -F '\t' -v n="${next}" '$1==n {print $2}' "${source_root}/scripts/v126-staging-prerequisite-sync-checks.tsv")"
+          [[ ! -e "${root}/remote/backups/${run_id}/checkpoints/phases/$(printf 'C%02d' "${next}")-${next_name}.started.json" ]]
+        fi
+        assert_restored "${root}"
+      ) &
+      pids+=("$!")
+    done
+    for pid in "${pids[@]}"; do
+      wait "${pid}" || fail "post-sync failure fixture batch starting ${batch_start} failed"
+    done
+    printf 'HT12R_BATCH END first=%s last=%s\n' "${batch_start}" "$((batch_start + 3))"
+  done
+  pass
+}
+
+assert_no_external_commands() {
+  local escaped_commands fixture_log_paths fixture_log fixture_matches grep_exit
+  # The mocked harness never reaches a real external integration or mutation command.
+  escaped_commands=''
+  fixture_log_paths="$(find "${fixture_root}" -type f \( -name stderr -o -name mock-calls.log \) -print)" ||
+    fail 'fixture external-command file inventory failed'
+  while IFS= read -r fixture_log; do
+    [[ -n "${fixture_log}" ]] || continue
+    if fixture_matches="$(grep -EnH 'forbidden external command escaped fixture|forbidden mock docker mutation' "${fixture_log}")"; then
+      grep_exit=0
+    else
+      grep_exit=$?
+    fi
+    case "${grep_exit}" in
+      0) escaped_commands="${escaped_commands}${escaped_commands:+$'\n'}${fixture_matches}" ;;
+      1) ;;
+      *) fail 'fixture external-command scan failed' ;;
+    esac
+  done <<< "${fixture_log_paths}"
+  if [[ -n "${escaped_commands}" ]]; then
+    printf '%s\n' "${escaped_commands}"
+    fail 'real or forbidden external command escaped fixture isolation'
+  fi
+  pass
+}
+
 make_release_template
 
-if [[ "${V126_PREREQ_FIXTURE_ONLY_SIGNAL:-0}" == 1 ]]; then
+if [[ "${fixture_part}" == post-sync-tail ]]; then
+  run_post_sync_failures 25 40
+  assert_no_external_commands
+  [[ "${passes}" == 2 ]] || fail "missing prerequisite tail fixture groups: ${passes}/2"
+  printf '%s\n' 'HT12R_PREREQUISITE_SYNC_POST_SYNC_TAIL=PASS' 'POST_SYNC_FAILURES=25-40;NO_LATER_PHASE=PASS'
+  exit 0
+fi
+
+python3 "${source_root}/scripts/test-v126-health-headers.py"
+
+if [[ "${fixture_part}" == all && "${V126_PREREQ_FIXTURE_ONLY_SIGNAL:-0}" == 1 ]]; then
   run_signal_matrix
   printf '%s\n' 'HT12R_SIGNAL_FIXTURES=PASS'
   exit 0
 fi
 
-if [[ "${V126_PREREQ_FIXTURE_ONLY_NEGATIVE_COMMANDS:-0}" == 1 ]]; then
+if [[ "${fixture_part}" == all && "${V126_PREREQ_FIXTURE_ONLY_NEGATIVE_COMMANDS:-0}" == 1 ]]; then
   run_negative_command_matrix
   printf '%s\n' 'HT12R_NEGATIVE_COMMAND_FIXTURES=PASS'
   exit 0
@@ -726,34 +806,11 @@ for position in during after; do
 done
 pass
 
-# Every named post-sync check stops at the first failure and preserves its status. Cases are
-# isolated and run in bounded batches; ordering and predecessor validation within each case remain serial.
-for batch_start in $(seq 1 4 40); do
-  printf 'HT12R_BATCH START first=%s last=%s\n' "${batch_start}" "$((batch_start + 3))"
-  pids=()
-  for ordinal in $(seq "${batch_start}" "$((batch_start + 3))"); do
-    (
-      root="$(make_case "check-${ordinal}")"
-      code=$((80 + ordinal))
-      run_case "${root}" "${code}" V126_PREREQ_FIXTURE_FAIL_CHECK="${ordinal}" V126_PREREQ_FIXTURE_FAIL_STATUS="${code}"
-      run_id="$(< "${root}/run-id")"
-      name="$(awk -F '\t' -v n="${ordinal}" '$1==n {print $2}' "${source_root}/scripts/v126-staging-prerequisite-sync-checks.tsv")"
-      [[ -f "${root}/remote/backups/${run_id}/checkpoints/phases/$(printf 'C%02d' "${ordinal}")-${name}.failed.json" ]]
-      next=$((ordinal + 1))
-      if ((next <= 40)); then
-        next_name="$(awk -F '\t' -v n="${next}" '$1==n {print $2}' "${source_root}/scripts/v126-staging-prerequisite-sync-checks.tsv")"
-        [[ ! -e "${root}/remote/backups/${run_id}/checkpoints/phases/$(printf 'C%02d' "${next}")-${next_name}.started.json" ]]
-      fi
-      assert_restored "${root}"
-    ) &
-    pids+=("$!")
-  done
-  for pid in "${pids[@]}"; do
-    wait "${pid}" || fail "post-sync failure fixture batch starting ${batch_start} failed"
-  done
-  printf 'HT12R_BATCH END first=%s last=%s\n' "${batch_start}" "$((batch_start + 3))"
-done
-pass
+if [[ "${fixture_part}" == core ]]; then
+  run_post_sync_failures 1 24
+else
+  run_post_sync_failures 1 40
+fi
 
 # Process inventory failures/conflicts stop at L06 with zero writes and no remote allocation.
 run_process_prewrite_matrix
@@ -856,28 +913,12 @@ root="$(make_case staging-symlink)"; rm "${root}/remote/staging/docker-compose.y
 root="$(make_case staging-wrong-mode)"; chmod 0666 "${root}/remote/staging/.env"; run_case "${root}" 1
 pass
 
-# The mocked harness never reaches a real external integration or mutation command.
-escaped_commands=''
-fixture_log_paths="$(find "${fixture_root}" -type f \( -name stderr -o -name mock-calls.log \) -print)" ||
-  fail 'fixture external-command file inventory failed'
-while IFS= read -r fixture_log; do
-  [[ -n "${fixture_log}" ]] || continue
-  if fixture_matches="$(grep -EnH 'forbidden external command escaped fixture|forbidden mock docker mutation' "${fixture_log}")"; then
-    grep_exit=0
-  else
-    grep_exit=$?
-  fi
-  case "${grep_exit}" in
-    0) escaped_commands="${escaped_commands}${escaped_commands:+$'\n'}${fixture_matches}" ;;
-    1) ;;
-    *) fail 'fixture external-command scan failed' ;;
-  esac
-done <<< "${fixture_log_paths}"
-if [[ -n "${escaped_commands}" ]]; then
-  printf '%s\n' "${escaped_commands}"
-  fail 'real or forbidden external command escaped fixture isolation'
+assert_no_external_commands
+[[ "${passes}" == 18 ]] || fail "missing prerequisite fixture groups: ${passes}/18"
+if [[ "${fixture_part}" == core ]]; then
+  printf '%s\n' 'HT12R_PREREQUISITE_SYNC_CORE=PASS' 'POST_SYNC_FAILURES=1-24;NO_LATER_PHASE=PASS'
+  exit 0
 fi
-pass
 
 printf '%s\n' \
   'HT12R_PREREQUISITE_SYNC_FIXTURES=PASS' \

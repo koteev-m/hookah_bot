@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the actual CI billing result gate with isolated JUnit copies (no DB writes)."""
 import ast
+from collections import Counter
 import contextlib
 from datetime import datetime, timedelta, timezone
 import io
@@ -14,13 +15,15 @@ import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
+import check_ci_route_security as routes
+import check_miniapp_smoke_results as smoke
+
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
 H2 = 'com.hookah.platform.backend.analytics.PlatformBillingKpiH2Test'
 PG = 'com.hookah.platform.backend.analytics.PlatformBillingKpiPostgresTest'
 DENSE = 'dense PostgreSQL snapshot preserves results without a payment scan per invoice'
 REPORT_PATH = 'backend/app/build/test-results/test'
-MARKER_PATH = 'backend/app/build/analytics-billing-ci-run.json'
 IDENTITY = ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA')
 
 
@@ -35,7 +38,7 @@ def python_step(workflow, name):
 
 def literals(code):
     return {node.targets[0].id: ast.literal_eval(node.value)
-            for node in ast.parse(code).body
+            for node in ast.walk(ast.parse(code))
             if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
             and node.targets[0].id in {'expected_classes', 'required_minimums', 'required_test_names', 'billing_classes'}}
 
@@ -44,15 +47,13 @@ class AnalyticsBillingCiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.workflow = WORKFLOW.read_text()
-        cls.code = python_step(cls.workflow, 'Assert route and security test results')
-        cls.prepare = python_step(cls.workflow, 'Prepare fresh analytics billing evidence')
-        cls.inventory = literals(cls.code)
+        cls.inventory = literals(Path(routes.__file__).read_text())
         cls.native_reports = os.environ.get('BILLING_CI_TEST_REPORTS')
         cls.native_marker = os.environ.get('BILLING_CI_TEST_MARKER')
         if bool(cls.native_reports) != bool(cls.native_marker):
             raise AssertionError('native report copies and their matching run marker must be supplied together')
 
-    def scenario(self, mutate=None, passing=False):
+    def scenario(self, mutate=None, passing=False, group=None):
         with tempfile.TemporaryDirectory(prefix='analytics-billing-ci-') as directory:
             base = Path(directory)
             reports = base / 'reports'
@@ -65,6 +66,8 @@ class AnalyticsBillingCiTest(unittest.TestCase):
             }
             marker.write_text(json.dumps(metadata))
             for name in self.inventory['expected_classes']:
+                if group and routes.route_group(name) != group:
+                    continue
                 report = reports / f'TEST-{name}.xml'
                 if self.native_reports:
                     shutil.copy2(Path(self.native_reports) / report.name, report)
@@ -80,12 +83,12 @@ class AnalyticsBillingCiTest(unittest.TestCase):
             env = {key: metadata[key] for key in IDENTITY}
             if mutate:
                 mutate(reports, marker, env)
-            code = self.code.replace(REPORT_PATH, str(reports)).replace(MARKER_PATH, str(marker))
             output = io.StringIO()
             error = None
-            with patch.dict(os.environ, env), contextlib.redirect_stdout(output):
+            with (patch.dict(os.environ, env), patch.object(routes, 'REPORT_DIR', reports),
+                  patch.object(routes, 'MARKER_PATH', marker), contextlib.redirect_stdout(output)):
                 try:
-                    exec(compile(code, 'actual CI route/security gate', 'exec'), {})
+                    routes.verify(group)
                 except (Exception, SystemExit) as caught:
                     error = caught
             if passing:
@@ -150,24 +153,37 @@ class AnalyticsBillingCiTest(unittest.TestCase):
                         with self.assertRaisesRegex(SystemExit, 'guest migration'):
                             verify()
 
-    def test_workflow_selects_exact_classes_in_existing_docker_job(self):
-        body = self.workflow.split('  backend-release-critical-routes:\n', 1)[1].split('\n  backend-venue-booking-rbac:', 1)[0]
-        run = step(body, 'Run guest venue platform route and security tests')
-        selectors = re.findall(r'--tests "([^"]+)"', run)
+    def test_workflow_selects_exact_classes_in_existing_docker_jobs(self):
+        sections = re.split(r'^  ([a-z][a-z-]+):\n', self.workflow.split('jobs:\n', 1)[1], flags=re.M)
+        jobs = dict(zip(sections[1::2], sections[2::2]))
+        groups = {'billing': 'backend-release-critical-routes', 'venue': 'backend-venue-booking-rbac',
+                  'guest-telegram': 'backend-telegram-lightweight'}
+        selected = []
+        for group, job in groups.items():
+            body = jobs[job]
+            self.assertIn(f'check_ci_route_security.py run {group}', body)
+            self.assertIn(f'check_ci_route_security.py verify {group}', body)
+            self.assertIn('docker info', body)
+            with patch.object(routes, 'prepare') as prepare, patch.object(routes.os, 'execvpe') as invoke:
+                routes.run(group, [])
+            prepare.assert_called_once_with()
+            _, command, env = invoke.call_args.args
+            selectors = [value for flag, value in zip(command, command[1:]) if flag == '--tests']
+            self.assertTrue(selectors)
+            self.assertIn('--rerun', command)
+            self.assertIn('--no-build-cache', command)
+            self.assertEqual(env['TZ'], 'UTC')
+            selected.extend(selectors)
+            self.scenario(passing=True, group=group)
+            self.scenario(lambda reports, marker, env: (reports / f'TEST-{selectors[0]}.xml').unlink(), group=group)
+        self.assertEqual(Counter(selected), Counter(self.inventory['expected_classes']))
+        self.assertEqual(len(selected), len(set(selected)))
         for name, minimum in [(H2, 5), (PG, 6)]:
-            self.assertEqual(selectors.count(name), 1)
-            self.assertEqual(self.inventory['expected_classes'].count(name), 1)
+            self.assertEqual(routes.route_group(name), 'billing')
             self.assertEqual(self.inventory['required_minimums'][name], minimum)
             self.assertIn(name, self.inventory['billing_classes'])
         self.assertIn(DENSE, self.inventory['required_test_names'][PG])
-        self.assertIn(':backend:app:test --rerun', run)
-        self.assertIn('--no-build-cache', run)
-        self.assertIn('TZ: UTC', run)
-        self.assertIn('docker info', step(body, 'Verify Docker availability (required for Testcontainers)'))
-        self.assertIn('scripts/test_analytics_billing_ci.py', step(body, 'Verify analytics billing CI contract'))
-        self.assertLess(body.index('Prepare fresh analytics billing evidence'), body.index('Run guest venue platform route'))
-        self.assertLess(body.index('Run guest venue platform route'), body.index('Assert route and security test results'))
-        self.assertIn('if: ${{ !cancelled() }}', step(body, 'Assert route and security test results'))
+        self.assertIn('scripts/test_analytics_billing_ci.py', jobs['backend-ktlint'])
         self.assertIn('  push:\n    branches: [main]\n  pull_request:\n    branches: [main]', self.workflow)
         source = (ROOT / 'backend/app/src/test/kotlin/com/hookah/platform/backend/analytics/PlatformBillingKpiTest.kt').read_text()
         self.assertIn('fun `' + DENSE + '`', source)
@@ -181,17 +197,14 @@ class AnalyticsBillingCiTest(unittest.TestCase):
                  'AccountingSplitPaymentPostgresHttpTest']
         for name, minimum in zip(names, [5, 7, 1]):
             full = prefix + name
-            self.assertIn('--tests "' + full + '"', self.workflow)
+            self.assertEqual(self.inventory['expected_classes'].count(full), 1)
             self.assertEqual(self.inventory['required_minimums'][full], minimum)
             self.assertEqual(len(self.inventory['required_test_names'][full]), minimum)
             self.scenario(lambda reports, marker, env: (reports / f'TEST-{full}.xml').unlink())
             self.scenario(self.edit(full, lambda suite: ET.SubElement(suite.find('testcase'), 'skipped')))
         self.assertIn('scripts/test-accounting-payment-live.py',
                       step(self.workflow, 'Verify accounting UI through PostgreSQL and restart'))
-        code = python_step(self.workflow, 'Assert full Mini App browser smoke results')
-        inventory = next(ast.literal_eval(node.value) for node in ast.parse(code).body
-                         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                         and node.targets[0].id == 'required_specs')
+        inventory = smoke.REQUIRED_SPECS
         self.assertEqual(sum(count for (file, _), count in inventory.items()
                              if file == 'accounting-payments-finalize.spec.ts'), 19)
 
@@ -200,7 +213,7 @@ class AnalyticsBillingCiTest(unittest.TestCase):
         for name, minimum in [('AccountingCreateResultH2Test', 4), ('AccountingCreateResultPostgresTest', 5),
                               ('AccountingCreateReplayPostgresHttpTest', 1), ('AccountingMigrationTest', 4)]:
             full = prefix + name
-            self.assertIn('--tests "' + full + '"', self.workflow)
+            self.assertEqual(self.inventory['expected_classes'].count(full), 1)
             self.assertEqual(self.inventory['required_minimums'][full], minimum)
             self.assertEqual(len(self.inventory['required_test_names'][full]), minimum)
             self.scenario(lambda reports, marker, env: (reports / f'TEST-{full}.xml').unlink())
@@ -213,8 +226,8 @@ class AnalyticsBillingCiTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             marker = Path(directory) / 'marker.json'
             env = dict(zip(IDENTITY, ('test-run', '2', 'b' * 40)))
-            with patch.dict(os.environ, env):
-                exec(compile(self.prepare.replace(MARKER_PATH, str(marker)), 'actual CI prepare', 'exec'), {})
+            with patch.dict(os.environ, env), patch.object(routes, 'MARKER_PATH', marker):
+                routes.prepare()
             data = json.loads(marker.read_text())
             self.assertEqual({key: data[key] for key in IDENTITY}, env)
             self.assertLessEqual(datetime.fromisoformat(data['startedAt']), datetime.now(timezone.utc))
@@ -346,7 +359,7 @@ class AnalyticsBillingCiTest(unittest.TestCase):
         for suffix in ('AccountingRepositoryH2Test', 'AccountingRepositoryPostgresTest',
                        'AccountingPercentChannelsPostgresTest'):
             name = stem + suffix
-            self.assertIn('--tests "' + name + '"', self.workflow)
+            self.assertEqual(self.inventory['expected_classes'].count(name), 1)
             cases = self.inventory['required_test_names'][name]
             self.assertEqual(len(cases), 1 if 'Channels' in suffix else 6)
             self.scenario(lambda reports, marker, env: (reports / f'TEST-{name}.xml').unlink())
@@ -365,7 +378,6 @@ class AnalyticsBillingCiTest(unittest.TestCase):
         stem = 'com.hookah.platform.backend.miniapp.venue.accounting.'
         for suffix, count in [('H2Test', 4), ('PostgresTest', 5), ('PostgresHttpTest', 1)]:
             name = stem + 'AccountingChatReconciliation' + suffix
-            self.assertIn('--tests "' + name + '"', self.workflow)
             self.assertEqual(self.inventory['expected_classes'].count(name), 1)
             self.assertEqual(self.inventory['required_minimums'][name], count)
             cases = self.inventory['required_test_names'][name]
@@ -400,45 +412,91 @@ class AnalyticsBillingCiTest(unittest.TestCase):
                     suite.set('skipped', '1')
                 self.scenario(self.edit(name, skip))
 
-    def test_venue_review_browser_cases_are_mandatory_and_cannot_be_skipped(self):
-        code = python_step(self.workflow, 'Assert full Mini App browser smoke results')
-        inventory = next(ast.literal_eval(node.value) for node in ast.parse(code).body
-                         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                         and node.targets[0].id == 'required_specs')
-        specs = [{'file': file, 'title': title,
-                  'tests': [{'status': 'expected', 'expectedStatus': 'passed', 'results': [{'status': 'passed'}]}
-                            for _ in range(count)]} for (file, title), count in inventory.items()]
-        reviews = [index for index, spec in enumerate(specs) if spec['title'].startswith(('review F', 'payment total validation', 'legacy CREATE explicit', 'legacy sales choice', 'legacy choice', 'ordinary CREATE authoritative', 'stats financial redesign', 'stats shell', 'stats overview panel')) or spec['file'] in {'venue-booking-attention.spec.ts', 'venue-products-category.spec.ts', 'accounting-percent.spec.ts', 'accounting-chat-reconciliation.spec.ts', 'accounting-shift-clarity.spec.ts', 'accounting-midnight.spec.ts', 'accounting-sections.spec.ts'}]
-        self.assertEqual(len(reviews), 146)
-        minimum = next(ast.literal_eval(node.value) for node in ast.parse(code).body
-                       if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                       and node.targets[0].id == 'minimum_executed')
-        while sum(len(spec['tests']) for spec in specs) < minimum:
-            specs.append({'file': 'additional.spec.ts', 'title': f'additional {len(specs)}', 'tests': [
-                {'status': 'expected', 'expectedStatus': 'passed', 'results': [{'status': 'passed'}]}]})
+    def test_browser_shards_require_each_discovered_result_and_mandatory_spec(self):
+        specs = [{'file': file, 'title': title, 'id': str(index),
+                  'tests': [{'projectName': 'chromium' if project == 0 else f'browser-{project}',
+                             'status': 'expected', 'expectedStatus': 'passed',
+                             'results': [{'status': 'passed', 'retry': 0, 'errors': []}]}
+                            for project in range(count)]}
+                 for index, ((file, title), count) in enumerate(smoke.REQUIRED_SPECS.items())]
+        review_cases = [
+            index for index, spec in enumerate(specs)
+            if spec['title'].startswith(('review F', 'payment total validation', 'legacy CREATE explicit',
+                                         'legacy sales choice', 'legacy choice', 'ordinary CREATE authoritative',
+                                         'stats financial redesign', 'stats shell', 'stats overview panel'))
+            or spec['file'] in {'venue-booking-attention.spec.ts', 'venue-products-category.spec.ts',
+                                'accounting-percent.spec.ts', 'accounting-chat-reconciliation.spec.ts',
+                                'accounting-shift-clarity.spec.ts', 'accounting-midnight.spec.ts',
+                                'accounting-sections.spec.ts'}
+        ]
+        self.assertEqual(len(review_cases), 146)
+        while sum(len(spec['tests']) for spec in specs) < smoke.MINIMUM_EXECUTED:
+            key = f'additional-{len(specs)}'
+            specs.append({'file': 'additional.spec.ts', 'title': key, 'id': key, 'tests': [
+                {'projectName': 'chromium', 'status': 'expected', 'expectedStatus': 'passed',
+                 'results': [{'status': 'passed', 'retry': 0, 'errors': []}]}]})
+        split = len(specs) // 2
         with tempfile.TemporaryDirectory(prefix='venue-review-browser-ci-') as directory:
-            report = Path(directory) / 'browser.json'
-            def check(index=None, skipped=False):
-                current = json.loads(json.dumps(specs))
-                count = sum(len(spec['tests']) for spec in current)
-                if index is not None:
-                    if skipped:
-                        current[index]['tests'][0]['status'] = 'skipped'
-                    else:
-                        current[index]['title'] = 'unrelated replacement'
-                report.write_text(json.dumps({'suites': [{'specs': current}], 'errors': [], 'stats': {
-                    'expected': count - int(skipped), 'unexpected': 0, 'flaky': 0, 'skipped': int(skipped)}}))
-                output = io.StringIO()
-                with contextlib.redirect_stdout(output):
-                    exec(compile(code.replace('Path("playwright-results.json")', f'Path({str(report)!r})'),
-                                 'actual browser CI gate', 'exec'), {})
-            check()
-            for index in reviews:
-                with self.assertRaises(SystemExit):
-                    check(index)
-                with self.assertRaises(SystemExit):
-                    check(index, skipped=True)
+            root = Path(directory)
 
+            def write(name, selected, shard=None, list_only=False):
+                selected = json.loads(json.dumps(selected))
+                count = sum(len(spec['tests']) for spec in selected)
+                if list_only:
+                    for spec in selected:
+                        for test in spec['tests']:
+                            test.update(status='skipped', results=[])
+                (root / name).write_text(json.dumps({
+                    'suites': [{'specs': selected}], 'errors': [],
+                    'config': {'shard': {'current': shard, 'total': 2} if shard else None},
+                    'stats': {'expected': 0 if list_only else count, 'unexpected': 0,
+                              'flaky': 0, 'skipped': count if list_only else 0},
+                }))
+
+            def discover(first, second):
+                write('list-all.json', first + second, list_only=True)
+                write('list-1.json', first, 1, list_only=True)
+                write('list-2.json', second, 2, list_only=True)
+
+            first, second = specs[:split], specs[split:]
+            discover(first, second)
+            for shard, selected in enumerate((first, second), start=1):
+                write('results.json', selected, shard)
+                smoke.verify(root, shard)
+                with self.assertRaisesRegex(SystemExit, 'incorrect Playwright execution shard'):
+                    smoke.verify(root, 3 - shard)
+                write('results.json', selected[1:], shard)
+                with self.assertRaisesRegex(SystemExit, 'execution inventory differs'):
+                    smoke.verify(root, shard)
+                for mutation in ({'status': 'skipped'}, {'results': []},
+                                 {'results': [{'status': 'passed', 'retry': 1, 'errors': []}]}):
+                    altered = json.loads(json.dumps(selected))
+                    altered[0]['tests'][0].update(mutation)
+                    write('results.json', altered, shard)
+                    with self.assertRaisesRegex(SystemExit, 'non-passing Playwright result'):
+                        smoke.verify(root, shard)
+            write('list-2.json', [first[0], *second[1:]], 2, list_only=True)
+            with self.assertRaisesRegex(SystemExit, 'do not partition'):
+                smoke.verify(root, 1)
+            discover([{**first[0], 'title': 'unrelated replacement'}, *first[1:]], second)
+            with self.assertRaisesRegex(SystemExit, 'mandatory Playwright specs'):
+                smoke.verify(root, 1)
+            discover(first, second)
+            for index in review_cases:
+                shard = 1 if index < split else 2
+                selected = first if shard == 1 else second
+                offset = index if shard == 1 else index - split
+                altered = json.loads(json.dumps(selected))
+                with self.subTest(title=specs[index]['title']):
+                    altered[offset]['title'] = 'unrelated replacement'
+                    write('results.json', altered, shard)
+                    with self.assertRaisesRegex(SystemExit, 'execution inventory differs'):
+                        smoke.verify(root, shard)
+                    altered[offset]['title'] = specs[index]['title']
+                    altered[offset]['tests'][0]['status'] = 'skipped'
+                    write('results.json', altered, shard)
+                    with self.assertRaisesRegex(SystemExit, 'non-passing Playwright result'):
+                        smoke.verify(root, shard)
 
 
 if __name__ == '__main__':

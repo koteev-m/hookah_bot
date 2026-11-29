@@ -49,6 +49,7 @@ HISTORICAL_GOOD = {'attempt': 1,
 
 # Synthetic future-contract evidence; the historical observation above stays intact.
 COMPOSE_GROUPS = ('compose-cutover', 'compose-prerequisite', 'compose-runtime')
+COMPOSE_DEPENDENCIES = (*COMPOSE_GROUPS, 'docker')
 GOOD = copy.deepcopy(HISTORICAL_GOOD)
 GOOD.update(headSha='a' * 40, databaseId=1)
 GOOD['jobs'].extend(dict(name=name, status='completed', conclusion='success')
@@ -260,7 +261,21 @@ class ReleaseCiTest(unittest.TestCase):
         self.assertIn('cp "$root/scripts/staging_release.py" "$fixture/scripts/"', isolated)
         self.assertIn('--require-linux-ssh --before-supervisor-source', cutover)
         self.assertIn("HT12X_REQUIRE_LIBPQ_MAJOR: '18'", cutover)
-        self.assertIn('scripts/test-v126-staging-prerequisite-sync.sh', jobs['compose-prerequisite'])
+        self.assertIn('scripts/test-v126-staging-prerequisite-sync.sh --core', jobs['compose-prerequisite'])
+        docker = jobs['docker']
+        self.assertIn('scripts/test-v126-staging-prerequisite-sync.sh --post-sync-tail', docker)
+        self.assertIn('install age', step_run(docker, 'Provision age for the local media recovery fixture'))
+        self.assertIn('scripts/test-production-media-restore.py', docker)
+        self.assertIn('verified: ${{ steps.compose-fixtures.outputs.verified }}', docker)
+        self.assertIn('Confirm relocated Compose fixture completion\n'
+                      '        id: compose-fixtures\n'
+                      '        run: echo \'verified=true\' >> "$GITHUB_OUTPUT"', docker)
+        self.assertEqual(workflow.count('Exercise staging admission guard fixtures'), 1)
+        self.assertIn('Exercise staging admission guard fixtures', runtime)
+        fixture = (ROOT / 'test-v126-staging-prerequisite-sync.sh').read_text()
+        self.assertIn('run_post_sync_failures 1 24', fixture)
+        self.assertIn('run_post_sync_failures 25 40', fixture)
+        self.assertIn('run_post_sync_failures 1 40', fixture)
         self.assertIn('show 09e19461cf54376714ae51f2d4c9e480f8365d8e:scripts/v126-cutover.sh', harness)
         self.assertIn('--before-supervisor-source "${TEST_ROOT}/v126-supervisor-before.sh"', harness)
         ordered = ('scripts/test-v126-linux-runtime.py --require-hosted-ci',
@@ -300,24 +315,26 @@ class ReleaseCiTest(unittest.TestCase):
         self.assertEqual(body.count('if: ${{ always() }}'), 2)
         match = re.search(r'^    needs: \[(.+)\]$', header, re.M)
         self.assertIsNotNone(match)
-        self.assertEqual(sorted(match[1].split(', ')), list(COMPOSE_GROUPS))
+        self.assertEqual(sorted(match[1].split(', ')), list(COMPOSE_DEPENDENCIES))
         self.assertIn('COMPOSE_NEEDS: ${{ toJSON(needs) }}', body)
         command = step_run(body, 'Require all Compose groups to complete successfully')
         def aggregate(doc):
             return subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', command],
                                   env=dict(os.environ, COMPOSE_NEEDS=json.dumps(doc)),
                                   capture_output=True, text=True, timeout=10)
-        for results in itertools.product(('success', 'failure', 'skipped', 'cancelled', '', None), repeat=3):
+        for results in itertools.product(('success', 'failure', 'skipped', 'cancelled', '', None), repeat=len(COMPOSE_GROUPS)):
             doc = {name: dict(result=result, outputs={'verified': 'true'})
-                   for name, result in zip(COMPOSE_GROUPS, results)}
+                   for name, result in zip(COMPOSE_DEPENDENCIES, (*results, 'success'))}
             with self.subTest(results=results):
                 self.assertEqual(aggregate(doc).returncode == 0, all(r == 'success' for r in results))
-        good = {name: dict(result='success', outputs={'verified': 'true'}) for name in COMPOSE_GROUPS}
-        for name in COMPOSE_GROUPS:
-            for mutation in ('missing-job', 'missing-result', 'missing-output', 'false-output', 'boolean-output'):
+        good = {name: dict(result='success', outputs={'verified': 'true'}) for name in COMPOSE_DEPENDENCIES}
+        for name in COMPOSE_DEPENDENCIES:
+            for mutation in ('missing-job', 'missing-result', 'failure', 'skipped', 'cancelled',
+                             'missing-output', 'false-output', 'boolean-output'):
                 doc = copy.deepcopy(good)
                 if mutation == 'missing-job': del doc[name]
                 elif mutation == 'missing-result': del doc[name]['result']
+                elif mutation in ('failure', 'skipped', 'cancelled'): doc[name]['result'] = mutation
                 elif mutation == 'missing-output': del doc[name]['outputs']
                 else: doc[name]['outputs']['verified'] = True if mutation == 'boolean-output' else 'false'
                 with self.subTest(name=name, mutation=mutation): self.assertNotEqual(aggregate(doc).returncode, 0)
