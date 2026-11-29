@@ -32,7 +32,12 @@ class PortableResultGateTest(unittest.TestCase):
         self.assertLess(job.index('Assert portable release browser results'), job.index('Run Mini App browser smoke shard'))
         for shard, body in enumerate((job, other), 1):
             self.assertIn(f'--shard={shard}/2 --workers=2 --retries=0', body)
-            self.assertIn(f'check_miniapp_smoke_results.py "${{{{ runner.temp }}}}/miniapp-smoke" {shard}', body)
+            smoke = body.split(f'      - name: Run Mini App browser smoke shard {shard}/2\n', 1)[1]
+            self.assertIn('REPORT_DIR="$RUNNER_TEMP/miniapp-smoke"', smoke)
+            self.assertIn('test -s "$REPORT_DIR/list-all.json"', smoke)
+            self.assertIn('test -s "$REPORT_DIR/list-$shard.json"', smoke)
+            self.assertIn(f'check_miniapp_smoke_results.py "$RUNNER_TEMP/miniapp-smoke" {shard}', smoke)
+            self.assertNotIn('${{ runner.temp }}', smoke)
             self.assertNotIn('    needs:', body)
         self.assertNotIn('Build portable Mini App release', other)
         self.assertNotIn('npm run build', other)

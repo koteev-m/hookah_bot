@@ -1493,20 +1493,22 @@ jobs:
           CI: "1"
           TZ: UTC
           MINIAPP_E2E_PORT: "5174"
-          REPORT_DIR: ${{ runner.temp }}/miniapp-smoke
         run: |
+          REPORT_DIR="$RUNNER_TEMP/miniapp-smoke"
           mkdir "$REPORT_DIR"
           PLAYWRIGHT_JSON_OUTPUT_FILE="$REPORT_DIR/list-all.json" \
             npm run e2e:smoke -- --fully-parallel --list --reporter=json >/dev/null
+          test -s "$REPORT_DIR/list-all.json"
           for shard in 1 2; do
             PLAYWRIGHT_JSON_OUTPUT_FILE="$REPORT_DIR/list-$shard.json" \
               npm run e2e:smoke -- --fully-parallel --shard="$shard/2" --list --reporter=json >/dev/null
+            test -s "$REPORT_DIR/list-$shard.json"
           done
           PLAYWRIGHT_JSON_OUTPUT_FILE="$REPORT_DIR/results.json" \
             npm run e2e:smoke -- --fully-parallel --shard=1/2 --workers=2 --retries=0 --reporter=list,json
       - name: Assert Mini App browser smoke shard 1/2 results
         if: ${{ !cancelled() }}
-        run: python3 -B scripts/check_miniapp_smoke_results.py "${{ runner.temp }}/miniapp-smoke" 1
+        run: python3 -B scripts/check_miniapp_smoke_results.py "$RUNNER_TEMP/miniapp-smoke" 1
 
   miniapp-e2e-smoke:
     runs-on: ubuntu-26.04
@@ -1538,20 +1540,22 @@ jobs:
           CI: "1"
           TZ: UTC
           MINIAPP_E2E_PORT: "5174"
-          REPORT_DIR: ${{ runner.temp }}/miniapp-smoke
         run: |
+          REPORT_DIR="$RUNNER_TEMP/miniapp-smoke"
           mkdir "$REPORT_DIR"
           PLAYWRIGHT_JSON_OUTPUT_FILE="$REPORT_DIR/list-all.json" \
             npm run e2e:smoke -- --fully-parallel --list --reporter=json >/dev/null
+          test -s "$REPORT_DIR/list-all.json"
           for shard in 1 2; do
             PLAYWRIGHT_JSON_OUTPUT_FILE="$REPORT_DIR/list-$shard.json" \
               npm run e2e:smoke -- --fully-parallel --shard="$shard/2" --list --reporter=json >/dev/null
+            test -s "$REPORT_DIR/list-$shard.json"
           done
           PLAYWRIGHT_JSON_OUTPUT_FILE="$REPORT_DIR/results.json" \
             npm run e2e:smoke -- --fully-parallel --shard=2/2 --workers=2 --retries=0 --reporter=list,json
       - name: Assert Mini App browser smoke shard 2/2 results
         if: ${{ !cancelled() }}
-        run: python3 -B scripts/check_miniapp_smoke_results.py "${{ runner.temp }}/miniapp-smoke" 2
+        run: python3 -B scripts/check_miniapp_smoke_results.py "$RUNNER_TEMP/miniapp-smoke" 2
 
   docker:
     runs-on: ubuntu-latest
