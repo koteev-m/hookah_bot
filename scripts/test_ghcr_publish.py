@@ -100,10 +100,12 @@ class PublicationTests(unittest.TestCase):
             self.gate()
 
     def test_gate_denies_unverified_compose_and_untrusted_event(self):
-        self.needs['compose-runtime']['outputs'] = {}
-        with self.assertRaisesRegex(SystemExit, 'Compose verification'):
-            self.gate()
-        self.needs['compose-runtime']['outputs'] = {'verified': 'true'}
+        for name in ('compose-cutover', 'compose-runtime', 'compose-prerequisite', 'docker'):
+            with self.subTest(job=name):
+                self.needs[name]['outputs'] = {}
+                with self.assertRaisesRegex(SystemExit, 'Compose verification'):
+                    self.gate()
+                self.needs[name]['outputs'] = {'verified': 'true'}
         for key, value in [('GITHUB_EVENT_NAME', 'pull_request'), ('GITHUB_REF', 'refs/heads/feature'),
                            ('GITHUB_REPOSITORY', 'other/repo')]:
             with self.subTest(key=key), patch.dict(self.env, {key: value}):

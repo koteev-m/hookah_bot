@@ -67,9 +67,9 @@ python3 -B scripts/check_portable_release_results.py miniapp/playwright-portable
 ```
 
 Set `PLAYWRIGHT_JSON_OUTPUT_FILE=playwright-portable-results.json` for that browser run. The existing
-`miniapp-e2e-smoke` CI job builds once with a deliberately wrong dev override, then runs the separate
+`miniapp` CI job builds once with a deliberately wrong dev override, then runs the separate
 portable suite in Chromium/WebKit and rejects missing/duplicate/skipped/flaky/retried cases. The
-unchanged full Chromium inventory runs separately; portable tests are excluded from that inventory.
+full Chromium smoke inventory runs across `miniapp` and `miniapp-e2e-smoke` and excludes portable tests.
 The portable suite serves identical `dist` bytes at two synthetic HTTPS browser origins and mocks
 API/Telegram transport without contacting staging/production. Redirect cases use an ephemeral
 local TLS server/proxy and an OpenSSL-generated certificate (no system trust changes); installed
@@ -5225,17 +5225,57 @@ critical path. Total runner minutes can increase because setup is repeated. A su
 CI run must establish correctness and elapsed time for its exact SHA; no staging deploy is needed
 for this CI-only change.
 
+### HT-CI-PERFORMANCE-OPTIMIZATION-01
+
+The workflow keeps the same 15 mandatory check names. The three route/security
+groups are billing and analytics in `backend-release-critical-routes`, venue
+and platform in `backend-venue-booking-rbac`, and guest and Telegram in
+`backend-telegram-lightweight`. Each runner forces fresh execution and verifies
+its own JUnit results against the shared 111-suite inventory and a marker for
+its run ID, attempt and SHA. One execution of `TelegramKeyboardsTest` supplies
+both applicable JUnit assertions. The menu mutation and integrity gates execute
+separately on the venue and Telegram runners respectively.
+
+`miniapp` builds once with the portable release environment, verifies the
+Chromium and WebKit portable suite, and runs smoke shard 1. `miniapp-e2e-smoke`
+runs smoke shard 2 on a separate runner. Both use the pinned Playwright image.
+Each compares its fresh results against exact test identities from discovery
+and verifies that both shard selections partition the full inventory. The
+execution floor and required title counts apply to the full inventory. Every
+selected test must have exactly one passing attempt. The live accounting
+browser and PostgreSQL proofs use Ubuntu 24.04 with a strict APT index refresh.
+The npm cache stores package downloads keyed by the lockfile. Gradle uses
+the pinned action's native cache and requires fresh route/security tests.
+
+`compose-prerequisite` runs the core fixture group and post-sync failure cases
+1–24. The `docker` runner runs cases 25–40 under the same endpoint guard and
+performs the disposable media recovery rehearsal after image reproducibility.
+The shared staging-admission syntax and fixture checks run once on
+`compose-runtime`. Both `compose` and the main-only GHCR publication gate
+require the Docker fixture completion output as well as the three Compose
+group outputs. The unpartitioned local prerequisite command still runs all
+cases. Workflows and artifacts retain their source and publication checks.
+
+Hosted observations from runs 46203831484, 46209685958 attempt 2 and 46172977061
+put the old route/security step at 14:09–24:14 for 2053 tests. The browser smoke
+used two workers, with the longest spec file constraining scheduling. The slow
+Compose prerequisite group spent about six minutes on cases 25–40. The
+rebalanced path is estimated at 17–20 minutes to mandatory checks, with roughly
+another 2–3 minutes for main-only GHCR publication. These are projections from
+prior step timings. Hosted runner scheduling, browser balance and cold caches
+need measurement on the exact new SHA.
+
 ### Required check expectations
 
 Expectations:
 - All required jobs must be green before merge/release.
-- `backend-release-critical-routes` has separate required steps. The non-PostgreSQL route/security
-  selector explicitly executes both menu repository/route suites plus Telegram, resolve, H2
+- The three release-critical route/security groups explicitly execute both menu
+  repository/route suites plus Telegram, resolve, H2
   activation/teardown, mutation-coordinator, order, tab, staff-call, shift-extension, support and
   promotion route/repository/audit classes; its per-class XML assertion fails on a
-  missing/zero/skipped/failing suite. The mandatory PostgreSQL section uses two sequential worker
-  steps with `JAVA_TOOL_OPTIONS=-Dapi.version=1.44`: the first runs and immediately parses
-  `VenueMenuOptionNormalizationConcurrencyPostgresTest` at minimum `44`; the second runs
+  missing/zero/skipped/failing suite. The venue and Telegram jobs run the separate mandatory
+  PostgreSQL gates with `JAVA_TOOL_OPTIONS=-Dapi.version=1.44`. The venue job runs and immediately
+  parses `VenueMenuOptionNormalizationConcurrencyPostgresTest` at minimum `44`. The Telegram job runs
   `GuestTableContextActivationPostgresTest`, `SupportThreadReadConcurrencyPostgresTest`,
   `PromotionConfigurationConcurrencyPostgresTest`, `VenueStaffMutationConcurrencyPostgresTest`,
   `GuestOrderIdempotencyConcurrencyPostgresTest`, `VenueOnboardingConcurrencyPostgresTest`,
@@ -5281,9 +5321,9 @@ Expectations:
   inert containers; it records actual CLI/server versions and verifies cleanup. Local fixture
   results without daemon isolation do not satisfy this CI gate. All other external operations are mocked;
   neither harness may call real SSH, host PostgreSQL, Caddy, systemd, Telegram or staging.
-- `miniapp-e2e-smoke` parses the full structured Playwright JSON and requires at least `216`
-  executed with zero failure, flaky, skipped, runner error, missing result, non-passing expectation
-  or failed attempt. It additionally fails unless both exact `booking-label-parity.spec.ts` cases,
+- `miniapp` and `miniapp-e2e-smoke` verify their assigned Playwright results against the full
+  inventory of at least `1025` tests. Every assigned case must execute exactly once and pass.
+  The mandatory inventory includes both exact `booking-label-parity.spec.ts` cases,
   the exact replay-one/missing-configuration-zero staff-alert counter cases and all three exact
   Guest surface/deep-link guard cases plus the exact late-previous-surface response guard pass.
 - If CI is red, first identify the failing job, failing test class, failing test name, assertion/error and first useful stack frame.
