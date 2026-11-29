@@ -33478,7 +33478,12 @@ test('release findings application draft survives ended visit and remains privat
     { ...active, tableSessionActive:false, tableSessionStatus:'EXPIRED', tableSessionInactiveReason:'TABLE_SESSION_EXPIRED' } : active)))
   await page.goto(`?mode=guest&screen=menu&table_token=${active.tableToken}&tableSessionId=${active.tableSessionId}`)
   await openGuestBusinessFromProfile(page)
-  const labels = ['Название заведения', 'Город', 'Контакт для связи', 'Дополнительная информация (необязательно)']
+  const labels = [
+    'Название заведения',
+    'Страна и город (регион при необходимости)',
+    'Контакт для связи',
+    'Дополнительная информация (необязательно)'
+  ]
   const values = ['Черновик посетителя', 'Казань', '@draft_contact', 'Комментарий гостя']
   for (let i=0; i<labels.length; i++) await page.getByLabel(labels[i], {exact:true}).fill(values[i])
   expired = true
