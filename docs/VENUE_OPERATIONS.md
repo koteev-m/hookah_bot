@@ -324,6 +324,29 @@ Canonical dependencies:
 - `docs/TESTING_QA_SMOKE_STRATEGY.md` for validation commands, staging policy and operational smoke strategy.
 - `docs/DEPLOYMENT_RUNBOOK.md` for release/deploy, logs, staging smoke and incident operations.
 
+## Automatic venue time zone
+
+During onboarding enter the country and city, for example `Россия, Томск`. In Venue Mini App
+settings choose the country and enter the city. For a shared city name append the region after
+a comma, for example `Советск, Калининградская область`. Bot location edits accept the same
+country-and-city input and preserve the existing country for city-only input. Older city-only
+Russian onboarding data is still accepted when the name does not also occur in another supported country. A city outside the catalogue requires verifying the
+country and official name or contacting support. The lookup works offline.
+
+`venue_settings.timezone` is the source for venue-local dates and times. Guest booking forms
+send local date and time for interpretation on the server, including when the guest is in
+another zone. Seating accepts venue-local times, staff schedule and promotion windows use the
+venue zone, and accounting records retain the zone captured when the shift opened.
+
+A cross-zone edit on a draft is rejected if there are bookings, seatings, sessions, staff
+profiles or shifts, promotions, orders, visits, date-specific hours or accounting shifts.
+The same restriction applies after the draft stage to keep in-flight requests and existing
+history stable. The card remains unchanged, including other edits submitted in the same save.
+Use support for a move that needs a separate review of venue records. Old settings retain
+their existing zone. Missing or invalid legacy values keep the deterministic booking
+fallback. The migration only adds nullable region metadata. Coverage and source attribution
+are in the [offline catalogue](../backend/app/src/main/resources/venue-geography/README.md).
+
 ## Venue Mode Areas
 
 | Area | Purpose | Current implementation from docs | Target / gap |

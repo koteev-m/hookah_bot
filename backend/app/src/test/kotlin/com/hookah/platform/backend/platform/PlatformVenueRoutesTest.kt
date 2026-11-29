@@ -101,7 +101,7 @@ class PlatformVenueRoutesTest {
                 client.post("/api/platform/venues") {
                     headers { append(HttpHeaders.Authorization, "Bearer $token") }
                     contentType(ContentType.Application.Json)
-                    setBody("""{"name":"Draft Venue"}""")
+                    setBody("""{"name":"Draft Venue","city":"Россия, Томск"}""")
                 }
 
             assertEquals(HttpStatusCode.OK, createResponse.status)

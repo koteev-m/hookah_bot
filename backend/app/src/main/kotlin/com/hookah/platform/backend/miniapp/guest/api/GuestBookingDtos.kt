@@ -5,17 +5,21 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class GuestBookingCreateRequest(
     val venueId: Long,
-    val scheduledAt: String,
+    val scheduledAt: String? = null,
     val partySize: Int? = null,
     val comment: String? = null,
+    val scheduledLocalDate: String? = null,
+    val scheduledLocalTime: String? = null,
 )
 
 @Serializable
 data class GuestBookingUpdateRequest(
     val bookingId: Long,
-    val scheduledAt: String,
+    val scheduledAt: String? = null,
     val partySize: Int? = null,
     val comment: String? = null,
+    val scheduledLocalDate: String? = null,
+    val scheduledLocalTime: String? = null,
 )
 
 @Serializable
@@ -60,4 +64,5 @@ data class GuestBookingResponse(
 @Serializable
 data class GuestBookingListResponse(
     val items: List<GuestBookingResponse>,
+    val suggestedBookingDate: String? = null,
 )

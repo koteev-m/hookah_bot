@@ -1455,6 +1455,7 @@ jobs:
         run: |
           JAVA_TOOL_OPTIONS=-Dapi.version=1.44 _JAVA_OPTIONS=-Xmx4g \
             ./gradlew --no-daemon --max-workers=1 :backend:app:test \
+            --tests "com.hookah.platform.backend.location.VenueTimezoneTest" \
             --tests "com.hookah.platform.backend.analytics.AnalyticsFoundationH2Test" \
             --tests "com.hookah.platform.backend.analytics.AnalyticsFoundationPostgresTest" \
             --tests "com.hookah.platform.backend.telegram.TelegramDialogStateMigrationTest" \
@@ -1484,6 +1485,11 @@ jobs:
           exit_events = report_dir / "TEST-com.hookah.platform.backend.miniapp.guest.GuestExitEventMigrationTest.xml"
           required_suites = [
               ("Guest exit and exact chat binding migrations", exit_events, 4),
+              (
+                  "Venue geography and PostgreSQL V147 to V148 migration",
+                  report_dir / "TEST-com.hookah.platform.backend.location.VenueTimezoneTest.xml",
+                  5,
+              ),
               (
                   "H2 analytics foundation migration and rollback",
                   report_dir / "TEST-com.hookah.platform.backend.analytics.AnalyticsFoundationH2Test.xml",

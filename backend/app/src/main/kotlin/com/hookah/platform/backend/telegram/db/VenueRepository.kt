@@ -2,6 +2,10 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
+import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.location.VenueGeography
+import com.hookah.platform.backend.location.applyVenueLocalityTimezone
+import com.hookah.platform.backend.location.lockVenueLocation
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.telegram.TelegramRecipientLockRegistry
@@ -98,7 +102,7 @@ open class VenueRepository(
                     connection.prepareStatement(
                         """
                         SELECT v.id, v.name, v.city, v.address, v.country_code, v.formatted_address,
-                               v.latitude, v.longitude, v.guest_contact, v.card_description, v.status
+                               v.latitude, v.longitude, v.guest_contact, v.card_description, v.status, v.location_region
                         FROM venues v
                         LEFT JOIN venue_subscriptions vs ON vs.venue_id = v.id
                         WHERE v.status = ? AND v.catalog_listed = TRUE
@@ -177,7 +181,7 @@ open class VenueRepository(
                     connection.prepareStatement(
                         """
                         SELECT v.id, v.name, v.city, v.address, v.country_code, v.formatted_address,
-                               v.latitude, v.longitude, v.guest_contact, v.card_description, v.status
+                               v.latitude, v.longitude, v.guest_contact, v.card_description, v.status, v.location_region
                         FROM venues v
                         LEFT JOIN venue_subscriptions vs ON vs.venue_id = v.id
                         WHERE v.id = ?
@@ -226,6 +230,7 @@ open class VenueRepository(
         cardDescription: String?,
         actorId: Long,
         name: String? = null,
+        preserveAddress: Boolean = false,
     ): VenuePublicCardSettings? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
@@ -233,6 +238,35 @@ open class VenueRepository(
                 ds.connection.use { connection ->
                     connection.autoCommit = false
                     try {
+                        val before = connection.lockVenueLocation(venueId) ?: return@withContext null
+                        val requestedCity = city ?: before.cityAndRegion
+                        val requestedCountry = countryCode ?: before.countryCode
+                        val locationChanged =
+                            !VenueGeography.sameText(before.cityAndRegion, requestedCity) ||
+                                !VenueGeography.sameText(before.countryCode, requestedCountry)
+                        if (preserveAddress && locationChanged) {
+                            throw InvalidInputException(
+                                "При изменении города или региона укажите адрес заново либо очистите его.",
+                            )
+                        }
+                        val locality =
+                            if (locationChanged) {
+                                val resolved =
+                                    if (requestedCountry == null) {
+                                        VenueGeography.fromText(requestedCity)
+                                    } else {
+                                        VenueGeography.resolve(requestedCountry, requestedCity)
+                                    }
+                                resolved.also { connection.applyVenueLocalityTimezone(venueId, before, it) }
+                            } else {
+                                null
+                            }
+                        val currentCard = if (preserveAddress) loadPublicCardSettings(connection, venueId) else null
+                        val savedAddress = if (preserveAddress) currentCard?.address else address
+                        val savedFormattedAddress =
+                            if (preserveAddress) currentCard?.formattedAddress else formattedAddress
+                        val savedLatitude = if (preserveAddress) currentCard?.latitude else latitude
+                        val savedLongitude = if (preserveAddress) currentCard?.longitude else longitude
                         val updatedRows =
                             connection.prepareStatement(
                                 """
@@ -240,6 +274,7 @@ open class VenueRepository(
                                 SET city = ?,
                                     address = ?,
                                     country_code = ?,
+                                    location_region = ?,
                                     formatted_address = ?,
                                     latitude = ?,
                                     longitude = ?,
@@ -249,23 +284,24 @@ open class VenueRepository(
                                 WHERE id = ?
                                 """.trimIndent(),
                             ).use { statement ->
-                                statement.setString(1, city)
-                                statement.setString(2, address)
-                                statement.setString(3, countryCode)
-                                statement.setString(4, formattedAddress)
-                                if (latitude == null) {
-                                    statement.setNull(5, Types.DOUBLE)
-                                } else {
-                                    statement.setDouble(5, latitude)
-                                }
-                                if (longitude == null) {
+                                statement.setString(1, locality?.city ?: before.city)
+                                statement.setString(2, savedAddress)
+                                statement.setString(3, locality?.countryCode ?: before.countryCode)
+                                statement.setString(4, if (locality == null) before.region else locality.region)
+                                statement.setString(5, savedFormattedAddress)
+                                if (savedLatitude == null) {
                                     statement.setNull(6, Types.DOUBLE)
                                 } else {
-                                    statement.setDouble(6, longitude)
+                                    statement.setDouble(6, savedLatitude)
                                 }
-                                statement.setString(7, guestContact)
-                                statement.setString(8, cardDescription)
-                                statement.setLong(9, venueId)
+                                if (savedLongitude == null) {
+                                    statement.setNull(7, Types.DOUBLE)
+                                } else {
+                                    statement.setDouble(7, savedLongitude)
+                                }
+                                statement.setString(8, guestContact)
+                                statement.setString(9, cardDescription)
+                                statement.setLong(10, venueId)
                                 statement.executeUpdate()
                             }
                         if (updatedRows <= 0) {
@@ -532,7 +568,7 @@ open class VenueRepository(
         return connection.prepareStatement(
             """
             SELECT id, name, city, address, country_code, formatted_address, latitude, longitude,
-                   guest_contact, card_description
+                   guest_contact, card_description, location_region
             FROM venues
             WHERE id = ?
             """.trimIndent(),
@@ -551,6 +587,7 @@ open class VenueRepository(
                         longitude = rs.getDouble("longitude").takeIf { !rs.wasNull() },
                         guestContact = rs.getString("guest_contact"),
                         cardDescription = rs.getString("card_description"),
+                        region = rs.getString("location_region"),
                     )
                 } else {
                     null
@@ -724,6 +761,7 @@ open class VenueRepository(
             longitude = rs.getDouble("longitude").takeIf { !rs.wasNull() },
             guestContact = rs.getString("guest_contact"),
             cardDescription = rs.getString("card_description"),
+            region = rs.getString("location_region"),
         )
     }
 
@@ -783,6 +821,7 @@ data class CatalogVenueShort(
     val longitude: Double? = null,
     val guestContact: String? = null,
     val cardDescription: String? = null,
+    val region: String? = null,
 )
 
 data class VenuePublicCardSettings(
@@ -796,6 +835,7 @@ data class VenuePublicCardSettings(
     val longitude: Double?,
     val guestContact: String?,
     val cardDescription: String?,
+    val region: String? = null,
 )
 
 data class StaffChatStatus(

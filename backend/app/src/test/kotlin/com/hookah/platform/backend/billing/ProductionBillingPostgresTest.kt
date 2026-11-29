@@ -101,7 +101,7 @@ class ProductionBillingPostgresTest {
             upgraded.validate()
             assertEquals(0, upgraded.migrate().migrationsExecuted)
             val current = flyway().load()
-            assertEquals(4, current.migrate().migrationsExecuted)
+            assertEquals(5, current.migrate().migrationsExecuted)
             current.validate()
             assertEquals(0, current.migrate().migrationsExecuted)
             assertEquals(3L, ds.number("SELECT sum(days) FROM billing_adjustments WHERE operation_key IS NULL"))

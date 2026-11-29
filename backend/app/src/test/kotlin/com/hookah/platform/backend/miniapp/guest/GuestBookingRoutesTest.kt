@@ -67,7 +67,7 @@ class GuestBookingRoutesTest {
             client.get("/health")
 
             val venueId = seedVenue(jdbcUrl, VenueStatus.PUBLISHED.dbValue)
-            setVenueTimezone(jdbcUrl, venueId, "Europe/Moscow")
+            setVenueTimezone(jdbcUrl, venueId, "Asia/Vladivostok")
             seedSubscription(jdbcUrl, venueId)
             seedUser(jdbcUrl, TELEGRAM_USER_ID)
             val managerId = 777777L
@@ -83,7 +83,7 @@ class GuestBookingRoutesTest {
                     }
                     setBody(
                         """
-                        {"venueId":$venueId,"scheduledAt":"2030-01-10T18:30:00Z","partySize":4,"comment":"window"}
+                        {"venueId":$venueId,"scheduledLocalDate":"2030-01-10","scheduledLocalTime":"00:30","partySize":4,"comment":"window"}
                         """.trimIndent(),
                     )
                 }
@@ -91,6 +91,7 @@ class GuestBookingRoutesTest {
             val created = json.parseToJsonElement(createResponse.bodyAsText()).jsonObject
             val bookingId = created.getValue("bookingId").jsonPrimitive.content.toLong()
             assertEquals("pending", created.getValue("status").jsonPrimitive.content)
+            assertEquals(Instant.parse("2030-01-09T14:30:00Z"), persistedBookingTime(jdbcUrl, bookingId).scheduledAt)
             assertEquals("2030-01-10" to 1, bookingDisplay(jdbcUrl, bookingId))
 
             val updateResponse =
@@ -101,11 +102,12 @@ class GuestBookingRoutesTest {
                     }
                     setBody(
                         """
-                        {"bookingId":$bookingId,"scheduledAt":"2030-01-10T19:00:00Z","partySize":5,"comment":"near stage"}
+                        {"bookingId":$bookingId,"scheduledLocalDate":"2030-01-10","scheduledLocalTime":"19:00","partySize":5,"comment":"near stage"}
                         """.trimIndent(),
                     )
                 }
             assertEquals(HttpStatusCode.OK, updateResponse.status)
+            assertEquals(Instant.parse("2030-01-10T09:00:00Z"), persistedBookingTime(jdbcUrl, bookingId).scheduledAt)
 
             val managerToken = issueToken(config, managerId)
             val confirmResponse =

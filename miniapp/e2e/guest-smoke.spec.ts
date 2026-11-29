@@ -1998,7 +1998,7 @@ async function mockGuestApi(
   }> = []
   let submittedOrderItems: AddBatchItemPayload[] = []
   let activeBillRequestId: number | null = null
-  const bookingUpdateRequests: Array<{ venueId: number; bookingId: number; scheduledAt: string; partySize?: number | null; comment?: string | null }> = []
+  const bookingUpdateRequests: Array<{ venueId: number; bookingId: number; scheduledLocalDate?: string; scheduledLocalTime?: string; partySize?: number | null; comment?: string | null }> = []
   const bookingCancelRequests: Array<{ venueId: number; bookingId: number }> = []
   const staffCallRequests: Array<{ tableToken: string; tableSessionId: number; reason: string; comment?: string | null }> = []
   let staffCallStatuses: Array<{
@@ -2313,7 +2313,7 @@ async function mockGuestApi(
 
     if (path === '/api/guest/booking' && request.method() === 'GET') {
       const venueId = Number(url.searchParams.get('venueId'))
-      await route.fulfill(jsonResponse({ items: bookings.filter((booking) => booking.venueId === venueId) }))
+      await route.fulfill(jsonResponse({ items: bookings.filter((booking) => booking.venueId === venueId), suggestedBookingDate: "2030-01-11" }))
       return
     }
 
@@ -2328,14 +2328,15 @@ async function mockGuestApi(
       }
       const body = (await request.postDataJSON()) as {
         venueId: number
-        scheduledAt: string
+        scheduledLocalDate: string
+        scheduledLocalTime: string
         partySize?: number | null
         comment?: string | null
       }
       const booking = buildGuestBooking({
         bookingId: nextBookingId++,
         venueId: body.venueId,
-        scheduledAt: body.scheduledAt,
+        scheduledAt: `${body.scheduledLocalDate}T${body.scheduledLocalTime}:00+03:00`,
         scheduledAtDisplay: '11.01.2030, 19:00',
         scheduledLocalDate: '2030-01-11',
         scheduledLocalTime: '19:00',
@@ -2354,7 +2355,8 @@ async function mockGuestApi(
     const venueId = Number(url.searchParams.get('venueId'))
     const body = request.method() === 'POST' ? (await request.postDataJSON()) as {
       bookingId: number
-      scheduledAt?: string
+      scheduledLocalDate?: string
+      scheduledLocalTime?: string
       partySize?: number | null
       comment?: string | null
       attendanceScheduleVersion?: number | null
@@ -2369,13 +2371,16 @@ async function mockGuestApi(
       bookingUpdateRequests.push({
         venueId,
         bookingId: booking.bookingId,
-        scheduledAt: body?.scheduledAt ?? booking.scheduledAt,
+        scheduledLocalDate: body?.scheduledLocalDate,
+        scheduledLocalTime: body?.scheduledLocalTime,
         partySize: body?.partySize ?? null,
         comment: body?.comment ?? null
       })
       booking.status = 'pending'
       booking.statusLabel = 'Ожидает подтверждения'
-      booking.scheduledAt = body?.scheduledAt ?? booking.scheduledAt
+      if (body?.scheduledLocalDate && body.scheduledLocalTime) {
+        booking.scheduledAt = `${body.scheduledLocalDate}T${body.scheduledLocalTime}:00+03:00`
+      }
       booking.scheduledAtDisplay = '11.01.2030, 20:30'
       booking.scheduledLocalDate = '2030-01-11'
       booking.scheduledLocalTime = '20:30'
@@ -3418,12 +3423,13 @@ async function mockVenueShiftExtensionApi(
         longitude?: number | null
         guestContact?: string | null
         cardDescription?: string | null
+        preserveAddress?: boolean
       }
-      const city = body.city?.trim() || null
-      const address = body.address?.trim() || null
-      const formattedAddress = body.formattedAddress?.trim() || null
-      const latitude = typeof body.latitude === 'number' ? body.latitude : null
-      const longitude = typeof body.longitude === 'number' ? body.longitude : null
+      const city = body.city?.trim() ?? publicCardSettings.city
+      const address = body.preserveAddress ? publicCardSettings.address : body.address?.trim() || null
+      const formattedAddress = body.preserveAddress ? publicCardSettings.formattedAddress : body.formattedAddress?.trim() || null
+      const latitude = body.preserveAddress ? publicCardSettings.latitude : body.latitude ?? null
+      const longitude = body.preserveAddress ? publicCardSettings.longitude : body.longitude ?? null
       const displayAddress =
         formattedAddress?.replace(/^Россия,\s*/, '') || [city, address].filter(Boolean).join(', ') || null
       publicCardSettings = {
@@ -3431,7 +3437,7 @@ async function mockVenueShiftExtensionApi(
         name: body.name?.trim() ?? publicCardSettings.name,
         city,
         address,
-        countryCode: body.countryCode?.trim().toUpperCase() || null,
+        countryCode: body.countryCode?.trim().toUpperCase() ?? publicCardSettings.countryCode,
         formattedAddress,
         displayAddress,
         latitude,
@@ -8588,7 +8594,7 @@ async function fillVenueOwnershipApplication(
   values: { venueName: string; city: string; contact: string; comment?: string }
 ) {
   await page.getByLabel('Название заведения').fill(values.venueName)
-  await page.getByLabel('Город', { exact: true }).fill(values.city)
+  await page.getByLabel('Страна и город (регион при необходимости)', { exact: true }).fill(values.city)
   await page.getByLabel('Контакт для связи').fill(values.contact)
   await page.getByLabel('Комментарий (необязательно)').fill(values.comment ?? '')
 }
@@ -9307,7 +9313,7 @@ test('ownership onboarding: owner submits edits and cancels an application with 
   await expect(page.getByRole('button', { name: 'Добавить заведение' })).toBeFocused()
   await page.getByRole('button', { name: 'Добавить заведение' }).click()
   await page.getByLabel('Название заведения').fill('Новая кальянная')
-  await page.getByLabel('Город', { exact: true }).fill('Самара')
+  await page.getByLabel('Страна и город (регион при необходимости)', { exact: true }).fill('Самара')
   await page.getByLabel('Контакт для связи').fill('@new_owner')
   await page.getByLabel('Комментарий (необязательно)').fill('Открытие в марте')
   await page.getByRole('button', { name: 'Отправить заявку' }).click()
@@ -9600,7 +9606,7 @@ test('ownership onboarding: lost response keeps the form and exact retry reuses 
   await openVenueSection(page, 'Мои заведения')
   await page.getByRole('button', { name: 'Добавить заведение' }).click()
   await page.getByLabel('Название заведения').fill('Северный дым')
-  await page.getByLabel('Город', { exact: true }).fill('Пермь')
+  await page.getByLabel('Страна и город (регион при необходимости)', { exact: true }).fill('Пермь')
   await page.getByLabel('Контакт для связи').fill('@north_owner')
   await page.getByLabel('Комментарий (необязательно)').fill('Сохранить при ошибке')
   await page.getByRole('button', { name: 'Отправить заявку' }).click()
@@ -9609,7 +9615,7 @@ test('ownership onboarding: lost response keeps the form and exact retry reuses 
   await expect(page.locator('.ownership-workspace > .error-card')).toHaveAttribute('role', 'alert')
   await expect(page.locator('.ownership-workspace > .error-card')).toBeFocused()
   await expect(page.getByLabel('Название заведения')).toHaveValue('Северный дым')
-  await expect(page.getByLabel('Город', { exact: true })).toHaveValue('Пермь')
+  await expect(page.getByLabel('Страна и город (регион при необходимости)', { exact: true })).toHaveValue('Пермь')
   await expect(page.getByLabel('Контакт для связи')).toHaveValue('@north_owner')
   await expect(page.getByLabel('Комментарий (необязательно)')).toHaveValue('Сохранить при ошибке')
   await expect(page.getByRole('button', { name: 'Отправить заявку' })).toBeEnabled()
@@ -10773,7 +10779,7 @@ test('guest opens my bookings from profile and manages booking actions', async (
 
   await expect(mixCard).toContainText('11.01.2030, 20:30')
   expect(api.getBookingUpdateRequests()).toHaveLength(1)
-  expect(api.getBookingUpdateRequests()[0]).toMatchObject({ venueId: 1, bookingId: 501, partySize: 4, comment: 'другой стол' })
+  expect(api.getBookingUpdateRequests()[0]).toMatchObject({ venueId: 1, bookingId: 501, scheduledLocalDate: '2030-01-11', scheduledLocalTime: '20:30', partySize: 4, comment: 'другой стол' })
 
   page.once('dialog', (dialog) => void dialog.accept())
   await mixCard.getByRole('button', { name: 'Отменить бронь' }).click()
@@ -17261,7 +17267,7 @@ test('venue manager configures public profile card settings', async ({ page }) =
   await expect(publicCard.getByRole('button', { name: 'Сохранить' })).toBeDisabled()
 
   await name.fill('Микс на Литейном')
-  const cityInput = publicCard.getByPlaceholder('Начните вводить город')
+  const cityInput = publicCard.getByPlaceholder('Город, регион при необходимости')
   await cityInput.focus()
   const focusStyle = await cityInput.evaluate((input) => {
     const styles = window.getComputedStyle(input)
@@ -17403,8 +17409,8 @@ test('venue public card failed save preserves manual location draft', async ({ p
   }
   expect(api.getUpdatePublicCardSettingsCalls()).toBe(0)
   releaseCard()
-  await expect(publicCard.getByPlaceholder('Начните вводить город')).toHaveValue('Москва')
-  await publicCard.getByPlaceholder('Начните вводить город').fill('Иннополис')
+  await expect(publicCard.getByPlaceholder('Город, регион при необходимости')).toHaveValue('Москва')
+  await publicCard.getByPlaceholder('Город, регион при необходимости').fill('Иннополис')
   await expect(publicCard.getByText('Ничего не найдено. Можно ввести город вручную.')).toBeVisible()
   await publicCard.getByPlaceholder('Улица, дом').fill('Баумана, 7')
   await publicCard.getByRole('button', { name: 'Ввести адрес вручную' }).click()
@@ -17412,7 +17418,7 @@ test('venue public card failed save preserves manual location draft', async ({ p
   await publicCard.getByRole('button', { name: 'Сохранить' }).click()
 
   await expect(page.locator('.venue-card-save-status')).toContainText('Не удалось сохранить публичную карточку.')
-  await expect(publicCard.getByPlaceholder('Начните вводить город')).toHaveValue('Иннополис')
+  await expect(publicCard.getByPlaceholder('Город, регион при необходимости')).toHaveValue('Иннополис')
   await expect(publicCard.getByPlaceholder('Улица, дом')).toHaveValue('Баумана, 7')
   await expect(publicCard.getByRole('button', { name: 'Сохранить' })).toBeEnabled()
   expect(updates).toEqual([expect.objectContaining({ city: 'Иннополис', address: 'Баумана, 7', countryCode: 'RU' })])
@@ -23761,7 +23767,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
         await expect(page.getByRole('button', { name: 'Вернуться в обзор' })).toHaveCount(0)
       }
       if (route === 'settings/card') {
-        await expect(page.getByPlaceholder('Начните вводить город')).toHaveValue('Москва')
+        await expect(page.getByPlaceholder('Город, регион при необходимости')).toHaveValue('Москва')
         await page.screenshot({ path: testInfo.outputPath(`owner-card-${viewport.width}.png`), fullPage: true, animations: 'disabled' })
       }
       if (route === 'settings/hours') {
@@ -23859,7 +23865,7 @@ test('owner UX02 unsaved card blocks navigation, history and venue switch until 
   expect(api.getPublicCardSettings().cardDescription).toBe('Несохранённое первое')
   await page.locator('.venue-select').selectOption('2')
   await expect(description).toHaveValue('Описание второго')
-  await expect(page.getByPlaceholder('Начните вводить город')).toHaveValue('Казань')
+  await expect(page.getByPlaceholder('Город, регион при необходимости')).toHaveValue('Казань')
   await page.locator('.venue-select').selectOption('1')
   await expect(description).toHaveValue('Несохранённое первое')
   await page.goBack()
@@ -32102,7 +32108,7 @@ test('guest venue application retains failed form, blocks double submit and relo
   await expect(page.getByText(/Не удалось загрузить заявки/)).toBeVisible()
   await page.getByRole('button', { name: 'Обновить статус' }).click()
   await page.getByLabel('Название заведения').fill(body.venueName)
-  await page.getByLabel('Город', { exact: true }).fill(body.city)
+  await page.getByLabel('Страна и город (регион при необходимости)', { exact: true }).fill(body.city)
   await page.getByLabel('Контакт для связи').fill(body.contact)
   await page.getByLabel('Дополнительная информация').fill(body.comment)
   const submit = page.getByRole('button', { name: 'Отправить заявку' })
@@ -32157,7 +32163,7 @@ for (const recovery of ['retry', 'refresh'] as const) {
     })
     await page.goto('?mode=guest#/account/venue-application')
     await page.getByLabel('Название заведения').fill(body.venueName)
-    await page.getByLabel('Город', { exact: true }).fill(body.city)
+    await page.getByLabel('Страна и город (регион при необходимости)', { exact: true }).fill(body.city)
     await page.getByLabel('Контакт для связи').fill(body.contact)
     const submit = page.getByRole('button', { name: 'Отправить заявку' })
     await submit.click()
@@ -32188,7 +32194,7 @@ function readReceiptDraft(page: Page, userId = 123456789) {
 
 async function fillReceiptForm(page: Page) {
   await page.getByLabel('Название заведения').fill(receiptForm.venueName)
-  await page.getByLabel('Город', { exact: true }).fill(receiptForm.city)
+  await page.getByLabel('Страна и город (регион при необходимости)', { exact: true }).fill(receiptForm.city)
   await page.getByLabel('Контакт для связи').fill(receiptForm.contact)
   await page.getByLabel('Дополнительная информация').fill(receiptForm.comment)
 }
@@ -32767,7 +32773,7 @@ test('guest venue application preserves a revoked OWNER history and accepts anot
   await page.getByRole('button', { name: 'Обновить доступ' }).click()
   await expect(enter).toBeHidden()
   await page.getByLabel('Название заведения').fill('Север')
-  await page.getByLabel('Город', { exact: true }).fill('Казань')
+  await page.getByLabel('Страна и город (регион при необходимости)', { exact: true }).fill('Казань')
   await page.getByLabel('Контакт для связи').fill('@fixture')
   await form.click()
   await expect(page.getByText('Заявка №54 отправлена.')).toBeVisible()
@@ -33472,7 +33478,12 @@ test('release findings application draft survives ended visit and remains privat
     { ...active, tableSessionActive:false, tableSessionStatus:'EXPIRED', tableSessionInactiveReason:'TABLE_SESSION_EXPIRED' } : active)))
   await page.goto(`?mode=guest&screen=menu&table_token=${active.tableToken}&tableSessionId=${active.tableSessionId}`)
   await openGuestBusinessFromProfile(page)
-  const labels = ['Название заведения', 'Город', 'Контакт для связи', 'Дополнительная информация (необязательно)']
+  const labels = [
+    'Название заведения',
+    'Страна и город (регион при необходимости)',
+    'Контакт для связи',
+    'Дополнительная информация (необязательно)'
+  ]
   const values = ['Черновик посетителя', 'Казань', '@draft_contact', 'Комментарий гостя']
   for (let i=0; i<labels.length; i++) await page.getByLabel(labels[i], {exact:true}).fill(values[i])
   expired = true

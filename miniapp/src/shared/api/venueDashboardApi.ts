@@ -33,6 +33,7 @@ export type DashboardSnapshot = {
   unavailableItems: number | null
   unavailableOptions: number | null
   accountingOpenedAt: string | null
+  accountingOpenedAtDisplay?: string | null
   staffChatLinked: boolean | null
   venueStatus: string
   subscriptionStatus: string | null

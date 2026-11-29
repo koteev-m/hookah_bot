@@ -340,7 +340,7 @@ function buildDom(root: HTMLDivElement, compact = false): VenueSettingsRefs {
   cityInput.className = 'venue-input'
   cityInput.type = 'text'
   cityInput.maxLength = PUBLIC_CARD_CITY_MAX_LENGTH
-  cityInput.placeholder = 'Начните вводить город'
+  cityInput.placeholder = 'Город, регион при необходимости'
   cityInput.autocomplete = 'off'
   const citySuggestions = el('div', { className: 'venue-suggestion-list' }) as HTMLDivElement
   citySuggestions.hidden = true
@@ -768,7 +768,7 @@ function settingsToDraft(settings: VenuePublicCardSettingsResponse): PublicCardD
   const defaultCountryCode = isEmptyLocation(settings) ? DEFAULT_COUNTRY_CODE : null
   return {
     name: settings.name.trim(),
-    city: normalizeNullableText(settings.city),
+    city: [normalizeNullableText(settings.city), normalizeNullableText(settings.region)].filter(Boolean).join(', ') || null,
     address: normalizeNullableText(settings.address),
     countryCode: normalizeNullableText(settings.countryCode)?.toUpperCase() ?? defaultCountryCode,
     formattedAddress: normalizeNullableText(settings.formattedAddress),
@@ -1713,6 +1713,21 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
       refs.nameInput.focus()
       return
     }
+    if (!draft.city && publicCardSnapshot.city) {
+      refs.cardFeedback.textContent = 'Укажите город заведения.'
+      refs.cityInput.focus()
+      return
+    }
+    const baseline = publicCardSnapshot
+    const localityChanged = draft.city !== baseline.city || draft.countryCode !== baseline.countryCode
+    if (localityChanged && !draft.countryCode) {
+      refs.cardFeedback.textContent = 'Выберите страну заведения.'
+      refs.countryInput.focus()
+      return
+    }
+    const preserveAddress = !localityChanged &&
+      draft.address === baseline.address && draft.formattedAddress === baseline.formattedAddress &&
+      draft.latitude === baseline.latitude && draft.longitude === baseline.longitude
     const city = draft.city ?? ''
     const address = draft.address ?? ''
     const guestContact = draft.guestContact ?? ''
@@ -1751,13 +1766,15 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
       {
         venueId,
         body: {
-          ...(draft.name !== publicCardSnapshot.name ? { name: draft.name } : {}),
-          city: draft.city,
-          address: draft.address,
-          countryCode: draft.countryCode,
-          formattedAddress: draft.formattedAddress,
-          latitude: draft.latitude,
-          longitude: draft.longitude,
+          ...(draft.name !== baseline.name ? { name: draft.name } : {}),
+          ...(localityChanged ? { city: draft.city, countryCode: draft.countryCode } : {}),
+          preserveAddress,
+          ...(!preserveAddress ? {
+            address: draft.address,
+            formattedAddress: draft.formattedAddress,
+            latitude: draft.latitude,
+            longitude: draft.longitude
+          } : {}),
           guestContact: draft.guestContact,
           cardDescription: draft.cardDescription
         }

@@ -525,6 +525,13 @@ class GuestBookingRepositoryTest {
             val fixture = seedVenueAndUser(jdbcUrl)
             val repository = GuestBookingRepository(dataSource(jdbcUrl))
             val zoneId = ZoneId.of("Europe/Berlin")
+            dataSource(jdbcUrl).connection.use { connection ->
+                connection.createStatement().use {
+                    it.executeUpdate(
+                        "INSERT INTO venue_settings (venue_id, timezone) VALUES (${fixture.venueId}, 'Europe/Berlin')",
+                    )
+                }
+            }
             val serviceDate = LocalDate.of(2030, 3, 31)
             val scheduledAt = LocalDateTime.of(serviceDate, LocalTime.of(12, 0)).atZone(zoneId).toInstant()
             val anchor = LocalDateTime.of(2030, 3, 25, 12, 0).atZone(zoneId).toInstant()

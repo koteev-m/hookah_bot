@@ -15,60 +15,6 @@ import kotlin.test.assertNull
 
 class VenueSettingsRepositoryTest {
     @Test
-    fun `timezone can be inferred from Tomsk and resolved`() =
-        runBlocking {
-            val dataSource = testDataSource()
-            seedVenue(dataSource, venueId = 10L)
-            val repository = VenueSettingsRepository(dataSource)
-
-            val saved =
-                repository.updateTimezoneFromLocation(
-                    venueId = 10L,
-                    city = "Томск",
-                    address = "проспект Ленина, 10",
-                )
-
-            assertEquals("Asia/Tomsk", saved.timezone)
-            assertEquals(ZoneId.of("Asia/Tomsk"), repository.resolveZoneId(10L, ZoneId.of("Europe/Moscow")))
-        }
-
-    @Test
-    fun `timezone can be inferred from Moscow`() =
-        runBlocking {
-            val dataSource = testDataSource()
-            seedVenue(dataSource, venueId = 10L)
-            val repository = VenueSettingsRepository(dataSource)
-
-            val saved =
-                repository.updateTimezoneFromLocation(
-                    venueId = 10L,
-                    city = "Москва",
-                    address = "Новый Арбат, 24",
-                )
-
-            assertEquals("Europe/Moscow", saved.timezone)
-            assertEquals(ZoneId.of("Europe/Moscow"), repository.resolveZoneId(10L, ZoneId.of("Asia/Tomsk")))
-        }
-
-    @Test
-    fun `unknown city falls back safely`() =
-        runBlocking {
-            val dataSource = testDataSource()
-            seedVenue(dataSource, venueId = 10L)
-            val repository = VenueSettingsRepository(dataSource)
-
-            val saved =
-                repository.updateTimezoneFromLocation(
-                    venueId = 10L,
-                    city = "Новый неизвестный город",
-                    address = "центральная улица, 1",
-                )
-
-            assertEquals("Europe/Moscow", saved.timezone)
-            assertEquals(ZoneId.of("Europe/Moscow"), repository.resolveZoneId(10L, ZoneId.of("Asia/Tomsk")))
-        }
-
-    @Test
     fun `invalid stored timezone falls back safely`() =
         runBlocking {
             val dataSource = testDataSource()
@@ -136,6 +82,7 @@ class VenueSettingsRepositoryTest {
 
             val saved = repository.updatePublicReviewUrl(10L, " https://yandex.ru/maps/org/mix/reviews ")
             assertEquals("https://yandex.ru/maps/org/mix/reviews", saved.publicReviewUrl)
+            assertNull(saved.timezone)
             assertEquals("https://yandex.ru/maps/org/mix/reviews", repository.getPublicReviewUrl(10L))
 
             val updated = repository.updatePublicReviewUrl(10L, "https://example.com/review")

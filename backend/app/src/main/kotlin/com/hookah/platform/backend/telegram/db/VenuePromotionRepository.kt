@@ -2,6 +2,7 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.location.lockVenueLocation
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
@@ -18,6 +19,7 @@ import java.sql.SQLException
 import java.sql.Statement
 import java.sql.Timestamp
 import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 import javax.sql.DataSource
 
@@ -124,6 +126,7 @@ class VenuePromotionRepository(
         templateType: VenuePromotionTemplateType = VenuePromotionTemplateType.TEXT_ONLY,
         createdByUserId: Long,
         source: VenuePromotionLifecycleSource,
+        expectedVenueZone: ZoneId? = null,
         afterInsert: ((Connection, Long) -> Unit)? = null,
     ): VenuePromotion {
         val ds = dataSource ?: throw DatabaseUnavailableException()
@@ -136,6 +139,17 @@ class VenuePromotionRepository(
                     val originalAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
+                        val location = connection.lockVenueLocation(venueId)
+                        if (expectedVenueZone != null) {
+                            val actualZone =
+                                location?.timezone?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                                    ?: ZoneId.of(VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE)
+                            if (actualZone != expectedVenueZone) {
+                                throw InvalidInputException(
+                                    "Часовой пояс заведения изменился. Обновите экран и проверьте период акции.",
+                                )
+                            }
+                        }
                         val id =
                             connection.prepareStatement(
                                 """

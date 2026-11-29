@@ -51,28 +51,12 @@ function buildDom(root: HTMLDivElement): ShiftExtensionRefs {
 }
 
 function formatDateTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return value
-  }
-  return date.toLocaleString('ru-RU', {
-    day: '2-digit',
-    month: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  })
+  const match = value.match(/^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2})/)
+  return match ? `${match[2]}.${match[1]}, ${match[3]}` : value
 }
 
 function formatTime(value: string): string {
-  const match = value.match(/T(\d{2}:\d{2})/)
-  if (match?.[1]) {
-    return match[1]
-  }
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return value
-  }
-  return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+  return value.match(/T(\d{2}:\d{2})/)?.[1] ?? value
 }
 
 function statusLabel(status: string): string {

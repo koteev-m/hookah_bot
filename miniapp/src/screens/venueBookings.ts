@@ -67,27 +67,11 @@ function bookingStatusLabel(status: string): string {
 }
 
 function dateInputValue(booking: VenueBookingDto): string {
-  if (booking.scheduledLocalDate) {
-    return booking.scheduledLocalDate
-  }
-  const value = booking.scheduledAt
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return ''
-  }
-  return date.toISOString().slice(0, 10)
+  return booking.scheduledLocalDate || booking.scheduledAt.slice(0, 10)
 }
 
 function timeInputValue(booking: VenueBookingDto): string {
-  if (booking.scheduledLocalTime) {
-    return booking.scheduledLocalTime
-  }
-  const value = booking.scheduledAt
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return ''
-  }
-  return date.toTimeString().slice(0, 5)
+  return booking.scheduledLocalTime || booking.scheduledAt.slice(11, 16)
 }
 
 function buildChangeRequest(dateValue: string, timeValue: string) {
@@ -100,22 +84,10 @@ function buildChangeRequest(dateValue: string, timeValue: string) {
   }
 }
 
-function formatDateTime(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) {
-    return value
-  }
-  return date.toLocaleString('ru-RU', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit'
-  })
-}
-
 function formatBookingTime(booking: VenueBookingDto): string {
-  return booking.scheduledAtDisplay || formatDateTime(booking.scheduledAt)
+  if (booking.scheduledAtDisplay) return booking.scheduledAtDisplay
+  const [year, month, day] = dateInputValue(booking).split('-')
+  return day ? `${day}.${month}.${year}, ${timeInputValue(booking)}` : booking.scheduledAt
 }
 
 function partySizeLabel(value?: number | null): string {

@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.miniapp.guest.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.booking.defaultBookingDisplayZoneId
 import com.hookah.platform.backend.miniapp.venue.seating.SeatingRepository
 import com.hookah.platform.backend.miniapp.venue.seating.agreedInterval
 import com.hookah.platform.backend.miniapp.venue.seating.authorizeSeating
@@ -250,7 +251,7 @@ class GuestBookingRepository(
         scheduledAt: Instant,
         partySize: Int?,
         comment: String?,
-        venueZoneId: ZoneId = ZoneId.systemDefault(),
+        venueZoneId: ZoneId = defaultBookingDisplayZoneId(),
         serviceDate: LocalDate? = null,
     ): BookingRecord {
         val ds = dataSource ?: throw DatabaseUnavailableException()
@@ -261,9 +262,12 @@ class GuestBookingRepository(
                     connection.autoCommit = false
                     try {
                         val seatingRules = lockSeatingRules(connection, venueId)
+                        val zone = seatingZone(connection, venueId)
+                        if (zone != venueZoneId) {
+                            conflict("Часовой пояс заведения изменился. Обновите экран и выберите время снова.")
+                        }
                         val finiteService =
                             if (seatingRules.guestTableChoice && !seatingRules.limitDuration) {
-                                val zone = seatingZone(connection, venueId)
                                 serviceWindow(connection, venueId, scheduledAt, zone).end != null
                             } else {
                                 false
@@ -335,7 +339,7 @@ class GuestBookingRepository(
         scheduledAt: Instant,
         partySize: Int?,
         comment: String?,
-        venueZoneId: ZoneId = ZoneId.systemDefault(),
+        venueZoneId: ZoneId = defaultBookingDisplayZoneId(),
         serviceDate: LocalDate? = null,
     ): BookingRecord? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
@@ -507,7 +511,7 @@ class GuestBookingRepository(
         cancelReasonText: String? = null,
         canceledByRole: String? = null,
         canceledByUserId: Long? = null,
-        venueZoneId: ZoneId = ZoneId.systemDefault(),
+        venueZoneId: ZoneId = defaultBookingDisplayZoneId(),
         serviceDate: LocalDate? = null,
         actorUserId: Long? = null,
     ): BookingRecord? {
@@ -785,7 +789,7 @@ class GuestBookingRepository(
     suspend fun scheduleRemindersForBooking(
         bookingId: Long,
         now: Instant = Instant.now(),
-        venueZoneId: ZoneId = ZoneId.systemDefault(),
+        venueZoneId: ZoneId = defaultBookingDisplayZoneId(),
     ): BookingReminderScheduleResult {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {

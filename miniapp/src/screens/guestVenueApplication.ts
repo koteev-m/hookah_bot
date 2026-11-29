@@ -332,7 +332,13 @@ export function renderGuestVenueApplication(root: HTMLElement, backendUrl: strin
       if ([400, 401, 403, 413, 415, 422, 429].includes(result.error.status)) {
         forgetAttempt()
         if (result.error.status === 401 || result.error.status === 403) hidePrivateView()
-        status.textContent = failure(result.error, 'Заявка не принята. Проверьте данные и повторите отправку.')
+        const details = result.error.details as { field?: string } | undefined
+        if (result.error.status === 400 && details?.field === 'city' && result.error.message) {
+          status.textContent = result.error.message
+          fields.city.focus()
+        } else {
+          status.textContent = failure(result.error, 'Заявка не принята. Проверьте данные и повторите отправку.')
+        }
       } else {
         display()
         status.textContent = `Не удалось подтвердить отправку. Данные сохранены в форме. Нажмите «${refresh.textContent}».`

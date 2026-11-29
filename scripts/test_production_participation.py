@@ -85,14 +85,23 @@ class CutoverPolicy(unittest.TestCase):
             self.assertEqual(release.run_locked_update(args), "acceptance")
 
     def test_offline_only_exact_pair_and_history(self):
-        rows = [dict(r, success=True) for r in profile.history_for(profile.source_manifest())]
-        for version in (142, 143, 147):
-            profile.check_history(json.dumps(rows[:version]), [version])
-        with self.assertRaises(profile.Refused):
-            profile.check_history(json.dumps(rows), [143])
-        rows[143]["checksum"] += 1
-        with self.assertRaises(profile.Refused):
-            profile.check_history(json.dumps(rows), [147])
+        migration_path = "backend/app/src/main/resources/db/migration/postgresql"
+        with tempfile.TemporaryDirectory() as fixture:
+            fixture_root = Path(fixture)
+            target = fixture_root / migration_path
+            target.mkdir(parents=True)
+            for sql in (profile.ROOT / migration_path).glob("V*__*.sql"):
+                if int(sql.name.split("__", 1)[0][1:]) <= 147:
+                    (target / sql.name).write_bytes(sql.read_bytes())
+            with patch.object(profile, "ROOT", fixture_root):
+                rows = [dict(r, success=True) for r in profile.history_for(profile.source_manifest())]
+                for version in (142, 143, 147):
+                    profile.check_history(json.dumps(rows[:version]), [version])
+                with self.assertRaises(profile.Refused):
+                    profile.check_history(json.dumps(rows), [143])
+                rows[143]["checksum"] += 1
+                with self.assertRaises(profile.Refused):
+                    profile.check_history(json.dumps(rows), [147])
         with tempfile.TemporaryDirectory() as tmp:
             old = Path(tmp) / "old"
             def plan(schema, revision, image):

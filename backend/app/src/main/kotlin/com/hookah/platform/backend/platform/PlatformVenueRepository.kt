@@ -1,6 +1,10 @@
 package com.hookah.platform.backend.platform
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.location.VenueGeography
+import com.hookah.platform.backend.location.applyVenueLocalityTimezone
+import com.hookah.platform.backend.location.initializeVenueLocality
+import com.hookah.platform.backend.location.lockVenueLocation
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.telegram.db.updateVenueName
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +35,9 @@ class PlatformVenueRepository(private val dataSource: DataSource?) {
                 ds.connection.use { connection ->
                     connection.autoCommit = false
                     try {
-                        val venueId = insertVenue(connection, name, city, address, ownerAccountId)
+                        val locality = VenueGeography.fromText(city)
+                        val venueId = insertVenue(connection, name, locality.city, address, ownerAccountId)
+                        connection.initializeVenueLocality(venueId, locality)
                         val venue = loadVenueDetail(connection, venueId) ?: throw DatabaseUnavailableException()
                         connection.commit()
                         venue
@@ -185,21 +191,17 @@ class PlatformVenueRepository(private val dataSource: DataSource?) {
                 ds.connection.use { connection ->
                     connection.autoCommit = false
                     try {
-                        val updatedRows =
-                            connection.prepareStatement(
-                                """
-                                UPDATE venues
-                                SET address = ?
-                                WHERE id = ?
-                                """.trimIndent(),
-                            ).use { statement ->
-                                statement.setString(1, address)
-                                statement.setLong(2, venueId)
-                                statement.executeUpdate()
-                            }
-                        if (updatedRows <= 0) {
-                            connection.rollback()
-                            return@withContext null
+                        connection.prepareStatement(
+                            """
+                            UPDATE venues
+                            SET address = ?, formatted_address = NULL, latitude = NULL, longitude = NULL
+                            WHERE id = ? AND address IS DISTINCT FROM ?
+                            """.trimIndent(),
+                        ).use { statement ->
+                            statement.setString(1, address)
+                            statement.setLong(2, venueId)
+                            statement.setString(3, address)
+                            statement.executeUpdate()
                         }
                         val updated = loadVenueDetail(connection, venueId)
                         connection.commit()
@@ -220,12 +222,43 @@ class PlatformVenueRepository(private val dataSource: DataSource?) {
     suspend fun updateVenueCity(
         venueId: Long,
         city: String,
-    ): PlatformVenueDetail? =
-        updateVenueTextField(
-            venueId = venueId,
-            columnName = "city",
-            value = city,
-        )
+    ): PlatformVenueDetail? {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return withContext(Dispatchers.IO) {
+            try {
+                ds.connection.use { connection ->
+                    connection.autoCommit = false
+                    try {
+                        val before = connection.lockVenueLocation(venueId) ?: return@use null
+                        if (!VenueGeography.sameText(before.cityAndRegion, city)) {
+                            val locality = VenueGeography.fromText(city, before.countryCode)
+                            connection.applyVenueLocalityTimezone(venueId, before, locality)
+                            connection.prepareStatement(
+                                """
+                                UPDATE venues
+                                SET city = ?, country_code = ?, location_region = ?, latitude = NULL,
+                                    longitude = NULL, formatted_address = NULL, updated_at = CURRENT_TIMESTAMP
+                                WHERE id = ?
+                                """.trimIndent(),
+                            ).use { statement ->
+                                statement.setString(1, locality.city)
+                                statement.setString(2, locality.countryCode)
+                                statement.setString(3, locality.region)
+                                statement.setLong(4, venueId)
+                                statement.executeUpdate()
+                            }
+                        }
+                        loadVenueDetail(connection, venueId).also { connection.commit() }
+                    } catch (error: Exception) {
+                        rollbackBestEffort(connection)
+                        throw error
+                    }
+                }
+            } catch (_: SQLException) {
+                throw DatabaseUnavailableException()
+            }
+        }
+    }
 
     suspend fun updateVenueGuestContact(
         venueId: Long,

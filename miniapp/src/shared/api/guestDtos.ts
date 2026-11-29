@@ -643,7 +643,9 @@ export type GuestVisitBookingDto = {
 
 export type GuestBookingCreateRequest = {
   venueId: number
-  scheduledAt: string
+  scheduledAt?: string
+  scheduledLocalDate?: string
+  scheduledLocalTime?: string
   partySize?: number | null
   comment?: string | null
 }
@@ -654,7 +656,9 @@ export type GuestBookingCancelRequest = {
 
 export type GuestBookingUpdateRequest = {
   bookingId: number
-  scheduledAt: string
+  scheduledAt?: string
+  scheduledLocalDate?: string
+  scheduledLocalTime?: string
   partySize?: number | null
   comment?: string | null
 }
@@ -693,6 +697,7 @@ export type GuestBookingResponse = {
 
 export type GuestBookingListResponse = {
   items: GuestBookingResponse[]
+  suggestedBookingDate?: string | null
 }
 
 export type GuestVisitOrderDto = {

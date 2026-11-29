@@ -100,7 +100,7 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     card('hall', 'Посадка за столами', snapshot && snapshot.occupiedTables != null && snapshot.activeTables != null
       ? `Занято: ${snapshot.occupiedTables}. Активных столов: ${snapshot.activeTables}. Физическая посадка, без предположений по заказам.` : 'Нет подтверждённых данных')
     card('accounting', 'Учётная смена', !snapshot ? '—' : snapshot.accountingOpenedAt
-      ? `Открыта ${new Date(snapshot.accountingOpenedAt).toLocaleString()} (время устройства)` : 'Нет открытой учётной смены. Первая реальная операция откроет её автоматически.')
+      ? snapshot.accountingOpenedAtDisplay ? `Открыта ${snapshot.accountingOpenedAtDisplay}` : 'Смена открыта' : 'Нет открытой учётной смены. Первая реальная операция откроет её автоматически.')
     card('menu', 'Стоп-лист', snapshot && snapshot.unavailableItems != null && snapshot.unavailableOptions != null
       ? `Недоступно позиций: ${snapshot.unavailableItems}; вариантов: ${snapshot.unavailableOptions}` : 'Нет подтверждённых данных')
     if (access.permissions.includes('STAFF_CHAT_LINK')) card('chat', 'Чат персонала:', !snapshot || snapshot.staffChatLinked == null ? 'Нет подтверждённых данных' : snapshot.staffChatLinked ? 'привязан' : 'не привязан — откройте настройки чата')

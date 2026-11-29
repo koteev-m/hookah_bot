@@ -353,6 +353,7 @@ class LoyaltyPaidMigrationTest {
                         "V145__bot_prepared_checkouts.sql",
                         "V146__shift_extension_request_keys.sql",
                         "V147__shift_extension_terms_revision.sql",
+                        "V148__venue_location_region.sql",
                     )
                 } else {
                     listOf(
@@ -367,12 +368,13 @@ class LoyaltyPaidMigrationTest {
                         "V146__bot_prepared_checkouts.sql",
                         "V147__shift_extension_request_keys.sql",
                         "V148__shift_extension_terms_revision.sql",
+                        "V149__venue_location_region.sql",
                     )
                 }
             assertEquals(expectedTail, current.info().pending().map { it.script })
             assertEquals(expectedTail.size, current.migrate().migrationsExecuted)
             current.validate()
-            assertEquals(if (dialect == "postgresql") "147" else "148", current.info().current().version.version)
+            assertEquals(if (dialect == "postgresql") "148" else "149", current.info().current().version.version)
             assertEquals(before, snapshot())
             assertEquals(
                 history,

@@ -157,6 +157,7 @@ fun Route.venuePromotionRoutes(
                                 templateType = templateType,
                                 createdByUserId = userId,
                                 source = VenuePromotionLifecycleSource.VENUE_MINI_APP,
+                                expectedVenueZone = zoneId,
                                 afterInsert = { connection, promotionId ->
                                     ruleRepository.createHappyHoursDraftRule(
                                         connection = connection,
@@ -186,6 +187,7 @@ fun Route.venuePromotionRoutes(
                                 templateType = templateType,
                                 createdByUserId = userId,
                                 source = VenuePromotionLifecycleSource.VENUE_MINI_APP,
+                                expectedVenueZone = zoneId,
                                 afterInsert = { connection, promotionId ->
                                     ruleRepository.createGiftWithItemDraftRule(
                                         connection = connection,
@@ -211,6 +213,7 @@ fun Route.venuePromotionRoutes(
                             templateType = templateType,
                             createdByUserId = userId,
                             source = VenuePromotionLifecycleSource.VENUE_MINI_APP,
+                            expectedVenueZone = zoneId,
                         )
                 }
             call.respond(VenuePromotionResponse(created.toDto(venuePromotionRuleRepository)))

@@ -1,6 +1,8 @@
 package com.hookah.platform.backend.platform
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.location.VenueGeography
+import com.hookah.platform.backend.location.initializeVenueLocality
 import com.hookah.platform.backend.miniapp.venue.staff.invalidateStaffPhotosForMember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -286,6 +288,7 @@ class VenueOwnerAccountRepository(private val dataSource: DataSource?) {
         defaultLimit: Int = 1,
     ): VenueOwnerVenueCreationResult {
         val ds = dataSource ?: return VenueOwnerVenueCreationResult.DatabaseError
+        val locality = VenueGeography.fromText(city)
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use { connection ->
@@ -309,7 +312,8 @@ class VenueOwnerAccountRepository(private val dataSource: DataSource?) {
                                 VenueOwnerVenueCreationResult.LimitExceeded(summary)
                             }
                         }
-                        val venueId = insertOwnedDraftVenue(connection, name, city, address, account.id)
+                        val venueId = insertOwnedDraftVenue(connection, name, locality.city, address, account.id)
+                        connection.initializeVenueLocality(venueId, locality)
                         ensureOwnerMembership(connection, venueId, ownerUserId, invitedByUserId = ownerUserId)
                         val updatedSummary =
                             buildQuotaSummary(connection, account.id)

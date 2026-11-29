@@ -743,6 +743,7 @@ export type VenuePublicCardSettingsResponse = {
   routeUrl?: string | null
   guestContact?: string | null
   cardDescription?: string | null
+  region?: string | null
 }
 
 export type VenuePublicCardSettingsUpdateRequest = {
@@ -755,6 +756,7 @@ export type VenuePublicCardSettingsUpdateRequest = {
   longitude?: number | null
   guestContact?: string | null
   cardDescription?: string | null
+  preserveAddress?: boolean
 }
 
 export type VenueLocationSuggestionKind = 'city' | 'address'

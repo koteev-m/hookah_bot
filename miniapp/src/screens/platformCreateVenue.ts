@@ -55,7 +55,10 @@ function buildCreateDom(root: HTMLDivElement): CreateRefs {
 
   const cityInput = document.createElement('input')
   cityInput.className = 'venue-input'
-  cityInput.placeholder = 'Город'
+  cityInput.placeholder = 'Страна, город, регион при необходимости'
+
+  cityInput.setAttribute('aria-label', 'Страна и город')
+  cityInput.maxLength = 120
 
   const addressInput = document.createElement('input')
   addressInput.className = 'venue-input'
@@ -140,6 +143,12 @@ export function renderPlatformCreateVenueScreen(options: PlatformCreateVenueOpti
       setStatus('Введите название заведения.')
       return
     }
+    const city = refs.cityInput.value.trim()
+    if (!city) {
+      setStatus('Укажите страну и город заведения.')
+      refs.cityInput.focus()
+      return
+    }
     hideError()
     setStatus('Создаём...')
     setSubmitting(true)
@@ -147,7 +156,7 @@ export function renderPlatformCreateVenueScreen(options: PlatformCreateVenueOpti
       backendUrl,
       {
         name,
-        city: refs.cityInput.value.trim() || null,
+        city,
         address: refs.addressInput.value.trim() || null
       },
       deps
