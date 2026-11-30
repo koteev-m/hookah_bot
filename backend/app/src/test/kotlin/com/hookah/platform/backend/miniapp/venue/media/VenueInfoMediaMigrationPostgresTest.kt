@@ -98,11 +98,12 @@ class VenueInfoMediaMigrationPostgresTest {
                     "146" to "V146__shift_extension_request_keys.sql",
                     "147" to "V147__shift_extension_terms_revision.sql",
                     "148" to "V148__venue_location_region.sql",
+                    "149" to "V149__menu_item_photos.sql",
                 ),
                 current.info().pending().map { it.version.version to it.script },
             )
-            assertEquals(20, current.migrate().migrationsExecuted)
-            assertEquals("148", current.info().current().version.version)
+            assertEquals(21, current.migrate().migrationsExecuted)
+            assertEquals("149", current.info().current().version.version)
             assertTrue(current.info().pending().isEmpty())
             current.validate()
             assertEquals(0, current.migrate().migrationsExecuted)

@@ -761,7 +761,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 149)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 150)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -805,12 +805,18 @@ class ContractTests(unittest.TestCase):
             'V146__shift_extension_request_keys.sql',
             'V147__shift_extension_terms_revision.sql',
             'V148__venue_location_region.sql',
+            'V149__menu_item_photos.sql',
         ])
 
-        self.assertEqual(current[-1], {
+        self.assertEqual(current[-2], {
             'version': 148, 'script': 'V148__venue_location_region.sql',
             'sha256': 'fd83c624625c36655835f7a15ed75c798822b88902551002af36af0790fbd747',
             'checksum': 2097337739,
+        })
+        self.assertEqual(current[-1], {
+            'version': 149, 'script': 'V149__menu_item_photos.sql',
+            'sha256': 'a852de1ad38a0074022d1285a634887768a87c863e38b3a1d0871fa658f0b2fe',
+            'checksum': 1858912995,
         })
 
         def reviewed(old, new):
@@ -819,6 +825,10 @@ class ContractTests(unittest.TestCase):
 
         with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
             s.compatibility(current[:147], current)
+        previous = current[:-1]
+        with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
+            s.compatibility(previous, current)
+        s.compatibility(previous, current, reviewed(previous, current))
 
         compatible = current[:143]
         review = reviewed(historical, compatible)
@@ -834,7 +844,7 @@ class ContractTests(unittest.TestCase):
                 drift = copy.deepcopy(compatible); drift[version - 1][field] = 'changed'
                 with self.subTest(version=version, field=field), self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
                     s.compatibility(historical, drift, review)
-        for start, end in ((143, 144), (143, 145), (144, 145), (145, 146), (146, 147), (126, 147), (126, 148)):
+        for start, end in ((143, 144), (143, 145), (144, 145), (145, 146), (146, 147), (126, 147), (126, 148), (126, 149)):
             old, new = current[:start], current[:end]
             for attestation in (None, reviewed(old, new)):
                 with self.subTest(start=start, end=end), self.assertRaisesRegex(s.Refused, 'PARTICIPATION_OFFLINE_CUTOVER'):
