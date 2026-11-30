@@ -465,7 +465,7 @@ class TelegramWebhookRoutesTest {
             message("/start bot-closure", platform)
             awaitMessage {
                 it["chat_id"]?.jsonPrimitive?.content == platform.toString() &&
-                    it["text"]?.jsonPrimitive?.content?.contains("подписк", ignoreCase = true) == true
+                    it["text"]?.jsonPrimitive?.content == "Заведение временно недоступно для гостей. Попробуйте позже."
             }
             assertEquals(beforePrompt, snapshot())
             assertEquals("1", db.scalar("SELECT COUNT(*) FROM table_sessions"))

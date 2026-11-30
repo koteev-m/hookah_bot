@@ -1,6 +1,8 @@
+import type { DashboardSnapshot } from '../shared/api/venueDashboardApi'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { venueAttentionHref, type VenueMonitor } from '../shared/venueEventMonitor'
 import { append, el } from '../shared/ui/dom'
+import { guestAvailabilityRows, publicationRow } from '../shared/ui/venueAvailability'
 
 export type VenueDashboardOptions = {
   root: HTMLDivElement | null
@@ -12,23 +14,12 @@ export type VenueDashboardOptions = {
   canAccessRoute: (route: 'hall' | 'settings' | 'menu' | 'tables' | 'staff' | 'guest-preview' | 'orders' | 'bookings' | 'calls' | 'messages' | 'extensions' | 'shifts' | 'chat' | 'accounting' | 'subscription') => boolean
 }
 
-function buildVenueHome(options: VenueDashboardOptions): HTMLElement {
+function buildVenueHome(options: VenueDashboardOptions, venueState: HTMLElement): HTMLElement {
   const { access, canAccessRoute } = options
   const status = access.venueStatus?.trim().toUpperCase()
   const operational = status === 'DRAFT' || status === 'PUBLISHED'
   const card = el('section', { className: 'card venue-owner-home' })
-  const messages: Record<string, string> = {
-    DRAFT: 'Карточка не опубликована и не видна гостям.',
-    HIDDEN: 'Заведение скрыто от гостей. Сохранённую карточку можно проверить в настройках.',
-    PAUSED: 'Заведение на паузе. Доступность операций определяется текущими ограничениями заведения.',
-    SUSPENDED: 'Работа заведения приостановлена. Уточните причину и дальнейшие действия в поддержке.',
-    ARCHIVED: 'Заведение в архиве. Доступность восстановления определяется действующими правилами.',
-    DELETED: 'Заведение удалено. Доступные действия определяются текущими ограничениями.'
-  }
-  append(card, el('h2', { text: access.role === 'STAFF' ? 'Моя работа' : 'Работа заведения' }))
-  if (status !== 'PUBLISHED') {
-    append(card, el('p', { className: 'venue-owner-context', text: messages[status ?? ''] ?? 'Статус публикации не подтверждён. Доступность операций уточните в поддержке.' }))
-  }
+  append(card, el('h2', { text: access.role === 'STAFF' ? 'Моя работа' : 'Работа заведения' }), venueState)
   if (status === 'DRAFT' && canAccessRoute('settings')) {
     const setup = el('a', { className: 'venue-owner-setup', text: 'Настроить заведение' })
     setup.href = '#/settings'
@@ -63,8 +54,31 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
   const { root, access, monitor, canAccessRoute } = options
   if (!root) return () => undefined
   const summary = el('div', { className: 'venue-dashboard-cards' })
-  root.replaceChildren(...(access.venueStatus === 'DRAFT' ? [buildVenueHome(options), summary] : [summary, buildVenueHome(options)]))
-  if (!['DRAFT', 'PUBLISHED'].includes(access.venueStatus?.toUpperCase() ?? '')) return () => undefined
+  const venueState = el('div', { className: 'venue-owner-context' })
+  const venueFacts = el('div', { className: 'venue-availability' })
+  venueState.append(venueFacts)
+  const operational = ['DRAFT', 'PUBLISHED'].includes(access.venueStatus?.toUpperCase() ?? '')
+  if (operational && access.role === 'OWNER' && canAccessRoute('subscription')) {
+    const subscription = el('a', { text: 'Сведения о подписке' })
+    subscription.href = '#/subscription'
+    venueState.append(subscription)
+  }
+  const home = buildVenueHome(options, venueState)
+  let renderedVenueState: string | undefined
+  const renderVenueState = (snapshot: DashboardSnapshot | null) => {
+    const status = snapshot?.venueStatus ?? access.venueStatus
+    const availability = snapshot?.guestAvailability
+    const billing = access.role === 'OWNER' ? { subscriptionStatus: snapshot?.subscriptionStatus } : undefined
+    const key = JSON.stringify([status, availability, billing])
+    if (key === renderedVenueState) return
+    renderedVenueState = key
+    venueFacts.replaceChildren(publicationRow(status), ...guestAvailabilityRows(availability, status, billing))
+  }
+  renderVenueState(null)
+  root.replaceChildren(...(access.venueStatus === 'DRAFT' ? [home, summary] : [summary, home]))
+  if (!operational) {
+    return monitor?.subscribe(renderVenueState) ?? (() => undefined)
+  }
   const refresh = el('button', { className: 'button-secondary', text: 'Обновить обзор' })
   refresh.onclick = () => monitor?.refresh()
   root.append(refresh)
@@ -75,6 +89,7 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     const key = JSON.stringify(snapshot ? { ...snapshot, refreshedAt: '' } : null)
     if (key === renderedSnapshotKey) return
     renderedSnapshotKey = key
+    renderVenueState(snapshot)
     const focused = document.activeElement instanceof HTMLElement && summary.contains(document.activeElement)
       ? document.activeElement : null
     const focusedKey = focused?.closest('a')?.dataset.dashboardKey
@@ -104,10 +119,6 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     card('menu', 'Стоп-лист', snapshot && snapshot.unavailableItems != null && snapshot.unavailableOptions != null
       ? `Недоступно позиций: ${snapshot.unavailableItems}; вариантов: ${snapshot.unavailableOptions}` : 'Нет подтверждённых данных')
     if (access.permissions.includes('STAFF_CHAT_LINK')) card('chat', 'Чат персонала:', !snapshot || snapshot.staffChatLinked == null ? 'Нет подтверждённых данных' : snapshot.staffChatLinked ? 'привязан' : 'не привязан — откройте настройки чата')
-    const venueLabels: Record<string, string> = { DRAFT: 'Черновик', PUBLISHED: 'Опубликовано', HIDDEN: 'Скрыто', PAUSED: 'На паузе', SUSPENDED: 'Приостановлено', ARCHIVED: 'В архиве', DELETED: 'Удалено' }
-    const subscriptionLabels: Record<string, string> = { TRIAL: 'Пробный период', ACTIVE: 'Подписка активна', PAST_DUE: 'Оплата просрочена — проверьте подписку', SUSPENDED: 'Подписка приостановлена — проверьте ограничения' }
-    if (access.role === 'OWNER') card('subscription', 'Состояние заведения и подписки', snapshot
-      ? `${venueLabels[snapshot.venueStatus] ?? snapshot.venueStatus} · ${subscriptionLabels[snapshot.subscriptionStatus ?? ''] ?? 'Подписка не подтверждена'}` : '—')
     if (snapshot?.attention.length) {
       const preview = el('section', { className: 'card venue-task-preview' }); preview.append(el('h3', { text: 'Ближайшие задачи' }))
       snapshot.attention.slice(0, 3).forEach(task => {

@@ -4,6 +4,11 @@ import type {
   VenueInfoSectionDto
 } from './guestDtos'
 
+export type GuestVenueAvailabilityDto = {
+  available: boolean
+  reason?: 'VENUE_NOT_AVAILABLE' | 'SUBSCRIPTION_BLOCKED' | 'GUEST_ACCESS_RESTRICTED' | 'MAINTENANCE' | null
+}
+
 export type VenueAccessDto = {
   venueId: number
   venueName?: string | null

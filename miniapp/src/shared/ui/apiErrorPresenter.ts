@@ -15,7 +15,7 @@ export type ApiErrorPresentation = {
   debugLine?: string
 }
 
-export type ApiErrorScope = 'table' | 'venue' | 'generic'
+export type ApiErrorScope = 'table' | 'venue' | 'guest-venue' | 'generic'
 
 const noop = () => undefined
 
@@ -99,8 +99,8 @@ export function presentApiError(
       if (scope === 'table') {
         title = 'Стол не найден'
         message = 'Обновите QR и попробуйте снова.'
-      } else if (scope === 'venue') {
-        title = 'Заведение не найдено'
+      } else if (scope === 'venue' || scope === 'guest-venue') {
+        title = scope === 'guest-venue' ? 'Заведение недоступно' : 'Заведение не найдено'
         message = 'Проверьте ссылку или выберите другое заведение в каталоге.'
       } else {
         title = 'Не найдено'

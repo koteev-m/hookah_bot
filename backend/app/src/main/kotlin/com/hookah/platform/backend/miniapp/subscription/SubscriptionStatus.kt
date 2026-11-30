@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.miniapp.subscription
 
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
+import kotlinx.serialization.Serializable
 import java.util.Locale
 
 enum class SubscriptionStatus(val wire: String) {
@@ -45,6 +46,33 @@ data class VenueAvailability(
     val available: Boolean,
     val reason: String?,
 )
+
+@Serializable
+data class GuestAvailabilityDisplay(
+    val available: Boolean,
+    val reason: String? = null,
+)
+
+fun resolveGuestAvailabilityDisplay(
+    venueStatus: VenueStatus,
+    subscriptionStatus: SubscriptionStatus?,
+    includeSubscriptionReason: Boolean,
+    maintenanceActive: Boolean = false,
+): GuestAvailabilityDisplay? {
+    if (maintenanceActive) return GuestAvailabilityDisplay(available = false, reason = "MAINTENANCE")
+    // A missing subscription follows different rules for public browsing and order actions.
+    if (venueStatus == VenueStatus.PUBLISHED && subscriptionStatus == null) return null
+    val availability = VenueAvailabilityResolver.resolve(venueStatus, subscriptionStatus ?: SubscriptionStatus.UNKNOWN)
+    return GuestAvailabilityDisplay(
+        available = availability.available,
+        reason =
+            if (availability.reason == "SUBSCRIPTION_BLOCKED" && !includeSubscriptionReason) {
+                "GUEST_ACCESS_RESTRICTED"
+            } else {
+                availability.reason
+            },
+    )
+}
 
 object VenueAvailabilityResolver {
     fun resolve(

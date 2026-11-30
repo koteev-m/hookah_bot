@@ -8,8 +8,10 @@ import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
-import { billingCoverage, visibleBillingInvoices, formatBillingDate, freePeriodGuidance } from '../shared/ui/billingDates'
+import { billingCoverage, formatBillingDate, freePeriodGuidance } from '../shared/ui/billingDates'
 import { renderBillingInvoices } from '../shared/ui/billingInvoices'
+import { currentPayableInvoice, invoiceStatusLabel, subscriptionBlocksGuest, subscriptionStatusLabel } from '../shared/ui/billingStatus'
+import { guestAvailabilityRows, publicationRow } from '../shared/ui/venueAvailability'
 import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
 
@@ -42,44 +44,6 @@ function buildApiDeps(isDebug: boolean) {
 function formatMoney(amountMinor?: number | null, currency?: string | null) {
   if (amountMinor === null || amountMinor === undefined) return '—'
   return formatPrice(amountMinor, currency ?? 'RUB')
-}
-
-function subscriptionStatusLabel(status?: string | null) {
-  switch ((status ?? '').toLowerCase()) {
-    case 'trial':
-      return 'Пробный период'
-    case 'active':
-      return 'Активна'
-    case 'past_due':
-      return 'Просрочена'
-    case 'canceled':
-      return 'Отменена'
-    case 'suspended':
-      return 'Приостановлена'
-    case 'suspended_by_platform':
-      return 'Заблокирована платформой'
-    case 'unknown':
-      return 'Не настроена'
-    default:
-      return status ?? '—'
-  }
-}
-
-function invoiceStatusLabel(status: string) {
-  switch (status.toUpperCase()) {
-    case 'OPEN':
-      return 'Открыт'
-    case 'PAST_DUE':
-      return 'Просрочен'
-    case 'PAID':
-      return 'Оплачен'
-    case 'VOID':
-      return 'Аннулирован'
-    case 'DRAFT':
-      return 'Черновик'
-    default:
-      return status
-  }
 }
 
 function paymentReasonLabel(reason?: string | null) {
@@ -119,12 +83,10 @@ function safeCheckoutUrl(url?: string | null) {
 function subscriptionNextStep(overview: OwnerBillingOverviewResponse) {
   const free = freePeriodGuidance(overview)
   if (free) return free
-  const due = visibleBillingInvoices(overview).find(invoice => invoice.status === 'OPEN' || invoice.status === 'PAST_DUE')
+  const due = currentPayableInvoice(overview)
   if (due) return `Неоплаченный счёт #${due.id}. ${overview.paymentAvailable ? 'Можно перейти к оплате картой.' : paymentReasonLabel(overview.unavailableReason)}`
   if (overview.basePaidThrough) {
-    return overview.nextPaymentDate
-      ? `Оплата учтена. Следующая оплата с ${formatBillingDate(overview.nextPaymentDate)}.`
-      : 'Оплата учтена.'
+    return 'Оплата за указанный период учтена.'
   }
   if (overview.priceMinor == null) return paymentReasonLabel('missing_price')
   if (!(overview.settingsPaidStartDate ?? overview.paidStartAt)) return paymentReasonLabel('missing_billing_period')
@@ -267,7 +229,7 @@ export function renderVenueSubscriptionScreen(options: VenueSubscriptionOptions)
           invoice.currency
         )}`
       }),
-      el('p', { className: 'venue-order-sub', text: `Срок оплаты: ${formatBillingDate(invoice.dueAt)}` }),
+      el('p', { className: 'venue-order-sub', text: `Срок оплаты: ${formatBillingDate(invoice.dueDate ?? invoice.dueAt)}` }),
       el('p', {
         className: 'venue-order-sub',
         text: invoice.paidAt ? `Оплачен: ${formatBillingDate(invoice.paidAt)}` : ''
@@ -295,13 +257,23 @@ export function renderVenueSubscriptionScreen(options: VenueSubscriptionOptions)
       return
     }
     refs.summary.replaceChildren(
-      el('p', { text: `Статус: ${subscriptionStatusLabel(current.subscriptionStatus)}` }),
+      publicationRow(current.venueStatus ?? access.venueStatus),
+      ...guestAvailabilityRows(current.guestAvailability, current.venueStatus ?? access.venueStatus, current),
+      el('p', { text: `Статус подписки: ${subscriptionStatusLabel(current.subscriptionStatus)}` }),
       el('p', { text: `Цена: ${formatMoney(current.priceMinor, current.currency)}` }),
       el('p', { text: `Пробный период до: ${formatBillingDate(current.settingsTrialEndDate ?? current.trialEndAt)}` }),
       el('p', { text: `Платный период с: ${formatBillingDate(current.settingsPaidStartDate ?? current.paidStartAt)}` }),
       ...paidThroughRows(current),
+      el('p', { text: current.paymentAvailable ? 'Онлайн-оплата: доступна' : 'Онлайн-оплата: недоступна' }),
       el('p', { text: subscriptionNextStep(current) })
     )
+    if (subscriptionBlocksGuest(current)) {
+      const guidance = el('p', { text: 'Обратитесь в поддержку, чтобы уточнить, как восстановить доступ для гостей.' })
+      const link = el('a', { text: 'Открыть поддержку' })
+      link.href = '#/support'
+      refs.summary.append(guidance)
+      if (access.permissions.includes('SUPPORT_MANAGE')) refs.summary.append(link)
+    }
     renderBillingInvoices(refs.invoices, current, renderInvoice, afterId =>
       venueGetSubscription(backendUrl, venueId, deps, undefined, afterId))
     updateButtons()

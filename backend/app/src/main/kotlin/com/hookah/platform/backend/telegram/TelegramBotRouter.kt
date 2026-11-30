@@ -20,6 +20,9 @@ import com.hookah.platform.backend.api.VenueTimezoneChangeConflictException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
 import com.hookah.platform.backend.api.captureFinalOrderBatchOutcome
+import com.hookah.platform.backend.billing.BillingOverview
+import com.hookah.platform.backend.billing.BillingOverviewService
+import com.hookah.platform.backend.billing.InvoiceStatus
 import com.hookah.platform.backend.booking.formatBookingDisplayLabel
 import com.hookah.platform.backend.location.VenueGeography
 import com.hookah.platform.backend.location.VenueLocationDisplay
@@ -75,6 +78,7 @@ import com.hookah.platform.backend.miniapp.shift.ShiftExtensionSettings
 import com.hookah.platform.backend.miniapp.shift.ShiftExtensionTerms
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
+import com.hookah.platform.backend.miniapp.subscription.resolveGuestAvailabilityDisplay
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.STAFF_CALL_AUDIT_SOURCE_TELEGRAM_STAFF_CHAT
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
@@ -131,7 +135,6 @@ import com.hookah.platform.backend.onboarding.VenueOnboardingService
 import com.hookah.platform.backend.platform.PlatformPriceScheduleItem
 import com.hookah.platform.backend.platform.PlatformSubscriptionSettingsRepository
 import com.hookah.platform.backend.platform.PlatformSubscriptionSnapshot
-import com.hookah.platform.backend.platform.PlatformSubscriptionSummary
 import com.hookah.platform.backend.platform.PlatformVenueDetail
 import com.hookah.platform.backend.platform.PlatformVenueFilter
 import com.hookah.platform.backend.platform.PlatformVenueMemberRepository
@@ -262,6 +265,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.time.format.ResolverStyle
@@ -363,6 +367,7 @@ class TelegramBotRouter internal constructor(
     private val auditLogRepository: AuditLogRepository = AuditLogRepository(null),
     private val shiftExtensionRepository: ShiftExtensionRepository = ShiftExtensionRepository(null),
     private val supportThreadRepository: SupportThreadRepository? = null,
+    private val billingOverviewService: BillingOverviewService? = null,
     private val bookingRemindersEnabled: Boolean = true,
     private val repeatOrderResolver: RepeatOrderResolver =
         RepeatOrderResolver(
@@ -402,7 +407,7 @@ class TelegramBotRouter internal constructor(
             venueSettingsRepository = venueSettingsRepository,
             aiAssistantService = aiAssistantService,
         )
-    private val subscriptionBlockedMessage = "Подписка заведения заблокирована. Заказы недоступны."
+    private val subscriptionBlockedMessage = "Заведение временно недоступно для гостей. Попробуйте позже."
     private val keyboardRemoveMarker = "\u2060"
     private val botMenuItemsPerPage = 5
     private val activeBookingStatuses = setOf(BookingStatus.PENDING, BookingStatus.CONFIRMED, BookingStatus.CHANGED)
@@ -861,6 +866,7 @@ class TelegramBotRouter internal constructor(
     private data class VenueBotAccess(
         val venueId: Long,
         val role: VenueBotRole,
+        val venueStatus: VenueStatus?,
     )
 
     suspend fun process(update: TelegramUpdate) {
@@ -17211,7 +17217,9 @@ class TelegramBotRouter internal constructor(
         }
         saveSelectedVenueBestEffort(chatId, userId, venueId)
         val venueCard = loadOwnerVenueCardByVenueId(chatId, venueId) ?: return
-        val venueName = loadVenueNameForStaffInvite(venueId)
+        val venueName = venueCard.name
+        val venueStatus = access.venueStatus ?: VenueStatus.fromDb(venueCard.status)
+        val availabilityText = loadVenueAvailabilityText(venueId, venueStatus, showSubscription = true)
         val hasUnlinkedStaffChat =
             runCatching { venueRepository.findVenueById(venueId)?.staffChatId == null }
                 .onFailure { logBestEffort("load selected owner venue staff chat status", it) }
@@ -17221,9 +17229,8 @@ class TelegramBotRouter internal constructor(
             buildString {
                 append("🏢 ")
                 append(venueName)
-                append(" · ")
-                append(venueCard.status?.let { humanizeVenueStatus(it) } ?: "Статус не указан")
                 append(" · OWNER")
+                availabilityText?.let { append("\n$it") }
                 if (hasUnlinkedStaffChat) {
                     append("\n\n⚠️ Чат персонала не подключён. Сотрудники могут пропускать заказы.")
                 }
@@ -17514,11 +17521,14 @@ class TelegramBotRouter internal constructor(
             return
         }
         enqueueCallbackAnswer(chatId, callbackQueryId)
-        val role = resolveVenueRoleForVenue(chatId, user.id, venueId) ?: return
-        when (role) {
+        val access = resolveVenueBotAccess(user.id, venueId)
+        if (access == null) {
+            enqueueMessage(chatId, "Нет доступа к заведению.")
+            return
+        }
+        when (access.role) {
             VenueBotRole.OWNER -> showOwnerSelectedVenueSetup(chatId, user.id, venueId)
-            VenueBotRole.MANAGER -> showVenueManagerBotEntry(chatId, venueId)
-            VenueBotRole.STAFF -> showVenueStaffBotEntry(chatId, venueId)
+            VenueBotRole.MANAGER, VenueBotRole.STAFF -> showVenueOperationalBotEntry(chatId, access)
         }
     }
 
@@ -21255,7 +21265,7 @@ class TelegramBotRouter internal constructor(
         return memberships
             .mapNotNull { membership ->
                 val role = mapVenueBotRole(membership.role) ?: return@mapNotNull null
-                VenueBotAccess(venueId = membership.venueId, role = role)
+                VenueBotAccess(membership.venueId, role, VenueStatus.fromDb(membership.venueStatus))
             }.sortedWith(compareBy({ venueBotRolePriority(it.role) }, { it.venueId }))
     }
 
@@ -21297,36 +21307,112 @@ class TelegramBotRouter internal constructor(
     ) {
         when (access.role) {
             VenueBotRole.OWNER -> showVenueOwnerBotEntryByVenueId(chatId, userId, access.venueId)
-            VenueBotRole.MANAGER -> showVenueManagerBotEntry(chatId, access.venueId)
-            VenueBotRole.STAFF -> showVenueStaffBotEntry(chatId, access.venueId)
+            VenueBotRole.MANAGER, VenueBotRole.STAFF -> showVenueOperationalBotEntry(chatId, access)
         }
     }
 
-    private suspend fun showVenueManagerBotEntry(
+    private suspend fun showVenueOperationalBotEntry(
         chatId: Long,
-        venueId: Long,
+        access: VenueBotAccess,
     ) {
-        val venueName = loadVenueNameForStaffInvite(venueId)
+        val venueName = loadVenueNameForStaffInvite(access.venueId)
+        val manager = access.role == VenueBotRole.MANAGER
+        val intro = if (manager) "Режим менеджера заведения." else "Режим оператора смены."
+        val availabilityText = loadVenueAvailabilityText(access.venueId, access.venueStatus, showSubscription = false)
         enqueueMessage(
             chatId,
-            "Режим менеджера заведения.\nЗаведение: $venueName\n\nВыберите действие.",
-            venueManagerMenu(venueId),
+            buildString {
+                append("$intro\nЗаведение: $venueName")
+                availabilityText?.let { append("\n$it") }
+                append("\n\nВыберите действие.")
+            },
+            if (manager) venueManagerMenu(access.venueId) else venueStaffMenu(access.venueId),
         )
         dialogStateRepository.clear(chatId)
     }
 
-    private suspend fun showVenueStaffBotEntry(
-        chatId: Long,
+    private suspend fun readSubscriptionForDisplay(venueId: Long): SubscriptionStatus? =
+        try {
+            subscriptionRepository.findSubscriptionState(venueId)?.status
+        } catch (e: DatabaseUnavailableException) {
+            logBestEffort("read venue subscription for availability display", e)
+            null
+        }
+
+    private suspend fun loadVenueAvailabilityText(
         venueId: Long,
-    ) {
-        val venueName = loadVenueNameForStaffInvite(venueId)
-        enqueueMessage(
-            chatId,
-            "Режим оператора смены.\nЗаведение: $venueName\n\nВыберите действие.",
-            venueStaffMenu(venueId),
-        )
-        dialogStateRepository.clear(chatId)
-    }
+        venueStatus: VenueStatus?,
+        showSubscription: Boolean,
+    ): String? =
+        venueStatus?.let {
+            buildVenueAvailabilityText(it, readSubscriptionForDisplay(venueId), showSubscription)
+        }
+
+    private fun buildVenueAvailabilityText(
+        venueStatus: VenueStatus,
+        subscription: SubscriptionStatus?,
+        showSubscription: Boolean,
+        platform: Boolean = false,
+    ): String =
+        buildString {
+            append("Публикация: ${humanizeVenueStatus(venueStatus.dbValue)}")
+            val availability =
+                resolveGuestAvailabilityDisplay(
+                    venueStatus,
+                    subscription,
+                    includeSubscriptionReason = showSubscription,
+                    maintenanceActive = maintenancePolicy.active,
+                )
+            val label =
+                when (availability?.available) {
+                    true -> "Доступно"
+                    false -> "Недоступно"
+                    null -> "Не подтверждена"
+                }
+            append("\nДоступность для гостей: $label")
+            if (showSubscription) {
+                val subscriptionLabel = subscription?.let(::humanizeSubscriptionStatus) ?: "Не подтверждена"
+                append("\nСтатус подписки: $subscriptionLabel")
+            }
+            val guidance =
+                when (availability?.reason) {
+                    "VENUE_NOT_AVAILABLE" ->
+                        when (venueStatus) {
+                            VenueStatus.DRAFT -> "Заведение ещё не опубликовано."
+                            VenueStatus.HIDDEN -> "Публикация скрыта."
+                            VenueStatus.PAUSED -> "Работа заведения приостановлена."
+                            VenueStatus.SUSPENDED -> "Публикация заблокирована платформой."
+                            VenueStatus.ARCHIVED -> "Заведение в архиве."
+                            VenueStatus.DELETED -> "Заведение удалено."
+                            VenueStatus.PUBLISHED -> null
+                        }
+                    "SUBSCRIPTION_BLOCKED" ->
+                        "Гостевой доступ ограничен по подписке."
+                    "GUEST_ACCESS_RESTRICTED" ->
+                        "Доступ для гостей ограничен. Обратитесь к владельцу заведения."
+                    "MAINTENANCE" ->
+                        "Гостевой доступ временно закрыт на время технических работ."
+                    else -> null
+                }
+            guidance?.let { append("\nПричина: $it") }
+            if (showSubscription && subscription == SubscriptionStatus.PAST_DUE && availability?.available == true) {
+                append("\nПросрочка сейчас не ограничивает гостевой доступ.")
+            }
+            if (availability?.reason == "VENUE_NOT_AVAILABLE") {
+                if (platform) {
+                    append("\nДоступные действия с публикацией — в карточке заведения.")
+                } else if (showSubscription) {
+                    append("\nПроверьте публикацию в кабинете заведения. При необходимости обратитесь в поддержку.")
+                }
+            }
+            if (platform && subscription == SubscriptionStatus.SUSPENDED_BY_PLATFORM) {
+                append("\nПроверьте условия восстановления подписки в биллинге Mini App.")
+            } else if (!platform && showSubscription &&
+                (subscription?.isBlockedForGuest() == true || subscription == SubscriptionStatus.PAST_DUE)
+            ) {
+                append("\nОткройте «Подписка» в кабинете заведения. При необходимости обратитесь в поддержку.")
+            }
+        }
 
     private suspend fun showVenueSettingsRoot(
         chatId: Long,
@@ -26993,17 +27079,18 @@ class TelegramBotRouter internal constructor(
     private suspend fun resolveVenueRoleForVenueSilently(
         userId: Long,
         venueId: Long,
-    ): VenueBotRole? {
+    ): VenueBotRole? = resolveVenueBotAccess(userId, venueId)?.role
+
+    private suspend fun resolveVenueBotAccess(
+        userId: Long,
+        venueId: Long,
+    ): VenueBotAccess? {
         val membership =
             runCatching { venueAccessRepository.findVenueMembership(userId, venueId) }
                 .onFailure { logBestEffort("load venue membership for role-aware bot flow", it) }
-                .getOrNull()
-        return when (membership?.role?.uppercase(Locale.ROOT)) {
-            "OWNER" -> VenueBotRole.OWNER
-            "ADMIN", "MANAGER" -> VenueBotRole.MANAGER
-            "STAFF" -> VenueBotRole.STAFF
-            else -> null
-        }
+                .getOrNull() ?: return null
+        val role = mapVenueBotRole(membership.role) ?: return null
+        return VenueBotAccess(venueId, role, VenueStatus.fromDb(membership.venueStatus))
     }
 
     private suspend fun answerBookingCallbackOrMessage(
@@ -27408,7 +27495,10 @@ class TelegramBotRouter internal constructor(
                 )
             }
         }
-        enqueueMessage(chatId, "Заведение не найдено.")
+        enqueueMessage(
+            chatId,
+            "Заведение сейчас недоступно для гостей. Проверьте ссылку или выберите другое заведение.",
+        )
         return null
     }
 
@@ -33593,12 +33683,6 @@ class TelegramBotRouter internal constructor(
             } catch (e: DatabaseUnavailableException) {
                 emptyList()
             }
-        val subscriptionSummary =
-            try {
-                platformVenueRepository.getSubscriptionSummary(venueId)
-            } catch (e: DatabaseUnavailableException) {
-                null
-            }
         val quotaText =
             try {
                 buildPlatformVenueOwnerQuotaText(owners)
@@ -33610,7 +33694,6 @@ class TelegramBotRouter internal constructor(
             buildPlatformVenueCardText(
                 venue = venue,
                 owners = owners,
-                subscriptionSummary = subscriptionSummary,
                 quotaText = quotaText,
             ),
             TelegramKeyboards.inlinePlatformVenueCardActions(venueId),
@@ -33631,40 +33714,7 @@ class TelegramBotRouter internal constructor(
             enqueueMessage(chatId, "Не удалось открыть подписку.")
             return
         }
-        val venue =
-            try {
-                platformVenueRepository.getVenueDetail(venueId)
-            } catch (e: DatabaseUnavailableException) {
-                enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                return
-            }
-        if (venue == null) {
-            enqueueMessage(chatId, "Заведение не найдено.")
-            return
-        }
-        if (venue.status == VenueStatus.DELETED) {
-            enqueueMessage(chatId, "Заведение удалено.")
-            showPlatformVenuesList(chatId, from)
-            return
-        }
-        val status =
-            try {
-                subscriptionRepository.getSubscriptionStatus(venueId)
-            } catch (e: DatabaseUnavailableException) {
-                null
-            }
-        val snapshot =
-            try {
-                platformSubscriptionSettingsRepository.getSubscriptionSnapshot(venueId)
-            } catch (e: DatabaseUnavailableException) {
-                null
-            }
-        val linkedRequest = loadLinkedVenueConnectionRequestForSubscription(venueId)
-        enqueueMessage(
-            chatId,
-            buildPlatformVenueSubscriptionText(venue, status?.wire, snapshot, linkedRequest),
-            TelegramKeyboards.inlinePlatformVenueSubscriptionActions(venueId),
-        )
+        showPlatformVenueSubscription(chatId, venueId, from)
     }
 
     private suspend fun promptPlatformSubscriptionCurrentPrice(
@@ -33944,6 +33994,7 @@ class TelegramBotRouter internal constructor(
     private suspend fun showPlatformVenueSubscription(
         chatId: Long,
         venueId: Long,
+        actor: User? = null,
     ) {
         val venue =
             try {
@@ -33956,22 +34007,34 @@ class TelegramBotRouter internal constructor(
             enqueueMessage(chatId, "Заведение не найдено.")
             return
         }
-        val status =
+        if (venue.status == VenueStatus.DELETED) {
+            enqueueMessage(chatId, "Заведение удалено.")
+            if (actor != null) showPlatformVenuesList(chatId, actor)
+            return
+        }
+        val overview =
             try {
-                subscriptionRepository.getSubscriptionStatus(venueId)
+                billingOverviewService?.readOverview(venueId)
             } catch (e: DatabaseUnavailableException) {
+                logBestEffort("read Platform billing overview", e)
                 null
+            }
+        val status =
+            if (overview == null) {
+                readSubscriptionForDisplay(venueId)
+            } else {
+                overview.subscriptionState?.status
             }
         val snapshot =
             try {
                 platformSubscriptionSettingsRepository.getSubscriptionSnapshot(venueId)
-            } catch (e: DatabaseUnavailableException) {
+            } catch (_: DatabaseUnavailableException) {
                 null
             }
         val linkedRequest = loadLinkedVenueConnectionRequestForSubscription(venueId)
         enqueueMessage(
             chatId,
-            buildPlatformVenueSubscriptionText(venue, status?.wire, snapshot, linkedRequest),
+            buildPlatformVenueSubscriptionText(venue, status, snapshot, linkedRequest, overview),
             TelegramKeyboards.inlinePlatformVenueSubscriptionActions(venueId),
         )
     }
@@ -34664,21 +34727,19 @@ class TelegramBotRouter internal constructor(
             venues.forEach { venue ->
                 append("\n\n• ${venue.name}")
                 venue.city?.takeIf { it.isNotBlank() }?.let { city -> append(" · $city") }
-                append("\n  Статус: ${humanizeVenueStatus(venue.status.dbValue)}")
+                append("\n  Публикация: ${humanizeVenueStatus(venue.status.dbValue)}")
                 append("\n  Владельцев: ${venue.ownersCount}")
-                append("\n  Подписка: ${formatPlatformSubscriptionSummary(venue.subscriptionSummary)}")
             }
         }
 
     private fun buildPlatformVenueCardText(
         venue: PlatformVenueDetail,
         owners: List<PlatformVenueOwner>,
-        subscriptionSummary: PlatformSubscriptionSummary?,
         quotaText: String?,
     ): String =
         buildString {
             append("🏢 ${venue.name}")
-            append("\nСтатус: ${humanizeVenueStatus(venue.status.dbValue)}")
+            append("\nПубликация: ${humanizeVenueStatus(venue.status.dbValue)}")
             append("\nГород: ${venue.city?.takeIf { it.isNotBlank() } ?: "—"}")
             append("\nАдрес: ${venue.address?.takeIf { it.isNotBlank() } ?: "—"}")
             venue.guestContact?.takeIf { it.isNotBlank() }?.let { append("\nКонтакт: $it") }
@@ -34692,9 +34753,6 @@ class TelegramBotRouter internal constructor(
                     append("\n• ${formatPlatformVenueOwner(owner)}")
                 }
             }
-            append(
-                "\n\nПодписка: ${subscriptionSummary?.let { formatPlatformSubscriptionSummary(it) } ?: "не настроена"}",
-            )
             quotaText?.let { append("\n$it") }
         }
 
@@ -34707,21 +34765,39 @@ class TelegramBotRouter internal constructor(
 
     private fun buildPlatformVenueSubscriptionText(
         venue: PlatformVenueDetail,
-        subscriptionStatus: String?,
+        subscriptionStatus: SubscriptionStatus?,
         snapshot: PlatformSubscriptionSnapshot?,
         linkedRequest: VenueConnectionRequestRecord?,
+        overview: BillingOverview?,
     ): String =
         buildString {
             append("💳 Подписка")
             append("\nЗаведение: ${venue.name}")
-            append("\nСтатус подписки: ${subscriptionStatus?.let { humanizeSubscriptionStatus(it) } ?: "неизвестно"}")
+            append("\n")
+            append(
+                buildVenueAvailabilityText(
+                    overview?.venueStatus ?: venue.status,
+                    subscriptionStatus,
+                    showSubscription = true,
+                    platform = true,
+                ),
+            )
+            if (overview != null) appendPlatformBillingFacts(overview)
             if (snapshot == null) {
                 append("\n\nНастройки подписки не найдены.")
                 return@buildString
             }
-            val settings = snapshot.settings
-            append("\nTrial до: ${settings.trialEndDate?.format(bookingDateConfirmFormatter) ?: "—"}")
-            append("\nPaid start: ${settings.paidStartDate?.format(bookingDateConfirmFormatter) ?: "—"}")
+            val settings = overview?.settings ?: snapshot.settings
+            val trialEnds =
+                settings.trialEndDate?.format(bookingDateConfirmFormatter)
+                    ?: overview?.subscriptionState?.trialEnd?.atZone(ZoneOffset.UTC)?.toLocalDate()
+                        ?.format(bookingDateConfirmFormatter) ?: "—"
+            val paidStarts =
+                settings.paidStartDate?.format(bookingDateConfirmFormatter)
+                    ?: overview?.subscriptionState?.paidStart?.atZone(ZoneOffset.UTC)?.toLocalDate()
+                        ?.format(bookingDateConfirmFormatter) ?: "—"
+            append("\nПробный период до: $trialEnds")
+            append("\nНачало платного периода: $paidStarts")
             val basePrice =
                 settings.basePriceMinor?.let { formatPrice(it.toLong(), settings.currency) }
                     ?: "—"
@@ -34838,18 +34914,6 @@ class TelegramBotRouter internal constructor(
             else -> action
         }
 
-    private fun formatPlatformSubscriptionSummary(summary: PlatformSubscriptionSummary): String {
-        val paidText =
-            when (summary.isPaid) {
-                true -> "paid"
-                false -> "not paid"
-                null -> "unknown"
-            }
-        val trialText = summary.trialEndDate?.let { ", trial до ${formatInstantForPlatform(it)}" }.orEmpty()
-        val paidStartText = summary.paidStartDate?.let { ", paid start ${formatInstantForPlatform(it)}" }.orEmpty()
-        return "$paidText$trialText$paidStartText"
-    }
-
     private fun formatPlatformVenueOwner(owner: PlatformVenueOwner): String {
         val fullName =
             listOfNotNull(owner.firstName, owner.lastName)
@@ -34876,17 +34940,34 @@ class TelegramBotRouter internal constructor(
         return listOfNotNull(fullName, username, "Telegram ID $userId").joinToString(" · ")
     }
 
-    private fun humanizeSubscriptionStatus(status: String): String =
-        when (status.trim().lowercase(Locale.ROOT)) {
-            "trial" -> "Trial"
-            "active" -> "Active"
-            "past_due" -> "Past due"
-            "canceled" -> "Canceled"
-            "suspended" -> "Suspended"
-            "suspended_by_platform" -> "Suspended by platform"
-            "unknown" -> "Unknown"
-            else -> status
+    private fun humanizeSubscriptionStatus(status: SubscriptionStatus): String =
+        when (status) {
+            SubscriptionStatus.TRIAL -> "Пробный период"
+            SubscriptionStatus.ACTIVE -> "Активна"
+            SubscriptionStatus.PAST_DUE -> "Оплата просрочена"
+            SubscriptionStatus.CANCELED -> "Подписка отменена"
+            SubscriptionStatus.SUSPENDED -> "Подписка приостановлена"
+            SubscriptionStatus.SUSPENDED_BY_PLATFORM -> "Подписка заблокирована платформой"
+            SubscriptionStatus.UNKNOWN -> "Подписка не подтверждена"
         }
+
+    private fun StringBuilder.appendPlatformBillingFacts(overview: BillingOverview) {
+        fun date(value: LocalDate?): String = value?.format(bookingDateConfirmFormatter) ?: "—"
+        append("\nОплачено по: ${date(overview.basePaidThrough)}")
+        if (overview.paidThrough != overview.basePaidThrough) {
+            append("\nДоступ с учётом льготы по: ${date(overview.paidThrough)}")
+        }
+        append("\nСледующая оплата: ${date(overview.nextPaymentDate)}")
+        val invoice = overview.payableInvoice
+        if (invoice != null) {
+            val label = if (invoice.status == InvoiceStatus.PAST_DUE) "просрочен" else "к оплате"
+            val due = billingOverviewService?.billingDate(invoice.dueAt)
+            append("\nСчёт #${invoice.id}: $label, до ${date(due)}.")
+            append("\nОткройте биллинг Mini App для работы со счётом.")
+        } else {
+            append("\nТекущий счёт к оплате: нет.")
+        }
+    }
 
     private fun formatInstantForPlatform(value: Instant): String =
         LocalDateTime.ofInstant(value, ZoneId.systemDefault()).format(bookingDateTimeFormatter)

@@ -3,10 +3,13 @@ package com.hookah.platform.backend.billing
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.billing.subscription.SubscriptionBillingConfig
 import com.hookah.platform.backend.billing.subscription.SubscriptionBillingPeriodResolver
+import com.hookah.platform.backend.miniapp.subscription.GuestAvailabilityDisplay
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.subscription.db.VenueSubscriptionState
+import com.hookah.platform.backend.miniapp.subscription.resolveGuestAvailabilityDisplay
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.platform.PlatformEffectivePrice
 import com.hookah.platform.backend.platform.PlatformSubscriptionSettings
 import com.hookah.platform.backend.platform.PlatformSubscriptionSettingsRepository
@@ -54,6 +57,7 @@ data class BillingOverview(
     val platformCheckoutEnsureAvailable: Boolean,
     val checkoutEnsureAvailable: Boolean,
     val unavailableReason: BillingCheckoutUnavailableReason?,
+    val venueStatus: VenueStatus? = null,
 )
 
 @Serializable
@@ -67,6 +71,7 @@ data class OwnerBillingInvoiceDto(
     val status: String,
     val checkoutUrl: String? = null,
     val paidAt: String? = null,
+    val dueDate: String? = null,
 )
 
 @Serializable
@@ -80,6 +85,9 @@ data class OutstandingInvoicePage(
 data class OwnerBillingOverviewResponse(
     val venueId: Long,
     val subscriptionStatus: String,
+    val venueStatus: String? = null,
+    val guestAvailability: GuestAvailabilityDisplay? = null,
+    val subscriptionBlocksGuest: Boolean? = null,
     val trialEndAt: String? = null,
     val paidStartAt: String? = null,
     val lifecycleUpdatedAt: String? = null,
@@ -116,7 +124,20 @@ class BillingOverviewService(
     private val provider: BillingProvider,
     private val config: SubscriptionBillingConfig,
     private val clock: Clock = Clock.systemUTC(),
+    private val maintenanceActive: Boolean = false,
 ) {
+    internal fun guestAvailability(overview: BillingOverview): GuestAvailabilityDisplay? =
+        overview.venueStatus?.let {
+            resolveGuestAvailabilityDisplay(
+                it,
+                overview.subscriptionState?.status,
+                includeSubscriptionReason = true,
+                maintenanceActive = maintenanceActive,
+            )
+        }
+
+    internal fun billingDate(value: Instant): LocalDate = value.atZone(config.timeZone).toLocalDate()
+
     suspend fun readOverview(
         venueId: Long,
         outstandingAfterId: String? = null,
@@ -342,6 +363,7 @@ class BillingOverviewService(
 
         return BillingOverview(
             venueId = venueId,
+            venueStatus = snapshot.venueStatus,
             subscriptionState = subscriptionState,
             settings = snapshot.settings,
             effectivePrice = platformPeriod?.price ?: snapshot.effectivePriceToday,
@@ -529,6 +551,9 @@ fun BillingOverview.toResponse(service: BillingOverviewService): OwnerBillingOve
     OwnerBillingOverviewResponse(
         venueId = venueId,
         subscriptionStatus = subscriptionState?.status?.wire ?: SubscriptionStatus.UNKNOWN.wire,
+        venueStatus = venueStatus?.dbValue,
+        guestAvailability = service.guestAvailability(this),
+        subscriptionBlocksGuest = subscriptionState?.status?.isBlockedForGuest(),
         trialEndAt = subscriptionState?.trialEnd?.toString(),
         paidStartAt = subscriptionState?.paidStart?.toString(),
         lifecycleUpdatedAt = subscriptionState?.updatedAt?.toString(),
@@ -562,6 +587,7 @@ fun BillingInvoice.toOwnerBillingInvoiceDto(service: BillingOverviewService): Ow
         periodStart = periodStart.toString(),
         periodEnd = periodEnd.toString(),
         dueAt = dueAt.toString(),
+        dueDate = service.billingDate(dueAt).toString(),
         amountMinor = amountMinor,
         currency = currency,
         status = status.dbValue,

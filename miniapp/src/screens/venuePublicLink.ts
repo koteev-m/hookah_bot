@@ -10,7 +10,7 @@ type LinkSettings = {
   telegramUrl?: string | null
 }
 
-export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDebug: boolean, venueId: number, onChange?: () => void) {
+export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDebug: boolean, venueId: number, canViewSubscription: boolean, onChange?: () => void) {
   const controller = new AbortController()
   const section = el('section', { className: 'card venue-public-link' })
   const title = el('h3', { text: 'Ссылка заведения' })
@@ -48,14 +48,15 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
   const deps = { isDebug, getAccessToken, clearSession }
   const path = `/api/venue/${venueId}/public-link`
   const showAvailability = (data: LinkSettings) => {
+    const restricted = 'Гостевой доступ сейчас закрыт. Обратитесь к владельцу заведения.'
     const reasons: Record<string, string> = {
-      PUBLICATION: 'Гостевой доступ появится после публикации при действующей подписке. Проверьте статус в разделе «Публикация заведения».',
-      SUBSCRIPTION: 'Гостевой доступ закрыт по подписке. Проверьте её статус в разделе «Подписка».',
+      PUBLICATION: 'Гостевой доступ закрыт. Проверьте статус в разделе «Публикация заведения».',
+      SUBSCRIPTION: canViewSubscription ? 'Гостевой доступ закрыт по подписке. Проверьте её статус.' : restricted,
       MAINTENANCE: 'Гостевой доступ временно закрыт на время обслуживания.',
       UNVERIFIED: 'Не удалось проверить гостевой доступ. Повторите проверку позже.'
     }
     availability.textContent = !data.guestAvailable
-      ? reasons[data.guestUnavailableReason ?? ''] ?? 'Гостевой доступ сейчас закрыт. Проверьте публикацию и подписку.'
+      ? reasons[data.guestUnavailableReason ?? ''] ?? (canViewSubscription ? 'Гостевой доступ сейчас закрыт. Проверьте публикацию и подписку.' : restricted)
       : data.catalogListed ? 'Заведение доступно гостям и показывается в каталоге.' : 'Не показывать в каталоге. Гости могут открыть заведение по ссылке.'
   }
   const directLink = (data: LinkSettings) => {

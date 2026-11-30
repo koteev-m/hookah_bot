@@ -7,6 +7,7 @@ import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
+import { publicationRow } from '../shared/ui/venueAvailability'
 
 export type PlatformVenuesListOptions = {
   root: HTMLDivElement | null
@@ -81,8 +82,8 @@ function buildListDom(root: HTMLDivElement): ListRefs {
   subscriptionFilter.className = 'venue-select'
   const subscriptionOptions: Array<[string, string]> = [
     ['any', 'Все подписки'],
-    ['trial_active', 'Trial активен'],
-    ['paid', 'Paid'],
+    ['trial_active', 'Действующий пробный период'],
+    ['paid', 'Активная подписка с началом платного периода'],
     ['none', 'Нет подписки']
   ]
   subscriptionOptions.forEach(([value, label]) => {
@@ -133,14 +134,6 @@ function buildListDom(root: HTMLDivElement): ListRefs {
   }
 }
 
-function formatSubscriptionSummary(summary: PlatformVenueSummaryDto['subscriptionSummary']) {
-  if (!summary) return 'Подписка: неизвестно'
-  if (summary.isPaid) return 'Подписка: оплачена'
-  if (summary.trialEndDate) return `Trial до ${summary.trialEndDate}`
-  if (summary.paidStartDate) return `Paid c ${summary.paidStartDate}`
-  return 'Подписка: нет'
-}
-
 function renderVenueRow(venue: PlatformVenueSummaryDto, onOpen: (id: number) => void) {
   const row = el('div', { className: 'venue-order-row' })
   const meta = el('div', { className: 'venue-order-meta' })
@@ -149,10 +142,10 @@ function renderVenueRow(venue: PlatformVenueSummaryDto, onOpen: (id: number) => 
     el('strong', { text: venue.name }),
     el('p', {
       className: 'venue-order-sub',
-      text: [`#${venue.id}`, venue.city?.trim(), venue.status].filter(Boolean).join(' · ')
+      text: [`#${venue.id}`, venue.city?.trim()].filter(Boolean).join(' · ')
     }),
-    el('p', { className: 'venue-order-sub', text: formatOwnerSummary(venue) }),
-    el('p', { className: 'venue-order-sub', text: formatSubscriptionSummary(venue.subscriptionSummary) })
+    publicationRow(venue.status),
+    el('p', { className: 'venue-order-sub', text: formatOwnerSummary(venue) })
   )
 
   const actions = el('div', { className: 'venue-order-actions' })

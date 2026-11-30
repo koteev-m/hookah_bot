@@ -129,6 +129,16 @@ class VenuePromotionOpenEndPostgresTest {
 
                     val guestOpen = http.callback("gp_o:$miniId:g", GUEST, "Акция из Mini App")
                     assertTrue(guestOpen.text().contains("без окончания"))
+                    dataSource.setPromotionVenueSubscription("PAST_DUE")
+                    assertTrue(http.expectStatus(200, "/api/guest/venue/101", GUEST).contains("Акция из Mini App"))
+                    http.callback("gp_o:$miniId:g", GUEST, "Акция из Mini App")
+                    dataSource.setPromotionVenueSubscription("SUSPENDED_BY_PLATFORM")
+                    http.expectStatus(404, "/api/guest/venue/101", GUEST)
+                    http.callback("gp_o:$miniId:g", GUEST, "Акция уже недоступна.")
+                    assertEquals("ACTIVE:true", dataSource.promotionState(miniId))
+                    dataSource.setPromotionVenueSubscription("ACTIVE")
+                    assertTrue(http.expectStatus(200, "/api/guest/venue/101", GUEST).contains("Акция из Mini App"))
+                    http.callback("gp_o:$miniId:g", GUEST, "Акция из Mini App")
                     http.callback("gp_o:$futureId:g", GUEST, "Акция уже недоступна.")
                     val guestFinite = http.callback("gp_o:$finiteId:g", GUEST, "Срочная акция")
                     assertFalse(guestFinite.text().contains("без окончания"))
@@ -277,7 +287,7 @@ class VenuePromotionOpenEndPostgresTest {
             actor: Long = OWNER,
             method: String = "GET",
             body: String? = null,
-        ) {
+        ): String {
             val request =
                 HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
                     .header("Authorization", "Bearer ${sessions.issueToken(actor).token}")
@@ -287,6 +297,7 @@ class VenuePromotionOpenEndPostgresTest {
             request.method(method, payload)
             val response = client.send(request.build(), HttpResponse.BodyHandlers.ofString())
             assertEquals(status, response.statusCode(), "$method $path: ${response.body()}")
+            return response.body()
         }
 
         suspend fun callback(
@@ -366,6 +377,16 @@ class VenuePromotionOpenEndPostgresTest {
                     }
                 }
             }
+
+        fun DataSource.setPromotionVenueSubscription(status: String) {
+            connection.use { connection ->
+                val sql = "UPDATE venue_subscriptions SET status = ? WHERE venue_id = 101"
+                connection.prepareStatement(sql).use { statement ->
+                    statement.setString(1, status)
+                    assertEquals(1, statement.executeUpdate())
+                }
+            }
+        }
 
         fun DataSource.promotionState(id: Long): String =
             scalar("SELECT status || ':' || (ends_at IS NULL)::text FROM venue_promotions WHERE id=$id")

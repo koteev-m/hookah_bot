@@ -101,6 +101,24 @@ const refresh = async (page: Page) => {
   await expect(page.locator('.venue-alert-status')).toContainText('Связь есть.')
 }
 
+for (const role of ['MANAGER', 'STAFF'] as const) {
+  test(`venue availability keeps ${role} working without subscription details`, async ({ page }) => {
+    await fixture(page, {
+      ...empty(1, role),
+      activeOrders: 1,
+      attention: [event('batch:1')],
+      guestAvailability: { available: false, reason: 'GUEST_ACCESS_RESTRICTED' }
+    })
+    const facts = page.locator('.venue-availability')
+    await expect(facts.getByText('Публикация: Опубликовано')).toBeVisible()
+    await expect(facts.getByText('Доступность для гостей: Недоступно')).toBeVisible()
+    await expect(facts.getByText('Причина: Доступ для гостей ограничен. Обратитесь к владельцу заведения.')).toBeVisible()
+    await expect(page.getByText(/Статус подписки|Оплачено до|Счёт #/)).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Сведения о подписке' })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: /Новые заказы и дозаказы 1/ })).toBeVisible()
+  })
+}
+
 test('first connection is silent, first batch and append of one order plus calls coalesce and replay is silent', async ({ page }) => {
   const baseline = empty(); baseline.attention = [event('batch:1')]
   const api = await fixture(page, baseline)

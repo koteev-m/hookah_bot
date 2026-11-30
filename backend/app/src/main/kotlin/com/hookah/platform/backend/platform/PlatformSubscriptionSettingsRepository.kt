@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.platform
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -38,6 +39,7 @@ data class PlatformSubscriptionSnapshot(
     val settings: PlatformSubscriptionSettings,
     val schedule: List<PlatformPriceScheduleItem>,
     val effectivePriceToday: PlatformEffectivePrice?,
+    val venueStatus: VenueStatus? = null,
 )
 
 class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?) {
@@ -58,9 +60,7 @@ class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?
         connection: Connection,
         venueId: Long,
     ): PlatformSubscriptionSnapshot? {
-        if (!venueExists(connection, venueId)) {
-            return null
-        }
+        val venueStatus = loadVenueStatus(connection, venueId) ?: return null
         val settings =
             loadSettings(connection, venueId)
                 ?: PlatformSubscriptionSettings(
@@ -77,6 +77,7 @@ class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?
             settings = settings,
             schedule = schedule,
             effectivePriceToday = effectivePriceToday,
+            venueStatus = VenueStatus.fromDb(venueStatus),
         )
     }
 
@@ -568,12 +569,22 @@ class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?
         connection: Connection,
         venueId: Long,
     ): Boolean {
+        connection.prepareStatement("SELECT 1 FROM venues WHERE id = ?").use { statement ->
+            statement.setLong(1, venueId)
+            statement.executeQuery().use { return it.next() }
+        }
+    }
+
+    private fun loadVenueStatus(
+        connection: Connection,
+        venueId: Long,
+    ): String? {
         connection.prepareStatement(
-            "SELECT 1 FROM venues WHERE id = ?",
+            "SELECT status FROM venues WHERE id = ?",
         ).use { statement ->
             statement.setLong(1, venueId)
             statement.executeQuery().use { rs ->
-                return rs.next()
+                return if (rs.next()) rs.getString(1) else null
             }
         }
     }

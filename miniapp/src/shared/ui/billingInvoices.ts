@@ -56,10 +56,11 @@ export function renderBillingInvoices(
     append(list, message, controls)
   }
   showPage(first, true)
-  if (overview.invoices.length) {
+  const historyInvoices = overview.invoices.filter(invoice => invoice.status !== 'OPEN' && invoice.status !== 'PAST_DUE')
+  if (historyInvoices.length) {
     const history = el('details')
     append(history, el('summary', { text: 'Последние счета' }))
-    for (const invoice of overview.invoices) append(history, renderRow(invoice))
+    for (const invoice of historyInvoices) append(history, renderRow(invoice))
     append(container, history)
   }
 }
