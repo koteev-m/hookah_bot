@@ -58,6 +58,9 @@ type PromotionRefs = {
   descriptionInput: HTMLTextAreaElement
   termsInput: HTMLTextAreaElement
   startsAtInput: HTMLInputElement
+  endModeSelect: HTMLSelectElement
+  endModeField: HTMLElement
+  endsAtField: HTMLElement
   endsAtInput: HTMLInputElement
   templateTypeSelect: HTMLSelectElement
   ruleFields: HTMLElement
@@ -199,8 +202,13 @@ function buildPromotionsDom(root: HTMLDivElement): PromotionRefs {
   termsInput.placeholder = 'Условия (необязательно)'
   const startsAtInput = document.createElement('input')
   startsAtInput.type = 'datetime-local'
+  const endModeSelect = document.createElement('select')
+  appendSelectOption(endModeSelect, 'dated', 'С датой окончания')
+  appendSelectOption(endModeSelect, 'open', 'Без даты окончания')
+  const endModeField = buildField('Срок действия', endModeSelect)
   const endsAtInput = document.createElement('input')
   endsAtInput.type = 'datetime-local'
+  const endsAtField = buildField('Окончание', endsAtInput)
   const ruleFields = el('section', { className: 'venue-promotion-rule-fields' })
   ruleFields.hidden = true
   const timezoneHint = el('p', {
@@ -286,7 +294,8 @@ function buildPromotionsDom(root: HTMLDivElement): PromotionRefs {
     buildField('Описание', descriptionInput),
     buildField('Условия', termsInput, 'Необязательно'),
     buildField('Начало', startsAtInput),
-    buildField('Окончание', endsAtInput),
+    endModeField,
+    endsAtField,
     ruleFields,
     formError,
     actions
@@ -356,6 +365,9 @@ function buildPromotionsDom(root: HTMLDivElement): PromotionRefs {
     descriptionInput,
     termsInput,
     startsAtInput,
+    endModeSelect,
+    endModeField,
+    endsAtField,
     endsAtInput,
     templateTypeSelect,
     ruleFields,
@@ -620,7 +632,7 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
   let menuCategories: VenuePromotionMenuCategoryDto[] = []
   let menuItems: VenuePromotionMenuItemDto[] = []
   let timezone = 'Europe/Moscow'
-  let editingId: number | null = null
+  let editingPromotion: VenuePromotionDto | null = null
   let weekdayWindows: VenuePromotionWeekdayWindowDto[] = [{ ...DEFAULT_WEEKDAY_WINDOW }]
   const cardDisposables: Array<() => void> = []
   const dynamicFormDisposables: Array<() => void> = []
@@ -850,7 +862,16 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     renderRuleSummary()
   }
 
+  const isOpenEnded = () => refs.templateTypeSelect.value === 'TEXT_ONLY' && refs.endModeSelect.value === 'open'
+
+  const syncPeriodFields = () => {
+    refs.endModeField.hidden = refs.templateTypeSelect.value !== 'TEXT_ONLY'
+    refs.endsAtField.hidden = isOpenEnded()
+    refs.endsAtInput.disabled = isOpenEnded()
+  }
+
   const syncTemplateFields = () => {
+    syncPeriodFields()
     const isHappyHours = refs.templateTypeSelect.value === 'HAPPY_HOURS_PERCENT'
     const isGift = refs.templateTypeSelect.value === 'GIFT_WITH_ITEM'
     refs.ruleFields.hidden = !isHappyHours && !isGift
@@ -868,13 +889,14 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
   }
 
   const resetForm = () => {
-    editingId = null
+    editingPromotion = null
     refs.formTitle.textContent = 'Новая акция'
     refs.saveButton.textContent = 'Сохранить черновик'
     refs.titleInput.value = ''
     refs.descriptionInput.value = ''
     refs.termsInput.value = ''
     refs.startsAtInput.value = ''
+    refs.endModeSelect.value = 'dated'
     refs.endsAtInput.value = ''
     refs.templateTypeSelect.value = 'TEXT_ONLY'
     weekdayWindows = [{ ...DEFAULT_WEEKDAY_WINDOW }]
@@ -899,13 +921,14 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
   const openEditForm = (promotion: VenuePromotionDto) => {
     const templateType = promotionTemplateType(promotion)
     if (!templateType) return
-    editingId = promotion.id
+    editingPromotion = promotion
     refs.formTitle.textContent = 'Редактировать акцию'
     refs.saveButton.textContent = 'Сохранить изменения'
     refs.titleInput.value = promotion.title
     refs.descriptionInput.value = promotion.description
     refs.termsInput.value = promotion.terms ?? ''
     refs.startsAtInput.value = toVenueLocalInput(promotion.startsAt, timezone)
+    refs.endModeSelect.value = templateType === 'TEXT_ONLY' && promotion.endsAt == null ? 'open' : 'dated'
     refs.endsAtInput.value = toVenueLocalInput(promotion.endsAt, timezone)
     refs.templateTypeSelect.value = templateType
     const rule = promotion.rule
@@ -932,17 +955,25 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     const title = refs.titleInput.value.trim()
     const description = refs.descriptionInput.value.trim()
     const terms = refs.termsInput.value.trim()
-    const startsAt = refs.startsAtInput.value
-    const endsAt = refs.endsAtInput.value
+    const localStart = refs.startsAtInput.value
+    const localEnd = isOpenEnded() ? null : refs.endsAtInput.value
     const templateType = refs.templateTypeSelect.value as VenuePromotionTemplateType
+    const originalStart = templateType === 'TEXT_ONLY' ? editingPromotion?.startsAt : null
+    const originalEnd = templateType === 'TEXT_ONLY' ? editingPromotion?.endsAt : null
+    const keepStart = originalStart != null && localStart === toVenueLocalInput(originalStart, timezone)
+    const keepEnd = originalEnd != null && localEnd === toVenueLocalInput(originalEnd, timezone)
+    const startsAt = keepStart ? originalStart : localStart
+    const endsAt = keepEnd ? originalEnd : localEnd
     let error = ''
     if (!title) {
       error = 'Введите название акции.'
     } else if (!description) {
       error = 'Введите описание акции.'
-    } else if (!startsAt || !endsAt) {
-      error = 'Укажите начало и окончание акции.'
-    } else if (startsAt >= endsAt) {
+    } else if (!startsAt) {
+      error = 'Укажите начало акции.'
+    } else if (endsAt === '') {
+      error = 'Укажите окончание акции.'
+    } else if (!keepStart && !keepEnd && localEnd !== null && localStart >= localEnd) {
       error = 'Начало акции должно быть раньше окончания.'
     } else if (templateType === 'HAPPY_HOURS_PERCENT' || templateType === 'GIFT_WITH_ITEM') {
       const discountPercent = Number(refs.discountPercentInput.value)
@@ -1105,7 +1136,11 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     )
     const period = el('p', {
       className: 'venue-order-sub',
-      text: `${formatDateTime(promotion.startsAt, timezone)} — ${formatDateTime(promotion.endsAt, timezone)}`
+      text: `${formatDateTime(promotion.startsAt, timezone)} — ${
+        promotionTemplateType(promotion) === 'TEXT_ONLY' && promotion.endsAt == null
+          ? 'без даты окончания'
+          : formatDateTime(promotion.endsAt, timezone)
+      }`
     })
     const description = el('p', { text: promotion.description })
     append(card, heading, period, description)
@@ -1322,8 +1357,8 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     menuCategories = result.data.menuCategories ?? []
     menuItems = result.data.menuItems ?? []
     refs.timezoneHint.textContent = `Часовой пояс заведения: ${timezone}`
-    const editedPromotion = editingId == null ? null : items.find((promotion) => promotion.id === editingId)
-    if (editingId != null && (!editedPromotion || editedPromotion.status === 'ARCHIVED')) {
+    const editedPromotion = items.find((promotion) => promotion.id === editingPromotion?.id)
+    if (editingPromotion && (!editedPromotion || editedPromotion.status === 'ARCHIVED')) {
       resetForm()
     } else if (!refs.formCard.hidden) {
       renderTargetOptions()
@@ -1339,6 +1374,7 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     if (mutationPending) return
     const payload = buildPayload()
     if (!payload) return
+    const editingId = editingPromotion?.id
     setMutationState(true)
     hideError()
     refs.status.textContent = editingId == null ? 'Создаём черновик...' : 'Сохраняем...'
@@ -1449,7 +1485,7 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
       renderList()
       return
     }
-    if (editingId === promotion.id) resetForm()
+    if (editingPromotion?.id === promotion.id) resetForm()
     await loadAfterMutation('Акция архивирована.')
     setMutationState(false)
   }
@@ -1469,6 +1505,7 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     on(refs.cancelButton, 'click', resetForm),
     on(refs.saveButton, 'click', () => void save()),
     on(refs.templateTypeSelect, 'change', syncTemplateFields),
+    on(refs.endModeSelect, 'change', syncPeriodFields),
     on(refs.addWindowButton, 'click', () => {
       weekdayWindows.push({ ...DEFAULT_WEEKDAY_WINDOW })
       renderWeekdayWindows()

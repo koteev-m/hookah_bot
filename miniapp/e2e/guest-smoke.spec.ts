@@ -27850,6 +27850,13 @@ for (const count of [1, 3]) {
       await expect(editor.getByRole('progressbar')).toHaveAttribute('aria-label', `Загрузка файла ${index + 1} из ${count}`)
       await expect(editor.locator('.venue-info-upload-file[data-state=success]')).toHaveCount(index)
       await expect(editor.locator('.venue-info-attachment')).toHaveCount(index)
+      if (count === 3 && index === count - 1) {
+        // The owner can scroll to a saved attachment while the last upload is still pending.
+        await editor.locator('.venue-info-attachment').first().evaluate(async (card) => {
+          window.scrollTo(0, Math.round(window.scrollY + card.getBoundingClientRect().top - 8))
+          await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+        })
+      }
       const scrollBefore = await page.evaluate(() => document.scrollingElement!.scrollTop)
       releases[index]()
       await expect(editor.locator('.venue-info-attachment')).toHaveCount(index + 1)
@@ -34072,14 +34079,21 @@ test('guest visit cold restart pins retries through 503 timeout offline reload a
   const draftKey = `hookah_guest_cart_draft:user:123456789:${visit.tableToken}:session:77:visit:0`
   const pointer = JSON.stringify({ tableToken: visit.tableToken, tableSessionId: 77 })
   const draft = JSON.stringify({ items: [{ itemId: 1, qty: 1 }], commentDraft: 'К столику' })
-  let state = { cookies: [], origins: [{ origin: new URL(baseURL!).origin, localStorage: [
-    { name: pointerKey, value: pointer }, { name: draftKey, value: draft }
-  ] }] } as Awaited<ReturnType<BrowserContext['storageState']>>
+  const context = await browser.newContext({ baseURL, storageState: {
+    cookies: [], origins: [{ origin: new URL(baseURL!).origin, localStorage: [
+      { name: pointerKey, value: pointer }, { name: draftKey, value: draft }
+    ] }]
+  } })
   const reads: (string | null)[][] = []
-  for (const fresh of [false, true]) {
-    const context = await browser.newContext({ baseURL, storageState: state })
-    try {
+  try {
+    // A second WebView starts with its own sessionStorage and the same origin's committed IndexedDB.
+    for (const fresh of [false, true]) {
       const page = await context.newPage()
+      if (fresh) {
+        await page.addInitScript(key => {
+          Object.assign(window, { initialVisitPointer: sessionStorage.getItem(key) })
+        }, pointerKey)
+      }
       await installQrScanner(page)
       await mockGuestApi(page, { activeOrder: null })
       await page.clock.install()
@@ -34105,14 +34119,15 @@ test('guest visit cold restart pins retries through 503 timeout offline reload a
           sessionStorage.getItem(key), localStorage.getItem(key), localStorage.getItem(cart)
         ], [pointerKey, draftKey])).toEqual([pointer, null, draft])
         expect(await storedPointer(page, pointerKey)).toBe(pointer)
-        state = await context.storageState({ indexedDB: true })
       } else {
+        expect(await page.evaluate(() => (window as unknown as { initialVisitPointer: string | null }).initialVisitPointer)).toBeNull()
         await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
         await expect(page.getByRole('button', { name: 'Корзина (1)' })).toBeVisible()
       }
-    } finally {
-      await context.close()
+      await page.close()
     }
+  } finally {
+    await context.close()
   }
   expect(reads).toEqual(Array(4).fill([visit.tableToken, '77']))
 })

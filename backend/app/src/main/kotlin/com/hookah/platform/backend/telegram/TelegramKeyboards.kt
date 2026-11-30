@@ -2336,6 +2336,7 @@ object TelegramKeyboards {
         showRules: Boolean = true,
         showBannerMediaActions: Boolean = false,
         showPlacementRequest: Boolean = false,
+        showPeriod: Boolean = false,
     ): InlineKeyboardMarkup =
         InlineKeyboardMarkup(
             inlineKeyboard =
@@ -2362,6 +2363,16 @@ object TelegramKeyboards {
                                 InlineKeyboardButton(
                                     text = "✏️ Условия",
                                     callbackData = "vp_er:$venueId:$promotionId",
+                                ),
+                            ),
+                        )
+                    }
+                    if (showPeriod) {
+                        add(
+                            listOf(
+                                InlineKeyboardButton(
+                                    text = "📅 Период акции",
+                                    callbackData = "vp_period:$venueId:$promotionId",
                                 ),
                             ),
                         )

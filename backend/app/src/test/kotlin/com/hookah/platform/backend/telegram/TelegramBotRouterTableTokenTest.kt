@@ -24138,6 +24138,9 @@ class TelegramBotRouterTableTokenTest {
     @Test
     fun `owner can create venue promotion draft`() =
         runBlocking {
+            val zone = ZoneId.of("Europe/Moscow")
+            val startsAt = Instant.parse("2030-05-10T12:00:00Z")
+            coEvery { venueSettingsRepository.resolveZoneId(10L, any()) } returns zone
             val states = mutableMapOf<Long, DialogState>()
             val created =
                 testPromotion(
@@ -24166,9 +24169,12 @@ class TelegramBotRouterTableTokenTest {
                     title = "Сет",
                     description = "Кальян и чай",
                     terms = null,
+                    startsAt = startsAt,
                     templateType = VenuePromotionTemplateType.TEXT_ONLY,
                     createdByUserId = 200L,
                     source = VenuePromotionLifecycleSource.TELEGRAM_BOT,
+                    expectedVenueZone = zone,
+                    afterInsert = any(),
                 )
             } returns created
             coEvery { venuePromotionRepository.getPromotionForManagement(10L, 504L) } returns created
@@ -24234,6 +24240,32 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_008,
+                    message =
+                        Message(
+                            messageId = 20_008,
+                            chat = Chat(id = 100, type = "private"),
+                            fromUser = User(id = 200),
+                            text = "10.05.2030 15:00",
+                        ),
+                ),
+            )
+            val periodToken = states.getValue(100L).payload.getValue("period_token")
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_009,
+                    callbackQuery =
+                        CallbackQuery(
+                            id = "cb-promo-no-end",
+                            from = User(id = 200),
+                            message = Message(messageId = 20_008, chat = Chat(id = 100, type = "private")),
+                            data = "vp_no_end:$periodToken",
+                        ),
+                ),
+            )
+
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
                     100,
@@ -24259,9 +24291,12 @@ class TelegramBotRouterTableTokenTest {
                     title = "Сет",
                     description = "Кальян и чай",
                     terms = null,
+                    startsAt = startsAt,
                     templateType = VenuePromotionTemplateType.TEXT_ONLY,
                     createdByUserId = 200L,
                     source = VenuePromotionLifecycleSource.TELEGRAM_BOT,
+                    expectedVenueZone = zone,
+                    afterInsert = any(),
                 )
                 outboxEnqueuer.enqueueSendMessage(100, "Акция создана как черновик.", null)
                 outboxEnqueuer.enqueueSendMessage(
@@ -24275,15 +24310,20 @@ class TelegramBotRouterTableTokenTest {
     @Test
     fun `promotion creation audit failure returns database error without false success`() =
         runBlocking {
+            val zone = ZoneId.of("Europe/Moscow")
+            val startsAt = Instant.parse("2030-05-10T12:00:00Z")
+            coEvery { venueSettingsRepository.resolveZoneId(10L, any()) } returns zone
             val state =
                 DialogState(
-                    state = DialogStateType.VENUE_PROMOTION_WAIT_TERMS,
+                    state = DialogStateType.VENUE_PROMOTION_WAIT_ENDS_AT,
                     payload =
                         mapOf(
                             "venue_id" to "10",
                             "title" to "Сет",
                             "description" to "Кальян и чай",
-                            "template_type" to VenuePromotionTemplateType.TEXT_ONLY.dbValue,
+                            "starts_at" to "2030-05-10T15:00",
+                            "period_token" to "fixture-period",
+                            "period_zone" to zone.id,
                         ),
                 )
             coEvery { dialogStateRepository.get(100L) } returns state
@@ -24295,9 +24335,12 @@ class TelegramBotRouterTableTokenTest {
                     title = "Сет",
                     description = "Кальян и чай",
                     terms = null,
+                    startsAt = startsAt,
                     templateType = VenuePromotionTemplateType.TEXT_ONLY,
                     createdByUserId = 200L,
                     source = VenuePromotionLifecycleSource.TELEGRAM_BOT,
+                    expectedVenueZone = zone,
+                    afterInsert = any(),
                 )
             } throws DatabaseUnavailableException()
 
@@ -24309,7 +24352,7 @@ class TelegramBotRouterTableTokenTest {
                             id = "cb-promo-audit-failure",
                             from = User(id = 200L),
                             message = Message(messageId = 20_007, chat = Chat(id = 100L, type = "private")),
-                            data = "vp_terms_skip:10",
+                            data = "vp_no_end:fixture-period",
                         ),
                 ),
             )
@@ -24320,13 +24363,16 @@ class TelegramBotRouterTableTokenTest {
                     title = "Сет",
                     description = "Кальян и чай",
                     terms = null,
+                    startsAt = startsAt,
                     templateType = VenuePromotionTemplateType.TEXT_ONLY,
                     createdByUserId = 200L,
                     source = VenuePromotionLifecycleSource.TELEGRAM_BOT,
+                    expectedVenueZone = zone,
+                    afterInsert = any(),
                 )
             }
             coVerify(exactly = 1) {
-                outboxEnqueuer.enqueueSendMessage(100L, "База недоступна, попробуйте позже.", null)
+                outboxEnqueuer.enqueueSendMessage(100L, "База недоступна, попробуйте позже.", any())
             }
             coVerify(exactly = 0) {
                 outboxEnqueuer.enqueueSendMessage(

@@ -16,13 +16,18 @@ env = {**os.environ, 'ACCOUNTING_PAYMENT_LIVE_DIR': str(live),
 backend_log = (out / 'backend.log').open('w')
 backend = subprocess.Popen([
     str(root / 'gradlew'), '--no-daemon', '--max-workers=1', ':backend:app:test',
-    '--tests', '*AccountingSplitPaymentPostgresHttpTest', '--console=plain',
+    # The current browser session needs a listening JVM, even when Gradle has a saved test result.
+    '--rerun', '--tests', '*AccountingSplitPaymentPostgresHttpTest', '--console=plain',
 ], cwd=root, env=env, stdout=backend_log, stderr=subprocess.STDOUT)
 try:
     deadline = time.monotonic() + 300
     while not (live / 'ready.json').exists():
         if backend.poll() is not None or time.monotonic() > deadline:
-            raise RuntimeError('fresh PostgreSQL HTTP fixture did not become ready; inspect backend.log')
+            print((out / 'backend.log').read_text(errors='replace'), file=sys.stderr, end='')
+            raise RuntimeError(
+                f'fresh PostgreSQL HTTP fixture did not become ready (Gradle exit: {backend.returncode}); '
+                'inspect backend.log'
+            )
         time.sleep(.2)
     browser_env = {**env, 'MINIAPP_E2E_PORT': os.environ.get('MINIAPP_E2E_PORT', '5179'),
                    'PLAYWRIGHT_JSON_OUTPUT_FILE': str(out / 'browser.json')}

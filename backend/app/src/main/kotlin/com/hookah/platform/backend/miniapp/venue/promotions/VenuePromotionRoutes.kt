@@ -9,6 +9,7 @@ import com.hookah.platform.backend.miniapp.venue.menu.VenueMenuRepository
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import com.hookah.platform.backend.miniapp.venue.resolveVenueRole
+import com.hookah.platform.backend.promotions.validatePromotionPeriod
 import com.hookah.platform.backend.telegram.db.GiftWithItemRewardInput
 import com.hookah.platform.backend.telegram.db.HappyHoursRuleTargetInput
 import com.hookah.platform.backend.telegram.db.PromotionRewardMode
@@ -127,7 +128,7 @@ fun Route.venuePromotionRoutes(
                         fallback = ZoneId.of(VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE),
                     )
                 }
-            val input = request.normalize(zoneId)
+            val input = request.normalize(zoneId, templateType)
             val happyHoursInput =
                 if (templateType == VenuePromotionTemplateType.HAPPY_HOURS_PERCENT) {
                     request.rule.normalizeHappyHoursRule()
@@ -253,7 +254,7 @@ fun Route.venuePromotionRoutes(
             if (requestedTemplate != current.templateType) {
                 throw InvalidInputException("Тип созданной акции изменить нельзя.")
             }
-            val input = request.normalize(zoneId)
+            val input = request.normalize(zoneId, current.templateType)
             val updated =
                 when (current.templateType) {
                     VenuePromotionTemplateType.HAPPY_HOURS_PERCENT -> {
@@ -346,6 +347,7 @@ fun Route.venuePromotionRoutes(
                             clearTerms = input.terms == null,
                             startsAt = input.startsAt,
                             endsAt = input.endsAt,
+                            clearEndsAt = input.endsAt == null,
                         ) ?: throw NotFoundException()
                 }
             call.respond(VenuePromotionResponse(updated.toDto(venuePromotionRuleRepository)))
@@ -364,7 +366,7 @@ fun Route.venuePromotionRoutes(
             }
             val status = parseMutableStatus(call.receive<VenuePromotionStatusRequest>().status)
             if (status == VenuePromotionStatus.ACTIVE) {
-                validatePromotionPeriod(current.startsAt, current.endsAt)
+                validatePromotionPeriod(current.templateType, current.startsAt, current.endsAt)
             }
             val mutation =
                 venuePromotionRepository.mutatePromotionLifecycle(
@@ -428,7 +430,7 @@ private data class NormalizedPromotionInput(
     val description: String,
     val terms: String?,
     val startsAt: Instant,
-    val endsAt: Instant,
+    val endsAt: Instant?,
 )
 
 private data class NormalizedHappyHoursRuleInput(
@@ -443,26 +445,31 @@ private data class NormalizedGiftWithItemRuleInput(
     val reward: GiftWithItemRewardInput,
 )
 
-private fun VenuePromotionCreateRequest.normalize(zoneId: ZoneId): NormalizedPromotionInput =
-    normalizePromotionInput(title, description, terms, startsAt, endsAt, zoneId)
+private fun VenuePromotionCreateRequest.normalize(
+    zoneId: ZoneId,
+    templateType: VenuePromotionTemplateType,
+): NormalizedPromotionInput = normalizePromotionInput(title, description, terms, startsAt, endsAt, zoneId, templateType)
 
-private fun VenuePromotionUpdateRequest.normalize(zoneId: ZoneId): NormalizedPromotionInput =
-    normalizePromotionInput(title, description, terms, startsAt, endsAt, zoneId)
+private fun VenuePromotionUpdateRequest.normalize(
+    zoneId: ZoneId,
+    templateType: VenuePromotionTemplateType,
+): NormalizedPromotionInput = normalizePromotionInput(title, description, terms, startsAt, endsAt, zoneId, templateType)
 
 private fun normalizePromotionInput(
     rawTitle: String,
     rawDescription: String,
     rawTerms: String?,
     rawStartsAt: String,
-    rawEndsAt: String,
+    rawEndsAt: String?,
     zoneId: ZoneId,
+    templateType: VenuePromotionTemplateType,
 ): NormalizedPromotionInput {
     val title = normalizeRequiredText(rawTitle, PROMOTION_TITLE_MAX_LENGTH, "Название акции")
     val description = normalizeRequiredText(rawDescription, PROMOTION_DESCRIPTION_MAX_LENGTH, "Описание")
     val terms = normalizeOptionalText(rawTerms, PROMOTION_TERMS_MAX_LENGTH, "Условия")
     val startsAt = parsePromotionInstant(rawStartsAt, zoneId, "Начало")
-    val endsAt = parsePromotionInstant(rawEndsAt, zoneId, "Окончание")
-    validatePromotionPeriod(startsAt, endsAt)
+    val endsAt = rawEndsAt?.let { parsePromotionInstant(it, zoneId, "Окончание") }
+    validatePromotionPeriod(templateType, startsAt, endsAt)
     return NormalizedPromotionInput(title, description, terms, startsAt, endsAt)
 }
 
@@ -508,18 +515,6 @@ private fun parsePromotionInstant(
             ?: LocalDateTime.parse(normalized).atZone(zoneId).toInstant()
     } catch (_: DateTimeException) {
         throw InvalidInputException("$field должно быть корректной датой и временем.")
-    }
-}
-
-private fun validatePromotionPeriod(
-    startsAt: Instant?,
-    endsAt: Instant?,
-) {
-    if (startsAt == null || endsAt == null) {
-        throw InvalidInputException("Начало и окончание акции обязательны.")
-    }
-    if (!startsAt.isBefore(endsAt)) {
-        throw InvalidInputException("Начало акции должно быть раньше окончания.")
     }
 }
 

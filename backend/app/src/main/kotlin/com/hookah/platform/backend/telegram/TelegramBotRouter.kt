@@ -267,6 +267,8 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.time.format.ResolverStyle
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
@@ -457,6 +459,8 @@ class TelegramBotRouter internal constructor(
     private val promotionTargetItemsPageSize = 8
     private val globalPromotionFeedPageSize = 5
     private val promotionDateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm")
+    private val promotionDateInputFormatter =
+        DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm").withResolverStyle(ResolverStyle.STRICT)
     private val activePromotionTemplateTypes =
         setOf(
             VenuePromotionTemplateType.TEXT_ONLY,
@@ -1341,6 +1345,10 @@ class TelegramBotRouter internal constructor(
                 proceedVenuePromotionDescription(chatId, from, text, state)
             state.state == DialogStateType.VENUE_PROMOTION_WAIT_TERMS && !text.isNullOrBlank() ->
                 proceedVenuePromotionTerms(chatId, from, text, state)
+            state.state == DialogStateType.VENUE_PROMOTION_WAIT_STARTS_AT && !text.isNullOrBlank() ->
+                proceedVenuePromotionStart(chatId, from?.id, text, state)
+            state.state == DialogStateType.VENUE_PROMOTION_WAIT_ENDS_AT && !text.isNullOrBlank() ->
+                finishVenuePromotionPeriod(chatId, from?.id, state, rawEnd = text)
             state.state == DialogStateType.VENUE_PROMOTION_WAIT_MEDIA ->
                 proceedVenuePromotionMedia(chatId, from, message, state)
             state.state == DialogStateType.VENUE_PROMOTION_RULE_WAIT_PERCENT && !text.isNullOrBlank() ->
@@ -8508,6 +8516,10 @@ class TelegramBotRouter internal constructor(
                 promptVenuePromotionEdit(chatId, userId, data, DialogStateType.VENUE_PROMOTION_WAIT_DESCRIPTION)
             data.startsWith("vp_er:") ->
                 promptVenuePromotionEdit(chatId, userId, data, DialogStateType.VENUE_PROMOTION_WAIT_TERMS)
+            data.startsWith("vp_period:") ->
+                promptVenuePromotionPeriodEdit(chatId, userId, data)
+            data.startsWith("vp_no_end:") || data.startsWith("vp_period_back:") ->
+                handleVenuePromotionPeriodChoice(chatId, userId, data)
             data.startsWith("vp_img_del:") ->
                 deleteVenuePromotionImage(chatId, userId, data)
             data.startsWith("vp_img:") ->
@@ -10887,32 +10899,12 @@ class TelegramBotRouter internal constructor(
             }
         if (terms != null && normalizedTerms == null) return
         if (promotionId == null) {
-            val title = state.payload["title"]
-            val description = state.payload["description"]
-            val templateType = parseVenuePromotionTemplatePayload(state.payload["template_type"])
-            if (title.isNullOrBlank() || description.isNullOrBlank()) {
-                dialogStateRepository.clear(chatId)
-                enqueueMessage(chatId, "Не удалось создать акцию. Попробуйте ещё раз.")
-                return
-            }
-            val created =
-                try {
-                    venuePromotionRepository.createPromotion(
-                        venueId = venueId,
-                        title = title,
-                        description = description,
-                        terms = normalizedTerms,
-                        templateType = templateType,
-                        createdByUserId = userId,
-                        source = VenuePromotionLifecycleSource.TELEGRAM_BOT,
-                    )
-                } catch (e: DatabaseUnavailableException) {
-                    enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                    return
-                }
-            dialogStateRepository.clear(chatId)
-            enqueueMessage(chatId, "Акция создана как черновик.")
-            showVenuePromotionDetailByIds(chatId, userId, venueId, created.id)
+            promptVenuePromotionStart(
+                chatId,
+                venueId,
+                promotionId = null,
+                payload = if (normalizedTerms == null) state.payload else state.payload + ("terms" to normalizedTerms),
+            )
             return
         }
         val updated =
@@ -10936,6 +10928,213 @@ class TelegramBotRouter internal constructor(
             showVenuePromotionDetailByIds(chatId, userId, venueId, promotionId)
         }
     }
+
+    private suspend fun promptVenuePromotionPeriodEdit(
+        chatId: Long,
+        userId: Long,
+        data: String,
+    ) {
+        val (venueId, promotionId) = parseVenuePromotionIds(data) ?: return
+        requireVenuePromotionManagementAccess(chatId, userId, venueId) ?: return
+        val promotion = loadVenuePromotionForManagement(chatId, venueId, promotionId) ?: return
+        if (
+            promotion.templateType != VenuePromotionTemplateType.TEXT_ONLY ||
+            promotion.status == VenuePromotionStatus.ARCHIVED
+        ) {
+            enqueueMessage(chatId, "Период этой акции нельзя изменить здесь.")
+            return
+        }
+        promptVenuePromotionStart(
+            chatId,
+            venueId,
+            promotionId,
+            mapOf("venue_id" to venueId.toString(), "promotion_id" to promotionId.toString()),
+            currentPeriod = buildPromotionPeriodLine(promotion),
+        )
+    }
+
+    private suspend fun promptVenuePromotionStart(
+        chatId: Long,
+        venueId: Long,
+        promotionId: Long?,
+        payload: Map<String, String>,
+        currentPeriod: String? = null,
+    ) {
+        val zone = resolveVenueZoneId(venueId)
+        val periodToken = UUID.randomUUID().toString()
+        dialogStateRepository.set(
+            chatId,
+            DialogState(
+                DialogStateType.VENUE_PROMOTION_WAIT_STARTS_AT,
+                payload + mapOf("period_token" to periodToken, "period_zone" to zone.id),
+            ),
+        )
+        enqueueMessage(
+            chatId,
+            listOfNotNull(currentPeriod, "Введите дату и время начала в формате ДД.ММ.ГГГГ ЧЧ:ММ ($zone).")
+                .joinToString("\n"),
+            venuePromotionPeriodActions(periodToken, promotionId, chooseEnd = false),
+        )
+    }
+
+    private suspend fun proceedVenuePromotionStart(
+        chatId: Long,
+        userId: Long?,
+        text: String,
+        state: DialogState,
+    ) {
+        val venueId = state.payload["venue_id"]?.toLongOrNull() ?: return
+        val promotionId = state.payload["promotion_id"]?.toLongOrNull()
+        val periodToken = state.payload["period_token"] ?: return
+        if (userId == null || requireVenuePromotionManagementAccess(chatId, userId, venueId) == null) return
+        val start = parseVenuePromotionDate(text)
+        if (start == null) {
+            enqueueMessage(
+                chatId,
+                "Введите корректную дату начала в формате ДД.ММ.ГГГГ ЧЧ:ММ.",
+                venuePromotionPeriodActions(periodToken, promotionId, chooseEnd = false),
+            )
+            return
+        }
+        dialogStateRepository.set(
+            chatId,
+            DialogState(
+                DialogStateType.VENUE_PROMOTION_WAIT_ENDS_AT,
+                state.payload + ("starts_at" to start.toString()),
+            ),
+        )
+        enqueueMessage(
+            chatId,
+            "Введите дату и время окончания в том же формате или выберите «Без даты окончания».",
+            venuePromotionPeriodActions(periodToken, promotionId, chooseEnd = true),
+        )
+    }
+
+    private suspend fun handleVenuePromotionPeriodChoice(
+        chatId: Long,
+        userId: Long,
+        data: String,
+    ) {
+        val state = dialogStateRepository.get(chatId)
+        val chooseOpenEnd = data.startsWith("vp_no_end:")
+        val isStart = state.state == DialogStateType.VENUE_PROMOTION_WAIT_STARTS_AT
+        val isEnd = state.state == DialogStateType.VENUE_PROMOTION_WAIT_ENDS_AT
+        if ((!isEnd && (chooseOpenEnd || !isStart)) || state.payload["period_token"] != data.substringAfter(':')) {
+            enqueueMessage(chatId, "Этот выбор устарел. Откройте акцию и задайте период заново.")
+            return
+        }
+        if (chooseOpenEnd) {
+            finishVenuePromotionPeriod(chatId, userId, state, rawEnd = null)
+            return
+        }
+        val venueId = state.payload["venue_id"]?.toLongOrNull() ?: return
+        val promotionId = state.payload["promotion_id"]?.toLongOrNull()
+        requireVenuePromotionManagementAccess(chatId, userId, venueId) ?: return
+        dialogStateRepository.clear(chatId)
+        if (promotionId == null) {
+            showVenuePromotionsRootByVenueId(chatId, userId, venueId)
+        } else {
+            showVenuePromotionDetailByIds(chatId, userId, venueId, promotionId)
+        }
+    }
+
+    private suspend fun finishVenuePromotionPeriod(
+        chatId: Long,
+        userId: Long?,
+        state: DialogState,
+        rawEnd: String?,
+    ) {
+        val venueId = state.payload["venue_id"]?.toLongOrNull() ?: return
+        val promotionId = state.payload["promotion_id"]?.toLongOrNull()
+        if (userId == null || requireVenuePromotionManagementAccess(chatId, userId, venueId) == null) return
+        val zone = state.payload["period_zone"]?.let(ZoneId::of) ?: return
+        val startsAt = state.payload["starts_at"]?.let { LocalDateTime.parse(it).atZone(zone).toInstant() } ?: return
+        val endsAt = rawEnd?.let { parseVenuePromotionDate(it)?.atZone(zone)?.toInstant() }
+        val periodToken = state.payload["period_token"] ?: return
+        val actions = venuePromotionPeriodActions(periodToken, promotionId, chooseEnd = true)
+        if (rawEnd != null && endsAt == null) {
+            enqueueMessage(chatId, "Введите корректную дату окончания в формате ДД.ММ.ГГГГ ЧЧ:ММ.", actions)
+            return
+        }
+
+        fun consumePeriod(connection: Connection) {
+            if (!dialogStateRepository.consumeVenuePromotionPeriod(connection, chatId, periodToken)) {
+                throw InvalidInputException("Этот выбор устарел. Откройте акцию и задайте период заново.")
+            }
+        }
+
+        val saved =
+            try {
+                if (promotionId == null) {
+                    val title = state.payload["title"] ?: return
+                    val description = state.payload["description"] ?: return
+                    venuePromotionRepository.createPromotion(
+                        venueId = venueId,
+                        title = title,
+                        description = description,
+                        terms = state.payload["terms"],
+                        startsAt = startsAt,
+                        endsAt = endsAt,
+                        templateType = VenuePromotionTemplateType.TEXT_ONLY,
+                        createdByUserId = userId,
+                        source = VenuePromotionLifecycleSource.TELEGRAM_BOT,
+                        expectedVenueZone = zone,
+                        afterInsert = { connection, _ -> consumePeriod(connection) },
+                    )
+                } else {
+                    val current = loadVenuePromotionForManagement(chatId, venueId, promotionId) ?: return
+                    if (current.templateType != VenuePromotionTemplateType.TEXT_ONLY) return
+                    venuePromotionRepository.updatePromotion(
+                        venueId = venueId,
+                        promotionId = promotionId,
+                        startsAt = startsAt,
+                        endsAt = endsAt,
+                        clearEndsAt = endsAt == null,
+                        afterUpdate = { connection, _ -> consumePeriod(connection) },
+                    )
+                }
+            } catch (e: InvalidInputException) {
+                enqueueMessage(chatId, e.message ?: "Проверьте период акции.", actions)
+                return
+            } catch (e: DatabaseUnavailableException) {
+                enqueueMessage(chatId, "База недоступна, попробуйте позже.", actions)
+                return
+            }
+        if (saved == null) {
+            enqueueMessage(chatId, "Акция не найдена.")
+            return
+        }
+        enqueueMessage(chatId, if (promotionId == null) "Акция создана как черновик." else "Период акции обновлён.")
+        showVenuePromotionDetailByIds(chatId, userId, venueId, saved.id)
+    }
+
+    private fun parseVenuePromotionDate(text: String): LocalDateTime? =
+        try {
+            LocalDateTime.parse(text.trim(), promotionDateInputFormatter)
+        } catch (_: DateTimeParseException) {
+            null
+        }
+
+    private fun venuePromotionPeriodActions(
+        periodToken: String,
+        promotionId: Long?,
+        chooseEnd: Boolean,
+    ): InlineKeyboardMarkup =
+        InlineKeyboardMarkup(
+            buildList {
+                if (chooseEnd) {
+                    add(listOf(InlineKeyboardButton("Без даты окончания", callbackData = "vp_no_end:$periodToken")))
+                }
+                add(
+                    listOf(
+                        InlineKeyboardButton(
+                            text = if (promotionId == null) "↩️ К акциям" else "↩️ К акции",
+                            callbackData = "vp_period_back:$periodToken",
+                        ),
+                    ),
+                )
+            },
+        )
 
     private suspend fun showVenuePromotionDetail(
         chatId: Long,
@@ -11013,6 +11212,7 @@ class TelegramBotRouter internal constructor(
                         promotion.templateType == VenuePromotionTemplateType.GIFT_WITH_ITEM,
                 showBannerMediaActions = promotion.templateType == VenuePromotionTemplateType.BANNER,
                 showPlacementRequest = promotion.templateType == VenuePromotionTemplateType.BANNER,
+                showPeriod = promotion.templateType == VenuePromotionTemplateType.TEXT_ONLY,
             ),
         )
     }
