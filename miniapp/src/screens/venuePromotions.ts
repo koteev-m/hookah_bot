@@ -170,7 +170,10 @@ function buildPromotionsDom(root: HTMLDivElement): PromotionRefs {
     text: 'Гость сам выбирает или подтверждает подарок. Подарок автоматически в заказ не добавляется.'
   })
   const createButton = el('button', { text: 'Создать акцию' }) as HTMLButtonElement
-  append(header, title, subtitle, notice, happyHoursNotice, giftNotice, createButton)
+  const placements = el('a', { className: 'venue-owner-action', text: 'Размещения' })
+  placements.href = '#/promotions/placements'
+  const headerActions = append(el('div', { className: 'venue-inline-actions' }), createButton, placements)
+  append(header, title, subtitle, notice, happyHoursNotice, giftNotice, headerActions)
 
   const status = el('p', { className: 'status', text: '' })
   const error = el('div', { className: 'error-card' }) as HTMLDivElement

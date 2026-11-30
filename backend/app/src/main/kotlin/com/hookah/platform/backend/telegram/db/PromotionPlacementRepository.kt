@@ -2,6 +2,7 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -69,7 +70,10 @@ data class PromotionPlacement(
     val primaryImageFileId: String?,
 )
 
-class PromotionPlacementRepository(private val dataSource: DataSource?) {
+class PromotionPlacementRepository(
+    private val dataSource: DataSource?,
+    private val audit: TransactionalAuditLogWriter? = null,
+) {
     suspend fun createRequest(
         promotionId: Long,
         venueId: Long,
@@ -82,10 +86,12 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
         validatePeriod(startsAt, endsAt)
         return withContext(Dispatchers.IO) {
             try {
-                ds.connection.use { connection ->
+                createPlacementRequest(ds, venueId) { connection ->
                     if (!isBannerPromotionForVenue(connection, venueId, promotionId)) {
-                        return@withContext null
+                        return@createPlacementRequest null
                     }
+                    val pending = pendingId(connection, venueId, promotionId, surface)
+                    if (pending != null) return@createPlacementRequest selectPlacement(connection, pending)
                     val id =
                         connection.prepareStatement(
                             """
@@ -109,13 +115,45 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                                 keys.getLong(1)
                             }
                         }
-                    selectPlacement(connection, id)
+                    val row = checkNotNull(selectPlacement(connection, id))
+                    recordPlacementAudit(
+                        audit,
+                        connection,
+                        requestedByUserId,
+                        "PLACEMENT_REQUESTED",
+                        PlacementKind.PROMOTION,
+                        row.state(),
+                    )
+                    row
                 }
             } catch (_: SQLException) {
                 throw DatabaseUnavailableException()
             }
         }
     }
+
+    internal suspend fun listEligibleBanners(venueId: Long): List<Pair<Long, String>> =
+        withContext(Dispatchers.IO) {
+            val ds = dataSource ?: throw DatabaseUnavailableException()
+            try {
+                ds.connection.use { connection ->
+                    connection.prepareStatement(
+                        """
+                        SELECT id, title FROM venue_promotions
+                        WHERE venue_id = ? AND template_type = 'BANNER' AND status <> 'ARCHIVED'
+                        ORDER BY updated_at DESC, id DESC LIMIT 100
+                        """.trimIndent(),
+                    ).use { query ->
+                        query.setLong(1, venueId)
+                        query.executeQuery().use { rows ->
+                            buildList { while (rows.next()) add(rows.getLong(1) to rows.getString(2)) }
+                        }
+                    }
+                }
+            } catch (_: SQLException) {
+                throw DatabaseUnavailableException()
+            }
+        }
 
     suspend fun listPending(limit: Int = 20): List<PromotionPlacement> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
@@ -126,7 +164,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                         """
                         SELECT ${placementColumns()}
                         FROM promotion_placements pp
-                        JOIN venue_promotions p ON p.id = pp.promotion_id
+                        JOIN venue_promotions p ON p.id = pp.promotion_id AND p.venue_id = pp.venue_id
                         JOIN venues v ON v.id = pp.venue_id
                         LEFT JOIN venue_promotion_media m ON m.id = (
                             SELECT m2.id
@@ -169,6 +207,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
         now: Instant = Instant.now(),
     ): List<PromotionPlacement> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
+        val statusFilter = if (status == PromotionPlacementStatus.ACTIVE) "IN (?, 'APPROVED')" else "= ?"
         val activePeriodFilter =
             if (status == PromotionPlacementStatus.ACTIVE) {
                 "AND (pp.ends_at IS NULL OR pp.ends_at >= ?)"
@@ -182,7 +221,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                         """
                         SELECT ${placementColumns()}
                         FROM promotion_placements pp
-                        JOIN venue_promotions p ON p.id = pp.promotion_id
+                        JOIN venue_promotions p ON p.id = pp.promotion_id AND p.venue_id = pp.venue_id
                         JOIN venues v ON v.id = pp.venue_id
                         LEFT JOIN venue_promotion_media m ON m.id = (
                             SELECT m2.id
@@ -192,7 +231,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                             LIMIT 1
                         )
                         WHERE pp.venue_id = ?
-                          AND pp.status = ?
+                          AND pp.status $statusFilter
                           $activePeriodFilter
                         ORDER BY pp.updated_at DESC, pp.id DESC
                         LIMIT ?
@@ -233,7 +272,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                         """
                         SELECT ${placementColumns()}
                         FROM promotion_placements pp
-                        JOIN venue_promotions p ON p.id = pp.promotion_id
+                        JOIN venue_promotions p ON p.id = pp.promotion_id AND p.venue_id = pp.venue_id
                         JOIN venues v ON v.id = pp.venue_id
                         LEFT JOIN venue_promotion_media m ON m.id = (
                             SELECT m2.id
@@ -273,71 +312,55 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
         id: Long,
         platformUserId: Long,
     ): PromotionPlacement? =
-        updateStatus(
-            id = id,
-            status = PromotionPlacementStatus.ACTIVE,
-            platformUserId = platformUserId,
-            rejectedReason = null,
-            setApproved = true,
-        )
+        botPlacementModeration { moderate(id, PlacementDecision(PlacementAction.APPROVE, platformUserId)) }
 
     suspend fun approveForPeriod(
         id: Long,
         platformUserId: Long,
         startsAt: Instant,
         endsAt: Instant,
-    ): PromotionPlacement? {
-        validatePeriod(startsAt, endsAt)
-        val ds = dataSource ?: throw DatabaseUnavailableException()
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    val updated =
-                        connection.prepareStatement(
-                            """
-                            UPDATE promotion_placements
-                            SET status = ?,
-                                starts_at = ?,
-                                ends_at = ?,
-                                approved_by_user_id = ?,
-                                approved_at = CURRENT_TIMESTAMP,
-                                rejected_reason = NULL,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE id = ?
-                            """.trimIndent(),
-                        ).use { statement ->
-                            statement.setString(1, PromotionPlacementStatus.ACTIVE.dbValue)
-                            statement.setTimestamp(2, Timestamp.from(startsAt))
-                            statement.setTimestamp(3, Timestamp.from(endsAt))
-                            statement.setLong(4, platformUserId)
-                            statement.setLong(5, id)
-                            statement.executeUpdate()
-                        }
-                    if (updated == 0) null else selectPlacement(connection, id)
-                }
-            } catch (_: SQLException) {
-                throw DatabaseUnavailableException()
-            }
+    ): PromotionPlacement? =
+        botPlacementModeration {
+            moderate(id, PlacementDecision(PlacementAction.APPROVE, platformUserId, startsAt, endsAt))
         }
-    }
 
     suspend fun reject(
         id: Long,
         platformUserId: Long,
         reason: String? = null,
     ): PromotionPlacement? =
-        updateStatus(
-            id = id,
-            status = PromotionPlacementStatus.REJECTED,
-            platformUserId = platformUserId,
-            rejectedReason = reason?.trim()?.takeIf { it.isNotBlank() },
-            setApproved = false,
+        botPlacementModeration {
+            moderate(id, PlacementDecision(PlacementAction.REJECT, platformUserId, rejectedReason = reason?.trim()))
+        }
+
+    suspend fun pause(
+        id: Long,
+        platformUserId: Long? = null,
+    ): PromotionPlacement? =
+        botPlacementModeration { moderate(id, PlacementDecision(PlacementAction.PAUSE, platformUserId)) }
+
+    suspend fun archive(
+        id: Long,
+        platformUserId: Long? = null,
+    ): PromotionPlacement? =
+        botPlacementModeration { moderate(id, PlacementDecision(PlacementAction.ARCHIVE, platformUserId)) }
+
+    internal suspend fun moderate(
+        id: Long,
+        decision: PlacementDecision,
+    ): PlacementMutation<PromotionPlacement>? {
+        validatePeriod(decision.startsAt, decision.endsAt)
+        return moderatePlacement(
+            dataSource,
+            PlacementKind.PROMOTION,
+            id,
+            decision,
+            audit,
+            ::selectPlacement,
+            { it.state() },
+            { _, _ -> },
         )
-
-    suspend fun pause(id: Long): PromotionPlacement? = updateStatus(id = id, status = PromotionPlacementStatus.PAUSED)
-
-    suspend fun archive(id: Long): PromotionPlacement? =
-        updateStatus(id = id, status = PromotionPlacementStatus.ARCHIVED)
+    }
 
     suspend fun listActiveForGlobalPromotions(
         now: Instant = Instant.now(),
@@ -362,49 +385,6 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
             limit = limit,
         )
 
-    private suspend fun updateStatus(
-        id: Long,
-        status: PromotionPlacementStatus,
-        platformUserId: Long? = null,
-        rejectedReason: String? = null,
-        setApproved: Boolean = false,
-    ): PromotionPlacement? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    val updated =
-                        connection.prepareStatement(
-                            """
-                            UPDATE promotion_placements
-                            SET status = ?,
-                                approved_by_user_id = CASE WHEN ? THEN ? ELSE approved_by_user_id END,
-                                approved_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE approved_at END,
-                                rejected_reason = ?,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE id = ?
-                            """.trimIndent(),
-                        ).use { statement ->
-                            statement.setString(1, status.dbValue)
-                            statement.setBoolean(2, setApproved)
-                            if (platformUserId == null) {
-                                statement.setObject(3, null)
-                            } else {
-                                statement.setLong(3, platformUserId)
-                            }
-                            statement.setBoolean(4, setApproved)
-                            statement.setString(5, rejectedReason)
-                            statement.setLong(6, id)
-                            statement.executeUpdate()
-                        }
-                    if (updated == 0) null else selectPlacement(connection, id)
-                }
-            } catch (_: SQLException) {
-                throw DatabaseUnavailableException()
-            }
-        }
-    }
-
     private suspend fun listActiveForSurface(
         surface: PromotionPlacementSurface,
         venueId: Long?,
@@ -422,7 +402,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                         """
                         SELECT ${placementColumns()}
                         FROM promotion_placements pp
-                        JOIN venue_promotions p ON p.id = pp.promotion_id
+                        JOIN venue_promotions p ON p.id = pp.promotion_id AND p.venue_id = pp.venue_id
                         JOIN venues v ON v.id = pp.venue_id
                         JOIN venue_promotion_media m ON m.id = (
                             SELECT m2.id
@@ -482,6 +462,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
         now: Instant? = null,
     ): List<PromotionPlacement> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
+        val statusFilter = if (status == PromotionPlacementStatus.ACTIVE) "IN (?, 'APPROVED')" else "= ?"
         val activePeriodFilter =
             if (status == PromotionPlacementStatus.ACTIVE && now != null) {
                 "AND (pp.ends_at IS NULL OR pp.ends_at >= ?)"
@@ -495,7 +476,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                         """
                         SELECT ${placementColumns()}
                         FROM promotion_placements pp
-                        JOIN venue_promotions p ON p.id = pp.promotion_id
+                        JOIN venue_promotions p ON p.id = pp.promotion_id AND p.venue_id = pp.venue_id
                         JOIN venues v ON v.id = pp.venue_id
                         LEFT JOIN venue_promotion_media m ON m.id = (
                             SELECT m2.id
@@ -504,7 +485,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                             ORDER BY m2.sort_order ASC, m2.id ASC
                             LIMIT 1
                         )
-                        WHERE pp.status = ?
+                        WHERE pp.status $statusFilter
                         $activePeriodFilter
                         ORDER BY pp.updated_at DESC, pp.id DESC
                         LIMIT ?
@@ -540,7 +521,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                         """
                         SELECT ${placementColumns()}
                         FROM promotion_placements pp
-                        JOIN venue_promotions p ON p.id = pp.promotion_id
+                        JOIN venue_promotions p ON p.id = pp.promotion_id AND p.venue_id = pp.venue_id
                         JOIN venues v ON v.id = pp.venue_id
                         LEFT JOIN venue_promotion_media m ON m.id = (
                             SELECT m2.id
@@ -551,7 +532,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
                         )
                         WHERE (
                             pp.status IN (?, ?, ?)
-                            OR (pp.status = ? AND pp.ends_at IS NOT NULL AND pp.ends_at < ?)
+                            OR (pp.status IN (?, 'APPROVED') AND pp.ends_at IS NOT NULL AND pp.ends_at < ?)
                         )
                         $venueFilter
                         ORDER BY pp.updated_at DESC, pp.id DESC
@@ -578,6 +559,25 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
         }
     }
 
+    private fun pendingId(
+        connection: Connection,
+        venueId: Long,
+        promotionId: Long,
+        surface: PromotionPlacementSurface,
+    ): Long? =
+        connection.prepareStatement(
+            """
+            SELECT id FROM promotion_placements
+            WHERE venue_id = ? AND promotion_id = ? AND surface = ? AND status = 'PENDING'
+            ORDER BY id LIMIT 1
+            """.trimIndent(),
+        ).use { query ->
+            query.setLong(1, venueId)
+            query.setLong(2, promotionId)
+            query.setString(3, surface.dbValue)
+            query.executeQuery().use { if (it.next()) it.getLong(1) else null }
+        }
+
     private fun isBannerPromotionForVenue(
         connection: Connection,
         venueId: Long,
@@ -590,6 +590,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
             WHERE venue_id = ?
               AND id = ?
               AND template_type = ?
+              AND status <> 'ARCHIVED'
             LIMIT 1
             """.trimIndent(),
         ).use { statement ->
@@ -607,7 +608,7 @@ class PromotionPlacementRepository(private val dataSource: DataSource?) {
             """
             SELECT ${placementColumns()}
             FROM promotion_placements pp
-            JOIN venue_promotions p ON p.id = pp.promotion_id
+            JOIN venue_promotions p ON p.id = pp.promotion_id AND p.venue_id = pp.venue_id
             JOIN venues v ON v.id = pp.venue_id
             LEFT JOIN venue_promotion_media m ON m.id = (
                 SELECT m2.id

@@ -1,0 +1,38 @@
+.placement-workspace,
+.placement-requests,
+.placement-form:not([hidden]),
+.placement-group,
+.placement-entry {
+  display: grid;
+  gap: 0.7rem;
+}
+
+.placement-requests {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+}
+
+.placement-form > button {
+  justify-self: start;
+}
+
+.placement-entry {
+  border-block-start: 1px solid var(--app-border);
+  padding-block-start: 0.7rem;
+}
+
+.placement-workspace :is(h2, h3, h4, p) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.placement-message:empty {
+  display: none;
+}
+
+.placement-form [hidden] {
+  display: none;
+}
+
+.placement-workspace .venue-inline-actions {
+  align-items: center;
+}

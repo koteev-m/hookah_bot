@@ -7288,16 +7288,6 @@ class TelegramBotRouterTableTokenTest {
                     false,
                 )
                 outboxEnqueuer.enqueueSendMessage(
-                    200,
-                    match {
-                        it.contains("Заявка одобрена.") &&
-                            it.contains("«Рекомендуем»") &&
-                            it.contains("с ") &&
-                            it.contains(" по ")
-                    },
-                    null,
-                )
-                outboxEnqueuer.enqueueSendMessage(
                     100,
                     match { it.contains("🏆 Топ в Акциях") && it.contains("Статус: активно") },
                     match { markup ->
@@ -7306,6 +7296,9 @@ class TelegramBotRouterTableTokenTest {
                     },
                 )
             }
+            coVerify(
+                exactly = 0,
+            ) { outboxEnqueuer.enqueueSendMessage(200, match { it.contains("Заявка одобрена.") }, null) }
         }
 
     @Test
@@ -7614,11 +7607,6 @@ class TelegramBotRouterTableTokenTest {
                 )
                 dialogStateRepository.clear(100)
                 outboxEnqueuer.enqueueSendMessage(100, "Размещение одобрено.", null)
-                outboxEnqueuer.enqueueSendMessage(
-                    200,
-                    match { it.contains("Заявка одобрена.") && it.contains("«Рекомендуем»") },
-                    null,
-                )
             }
         }
 

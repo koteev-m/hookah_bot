@@ -400,11 +400,25 @@ Use this as the Platform-specific part of release smoke:
 26. `Завершить визит` uses stored context only as teardown identity and clears context/dialog/draft/pending plus preserves exit semantics even after token rotation/revoke, table disable/delete, venue pause/unpublish or subscription block; Platform menu returns.
 27. A new QR plus confirmation can enter Guest mode again, and ordinary Guest create/resolve/exit behavior remains unchanged.
 
+## Manual placements
+
+Platform Mini App «Размещения» uses the same queues as Telegram Bot. The Platform Owner
+reviews banner requests for the overall or venue promotions feed and requests to feature
+a venue in «Рекомендуем». The existing workflow supports approval for a period, rejection,
+pause and archive. Pending, active and finished records appear separately.
+Approval supports 1, 7 or 30 days and custom calendar dates in the venue timezone.
+Banner periods start immediately. Preset «Рекомендуем» periods start the next day in
+the venue timezone, and manual periods use the selected start and inclusive end date.
+
+In Venue Mini App, «Акции → Размещения» lets the venue owner or manager submit a request
+and track its outcome for their venue. A banner request selects an eligible existing
+promotion and a surface. A venue request enters the same moderation queue as in Bot.
+Approval is manual. Paid placement, advertising billing and automatic boosting are separate.
+
 ## Open Platform Gaps
 
 - The bounded onboarding/ownership cockpit is release-closed; broader lead/readiness funnel,
   moderation/bulk actions and risk/health automation remain separate work in the master inventory.
-- Placements cockpit is future/partial.
 - Paid placement/promotion boosting is future and must follow `docs/GROWTH_RETENTION.md`: visible ad labels, moderation, billing and analytics are required before launch.
 - Bounded Platform analytics v1 dashboard is LOCAL IMPLEMENTED / REVIEW PENDING; final integration review and separate release acceptance remain pending. Broader analytics stays future.
 - Event/audit explorer is future/partial and must follow `docs/ANALYTICS_EVENTS.md` payload safety rules.

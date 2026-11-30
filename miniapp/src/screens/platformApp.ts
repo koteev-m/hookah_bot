@@ -12,7 +12,7 @@ import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPrese
 import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { getTelegramContext } from '../shared/telegram'
 import { renderPlatformAnalyticsScreen } from './platformAnalytics'
-import { renderPlatformCockpitSectionScreen } from './platformCockpitSections'
+import { renderPlacementsScreen } from './placements'
 import {
   renderPlatformApplicationDetailScreen,
   renderPlatformApplicationsListScreen
@@ -336,11 +336,7 @@ export function mountPlatformApp(options: PlatformAppOptions) {
           onAccessLost: () => { hasAccess = false; access = null; setAccessState('Доступ к аналитике закрыт') }
         })
       case 'placements':
-        return renderPlatformCockpitSectionScreen({
-          root: refs.content,
-          section: route.name,
-          onNavigate: navigate
-        })
+        return renderPlacementsScreen({ root: refs.content, backendUrl, isDebug })
       case 'support':
         return renderPlatformSupportScreen({
           root: refs.content,
