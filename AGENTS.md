@@ -165,6 +165,8 @@ remain implementation evidence.
 - Handoff/checklist commands describe the applicable process, not permission to execute it.
   Bound authorization by purpose, environment, allowed actions and risks; do not invent a
   universal session-count limit. Existing operation/environment limits still apply.
+- Use applicable existing Skills, repository commands and runbooks for Git, GitHub, CI,
+  documentation and releases; load only what the current task needs.
 - Classify a failure before proposing development: product defect, environment failure,
   diagnostic-check error, missing evidence, or instruction/actual-contract mismatch.
   One FAIL/NOT_PROVABLE is not a diagnosis. Locate the failed boundary using available
