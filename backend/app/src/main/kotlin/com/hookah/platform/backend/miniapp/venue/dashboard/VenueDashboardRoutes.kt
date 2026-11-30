@@ -3,10 +3,14 @@ package com.hookah.platform.backend.miniapp.venue.dashboard
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.miniapp.subscription.GuestAvailabilityDisplay
+import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.subscription.resolveGuestAvailabilityDisplay
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
 import com.hookah.platform.backend.miniapp.venue.VenuePermissions
 import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
+import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import io.ktor.http.HttpHeaders
@@ -97,6 +101,7 @@ data class VenueDashboardSnapshot(
     val staffChatLinked: Boolean? = null,
     val venueStatus: String,
     val subscriptionStatus: String? = null,
+    val guestAvailability: GuestAvailabilityDisplay? = null,
     val refreshedAt: String,
 )
 
@@ -104,7 +109,10 @@ data class VenueDashboardSnapshot(
  * Lower IDs committed later remain discoverable while NEW. The extra row is an explicit
  * capacity sentinel, never proof that omitted events were handled.
  */
-class VenueDashboardRepository(private val dataSource: DataSource?) {
+class VenueDashboardRepository(
+    private val dataSource: DataSource?,
+    private val maintenanceActive: Boolean = false,
+) {
     suspend fun snapshot(
         venueId: Long,
         userId: Long,
@@ -229,6 +237,19 @@ class VenueDashboardRepository(private val dataSource: DataSource?) {
                                 "WHERE venue_id = ? AND status = 'OPEN'",
                             venueId,
                         ) { it.getTimestamp(1).toInstant() to it.getString(2) }.singleOrNull()
+                    val subscriptionStatus =
+                        c.read("SELECT status FROM venue_subscriptions WHERE venue_id = ?", venueId) {
+                            it.getString(1)
+                        }.singleOrNull()
+                    val availability =
+                        VenueStatus.fromDb(scope.second)?.let {
+                            resolveGuestAvailabilityDisplay(
+                                it,
+                                subscriptionStatus?.let(SubscriptionStatus::fromDb),
+                                includeSubscriptionReason = role == VenueRole.OWNER,
+                                maintenanceActive = maintenanceActive,
+                            )
+                        }
                     val snapshot =
                         VenueDashboardSnapshot(
                             venueId = venueId,
@@ -305,14 +326,8 @@ class VenueDashboardRepository(private val dataSource: DataSource?) {
                                 },
                             staffChatLinked = scope.third.takeIf { VenuePermission.STAFF_CHAT_LINK in permissions },
                             venueStatus = scope.second,
-                            subscriptionStatus =
-                                if (role == VenueRole.OWNER) {
-                                    c.read("SELECT status FROM venue_subscriptions WHERE venue_id = ?", venueId) {
-                                        it.getString(1)
-                                    }.singleOrNull()
-                                } else {
-                                    null
-                                },
+                            subscriptionStatus = subscriptionStatus.takeIf { role == VenueRole.OWNER },
+                            guestAvailability = availability,
                             refreshedAt = Instant.now().toString(),
                         )
                     c.commit()

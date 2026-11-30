@@ -560,6 +560,8 @@ type BillingInvoiceFixture = {
 
 type BillingOverviewFixture = {
   venueId: number
+  venueStatus: string
+  guestAvailability: { available: boolean; reason?: 'VENUE_NOT_AVAILABLE' | 'SUBSCRIPTION_BLOCKED' }
   subscriptionStatus: string
   trialEndAt?: string | null
   paidStartAt?: string | null
@@ -4460,6 +4462,8 @@ function buildBillingOverview(overrides: Partial<BillingOverviewFixture> = {}): 
   return {
     venueId: 1,
     subscriptionStatus: 'past_due',
+    venueStatus: 'PUBLISHED',
+    guestAvailability: { available: true },
     trialEndAt: '2026-06-30T00:00:00Z',
     paidStartAt: '2026-07-01T00:00:00Z',
     lifecycleUpdatedAt: '2026-07-01T00:00:00Z',
@@ -9695,7 +9699,8 @@ test('ownership onboarding: platform shows requests owners and venue co-owners',
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
   const venueRow = page.locator('.venue-order-row').filter({ hasText: 'Микс' })
-  await expect(venueRow).toContainText('#1 · Москва · PUBLISHED')
+  await expect(venueRow).toContainText('#1 · Москва')
+  await expect(venueRow.getByText('Публикация: Опубликовано', { exact: true })).toBeVisible()
   await expect(venueRow).toContainText('Владельцы: Анна Иванова, @co_owner, User #503')
 
   await page.getByRole('button', { name: 'Заявки' }).click()
@@ -19425,10 +19430,11 @@ test('platform billing cockpit shows invoices and uses explicit checkout and mar
   await expect(page.getByRole('heading', { name: 'Расписание цен' })).toBeHidden()
   await expect(page.getByText(/копейки/)).toHaveCount(0)
   await expect(page.getByText('Статус подписки: Просрочена')).toBeVisible()
+  await expect(page.getByText('Публикация: Опубликовано')).toBeVisible()
+  await expect(page.getByText('Доступность для гостей: Доступно')).toBeVisible()
   await expect(page.getByText(/Цена:.*₽/)).toBeVisible()
   await expect(page.getByText('Пробный период до: 30.06.2026')).toBeVisible()
   await expect(page.getByText('Платный период с: 01.07.2026')).toBeVisible()
-  await expect(page.getByText('Счёт: #77 · Открыт')).toBeVisible()
   await expect(page.getByText('Счёт #77 · Открыт')).toBeVisible()
   await expect(page.getByText(/Период: 01\.07\.2026 — 31\.07\.2026 включительно/)).toBeVisible()
   expect(api.getBillingGetCalls()).toBe(1)
@@ -19454,7 +19460,7 @@ test('platform billing cockpit shows invoices and uses explicit checkout and mar
   await expect(page.getByText('Оплачено до 31.07.2026 включительно', { exact: true })).toBeVisible()
   await expect(page.getByText('Следующая оплата с 01.08.2026', { exact: true })).toBeVisible()
   await expect(page.getByText('Следующий период: 01.08.2026 — 31.08.2026')).toBeVisible()
-  await expect(page.getByText('Что сделать дальше: Оплата учтена. Следующая оплата с 01.08.2026.')).toBeVisible()
+  await expect(page.getByText('Что сделать дальше: Оплата за указанный период учтена.')).toBeVisible()
   expect(api.getMarkPaidCalls()).toBe(1)
 
   await page.getByLabel('Бесплатные дни').fill('3')
@@ -19469,7 +19475,7 @@ test('platform billing cockpit shows invoices and uses explicit checkout and mar
   expect(api.getCourtesyPostCalls()).toBe(1)
 
   await page.getByRole('button', { name: 'Создать счёт за следующий период' }).click()
-  await expect(page.getByText('Счёт: #78 · Открыт')).toBeVisible()
+  await expect(page.getByText('Счёт #78 · Открыт')).toBeVisible()
   await expect(page.getByText(/Период: 04\.08\.2026 — 03\.09\.2026 включительно/)).toBeVisible()
   expect(api.getCheckoutPostCalls()).toBe(2)
 })
@@ -19500,21 +19506,30 @@ for (const mode of ['platform', 'venue'] as const) {
     test(`free period history ${scenario} in ${mode}`, async ({ page }) => {
       await installTelegramWebApp(page, 123456789)
       const invoice = { ...buildBillingOverview().invoices[0], status: scenario === 'paid' ? 'PAID' : 'PAST_DUE' }
-      const overview = {
+      const overview: Partial<BillingOverviewFixture> = {
         priceMinor: 0, paidThrough: '2026-10-31', nextPaymentDate: null, paymentAvailable: false,
         checkoutEnsureAvailable: false, platformCheckoutEnsureAvailable: false, checkoutUrl: null,
         subscriptionStatus: scenario === 'debt' ? 'past_due' : scenario === 'suspended' ? 'suspended_by_platform' : 'active',
+        guestAvailability: scenario === 'suspended' ? { available: false, reason: 'SUBSCRIPTION_BLOCKED' } : { available: true },
         unavailableReason: scenario === 'debt' ? 'fake_provider_manual_only' : 'free_period',
         payableInvoice: scenario === 'debt' ? invoice : null, invoices: ['paid', 'debt'].includes(scenario) ? [invoice] : []
       }
       if (mode === 'platform') await mockPlatformBillingApi(page, { overview })
-      else await mockVenueBillingApi(page, { role: 'OWNER', permissions: ['ORDER_QUEUE_VIEW'], overview })
+      else await mockVenueBillingApi(page, { role: 'OWNER', permissions: ['ORDER_QUEUE_VIEW', 'SUPPORT_MANAGE'], overview })
       await page.goto(`?mode=${mode}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
       if (mode === 'platform') await page.getByRole('button', { name: 'Открыть' }).click()
       else await openVenueSection(page, 'Подписка')
       await expect(page.getByText(scenario === 'debt' ? /Неоплаченный счёт #77/ : /Бесплатный период/).first()).toBeVisible()
       await expect(page.getByText(/Следующая оплата с|Оплата учтена|Текущий период оплачен/)).toHaveCount(0)
-      if (scenario === 'suspended') await expect(page.getByText(/Заблокирована платформой/i).first()).toBeVisible()
+      if (scenario === 'suspended') {
+        await expect(page.getByText('Публикация: Опубликовано')).toBeVisible()
+        await expect(page.getByText('Доступность для гостей: Недоступно')).toBeVisible()
+        await expect(page.getByText('Причина: Подписка заблокирована платформой.')).toBeVisible()
+        if (mode === 'platform') await expect(page.getByRole('button', { name: 'Снять блокировку подписки' })).toBeVisible()
+        else await expect(page.getByRole('link', { name: 'Открыть поддержку' })).toBeVisible()
+      } else {
+        await expect(page.getByText('Доступность для гостей: Доступно')).toBeVisible()
+      }
       if (scenario === 'paid') await expect(page.getByText(/#77.*оплачен/i).first()).toBeVisible()
     })
   }
@@ -19692,6 +19707,7 @@ test('platform billing keeps the courtesy key through response loss and refresh'
   await page.route('**/billing/courtesy-days', async route => {
     keys.push(route.request().headers()['idempotency-key'])
     if (keys.length === 1) await route.abort()
+    else if (keys.length === 2) await route.fulfill(jsonResponse({ ...overview, venueStatus: undefined, guestAvailability: undefined }))
     else await route.fulfill(jsonResponse(overview))
   })
   const enter = async () => {
@@ -19720,6 +19736,7 @@ test('platform billing keeps the courtesy key through response loss and refresh'
   await grant()
   await expect.poll(() => keys.length).toBe(2)
   await expect(page.getByLabel('Причина')).toHaveValue('')
+  await expect(page.getByText('Доступность для гостей: Доступно', { exact: true })).toBeVisible()
   await grant()
   await expect.poll(() => keys.length).toBe(3)
   expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/)
@@ -19790,7 +19807,7 @@ test('platform billing cockpit supports manual invoice without exposing fake lin
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
   await page.getByRole('button', { name: 'Открыть' }).click()
-  await expect(page.getByText('Счёт: #77 · Открыт')).toBeVisible()
+  await expect(page.getByText('Счёт #77 · Открыт')).toBeVisible()
   await expect(
     page.getByText('Онлайн-оплата: недоступна. Онлайн-оплата не подключена. Можно вести оплату вручную.')
   ).toBeVisible()
@@ -19816,7 +19833,9 @@ test('platform billing cockpit avoids stale trial contradiction when paid period
 
   await page.getByRole('button', { name: 'Открыть' }).click()
   await expect(page.getByText('Статус подписки: Пробный период')).toBeVisible()
-  await expect(page.getByText('Состояние: Платный период настроен, счёт открыт')).toBeVisible()
+  await expect(page.getByText('Доступность для гостей: Доступно')).toBeVisible()
+  await expect(page.getByText('Платный период с: 01.07.2026')).toBeVisible()
+  await expect(page.getByText('Счёт #77 · Открыт')).toBeVisible()
   await expect(page.getByText('Пробный период закончился. Настройте платный период или оплату.')).toHaveCount(0)
 })
 
@@ -19830,7 +19849,9 @@ test('venue owner subscription screen separates refresh from checkout ensure', a
   await expect(page.getByRole('link', { name: 'Подписка', exact: true })).toBeVisible()
   await openVenueSection(page, 'Подписка')
   await expect(page.getByRole('heading', { name: 'Подписка' })).toBeVisible()
-  await expect(page.getByText('Статус: Активна')).toBeVisible()
+  await expect(page.getByText('Публикация: Опубликовано')).toBeVisible()
+  await expect(page.getByText('Доступность для гостей: Доступно')).toBeVisible()
+  await expect(page.getByText('Статус подписки: Активна')).toBeVisible()
   await expect(page.getByText(/Цена:.*₽/)).toBeVisible()
   await expect(page.getByText('Пробный период до: 30.06.2026')).toBeVisible()
   await expect(page.getByText('Платный период с: 01.07.2026')).toBeVisible()
@@ -28661,7 +28682,7 @@ test('personal links owner copies the selected venue and manager sees read only 
   await page.goto('?mode=venue&venueId=1#/settings/card')
   const block = page.locator('.venue-public-link')
   await expect(block).toContainText('Москва, Арбат, 1')
-  await expect(block).toContainText('Гостевой доступ появится после публикации')
+  await expect(block).toContainText('Гостевой доступ закрыт. Проверьте статус в разделе «Публикация заведения».')
   await expect(block.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeDisabled()
   await expect(block.getByRole('button', { name: /^Скопировать/ })).toHaveCount(1)
   expect(await page.evaluate(() => (window as any).__copiedPersonalLink)).toBeUndefined()
@@ -28680,12 +28701,25 @@ test('personal links owner copies the selected venue and manager sees read only 
   await block.getByRole('button', { name: 'Сохранить настройки ссылки', exact: true }).click()
   await expect.poll(() => updates.length).toBe(1)
   expect(updates[0]).toMatchObject({ expectedSlug: 'mix-kazan', slug: 'mix-kazan-new', confirmed: true })
-  await page.route('**/api/venue/2/public-link', route => route.fulfill(jsonResponse({ venueId: 2, name: 'Микс', address: 'Казань, Баумана, 2',
-    slug: 'mix-kazan', catalogListed: true, canManage: false, guestAvailable: true, url: 'https://stage.example.org/v/mix-kazan',
-    telegramUrl: 'https://t.me/hookah_tootah_bot?startapp=venue_2' })))
+  const managerAccess = {
+    venueId: 2, venueName: 'Дымный берег', venueCity: 'Казань', venueStatus: 'PUBLISHED',
+    role: 'MANAGER', permissions: ['ORDER_QUEUE_VIEW']
+  }
+  await page.route('**/api/venue/me', route => route.fulfill(jsonResponse({ userId: 123456789, venues: [managerAccess] })))
+  await page.route('**/api/venue/2/dashboard?monitoringVersion=3', route => route.fulfill(jsonResponse({
+    ...managerAccess, userId: 123456789, monitoringVersion: 3, eventCapacity: 256,
+    attention: [], attentionComplete: true, attentionTotalAtLeast: 0
+  })))
+  await page.route('**/api/venue/2/public-link', route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    return route.fulfill(jsonResponse({ venueId: 2, name: 'Микс', address: 'Казань, Баумана, 2',
+      slug: 'mix-kazan', catalogListed: true, canManage: false, guestAvailable: true, url: 'https://stage.example.org/v/mix-kazan',
+      telegramUrl: 'https://t.me/hookah_tootah_bot?startapp=venue_2' }))
+  })
   await page.reload()
   await expect(block.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeEnabled()
   await expect(block.locator('details')).toBeHidden()
+  expect(updates).toHaveLength(1)
   await expectNoHorizontalOverflow(page)
 })
 
@@ -28842,7 +28876,7 @@ test('personal links disable draft copy and select the exact staging startapp li
   await page.goto('?mode=venue&venueId=1#/settings/card')
   const block = page.locator('.venue-public-link')
   await expect(block.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeDisabled()
-  await expect(block).toContainText('Гостевой доступ появится после публикации')
+  await expect(block).toContainText('Гостевой доступ закрыт. Проверьте статус в разделе «Публикация заведения».')
   available = true
   await page.reload()
   await expect(block).toContainText('прямо в Mini App')
@@ -29064,6 +29098,7 @@ test('venue publication mobile owner checks saved data previews confirms and ref
 
 for (const scenario of [
   { role: 'MANAGER', status: 'DRAFT', label: 'Черновик' },
+  { role: 'MANAGER', status: 'PUBLISHED', label: 'Опубликовано' },
   { role: 'OWNER', status: 'PUBLISHED', label: 'Опубликовано' },
   { role: 'OWNER', status: 'SUSPENDED', label: 'Заблокировано' }
 ] as const) {
@@ -29077,22 +29112,39 @@ for (const scenario of [
       const missing = new URL(route.request().url()).searchParams.has('check') ? [] : null
       return route.fulfill(jsonResponse({ name: 'Микс', status: scenario.status, ownerCanPublish: false, missing, guestAccess: 'UNAVAILABLE' }))
     })
+    if (scenario.status === 'PUBLISHED') {
+      await page.route('**/api/venue/1/public-link', route => route.fulfill(jsonResponse({
+        venueId: 1, name: 'Микс', address: 'Москва', slug: 'mix', canManage: true, catalogListed: true,
+        guestAvailable: false, guestUnavailableReason: 'SUBSCRIPTION', url: null
+      })))
+    }
     await page.goto('?mode=venue#/settings')
     await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
     const block = page.getByTestId('venue-publication')
     await expect(block).toContainText(`Статус: ${scenario.label}`)
     const check = block.getByRole('button', { name: 'Проверить готовность' })
-    if (scenario.role === 'MANAGER') {
+    if (scenario.status === 'DRAFT') {
       await check.click()
       await expect(block).toContainText('Заведение готово к публикации')
       await expect(block).toContainText('может только его владелец')
     } else {
       await expect(check).toBeHidden()
     }
-    if (scenario.status === 'PUBLISHED') await expect(block).toContainText('Гостевой доступ закрыт. Проверьте подписку')
+    if (scenario.status === 'PUBLISHED') {
+      const publicLink = page.locator('.venue-public-link')
+      if (scenario.role === 'OWNER') {
+        await expect(block).toContainText('Гостевой доступ закрыт. Проверьте раздел «Подписка»')
+        await expect(publicLink).toContainText('Гостевой доступ закрыт по подписке.')
+      } else {
+        await expect(block).toContainText('Гостевой доступ закрыт. Обратитесь к владельцу заведения.')
+        await expect(publicLink).toContainText('Гостевой доступ сейчас закрыт. Обратитесь к владельцу заведения.')
+        await expect(block).not.toContainText(/подписк/i)
+        await expect(publicLink).not.toContainText(/подписк/i)
+      }
+    }
     if (scenario.status === 'SUSPENDED') await expect(block).toContainText('Из этого статуса публикация в настройках недоступна')
     await expect(block.getByRole('button', { name: 'Опубликовать заведение' })).toBeHidden()
-    expect(methods).toEqual(scenario.role === 'MANAGER' ? ['GET', 'GET'] : ['GET'])
+    expect(methods).toEqual(scenario.status === 'DRAFT' ? ['GET', 'GET'] : ['GET'])
     await expectNoHorizontalOverflow(page)
   })
 }

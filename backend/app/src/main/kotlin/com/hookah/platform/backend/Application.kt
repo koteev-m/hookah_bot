@@ -695,6 +695,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             billingService = billingService,
             provider = billingProvider,
             config = subscriptionBillingConfig,
+            maintenanceActive = stagingMaintenancePolicy.active,
         )
     val subscriptionBillingEngine =
         SubscriptionBillingEngine(
@@ -916,6 +917,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                 venueStaffRepository = venueStaffRepository,
                 staffInviteRepository = staffInviteRepository,
                 staffInviteConfig = staffInviteConfig,
+                billingOverviewService = billingOverviewService,
                 subscriptionRepository = subscriptionRepository,
                 guestMenuRepository = guestMenuRepository,
                 tableSessionRepository = tableSessionRepository,
@@ -1671,7 +1673,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     staffCallRepository = staffCallRepository,
                     auditLogRepository = auditLogRepository,
                 )
-                venueDashboardRoutes(VenueDashboardRepository(dataSource))
+                venueDashboardRoutes(VenueDashboardRepository(dataSource, stagingMaintenancePolicy.active))
                 seatingRoutes(
                     seatingRepository,
                     hallPlanService,

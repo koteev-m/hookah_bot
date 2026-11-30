@@ -6,6 +6,7 @@ import com.hookah.platform.backend.miniapp.guest.db.GuestTabsRepository
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionRepository
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
+import com.hookah.platform.backend.miniapp.subscription.db.VenueSubscriptionState
 import com.hookah.platform.backend.miniapp.venue.VenuePublicationOutcome
 import com.hookah.platform.backend.miniapp.venue.VenuePublicationResult
 import com.hookah.platform.backend.miniapp.venue.VenuePublicationService
@@ -2123,7 +2124,8 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     currency = PlatformSubscriptionSettingsRepository.DEFAULT_CURRENCY,
                 )
             coEvery { platformVenueRepository.getVenueDetail(9001L) } returns platformVenueDetail()
-            coEvery { subscriptionRepository.getSubscriptionStatus(9001L) } returns SubscriptionStatus.ACTIVE
+            coEvery { subscriptionRepository.findSubscriptionState(9001L) } returns
+                VenueSubscriptionState(9001L, SubscriptionStatus.ACTIVE, null, null, null)
             coEvery { platformSubscriptionSettingsRepository.getSubscriptionSnapshot(9001L) } returns
                 PlatformSubscriptionSnapshot(
                     settings =
@@ -2197,6 +2199,8 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(chatId, "✅ Текущая цена обновлена: 15000 ₽/мес.", null)
             }
+            coVerify(exactly = 1) { subscriptionRepository.findSubscriptionState(9001L) }
+            coVerify(exactly = 0) { subscriptionRepository.getSubscriptionStatus(any()) }
         }
 
     @Test
@@ -2420,7 +2424,8 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     ),
                 )
             coEvery { platformVenueRepository.getVenueDetail(9001L) } returns platformVenueDetail()
-            coEvery { subscriptionRepository.getSubscriptionStatus(9001L) } returns SubscriptionStatus.ACTIVE
+            coEvery { subscriptionRepository.findSubscriptionState(9001L) } returns
+                VenueSubscriptionState(9001L, SubscriptionStatus.ACTIVE, null, null, null)
             coEvery { platformSubscriptionSettingsRepository.getSubscriptionSnapshot(9001L) } returns
                 PlatformSubscriptionSnapshot(
                     settings =
@@ -2510,6 +2515,8 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     null,
                 )
             }
+            coVerify(exactly = 1) { subscriptionRepository.findSubscriptionState(9001L) }
+            coVerify(exactly = 0) { subscriptionRepository.getSubscriptionStatus(any()) }
         }
 
     @Test

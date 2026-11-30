@@ -24,6 +24,7 @@ import io.ktor.http.encodeURLParameter
 import io.ktor.server.config.MapApplicationConfig
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import java.sql.DriverManager
 import java.sql.Statement
 import java.sql.Timestamp
@@ -32,6 +33,7 @@ import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -258,7 +260,7 @@ class GuestTableResolveRoutesTest {
             assertEquals("ACTIVE", payload.tableSessionStatus)
             assertEquals(true, payload.tableSessionActive)
             assertNull(payload.tableSessionInactiveReason)
-            assertEquals("trial", payload.subscriptionStatus)
+            assertFalse("subscriptionStatus" in json.parseToJsonElement(response.bodyAsText()).jsonObject)
             assertEquals(true, payload.available)
             assertEquals(1, countTableSessions(jdbcUrl))
             assertNull(payload.unavailableReason)
@@ -1850,7 +1852,7 @@ class GuestTableResolveRoutesTest {
             assertEquals(tableId, payload.tableId)
             assertEquals("12", payload.tableNumber)
             assertEquals(VenueStatus.PUBLISHED.dbValue, payload.venueStatus)
-            assertEquals("past_due", payload.subscriptionStatus)
+            assertFalse("subscriptionStatus" in json.parseToJsonElement(response.bodyAsText()).jsonObject)
             assertEquals(true, payload.available)
             assertNull(payload.unavailableReason)
         }
@@ -1885,9 +1887,9 @@ class GuestTableResolveRoutesTest {
             assertEquals(tableId, payload.tableId)
             assertEquals("14", payload.tableNumber)
             assertEquals(VenueStatus.PUBLISHED.dbValue, payload.venueStatus)
-            assertEquals("suspended_by_platform", payload.subscriptionStatus)
+            assertFalse("subscriptionStatus" in json.parseToJsonElement(response.bodyAsText()).jsonObject)
             assertEquals(false, payload.available)
-            assertEquals("SUBSCRIPTION_BLOCKED", payload.unavailableReason)
+            assertEquals("SERVICE_SUSPENDED", payload.unavailableReason)
         }
 
     private fun buildJdbcUrl(prefix: String): String {

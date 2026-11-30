@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.miniapp.guest
 
+import com.hookah.platform.backend.api.ApiErrorCodes
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
@@ -38,6 +39,9 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import kotlinx.coroutines.CancellationException
 import java.time.Instant
+
+private fun guestAvailabilityReason(reason: String?): String? =
+    if (reason == "SUBSCRIPTION_BLOCKED") ApiErrorCodes.SERVICE_SUSPENDED else reason
 
 fun Route.guestTableResolveRoutes(
     transactions: GuestOrderTransactionCoordinator,
@@ -229,9 +233,8 @@ fun Route.guestTableResolveRoutes(
                 tableSessionInactiveReason = state.inactiveReason,
                 tableNumber = table.tableNumber.toString(),
                 venueStatus = availability.venueStatus.dbValue,
-                subscriptionStatus = availability.subscriptionStatus,
                 available = availability.available,
-                unavailableReason = availability.reason,
+                unavailableReason = guestAvailabilityReason(availability.reason),
                 exitEventId = challenge?.toString(),
                 visitGeneration =
                     if (state.active && availability.available) {
@@ -279,7 +282,6 @@ fun Route.guestTableResolveRoutes(
                     tableSessionActive = true,
                     tableNumber = guarded.context.tableNumber.toString(),
                     venueStatus = guarded.venueStatus.dbValue,
-                    subscriptionStatus = guarded.subscriptionStatus.wire,
                     available = true,
                     unavailableReason = null,
                 )
@@ -322,10 +324,7 @@ fun Route.guestTableResolveRoutes(
             if (bot.venueStatus == VenueStatus.PAUSED || bot.subscriptionStatus.isBlockedForGuest()) {
                 if (exact && (userId != platformOwnerUserId || botVisits.size == 1)) {
                     call.respond(
-                        TableRestoreResponse(
-                            null,
-                            if (bot.venueStatus == VenueStatus.PAUSED) "SERVICE_SUSPENDED" else "SUBSCRIPTION_BLOCKED",
-                        ),
+                        TableRestoreResponse(null, ApiErrorCodes.SERVICE_SUSPENDED),
                     )
                     return@get
                 }
@@ -357,7 +356,6 @@ fun Route.guestTableResolveRoutes(
                         tableSessionActive = true,
                         tableNumber = table.tableNumber.toString(),
                         venueStatus = bot.venueStatus.dbValue,
-                        subscriptionStatus = bot.subscriptionStatus.wire,
                         available = true,
                         unavailableReason = null,
                     )
@@ -390,7 +388,7 @@ fun Route.guestTableResolveRoutes(
             val availability = VenueAvailabilityResolver.resolve(venue.status, subscriptionStatus)
             if (!availability.available) {
                 if (exact) {
-                    call.respond(TableRestoreResponse(null, availability.reason))
+                    call.respond(TableRestoreResponse(null, guestAvailabilityReason(availability.reason)))
                     return@get
                 }
                 continue
@@ -412,7 +410,6 @@ fun Route.guestTableResolveRoutes(
                     tableSessionActive = true,
                     tableNumber = restored.tableNumber.toString(),
                     venueStatus = availability.venueStatus.dbValue,
-                    subscriptionStatus = availability.subscriptionStatus,
                     available = true,
                     unavailableReason = null,
                 )
@@ -490,7 +487,6 @@ fun Route.guestTableResolveRoutes(
                             tableSessionInactiveReason = null,
                             tableNumber = guarded.context.tableNumber.toString(),
                             venueStatus = guarded.venueStatus.dbValue,
-                            subscriptionStatus = guarded.subscriptionStatus.wire,
                             available = true,
                             unavailableReason = null,
                         ),

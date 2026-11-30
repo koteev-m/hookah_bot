@@ -2397,9 +2397,10 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     const publicationSlot = el('div')
     const linkSlot = el('div')
     refs.publicCard.before(publicationSlot, linkSlot)
-    publicLink = mountVenuePublicLink(linkSlot, backendUrl, isDebug, venueId, notifyDraftChange)
+    const isOwner = access.role === 'OWNER'
+    publicLink = mountVenuePublicLink(linkSlot, backendUrl, isDebug, venueId, isOwner, notifyDraftChange)
     publication = mountVenuePublication({
-      root: publicationSlot, backendUrl, isDebug, venueId, initialStatus: access.venueStatus,
+      root: publicationSlot, backendUrl, isDebug, venueId, initialStatus: access.venueStatus, isOwner,
       blocked: () => {
         if (!settingsLoaded) return 'Дождитесь загрузки карточки заведения.'
         if (publicCardSaving || reviewLinkSaving || publicLink?.isSaving() || mediaEditor?.busy()) return 'Дождитесь завершения сохранения.'

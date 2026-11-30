@@ -172,7 +172,6 @@ export type TableResolveResponse = {
   tableSessionInactiveReason?: string | null
   tableNumber: string
   venueStatus: string
-  subscriptionStatus: string
   available: boolean
   unavailableReason: string | null
 }

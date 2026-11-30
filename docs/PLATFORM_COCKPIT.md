@@ -137,31 +137,29 @@ Future or partial:
 - Venue-facing payment UX is partial: Venue Owner can see subscription/payment state, but real self-serve provider payment depends on the provider rollout.
 - Payment/support issues should be raised as `SUPPORT_TICKET` and handled in Platform Support Center when platform-scoped.
 
-### P1 follow-up — venue availability and billing clarity (`OPEN / NOT IMPLEMENTED`)
+### Publication, guest availability and billing
 
-The manual billing and renewal MVPs above remain complete. This is a separate product/UX task.
-During the 2026-10-14 staging QR smoke, Mix was `PUBLISHED` with
-`subscription.status=SUSPENDED_BY_PLATFORM` and a `PAST_DUE` invoice: Venue Owner saw
-«Опубликовано», while Guest catalog/QR access was blocked and some Staff/Owner transitions said
-«Заведение не найдено» despite active OWNER/STAFF memberships. The owner later reported recovery;
-repeat manual QR smoke on Mix passed 7/7. The cause of recovery and any billing fix remain unverified.
+Bot and Mini App show publication and Guest availability as separate facts. The existing
+lifecycle, subscription and maintenance policies determine guest availability. `PAST_DUE`
+alone leaves a published venue available. A published venue without a subscription row
+shows unconfirmed availability in management surfaces. These reads do not start a trial.
 
-- Show publication status, actual Guest availability, restriction reason, subscription period/state
-  and invoice state as distinct, plainly labeled facts. Simplify the presentation of trial, paid
-  period, overdue and blocked states without conflating venue lifecycle with subscription state.
-- Platform Owner sees the block reason, relevant dates and available next action. Venue Owner sees
-  an understandable reason and the supported resolution path. Staff receives a safe operational
-  message without financial details; Guest receives only an appropriate availability message.
-- When the venue exists but its subscription blocks access, do not replace that condition with
-  «Заведение не найдено» for an authorized actor. Preserve server-side RBAC, tenant isolation and
-  disclosure limits for unauthorized actors.
-- Define a legitimate test mode for staging/test venues so QR and roles can be exercised without
-  fictitious financial operations. Decide its product policy and implementation in a separate task;
-  it must not become an ordinary payment or RBAC bypass.
-- Future implementation must cover `PUBLISHED + ACTIVE/TRIAL`, `PUBLISHED + PAST_DUE`,
-  `PUBLISHED + SUSPENDED_BY_PLATFORM` and `DRAFT/HIDDEN`, with distinct Guest, Staff, Venue Owner
-  and Platform Owner views. Preserve the current non-blocking `PAST_DUE` Guest rule unless a
-  separately approved policy changes it; verify no payment restriction or RBAC bypass.
+- Platform Owner sees the reason, subscription state, coverage dates, the next payment date
+  and current invoice. Publication, resume, payment and support actions stay in their existing
+  sections and follow their existing rules.
+- Venue Owner sees the restriction reason, subscription coverage, current invoice state and
+  the supported next step in «Подписка». Existing support handles manual payment and questions
+  about restoring access.
+- Manager and Staff see publication, guest availability and operational guidance. Financial
+  state and subscription-specific reasons are restricted to owners. Guest QR and action errors
+  expose availability without exposing subscription state or the billing reason.
+- Date-only invoice deadlines use the existing billing timezone on both surfaces.
+  Venue test mode and new payment providers remain separate product decisions.
+
+Local automated acceptance uses Ktor, PostgreSQL with Flyway V148, Chromium and a synthetic
+Telegram transport. It covers eight state combinations, role and tenant separation, denied
+direct payment/resume requests and unchanged business records. Staging and real Telegram
+WebView verification remain separate.
 
 ## Support Center
 

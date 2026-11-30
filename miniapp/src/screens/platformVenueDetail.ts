@@ -32,7 +32,9 @@ import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { renderBillingInvoices } from '../shared/ui/billingInvoices'
-import { billingCoverage, formatBillingDate, freePeriodGuidance, isoDateOnly } from '../shared/ui/billingDates'
+import { currentPayableInvoice, invoiceStatusLabel, subscriptionBlocksGuest, subscriptionStatusLabel } from '../shared/ui/billingStatus'
+import { guestAvailabilityRows, publicationRow } from '../shared/ui/venueAvailability'
+import { billingCoverage, formatBillingDate, freePeriodGuidance } from '../shared/ui/billingDates'
 import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
 
@@ -370,44 +372,6 @@ function minorToRublesInput(amountMinor?: number | null) {
   return Number.isInteger(rubles) ? String(rubles) : String(rubles).replace('.', ',')
 }
 
-function billingStatusLabel(status?: string | null) {
-  switch ((status ?? '').toLowerCase()) {
-    case 'trial':
-      return 'Пробный период'
-    case 'active':
-      return 'Активна'
-    case 'past_due':
-      return 'Просрочена'
-    case 'canceled':
-      return 'Отменена'
-    case 'suspended':
-      return 'Приостановлена'
-    case 'suspended_by_platform':
-      return 'Заблокирована платформой'
-    case 'unknown':
-      return 'Не настроена'
-    default:
-      return status ?? '—'
-  }
-}
-
-function invoiceStatusLabel(status: string) {
-  switch (status.toUpperCase()) {
-    case 'OPEN':
-      return 'Открыт'
-    case 'PAST_DUE':
-      return 'Просрочен'
-    case 'PAID':
-      return 'Оплачен'
-    case 'VOID':
-      return 'Аннулирован'
-    case 'DRAFT':
-      return 'Черновик'
-    default:
-      return status
-  }
-}
-
 function paymentReasonLabel(reason?: string | null) {
   switch (reason) {
     case 'provider_not_configured':
@@ -431,57 +395,6 @@ function paymentReasonLabel(reason?: string | null) {
   }
 }
 
-function isTrialExpired(overview: OwnerBillingOverviewResponse) {
-  const trialEnd = overview.settingsTrialEndDate ?? overview.trialEndAt
-  if (!trialEnd || overview.subscriptionStatus.toLowerCase() !== 'trial') return false
-  const dateOnly = isoDateOnly(trialEnd)
-  if (!dateOnly) return false
-  return new Date(`${dateOnly}T23:59:59`).getTime() < Date.now()
-}
-
-function isBlockingSubscriptionStatus(status?: string | null) {
-  return ['canceled', 'suspended', 'suspended_by_platform'].includes((status ?? '').toLowerCase())
-}
-
-function currentPayableInvoice(overview: OwnerBillingOverviewResponse) {
-  return (
-    overview.payableInvoice ??
-    overview.invoices.find((invoice) => invoice.status === 'OPEN' || invoice.status === 'PAST_DUE') ??
-    null
-  )
-}
-
-function billingDisplayState(overview: OwnerBillingOverviewResponse) {
-  if (isBlockingSubscriptionStatus(overview.subscriptionStatus)) {
-    return billingStatusLabel(overview.subscriptionStatus)
-  }
-  if (overview.priceMinor === 0) return billingStatusLabel(overview.subscriptionStatus)
-  const invoice = currentPayableInvoice(overview)
-  if (invoice) {
-    return `Платный период настроен, счёт ${invoiceStatusLabel(invoice.status).toLowerCase()}`
-  }
-  if (overview.basePaidThrough) return `Оплата по ${formatBillingDate(overview.basePaidThrough)} включительно`
-  if ((overview.settingsPaidStartDate ?? overview.paidStartAt) && overview.priceMinor) {
-    return 'Платный период настроен, счёт ещё не создан.'
-  }
-  const trialEnd = overview.settingsTrialEndDate ?? overview.trialEndAt
-  if (trialEnd && !isTrialExpired(overview)) {
-    return `Пробный период до ${formatBillingDate(trialEnd)}`
-  }
-  if (trialEnd) {
-    return 'Пробный период закончился.'
-  }
-  return billingStatusLabel(overview.subscriptionStatus)
-}
-
-function invoiceStateLabel(overview: OwnerBillingOverviewResponse) {
-  const invoice = currentPayableInvoice(overview)
-  if (invoice) {
-    return `Счёт: #${invoice.id} · ${invoiceStatusLabel(invoice.status)}`
-  }
-  return 'Счёт: не создан'
-}
-
 function onlinePaymentStateLabel(overview: OwnerBillingOverviewResponse) {
   if (overview.paymentAvailable) {
     return 'Онлайн-оплата: доступна'
@@ -490,6 +403,12 @@ function onlinePaymentStateLabel(overview: OwnerBillingOverviewResponse) {
 }
 
 function billingNextStep(overview: OwnerBillingOverviewResponse) {
+  if (overview.subscriptionStatus.toLowerCase() === 'suspended_by_platform') {
+    return 'Проверьте счета и основание ограничения. Для восстановления используйте «Снять блокировку подписки».'
+  }
+  if (subscriptionBlocksGuest(overview)) {
+    return 'Проверьте настройки подписки и состояние счетов перед восстановлением доступа.'
+  }
   const free = freePeriodGuidance(overview)
   if (free) return free
   if (overview.priceMinor == null) {
@@ -497,9 +416,6 @@ function billingNextStep(overview: OwnerBillingOverviewResponse) {
   }
   if (!(overview.settingsPaidStartDate ?? overview.paidStartAt)) {
     return paymentReasonLabel('missing_billing_period')
-  }
-  if (isBlockingSubscriptionStatus(overview.subscriptionStatus)) {
-    return `Подписка ${billingStatusLabel(overview.subscriptionStatus).toLowerCase()}. Проверьте статус перед оплатой.`
   }
   const invoice = currentPayableInvoice(overview)
   if (invoice) {
@@ -509,11 +425,9 @@ function billingNextStep(overview: OwnerBillingOverviewResponse) {
     return `Счёт создан. ${paymentReasonLabel(overview.unavailableReason)}`
   }
   if (overview.basePaidThrough) {
-    return overview.nextPaymentDate
-      ? `Оплата учтена. Следующая оплата с ${formatBillingDate(overview.nextPaymentDate)}.`
-      : 'Оплата учтена.'
+    return 'Оплата за указанный период учтена.'
   }
-  if (overview.checkoutEnsureAvailable) {
+  if (canEnsureCheckout(overview)) {
     return 'Настройки заполнены. Создайте счёт для текущего периода.'
   }
   return paymentReasonLabel(overview.unavailableReason)
@@ -611,7 +525,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
   const { root, backendUrl, isDebug, venueId, focusHeadingOnLoad = false } = options
   if (!root) return () => undefined
   const refs = buildDetailDom(root)
-  const { dispose: disposePublicLink } = mountVenuePublicLink(root, backendUrl, isDebug, venueId)
+  const { dispose: disposePublicLink } = mountVenuePublicLink(root, backendUrl, isDebug, venueId, true)
   const deps = buildApiDeps(isDebug)
 
   let disposed = false
@@ -710,7 +624,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     refs.summaryTitle.textContent = currentVenue.venue.name
     refs.summaryInfo.replaceChildren(
       el('p', { text: `#${currentVenue.venue.id}` }),
-      el('p', { text: `Статус: ${currentVenue.venue.status}` }),
+      publicationRow(currentVenue.venue.status),
       el('p', { text: `Создано: ${formatDateTime(currentVenue.venue.createdAt)}` }),
       el('p', { text: `Город: ${currentVenue.venue.city ?? '—'}` }),
       el('p', { text: `Адрес: ${currentVenue.venue.address ?? '—'}` })
@@ -796,9 +710,10 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       return
     }
 
+    const invoice = currentPayableInvoice(currentBilling)
     refs.billingSummary.replaceChildren(
-      el('p', { text: `Состояние: ${billingDisplayState(currentBilling)}` }),
-      el('p', { text: `Статус подписки: ${billingStatusLabel(currentBilling.subscriptionStatus)}` }),
+      ...guestAvailabilityRows(currentBilling.guestAvailability, currentBilling.venueStatus, currentBilling),
+      el('p', { text: `Статус подписки: ${subscriptionStatusLabel(currentBilling.subscriptionStatus)}` }),
       el('p', { text: `Цена: ${formatMoney(currentBilling.priceMinor, currentBilling.currency)}` }),
       el('p', {
         text: `Пробный период до: ${formatBillingDate(currentBilling.settingsTrialEndDate ?? currentBilling.trialEndAt)}`
@@ -807,13 +722,20 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
         text: `Платный период с: ${formatBillingDate(currentBilling.settingsPaidStartDate ?? currentBilling.paidStartAt)}`
       }),
       ...paidThroughRows(currentBilling),
+      ...(subscriptionBlocksGuest(currentBilling) && currentBilling.lifecycleUpdatedAt
+        ? [el('p', { text: `Статус подписки обновлён: ${formatBillingDate(currentBilling.lifecycleUpdatedAt)}` })]
+        : []),
       ...(nextPeriodText(currentBilling) ? [el('p', { text: nextPeriodText(currentBilling)! })] : []),
       ...(currentBilling.courtesyDays ? [el('p', { text: `Бесплатные дни: ${currentBilling.courtesyDays}` })] : []),
       ...(!currentBilling.paidThrough
         ? [el('p', { text: 'Бесплатные дни можно добавить после оплаченного периода.' })]
         : []),
-      el('p', { text: invoiceStateLabel(currentBilling) }),
       el('p', { text: onlinePaymentStateLabel(currentBilling) }),
+      el('p', {
+        text: invoice
+          ? `Текущий счёт к оплате: #${invoice.id} · ${invoiceStatusLabel(invoice.status)}`
+          : 'Текущий счёт к оплате: нет'
+      }),
       el('p', { text: `Что сделать дальше: ${billingNextStep(currentBilling)}` })
     )
     refs.billingEnsureCheckoutButton.textContent = currentBilling.paidThrough
@@ -842,7 +764,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
           invoice.currency
         )}`
       }),
-      el('p', { className: 'venue-order-sub', text: `Срок оплаты: ${formatBillingDate(invoice.dueAt)}` }),
+      el('p', { className: 'venue-order-sub', text: `Срок оплаты: ${formatBillingDate(invoice.dueDate ?? invoice.dueAt)}` }),
       el('p', {
         className: 'venue-order-sub',
         text: invoice.paidAt ? `Оплачен: ${formatBillingDate(invoice.paidAt)}` : ''
@@ -1001,7 +923,12 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     currentVenue = { ...currentVenue!, venue: result.data.venue }
     renderSummary()
     renderStatusButtons()
+    if (currentBilling) {
+      currentBilling = { ...currentBilling, venueStatus: result.data.venue.status, guestAvailability: undefined }
+      renderBilling()
+    }
     updateActionButtons()
+    await loadBilling()
   }
 
   const renderUserResults = (users: PlatformUserDto[], query: string) => {
@@ -1383,11 +1310,15 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       showError(result.error, handleAddCourtesyDays)
       return
     }
-    currentBilling = result.data
     refs.billingCourtesyDaysInput.value = ''
     refs.billingCourtesyReasonInput.value = ''
-    renderBilling()
     showToast('Бесплатные дни добавлены')
+    if (result.data.venueStatus == null) {
+      await loadBilling()
+      return
+    }
+    currentBilling = result.data
+    renderBilling()
   }
 
   const handleBillingRefresh = async () => {
