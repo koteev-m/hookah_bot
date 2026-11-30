@@ -970,7 +970,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       refs.error.hidden = false
       return
     }
-    const presentation = presentApiError(error, { isDebug, scope: 'venue' })
+    const presentation = presentApiError(error, { isDebug, scope: 'guest-venue' })
     refs.errorTitle.textContent = presentation.title
     refs.errorMessage.textContent = presentation.message
     refs.error.dataset.severity = presentation.severity

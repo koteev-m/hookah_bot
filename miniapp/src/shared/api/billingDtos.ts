@@ -1,8 +1,11 @@
+import type { GuestVenueAvailabilityDto } from './venueDtos'
+
 export type OwnerBillingInvoiceDto = {
   id: number
   periodStart: string
   periodEnd: string
   dueAt: string
+  dueDate?: string | null
   amountMinor: number
   currency: string
   status: string
@@ -19,6 +22,9 @@ export type OutstandingInvoicePage = {
 export type OwnerBillingOverviewResponse = {
   venueId: number
   subscriptionStatus: string
+  venueStatus?: string | null
+  guestAvailability?: GuestVenueAvailabilityDto | null
+  subscriptionBlocksGuest?: boolean | null
   trialEndAt?: string | null
   paidStartAt?: string | null
   lifecycleUpdatedAt?: string | null

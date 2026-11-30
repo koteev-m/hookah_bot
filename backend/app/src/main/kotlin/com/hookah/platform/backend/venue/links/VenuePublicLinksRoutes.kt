@@ -242,7 +242,7 @@ fun Route.venuePublicLinkApiRoutes(
                 try {
                     ensureVenuePublishedForGuest(settings.venueId, venues)
                     if (subscriptions.findSubscriptionState(settings.venueId)?.status?.isBlockedForGuest() == true) {
-                        "SUBSCRIPTION"
+                        if (settings.canManage) "SUBSCRIPTION" else "GUEST_ACCESS_RESTRICTED"
                     } else {
                         null
                     }

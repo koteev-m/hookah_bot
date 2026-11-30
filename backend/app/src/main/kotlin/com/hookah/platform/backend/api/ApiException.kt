@@ -77,10 +77,10 @@ class ServiceSuspendedException(
     )
 
 class SubscriptionBlockedException(
-    message: String = "Subscription blocked",
+    message: String = "Заведение временно недоступно для гостей. Попробуйте позже.",
     details: JsonObject? = null,
 ) : ApiException(
-        code = ApiErrorCodes.SUBSCRIPTION_BLOCKED,
+        code = ApiErrorCodes.SERVICE_SUSPENDED,
         httpStatus = HttpStatusCode.Locked,
         message = message,
         details = details,

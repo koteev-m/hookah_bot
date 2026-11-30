@@ -881,7 +881,7 @@ class GuestStaffCallRoutesTest {
                 }
 
             assertEquals(HttpStatusCode.Locked, response.status)
-            assertApiErrorEnvelope(response, ApiErrorCodes.SUBSCRIPTION_BLOCKED)
+            assertApiErrorEnvelope(response, ApiErrorCodes.SERVICE_SUSPENDED)
         }
 
     private fun buildJdbcUrl(prefix: String): String {

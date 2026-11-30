@@ -9,6 +9,18 @@ import kotlin.test.assertTrue
 
 class VenueAvailabilityResolverTest {
     @Test
+    fun `management display shows maintenance even when the venue would otherwise be available`() {
+        val availability =
+            resolveGuestAvailabilityDisplay(
+                VenueStatus.PUBLISHED,
+                SubscriptionStatus.PAST_DUE,
+                includeSubscriptionReason = false,
+                maintenanceActive = true,
+            )
+        assertEquals(GuestAvailabilityDisplay(false, "MAINTENANCE"), availability)
+    }
+
+    @Test
     fun `trial subscription with active venue is available`() {
         val availability =
             VenueAvailabilityResolver.resolve(

@@ -35,11 +35,12 @@ export function mountVenuePublication(options: {
   isDebug: boolean
   venueId: number
   initialStatus?: string | null
+  isOwner: boolean
   blocked: () => string
   onStatusChanged: (status: string | null) => void
   onBusyChanged: () => void
 }) {
-  const { root, backendUrl, isDebug, venueId, initialStatus, blocked, onStatusChanged, onBusyChanged } = options
+  const { root, backendUrl, isDebug, venueId, initialStatus, isOwner, blocked, onStatusChanged, onBusyChanged } = options
   const controller = new AbortController()
   const section = el('section', { className: 'card venue-publication' })
   section.dataset.testid = 'venue-publication'
@@ -76,7 +77,9 @@ export function mountVenuePublication(options: {
       : data.guestAccess === 'UNVERIFIED'
         ? 'Не удалось проверить гостевой доступ. Обновите статус перед отправкой ссылки.'
         : data.status === 'PUBLISHED'
-          ? 'Гостевой доступ закрыт. Проверьте подписку или обратитесь в поддержку платформы.'
+          ? isOwner
+            ? 'Гостевой доступ закрыт. Проверьте раздел «Подписка» или обратитесь в поддержку платформы.'
+            : 'Гостевой доступ закрыт. Обратитесь к владельцу заведения.'
           : 'Гостевой доступ: закрыт.'
     const isDraft = data?.status === 'DRAFT'
     const blockingMessage = isDraft ? blocked() : ''

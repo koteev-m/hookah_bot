@@ -736,6 +736,7 @@ class TelegramBotRouterTableTokenTest {
                 chatId = any(), requestId = any(), nextState = any(), allowCommitted = any(),
             )
         } returns true
+        coEvery { subscriptionRepository.findSubscriptionState(any()) } returns null
         coEvery { auditLogRepository.appendJson(any(), any(), any(), any(), any()) } returns Unit
         coEvery { staffCallRepository.resolveActiveCallsForClosedOrder(any(), any()) } returns emptyList()
         coEvery { staffChatNotifier.rememberOrderMessageNow(any(), any(), any(), any()) } returns false
@@ -5436,7 +5437,7 @@ class TelegramBotRouterTableTokenTest {
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
                     100L,
-                    "Подписка заведения заблокирована. Заказы недоступны.",
+                    "Заведение временно недоступно для гостей. Попробуйте позже.",
                     match { it is ReplyKeyboardMarkup },
                 )
             }
@@ -7978,7 +7979,7 @@ class TelegramBotRouterTableTokenTest {
                         it.contains("🏢 Кальянные") &&
                             it.contains("Mix") &&
                             it.contains("Москва") &&
-                            it.contains("Статус: Опубликовано") &&
+                            it.contains("Публикация: Опубликовано") &&
                             it.contains("Владельцев: 1")
                     },
                     match {
@@ -7992,7 +7993,7 @@ class TelegramBotRouterTableTokenTest {
         }
 
     @Test
-    fun `platform owner venue card shows owners subscription and actions`() =
+    fun `platform owner venue card shows publication owners and subscription entry`() =
         runBlocking {
             val venue =
                 PlatformVenueDetail(
@@ -8017,12 +8018,6 @@ class TelegramBotRouterTableTokenTest {
                         lastName = "User",
                     ),
                 )
-            coEvery { platformVenueRepository.getSubscriptionSummary(10L) } returns
-                PlatformSubscriptionSummary(
-                    trialEndDate = null,
-                    paidStartDate = Instant.parse("2026-04-01T10:00:00Z"),
-                    isPaid = true,
-                )
             coEvery { venueOwnerAccountRepository.findByOwner(200L) } returns null
 
             router.process(
@@ -8043,10 +8038,10 @@ class TelegramBotRouterTableTokenTest {
                     100,
                     match {
                         it.contains("🏢 Mix") &&
-                            it.contains("Статус: Опубликовано") &&
+                            it.contains("Публикация: Опубликовано") &&
                             it.contains("Город: Москва") &&
                             it.contains("Owner User @owner") &&
-                            it.contains("Подписка: paid")
+                            !it.contains("Подписка:")
                     },
                     match {
                         it is InlineKeyboardMarkup &&
@@ -8074,7 +8069,8 @@ class TelegramBotRouterTableTokenTest {
                     createdAt = Instant.parse("2026-04-01T10:00:00Z"),
                     deletedAt = null,
                 )
-            coEvery { subscriptionRepository.getSubscriptionStatus(10L) } returns SubscriptionStatus.ACTIVE
+            coEvery { subscriptionRepository.findSubscriptionState(10L) } returns
+                VenueSubscriptionState(10L, SubscriptionStatus.ACTIVE, null, null, null)
             coEvery { platformSubscriptionSettingsRepository.getSubscriptionSnapshot(10L) } returns
                 PlatformSubscriptionSnapshot(
                     settings =
@@ -8116,12 +8112,14 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
+            coVerify(exactly = 0) { subscriptionRepository.getSubscriptionStatus(10L) }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
                     100,
                     match {
                         it.contains("💳 Подписка") &&
-                            it.contains("Статус подписки: Active") &&
+                            it.contains("Статус подписки: Активна") &&
+                            it.contains("Доступность для гостей: Доступно") &&
                             it.contains("Текущая цена: 1500.00 ₽") &&
                             it.contains("Будущая цена: —") &&
                             it.contains("Коммерческие заметки: Индивидуальные условия из заявки")
@@ -34147,7 +34145,7 @@ class TelegramBotRouterTableTokenTest {
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
                     100,
-                    "Подписка заведения заблокирована. Заказы недоступны.",
+                    "Заведение временно недоступно для гостей. Попробуйте позже.",
                     any(),
                 )
             }

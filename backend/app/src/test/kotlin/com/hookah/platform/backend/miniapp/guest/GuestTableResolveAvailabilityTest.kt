@@ -124,7 +124,7 @@ open class GuestTableResolveAvailabilityTest {
                 assertEquals(HttpStatusCode.OK, response.status)
                 val payload = Json.decodeFromString<TableResolveResponse>(response.bodyAsText())
                 assertFalse(payload.available)
-                assertEquals("SUBSCRIPTION_BLOCKED", payload.unavailableReason)
+                assertEquals("SERVICE_SUSPENDED", payload.unavailableReason)
                 assertEquals(before, snapshot(connection), query)
                 assertFalse(payload.tableSessionActive)
                 if (!query.contains("tableSessionId")) {
@@ -161,7 +161,7 @@ open class GuestTableResolveAvailabilityTest {
             assertEquals(HttpStatusCode.OK, response.status)
             val payload = Json.decodeFromString<TableResolveResponse>(response.bodyAsText())
             assertFalse(payload.available)
-            assertEquals("SUBSCRIPTION_BLOCKED", payload.unavailableReason)
+            assertEquals("SERVICE_SUSPENDED", payload.unavailableReason)
             assertEquals(before, snapshot(connection), "$mode/$state")
             if (mode == "explicit") {
                 assertEquals(301L, payload.tableSessionId)
@@ -816,7 +816,7 @@ open class GuestTableResolveAvailabilityTest {
             val exact = "?tableToken=availability-token&tableSessionId=301"
             val suspended = restore(token, exact)
             assertNull(suspended.context)
-            assertEquals("SUBSCRIPTION_BLOCKED", suspended.unavailableReason)
+            assertEquals("SERVICE_SUSPENDED", suspended.unavailableReason)
             assertNull(restore(token, "").unavailableReason)
             assertNull(restore(issueToken(502), exact).unavailableReason)
             assertEquals(before, snapshot(connection))

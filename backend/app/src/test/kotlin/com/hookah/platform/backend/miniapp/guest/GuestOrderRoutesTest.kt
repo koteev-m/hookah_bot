@@ -6575,7 +6575,7 @@ class GuestOrderRoutesTest {
                 }
 
             assertEquals(HttpStatusCode.Locked, response.status)
-            assertApiErrorEnvelope(response, ApiErrorCodes.SUBSCRIPTION_BLOCKED)
+            assertApiErrorEnvelope(response, ApiErrorCodes.SERVICE_SUSPENDED)
         }
 
     @Test
@@ -6623,7 +6623,7 @@ class GuestOrderRoutesTest {
             suspend fun assertBlocked() {
                 val response = addBatch()
                 assertEquals(HttpStatusCode.Locked, response.status)
-                assertApiErrorEnvelope(response, ApiErrorCodes.SUBSCRIPTION_BLOCKED)
+                assertApiErrorEnvelope(response, ApiErrorCodes.SERVICE_SUSPENDED)
             }
 
             val ownerToken = issueToken(config, ownerId)

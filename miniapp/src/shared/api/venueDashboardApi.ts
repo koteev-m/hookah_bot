@@ -1,3 +1,4 @@
+import type { GuestVenueAvailabilityDto } from './venueDtos'
 import { requestApi, type RequestDependencies } from './request'
 
 export type AttentionEvent = {
@@ -37,6 +38,7 @@ export type DashboardSnapshot = {
   staffChatLinked: boolean | null
   venueStatus: string
   subscriptionStatus: string | null
+  guestAvailability?: GuestVenueAvailabilityDto | null
   refreshedAt: string
 }
 
