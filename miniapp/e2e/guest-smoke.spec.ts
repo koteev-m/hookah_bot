@@ -9699,7 +9699,8 @@ test('ownership onboarding: platform shows requests owners and venue co-owners',
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
   const venueRow = page.locator('.venue-order-row').filter({ hasText: 'Микс' })
-  await expect(venueRow).toContainText('#1 · Москва · PUBLISHED')
+  await expect(venueRow).toContainText('#1 · Москва')
+  await expect(venueRow.getByText('Публикация: Опубликовано', { exact: true })).toBeVisible()
   await expect(venueRow).toContainText('Владельцы: Анна Иванова, @co_owner, User #503')
 
   await page.getByRole('button', { name: 'Заявки' }).click()
@@ -28681,7 +28682,7 @@ test('personal links owner copies the selected venue and manager sees read only 
   await page.goto('?mode=venue&venueId=1#/settings/card')
   const block = page.locator('.venue-public-link')
   await expect(block).toContainText('Москва, Арбат, 1')
-  await expect(block).toContainText('Гостевой доступ появится после публикации')
+  await expect(block).toContainText('Гостевой доступ закрыт. Проверьте статус в разделе «Публикация заведения».')
   await expect(block.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeDisabled()
   await expect(block.getByRole('button', { name: /^Скопировать/ })).toHaveCount(1)
   expect(await page.evaluate(() => (window as any).__copiedPersonalLink)).toBeUndefined()
@@ -28700,12 +28701,25 @@ test('personal links owner copies the selected venue and manager sees read only 
   await block.getByRole('button', { name: 'Сохранить настройки ссылки', exact: true }).click()
   await expect.poll(() => updates.length).toBe(1)
   expect(updates[0]).toMatchObject({ expectedSlug: 'mix-kazan', slug: 'mix-kazan-new', confirmed: true })
-  await page.route('**/api/venue/2/public-link', route => route.fulfill(jsonResponse({ venueId: 2, name: 'Микс', address: 'Казань, Баумана, 2',
-    slug: 'mix-kazan', catalogListed: true, canManage: false, guestAvailable: true, url: 'https://stage.example.org/v/mix-kazan',
-    telegramUrl: 'https://t.me/hookah_tootah_bot?startapp=venue_2' })))
+  const managerAccess = {
+    venueId: 2, venueName: 'Дымный берег', venueCity: 'Казань', venueStatus: 'PUBLISHED',
+    role: 'MANAGER', permissions: ['ORDER_QUEUE_VIEW']
+  }
+  await page.route('**/api/venue/me', route => route.fulfill(jsonResponse({ userId: 123456789, venues: [managerAccess] })))
+  await page.route('**/api/venue/2/dashboard?monitoringVersion=3', route => route.fulfill(jsonResponse({
+    ...managerAccess, userId: 123456789, monitoringVersion: 3, eventCapacity: 256,
+    attention: [], attentionComplete: true, attentionTotalAtLeast: 0
+  })))
+  await page.route('**/api/venue/2/public-link', route => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    return route.fulfill(jsonResponse({ venueId: 2, name: 'Микс', address: 'Казань, Баумана, 2',
+      slug: 'mix-kazan', catalogListed: true, canManage: false, guestAvailable: true, url: 'https://stage.example.org/v/mix-kazan',
+      telegramUrl: 'https://t.me/hookah_tootah_bot?startapp=venue_2' }))
+  })
   await page.reload()
   await expect(block.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeEnabled()
   await expect(block.locator('details')).toBeHidden()
+  expect(updates).toHaveLength(1)
   await expectNoHorizontalOverflow(page)
 })
 
@@ -28862,7 +28876,7 @@ test('personal links disable draft copy and select the exact staging startapp li
   await page.goto('?mode=venue&venueId=1#/settings/card')
   const block = page.locator('.venue-public-link')
   await expect(block.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeDisabled()
-  await expect(block).toContainText('Гостевой доступ появится после публикации')
+  await expect(block).toContainText('Гостевой доступ закрыт. Проверьте статус в разделе «Публикация заведения».')
   available = true
   await page.reload()
   await expect(block).toContainText('прямо в Mini App')
