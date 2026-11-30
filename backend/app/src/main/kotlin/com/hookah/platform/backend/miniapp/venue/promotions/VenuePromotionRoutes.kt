@@ -12,6 +12,7 @@ import com.hookah.platform.backend.miniapp.venue.resolveVenueRole
 import com.hookah.platform.backend.promotions.validatePromotionPeriod
 import com.hookah.platform.backend.telegram.db.GiftWithItemRewardInput
 import com.hookah.platform.backend.telegram.db.HappyHoursRuleTargetInput
+import com.hookah.platform.backend.telegram.db.PromotionConfigurationActor
 import com.hookah.platform.backend.telegram.db.PromotionRewardMode
 import com.hookah.platform.backend.telegram.db.PromotionRuleReward
 import com.hookah.platform.backend.telegram.db.PromotionRuleTargetType
@@ -222,6 +223,7 @@ fun Route.venuePromotionRoutes(
 
         put("/{promotionId}") {
             val userId = call.requireUserId()
+            val actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.VENUE_MINI_APP)
             val venueId = call.requireVenueId()
             requirePromotionManagementAccess(venueAccessRepository, userId, venueId)
             val promotionId = call.requirePromotionId()
@@ -264,6 +266,7 @@ fun Route.venuePromotionRoutes(
                         val happyHoursInput = request.rule.normalizeHappyHoursRule()
                         runRuleMutation {
                             venuePromotionRepository.updatePromotion(
+                                actor = actor,
                                 venueId = venueId,
                                 promotionId = promotionId,
                                 title = input.title,
@@ -272,7 +275,7 @@ fun Route.venuePromotionRoutes(
                                 clearTerms = input.terms == null,
                                 startsAt = input.startsAt,
                                 endsAt = input.endsAt,
-                                afterUpdate = { connection, _ ->
+                                editRule = { connection, _ ->
                                     val currentRule =
                                         ruleRepository
                                             .listHappyHoursRulesForPromotionManagement(
@@ -304,6 +307,7 @@ fun Route.venuePromotionRoutes(
                         val giftInput = request.rule.normalizeGiftWithItemRule()
                         runRuleMutation {
                             venuePromotionRepository.updatePromotion(
+                                actor = actor,
                                 venueId = venueId,
                                 promotionId = promotionId,
                                 title = input.title,
@@ -312,7 +316,7 @@ fun Route.venuePromotionRoutes(
                                 clearTerms = input.terms == null,
                                 startsAt = input.startsAt,
                                 endsAt = input.endsAt,
-                                afterUpdate = { connection, _ ->
+                                editRule = { connection, _ ->
                                     val currentRule =
                                         ruleRepository
                                             .listGiftWithItemRulesForPromotionManagement(
@@ -339,6 +343,7 @@ fun Route.venuePromotionRoutes(
                     }
                     else ->
                         venuePromotionRepository.updatePromotion(
+                            actor = actor,
                             venueId = venueId,
                             promotionId = promotionId,
                             title = input.title,

@@ -210,6 +210,7 @@ import com.hookah.platform.backend.telegram.db.OrderBatchItemDetails
 import com.hookah.platform.backend.telegram.db.OrderBatchItemInput
 import com.hookah.platform.backend.telegram.db.OrderItemSelectedOptionDetails
 import com.hookah.platform.backend.telegram.db.OrdersRepository
+import com.hookah.platform.backend.telegram.db.PromotionConfigurationActor
 import com.hookah.platform.backend.telegram.db.PromotionPlacement
 import com.hookah.platform.backend.telegram.db.PromotionPlacementRepository
 import com.hookah.platform.backend.telegram.db.PromotionPlacementStatus
@@ -25355,6 +25356,7 @@ class TelegramBotRouterTableTokenTest {
             } returns basePromotion andThen updatedPromotion
             coEvery {
                 venuePromotionRepository.updatePromotion(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     promotionId = 513L,
                     terms = "До 18:00",
@@ -25399,6 +25401,7 @@ class TelegramBotRouterTableTokenTest {
                     },
                 )
                 venuePromotionRepository.updatePromotion(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     promotionId = 513L,
                     terms = "До 18:00",
@@ -25535,6 +25538,7 @@ class TelegramBotRouterTableTokenTest {
                     targetValue = MenuSemanticType.HOOKAH,
                     rewardMenuItemId = 801L,
                     createdByUserId = 200L,
+                    configurationActor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                 )
             } returns giftRule
 
@@ -25677,6 +25681,7 @@ class TelegramBotRouterTableTokenTest {
                     targetValue = MenuSemanticType.HOOKAH,
                     rewardMenuItemId = 801L,
                     createdByUserId = 200L,
+                    configurationActor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                 )
                 outboxEnqueuer.enqueueSendMessage(
                     100,
@@ -25777,13 +25782,8 @@ class TelegramBotRouterTableTokenTest {
                     targetValue = MenuSemanticType.HOOKAH,
                     rewardMenuItemId = 803L,
                     createdByUserId = 200L,
-                )
-            } returns createdRule
-            coEvery {
-                venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
-                    venueId = 10L,
-                    ruleId = 621L,
-                    menuItemIds = listOf(701L),
+                    initialTargetMenuItemIds = listOf(701L),
+                    configurationActor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                 )
             } returns itemTargetRule
 
@@ -25894,11 +25894,8 @@ class TelegramBotRouterTableTokenTest {
                     targetValue = MenuSemanticType.HOOKAH,
                     rewardMenuItemId = 803L,
                     createdByUserId = 200L,
-                )
-                venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
-                    venueId = 10L,
-                    ruleId = 621L,
-                    menuItemIds = listOf(701L),
+                    initialTargetMenuItemIds = listOf(701L),
+                    configurationActor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                 )
                 outboxEnqueuer.enqueueSendMessage(
                     100,
@@ -26281,13 +26278,8 @@ class TelegramBotRouterTableTokenTest {
                     targetValue = MenuSemanticType.HOOKAH,
                     discountPercent = 20,
                     createdByUserId = 200L,
-                )
-            } returns rule
-            coEvery {
-                venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
-                    venueId = 10L,
-                    ruleId = 601L,
-                    menuItemIds = listOf(701L),
+                    initialTargetMenuItemIds = listOf(701L),
+                    configurationActor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                 )
             } returns itemTargetRule
             coEvery { venuePromotionRuleRepository.getRuleForManagement(10L, 601L) } returns itemTargetRule
@@ -26385,11 +26377,8 @@ class TelegramBotRouterTableTokenTest {
                     targetValue = MenuSemanticType.HOOKAH,
                     discountPercent = 20,
                     createdByUserId = 200L,
-                )
-                venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
-                    venueId = 10L,
-                    ruleId = 601L,
-                    menuItemIds = listOf(701L),
+                    initialTargetMenuItemIds = listOf(701L),
+                    configurationActor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                 )
                 outboxEnqueuer.enqueueSendMessage(100, "Правило создано.", null)
                 outboxEnqueuer.enqueueSendMessage(
@@ -26500,6 +26489,8 @@ class TelegramBotRouterTableTokenTest {
                     targetValue = any(),
                     discountPercent = any(),
                     createdByUserId = any(),
+                    initialTargetMenuItemIds = any(),
+                    configurationActor = any(),
                 )
             }
         }
@@ -26604,6 +26595,9 @@ class TelegramBotRouterTableTokenTest {
                     targetValue = any(),
                     rewardMenuItemId = any(),
                     createdByUserId = any(),
+                    initialTargetMenuItemIds = any(),
+                    initialRewardOptionMenuItemIds = any(),
+                    configurationActor = any(),
                 )
             }
         }
@@ -26797,6 +26791,7 @@ class TelegramBotRouterTableTokenTest {
             } returns listOf(PromotionRuleTargetMenuItem(703L, "Чайник чая", MenuSemanticType.TEA))
             coEvery {
                 venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 608L,
                     menuItemIds = listOf(703L),
@@ -26804,6 +26799,7 @@ class TelegramBotRouterTableTokenTest {
             } returns targetUpdatedRule
             coEvery {
                 venuePromotionRuleRepository.updateHappyHoursRule(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 608L,
                     discountPercent = 10,
@@ -26959,6 +26955,7 @@ class TelegramBotRouterTableTokenTest {
                     },
                 )
                 venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 608L,
                     menuItemIds = listOf(703L),
@@ -26989,6 +26986,7 @@ class TelegramBotRouterTableTokenTest {
                     },
                 )
                 venuePromotionRuleRepository.updateHappyHoursRule(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 608L,
                     discountPercent = 10,
@@ -26998,6 +26996,7 @@ class TelegramBotRouterTableTokenTest {
             }
             coVerify(exactly = 0) {
                 venuePromotionRuleRepository.replaceRuleTargetsWithCategory(
+                    actor = any(),
                     venueId = any(),
                     ruleId = any(),
                     semanticType = any(),
@@ -27045,6 +27044,7 @@ class TelegramBotRouterTableTokenTest {
                 )
             coEvery {
                 venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 611L,
                     menuItemIds = listOf(701L),
@@ -27116,6 +27116,7 @@ class TelegramBotRouterTableTokenTest {
                     },
                 )
                 venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 611L,
                     menuItemIds = listOf(701L),
@@ -27158,6 +27159,7 @@ class TelegramBotRouterTableTokenTest {
             } returns baseRule andThen baseRule andThen updatedRule
             coEvery {
                 venuePromotionRuleRepository.updateRuleSchedule(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 604L,
                     startsTime = LocalTime.of(15, 0),
@@ -27216,6 +27218,7 @@ class TelegramBotRouterTableTokenTest {
                     },
                 )
                 venuePromotionRuleRepository.updateRuleSchedule(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 604L,
                     startsTime = LocalTime.of(15, 0),
@@ -27269,6 +27272,7 @@ class TelegramBotRouterTableTokenTest {
             } returns baseRule andThen baseRule andThen updatedRule
             coEvery {
                 venuePromotionRuleRepository.updateRuleSchedule(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 606L,
                     startsTime = LocalTime.of(14, 0),
@@ -27315,6 +27319,7 @@ class TelegramBotRouterTableTokenTest {
                     },
                 )
                 venuePromotionRuleRepository.updateRuleSchedule(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 606L,
                     startsTime = LocalTime.of(14, 0),
@@ -27408,7 +27413,7 @@ class TelegramBotRouterTableTokenTest {
                 )
             }
             coVerify(exactly = 0) {
-                venuePromotionRuleRepository.updateRuleSchedule(any(), any(), any(), any(), any())
+                venuePromotionRuleRepository.updateRuleSchedule(any(), any(), any(), any(), any(), any())
             }
             coVerify(exactly = 0) {
                 outboxEnqueuer.enqueueSendMessage(100, "Используйте меню ниже.", any())
@@ -27503,7 +27508,7 @@ class TelegramBotRouterTableTokenTest {
                 )
             }
             coVerify(exactly = 0) {
-                venuePromotionRuleRepository.updateRuleSchedule(any(), any(), any(), any(), any())
+                venuePromotionRuleRepository.updateRuleSchedule(any(), any(), any(), any(), any(), any())
             }
             assertEquals(DialogStateType.VENUE_PROMOTION_RULE_WAIT_END_TIME, states[100]?.state)
             coVerify(exactly = 0) {
@@ -27522,6 +27527,7 @@ class TelegramBotRouterTableTokenTest {
             coEvery { venuePromotionRuleRepository.getRuleForManagement(10L, 624L) } returns baseRule
             coEvery {
                 venuePromotionRuleRepository.updateRuleCompatibility(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 624L,
                     stackable = false,
@@ -27600,6 +27606,7 @@ class TelegramBotRouterTableTokenTest {
                     },
                 )
                 venuePromotionRuleRepository.updateRuleCompatibility(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 624L,
                     stackable = false,
@@ -27680,6 +27687,7 @@ class TelegramBotRouterTableTokenTest {
             } returns giftRule andThen stackableGiftRule
             coEvery {
                 venuePromotionRuleRepository.updateRuleCompatibility(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 625L,
                     stackable = true,
@@ -27755,6 +27763,7 @@ class TelegramBotRouterTableTokenTest {
                     },
                 )
                 venuePromotionRuleRepository.updateRuleCompatibility(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 625L,
                     stackable = true,
@@ -27903,6 +27912,7 @@ class TelegramBotRouterTableTokenTest {
             } returns baseRule andThen baseRule andThen updatedRule
             coEvery {
                 venuePromotionRuleRepository.updateRuleSchedule(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 623L,
                     startsTime = LocalTime.of(15, 0),
@@ -27939,6 +27949,7 @@ class TelegramBotRouterTableTokenTest {
             assertEquals(null, states[100])
             coVerify {
                 venuePromotionRuleRepository.updateRuleSchedule(
+                    actor = PromotionConfigurationActor(200L, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = 10L,
                     ruleId = 623L,
                     startsTime = LocalTime.of(15, 0),
