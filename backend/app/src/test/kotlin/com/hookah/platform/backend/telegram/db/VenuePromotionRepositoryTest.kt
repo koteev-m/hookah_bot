@@ -358,6 +358,7 @@ class VenuePromotionRepositoryTest {
             val updated =
                 assertNotNull(
                     repository.updatePromotion(
+                        actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                         venueId = fixture.visibleVenueId,
                         promotionId = created.id,
                         title = "Новый сет",
@@ -1662,6 +1663,7 @@ class VenuePromotionRepositoryTest {
             val edited =
                 assertNotNull(
                     ruleRepository.updateHappyHoursRule(
+                        actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                         venueId = fixture.visibleVenueId,
                         ruleId = created.id,
                         targetValue = MenuSemanticType.TEA,
@@ -1696,6 +1698,7 @@ class VenuePromotionRepositoryTest {
             val scheduled =
                 assertNotNull(
                     ruleRepository.updateRuleSchedule(
+                        actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                         venueId = fixture.visibleVenueId,
                         ruleId = created.id,
                         startsTime = LocalTime.of(15, 0),
@@ -1707,7 +1710,14 @@ class VenuePromotionRepositoryTest {
             assertEquals(LocalTime.of(19, 0), scheduled.endsTime)
             assertEquals(setOf(1, 2, 3), scheduled.daysOfWeek)
 
-            val always = assertNotNull(ruleRepository.clearRuleSchedule(fixture.visibleVenueId, created.id))
+            val always =
+                assertNotNull(
+                    ruleRepository.clearRuleSchedule(
+                        fixture.visibleVenueId,
+                        created.id,
+                        actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
+                    ),
+                )
             assertNull(always.startsTime)
             assertNull(always.endsTime)
             assertNull(always.daysOfWeek)
@@ -2175,10 +2185,11 @@ class VenuePromotionRepositoryTest {
 
             assertFailsWith<IllegalStateException> {
                 promotionRepository.updatePromotion(
+                    actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                     venueId = fixture.visibleVenueId,
                     promotionId = promotion.id,
                     title = "Не должна сохраниться",
-                    afterUpdate = { connection, _ ->
+                    editRule = { connection, _ ->
                         assertNotNull(
                             ruleRepository.updateHappyHoursDraftRule(
                                 connection = connection,
@@ -2812,6 +2823,7 @@ class VenuePromotionRepositoryTest {
             val updated =
                 assertNotNull(
                     ruleRepository.replaceRuleTargetsWithMenuItems(
+                        actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                         venueId = fixture.visibleVenueId,
                         ruleId = rule.id,
                         menuItemIds = listOf(ordinaryHookah, premiumHookah),
@@ -2842,6 +2854,7 @@ class VenuePromotionRepositoryTest {
 
             assertFailsWith<IllegalArgumentException> {
                 ruleRepository.replaceRuleTargetsWithMenuItems(
+                    actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                     venueId = fixture.visibleVenueId,
                     ruleId = rule.id,
                     menuItemIds = listOf(crossVenueItem),
@@ -2980,6 +2993,7 @@ class VenuePromotionRepositoryTest {
             val updatedReward =
                 assertNotNull(
                     ruleRepository.updateGiftWithItemReward(
+                        actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                         venueId = fixture.visibleVenueId,
                         ruleId = created.id,
                         rewardMenuItemId = updatedRewardItemId,
@@ -3007,6 +3021,7 @@ class VenuePromotionRepositoryTest {
             val choiceReward =
                 assertNotNull(
                     ruleRepository.updateGiftWithItemRewardOptions(
+                        actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                         venueId = fixture.visibleVenueId,
                         ruleId = created.id,
                         rewardMenuItemIds = listOf(rewardItemId, updatedRewardItemId),
@@ -3059,6 +3074,7 @@ class VenuePromotionRepositoryTest {
             }
             assertFailsWith<IllegalArgumentException> {
                 ruleRepository.updateGiftWithItemRewardOptions(
+                    actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                     venueId = fixture.visibleVenueId,
                     ruleId = created.id,
                     rewardMenuItemIds = listOf(rewardItemId),
@@ -3066,6 +3082,7 @@ class VenuePromotionRepositoryTest {
             }
             assertFailsWith<IllegalArgumentException> {
                 ruleRepository.updateGiftWithItemRewardOptions(
+                    actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                     venueId = fixture.visibleVenueId,
                     ruleId = created.id,
                     rewardMenuItemIds = listOf(rewardItemId, crossVenueRewardId),
@@ -3113,6 +3130,7 @@ class VenuePromotionRepositoryTest {
             }
             assertFailsWith<IllegalArgumentException> {
                 ruleRepository.updateRuleSchedule(
+                    actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                     venueId = fixture.visibleVenueId,
                     ruleId = promotion.id,
                     startsTime = LocalTime.of(14, 0),
@@ -3122,6 +3140,7 @@ class VenuePromotionRepositoryTest {
             }
             assertFailsWith<IllegalArgumentException> {
                 ruleRepository.updateRuleSchedule(
+                    actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                     venueId = fixture.visibleVenueId,
                     ruleId = promotion.id,
                     startsTime = LocalTime.of(18, 0),
@@ -3165,6 +3184,7 @@ class VenuePromotionRepositoryTest {
             assertFailsWith<IllegalArgumentException> {
                 runBlocking {
                     ruleRepository.updateRuleCompatibility(
+                        actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                         venueId = fixture.visibleVenueId,
                         ruleId = rule.id,
                         stackable = true,
@@ -3176,6 +3196,7 @@ class VenuePromotionRepositoryTest {
             val nonStackable =
                 assertNotNull(
                     ruleRepository.updateRuleCompatibility(
+                        actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                         venueId = fixture.visibleVenueId,
                         ruleId = rule.id,
                         stackable = false,
@@ -3184,7 +3205,14 @@ class VenuePromotionRepositoryTest {
             assertFalse(nonStackable.stackable)
             assertEquals(null, nonStackable.conflictGroup)
 
-            assertEquals(null, ruleRepository.updateRuleCompatibility(fixture.otherVenueId, rule.id, stackable = true))
+            assertNull(
+                ruleRepository.updateRuleCompatibility(
+                    fixture.otherVenueId,
+                    rule.id,
+                    stackable = true,
+                    actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
+                ),
+            )
             Unit
         }
 
@@ -3291,6 +3319,7 @@ class VenuePromotionRepositoryTest {
                 ).let { created ->
                     assertNotNull(
                         ruleRepository.replaceRuleTargetsWithMenuItems(
+                            actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                             venueId = fixture.visibleVenueId,
                             ruleId = created.id,
                             menuItemIds = listOf(hookahItemId),
@@ -3360,6 +3389,7 @@ class VenuePromotionRepositoryTest {
                 ).let { created ->
                     assertNotNull(
                         ruleRepository.replaceRuleTargetsWithMenuItems(
+                            actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                             venueId = fixture.visibleVenueId,
                             ruleId = created.id,
                             menuItemIds = listOf(hookahItemId),
@@ -3367,6 +3397,7 @@ class VenuePromotionRepositoryTest {
                     )
                     assertNotNull(
                         ruleRepository.updateGiftWithItemRewardOptions(
+                            actor = PromotionConfigurationActor(OWNER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
                             venueId = fixture.visibleVenueId,
                             ruleId = created.id,
                             rewardMenuItemIds = listOf(teaItemId, juiceItemId),

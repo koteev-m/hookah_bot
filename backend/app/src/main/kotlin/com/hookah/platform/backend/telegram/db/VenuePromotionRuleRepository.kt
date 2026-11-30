@@ -2,6 +2,8 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -163,7 +165,10 @@ data class PromotionRuleRewardOption(
     val requiresOptionSelection: Boolean = false,
 )
 
-class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
+class VenuePromotionRuleRepository(
+    private val dataSource: DataSource?,
+    private val auditLogWriter: TransactionalAuditLogWriter = AuditLogRepository(dataSource),
+) {
     suspend fun createHappyHoursDraftRule(
         venueId: Long,
         promotionId: Long,
@@ -831,7 +836,12 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
         endsTime: LocalTime? = null,
         daysOfWeek: Set<Int>? = null,
         priority: Int = 100,
+        initialTargetMenuItemIds: List<Long> = emptyList(),
+        configurationActor: PromotionConfigurationActor? = null,
     ): VenuePromotionRule {
+        val hasInitialConfiguration = initialTargetMenuItemIds.isNotEmpty()
+        require(!hasInitialConfiguration || configurationActor != null)
+        require(configurationActor == null || configurationActor.userId == createdByUserId)
         val ds = dataSource ?: throw DatabaseUnavailableException()
         validateDiscountPercent(discountPercent)
         validateTimeWindow(startsTime, endsTime)
@@ -841,16 +851,13 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
                 ds.connection.use { connection ->
                     connection.autoCommit = false
                     try {
-                        if (
-                            promotionId != null &&
-                            selectPromotionRuleContext(
-                                connection = connection,
-                                venueId = venueId,
-                                promotionId = promotionId,
-                                forUpdate = true,
-                            ) == null
-                        ) {
-                            throw SQLException("Promotion does not belong to venue")
+                        if (promotionId != null) {
+                            val context =
+                                selectPromotionRuleContext(connection, venueId, promotionId, forUpdate = true)
+                                    ?: throw SQLException("Promotion does not belong to venue")
+                            require(configurationActor == null || context.status != VenuePromotionStatus.ARCHIVED) {
+                                "archived promotion cannot be configured"
+                            }
                         }
                         val id =
                             connection.prepareStatement(
@@ -907,8 +914,15 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
                             ) ?: throw SQLException(
                                 "Created promotion rule not found",
                             )
+                        val configured =
+                            finishNewRuleConfiguration(
+                                connection,
+                                created,
+                                configurationActor,
+                                initialTargetMenuItemIds,
+                            )
                         connection.commit()
-                        created
+                        configured
                     } catch (e: Exception) {
                         connection.rollback()
                         throw e
@@ -936,7 +950,14 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
         endsTime: LocalTime? = null,
         daysOfWeek: Set<Int>? = null,
         priority: Int = 100,
+        initialTargetMenuItemIds: List<Long> = emptyList(),
+        initialRewardOptionMenuItemIds: List<Long> = emptyList(),
+        configurationActor: PromotionConfigurationActor? = null,
     ): VenuePromotionRule {
+        val hasInitialConfiguration =
+            initialTargetMenuItemIds.isNotEmpty() || initialRewardOptionMenuItemIds.isNotEmpty()
+        require(!hasInitialConfiguration || configurationActor != null)
+        require(configurationActor == null || configurationActor.userId == createdByUserId)
         val ds = dataSource ?: throw DatabaseUnavailableException()
         validateRewardConfig(rewardQty, maxRewardsPerBatch)
         validateTimeWindow(startsTime, endsTime)
@@ -946,16 +967,13 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
                 ds.connection.use { connection ->
                     connection.autoCommit = false
                     try {
-                        if (
-                            promotionId != null &&
-                            selectPromotionRuleContext(
-                                connection = connection,
-                                venueId = venueId,
-                                promotionId = promotionId,
-                                forUpdate = true,
-                            ) == null
-                        ) {
-                            throw SQLException("Promotion does not belong to venue")
+                        if (promotionId != null) {
+                            val context =
+                                selectPromotionRuleContext(connection, venueId, promotionId, forUpdate = true)
+                                    ?: throw SQLException("Promotion does not belong to venue")
+                            require(configurationActor == null || context.status != VenuePromotionStatus.ARCHIVED) {
+                                "archived promotion cannot be configured"
+                            }
                         }
                         require(loadRewardMenuItem(connection, venueId, rewardMenuItemId) != null) {
                             "reward menu item must belong to venue"
@@ -1015,8 +1033,16 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
                             ) ?: throw SQLException(
                                 "Created promotion rule not found",
                             )
+                        val configured =
+                            finishNewRuleConfiguration(
+                                connection,
+                                created,
+                                configurationActor,
+                                initialTargetMenuItemIds,
+                                initialRewardOptionMenuItemIds,
+                            )
                         connection.commit()
-                        created
+                        configured
                     } catch (e: Exception) {
                         connection.rollback()
                         throw e
@@ -1032,130 +1058,144 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
         }
     }
 
+    private fun finishNewRuleConfiguration(
+        connection: Connection,
+        created: VenuePromotionRule,
+        actor: PromotionConfigurationActor?,
+        targetMenuItemIds: List<Long>,
+        rewardOptionMenuItemIds: List<Long> = emptyList(),
+    ): VenuePromotionRule {
+        if (targetMenuItemIds.isEmpty() && rewardOptionMenuItemIds.isEmpty()) return created
+        val configuredTarget =
+            if (targetMenuItemIds.isEmpty()) {
+                created
+            } else {
+                replaceRuleTargetsWithMenuItems(connection, created.venueId, created.id, targetMenuItemIds)
+                    ?: throw SQLException("Created promotion rule disappeared during target setup")
+            }
+        val configured =
+            if (rewardOptionMenuItemIds.isEmpty()) {
+                configuredTarget
+            } else {
+                val reward = checkNotNull(created.reward)
+                updateGiftWithItemRewardOptions(
+                    connection,
+                    created.venueId,
+                    created.id,
+                    rewardOptionMenuItemIds,
+                    reward.rewardQty,
+                    reward.maxRewardsPerBatch,
+                ) ?: throw SQLException("Created promotion rule disappeared during reward setup")
+            }
+        val change = PromotionRuleConfigurationChange(created, configured, initialSetup = true)
+        auditLogWriter.appendPromotionConfigurationAudit(
+            connection,
+            checkNotNull(actor),
+            created.venueId,
+            created.promotionId,
+            PromotionConfigurationChanges(),
+            listOf(change),
+        )
+        return configured
+    }
+
     suspend fun updateGiftWithItemReward(
         venueId: Long,
         ruleId: Long,
+        actor: PromotionConfigurationActor,
         rewardMenuItemId: Long,
         rewardQty: Int = 1,
         maxRewardsPerBatch: Int = 1,
     ): VenuePromotionRule? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
         validateRewardConfig(rewardQty, maxRewardsPerBatch)
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    connection.autoCommit = false
-                    try {
-                        val result =
-                            if (lockPromotionAndRuleForMutation(connection, venueId, ruleId) == null) {
-                                null
-                            } else {
-                                require(loadRewardMenuItem(connection, venueId, rewardMenuItemId) != null) {
-                                    "reward menu item must belong to venue"
-                                }
-                                upsertRuleReward(
-                                    connection = connection,
-                                    ruleId = ruleId,
-                                    rewardMenuItemId = rewardMenuItemId,
-                                    rewardQty = rewardQty,
-                                    maxRewardsPerBatch = maxRewardsPerBatch,
-                                    rewardMode = PromotionRewardMode.FIXED_ITEM,
-                                )
-                                connection.prepareStatement(
-                                    """
-                                    UPDATE promotion_rules
-                                    SET version = version + 1,
-                                        updated_at = CURRENT_TIMESTAMP
-                                    WHERE venue_id = ? AND id = ?
-                                    """.trimIndent(),
-                                ).use { statement ->
-                                    statement.setLong(1, venueId)
-                                    statement.setLong(2, ruleId)
-                                    statement.executeUpdate()
-                                }
-                                selectRule(connection, venueId, ruleId)
-                            }
-                        connection.commit()
-                        result
-                    } catch (e: Exception) {
-                        connection.rollback()
-                        throw e
-                    } finally {
-                        connection.autoCommit = true
-                    }
-                }
-            } catch (e: IllegalArgumentException) {
-                throw e
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
+        return editRuleConfiguration(venueId, ruleId, actor) { connection, _ ->
+            require(loadRewardMenuItem(connection, venueId, rewardMenuItemId) != null) {
+                "reward menu item must belong to venue"
             }
+            upsertRuleReward(
+                connection = connection,
+                ruleId = ruleId,
+                rewardMenuItemId = rewardMenuItemId,
+                rewardQty = rewardQty,
+                maxRewardsPerBatch = maxRewardsPerBatch,
+                rewardMode = PromotionRewardMode.FIXED_ITEM,
+            )
+            connection.prepareStatement(
+                """
+                UPDATE promotion_rules
+                SET version = version + 1,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE venue_id = ? AND id = ?
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setLong(1, venueId)
+                statement.setLong(2, ruleId)
+                statement.executeUpdate()
+            }
+            selectRule(connection, venueId, ruleId)
         }
     }
 
     suspend fun updateGiftWithItemRewardOptions(
         venueId: Long,
         ruleId: Long,
+        actor: PromotionConfigurationActor,
         rewardMenuItemIds: List<Long>,
         rewardQty: Int = 1,
         maxRewardsPerBatch: Int = 1,
     ): VenuePromotionRule? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return editRuleConfiguration(venueId, ruleId, actor) { connection, _ ->
+            updateGiftWithItemRewardOptions(
+                connection,
+                venueId,
+                ruleId,
+                rewardMenuItemIds,
+                rewardQty,
+                maxRewardsPerBatch,
+            )
+        }
+    }
+
+    private fun updateGiftWithItemRewardOptions(
+        connection: Connection,
+        venueId: Long,
+        ruleId: Long,
+        rewardMenuItemIds: List<Long>,
+        rewardQty: Int,
+        maxRewardsPerBatch: Int,
+    ): VenuePromotionRule? {
         validateRewardConfig(rewardQty, maxRewardsPerBatch)
         val distinctRewardIds = rewardMenuItemIds.distinct()
         require(distinctRewardIds.size >= 2) { "choice reward requires at least two options" }
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    connection.autoCommit = false
-                    try {
-                        val result =
-                            if (lockPromotionAndRuleForMutation(connection, venueId, ruleId) == null) {
-                                null
-                            } else {
-                                requireRewardMenuItemsBelongToVenue(connection, venueId, distinctRewardIds)
-                                upsertRuleReward(
-                                    connection = connection,
-                                    ruleId = ruleId,
-                                    rewardMenuItemId = distinctRewardIds.first(),
-                                    rewardQty = rewardQty,
-                                    maxRewardsPerBatch = maxRewardsPerBatch,
-                                    rewardMode = PromotionRewardMode.CHOICE_ITEMS,
-                                    rewardOptionMenuItemIds = distinctRewardIds,
-                                )
-                                connection.prepareStatement(
-                                    """
-                                    UPDATE promotion_rules
-                                    SET version = version + 1,
-                                        updated_at = CURRENT_TIMESTAMP
-                                    WHERE venue_id = ? AND id = ?
-                                    """.trimIndent(),
-                                ).use { statement ->
-                                    statement.setLong(1, venueId)
-                                    statement.setLong(2, ruleId)
-                                    statement.executeUpdate()
-                                }
-                                selectRule(connection, venueId, ruleId)
-                            }
-                        connection.commit()
-                        result
-                    } catch (e: Exception) {
-                        connection.rollback()
-                        throw e
-                    } finally {
-                        connection.autoCommit = true
-                    }
-                }
-            } catch (e: IllegalArgumentException) {
-                throw e
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
-            }
+        requireRewardMenuItemsBelongToVenue(connection, venueId, distinctRewardIds)
+        upsertRuleReward(
+            connection = connection,
+            ruleId = ruleId,
+            rewardMenuItemId = distinctRewardIds.first(),
+            rewardQty = rewardQty,
+            maxRewardsPerBatch = maxRewardsPerBatch,
+            rewardMode = PromotionRewardMode.CHOICE_ITEMS,
+            rewardOptionMenuItemIds = distinctRewardIds,
+        )
+        connection.prepareStatement(
+            """
+            UPDATE promotion_rules
+            SET version = version + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE venue_id = ? AND id = ?
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setLong(1, venueId)
+            statement.setLong(2, ruleId)
+            statement.executeUpdate()
         }
+        return selectRule(connection, venueId, ruleId)
     }
 
     suspend fun updateHappyHoursRule(
         venueId: Long,
         ruleId: Long,
+        actor: PromotionConfigurationActor,
         targetValue: MenuSemanticType? = null,
         discountPercent: Int? = null,
         startsTime: LocalTime? = null,
@@ -1165,7 +1205,6 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
         clearDaysOfWeek: Boolean = false,
         priority: Int? = null,
     ): VenuePromotionRule? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
         discountPercent?.let { validateDiscountPercent(it) }
         if (!clearTimeWindow && (startsTime != null || endsTime != null)) {
             validateTimeWindow(startsTime, endsTime)
@@ -1208,77 +1247,54 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
         if (updates.isEmpty()) return getRuleForManagement(venueId, ruleId)
         updates += "version = version + 1"
         updates += "updated_at = CURRENT_TIMESTAMP"
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    connection.autoCommit = false
-                    try {
-                        if (lockPromotionAndRuleForMutation(connection, venueId, ruleId) == null) {
-                            connection.rollback()
-                            return@use null
-                        }
-                        val updated =
-                            connection.prepareStatement(
-                                """
-                                UPDATE promotion_rules
-                                SET ${updates.joinToString(", ")}
-                                WHERE venue_id = ? AND id = ?
-                                """.trimIndent(),
-                            ).use { statement ->
-                                values.forEachIndexed {
-                                        index,
-                                        value,
-                                    ->
-                                    setStatementValue(statement, index + 1, value)
-                                }
-                                statement.setLong(values.size + 1, venueId)
-                                statement.setLong(values.size + 2, ruleId)
-                                statement.executeUpdate()
-                            }
-                        val result =
-                            if (updated == 0) {
-                                null
-                            } else {
-                                targetValue?.let { replaceRuleTargetsWithCategory(connection, venueId, ruleId, it) }
-                                val updatedRule = selectRule(connection, venueId, ruleId)
-                                if (
-                                    updatedRule != null &&
-                                    (
-                                        clearTimeWindow ||
-                                            startsTime != null ||
-                                            endsTime != null ||
-                                            clearDaysOfWeek ||
-                                            daysOfWeek != null
-                                    )
-                                ) {
-                                    replaceWeekdayWindows(
-                                        connection = connection,
-                                        ruleId = ruleId,
-                                        windows =
-                                            legacyScheduleToNormalizedWindows(
-                                                startsTime = updatedRule.startsTime,
-                                                endsTime = updatedRule.endsTime,
-                                                daysOfWeek = updatedRule.daysOfWeek,
-                                            ),
-                                    )
-                                    selectRule(connection, venueId, ruleId)
-                                } else {
-                                    updatedRule
-                                }
-                            }
-                        connection.commit()
-                        result
-                    } catch (e: Exception) {
-                        connection.rollback()
-                        throw e
-                    } finally {
-                        connection.autoCommit = true
+        return editRuleConfiguration(venueId, ruleId, actor) { connection, _ ->
+            val updated =
+                connection.prepareStatement(
+                    """
+                    UPDATE promotion_rules
+                    SET ${updates.joinToString(", ")}
+                    WHERE venue_id = ? AND id = ?
+                    """.trimIndent(),
+                ).use { statement ->
+                    values.forEachIndexed {
+                            index,
+                            value,
+                        ->
+                        setStatementValue(statement, index + 1, value)
                     }
+                    statement.setLong(values.size + 1, venueId)
+                    statement.setLong(values.size + 2, ruleId)
+                    statement.executeUpdate()
                 }
-            } catch (e: IllegalArgumentException) {
-                throw e
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
+            if (updated == 0) {
+                null
+            } else {
+                targetValue?.let { replaceRuleTargetsWithCategory(connection, venueId, ruleId, it) }
+                val updatedRule = selectRule(connection, venueId, ruleId)
+                if (
+                    updatedRule != null &&
+                    (
+                        clearTimeWindow ||
+                            startsTime != null ||
+                            endsTime != null ||
+                            clearDaysOfWeek ||
+                            daysOfWeek != null
+                    )
+                ) {
+                    replaceWeekdayWindows(
+                        connection = connection,
+                        ruleId = ruleId,
+                        windows =
+                            legacyScheduleToNormalizedWindows(
+                                startsTime = updatedRule.startsTime,
+                                endsTime = updatedRule.endsTime,
+                                daysOfWeek = updatedRule.daysOfWeek,
+                            ),
+                    )
+                    selectRule(connection, venueId, ruleId)
+                } else {
+                    updatedRule
+                }
             }
         }
     }
@@ -1286,123 +1302,86 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
     suspend fun replaceRuleTargetsWithCategory(
         venueId: Long,
         ruleId: Long,
+        actor: PromotionConfigurationActor,
         semanticType: MenuSemanticType,
     ): VenuePromotionRule? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    connection.autoCommit = false
-                    try {
-                        val exists = lockPromotionAndRuleForMutation(connection, venueId, ruleId) != null
-                        val result =
-                            if (!exists) {
-                                null
-                            } else {
-                                connection.prepareStatement(
-                                    """
-                                    UPDATE promotion_rules
-                                    SET target_type = ?,
-                                        target_value = ?,
-                                        executable_target_type =
-                                            CASE
-                                                WHEN rule_type = ? THEN executable_target_type
-                                                ELSE NULL
-                                            END,
-                                        version = version + 1,
-                                        updated_at = CURRENT_TIMESTAMP
-                                    WHERE venue_id = ? AND id = ?
-                                    """.trimIndent(),
-                                ).use { statement ->
-                                    statement.setString(1, PromotionRuleTargetType.CATEGORY_TYPE.dbValue)
-                                    statement.setString(2, semanticType.dbValue)
-                                    statement.setString(3, PromotionRuleType.HAPPY_HOURS_PERCENT.dbValue)
-                                    statement.setLong(4, venueId)
-                                    statement.setLong(5, ruleId)
-                                    statement.executeUpdate()
-                                }
-                                replaceRuleTargetsWithCategory(connection, venueId, ruleId, semanticType)
-                                selectRule(connection, venueId, ruleId)
-                            }
-                        connection.commit()
-                        result
-                    } catch (e: Exception) {
-                        connection.rollback()
-                        throw e
-                    } finally {
-                        connection.autoCommit = true
-                    }
-                }
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
+        return editRuleConfiguration(venueId, ruleId, actor) { connection, _ ->
+            connection.prepareStatement(
+                """
+                UPDATE promotion_rules
+                SET target_type = ?,
+                    target_value = ?,
+                    executable_target_type =
+                        CASE
+                            WHEN rule_type = ? THEN executable_target_type
+                            ELSE NULL
+                        END,
+                    version = version + 1,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE venue_id = ? AND id = ?
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setString(1, PromotionRuleTargetType.CATEGORY_TYPE.dbValue)
+                statement.setString(2, semanticType.dbValue)
+                statement.setString(3, PromotionRuleType.HAPPY_HOURS_PERCENT.dbValue)
+                statement.setLong(4, venueId)
+                statement.setLong(5, ruleId)
+                statement.executeUpdate()
             }
+            replaceRuleTargetsWithCategory(connection, venueId, ruleId, semanticType)
+            selectRule(connection, venueId, ruleId)
         }
     }
 
     suspend fun replaceRuleTargetsWithMenuItems(
         venueId: Long,
         ruleId: Long,
+        actor: PromotionConfigurationActor,
         menuItemIds: List<Long>,
     ): VenuePromotionRule? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return editRuleConfiguration(venueId, ruleId, actor) { connection, _ ->
+            replaceRuleTargetsWithMenuItems(connection, venueId, ruleId, menuItemIds)
+        }
+    }
+
+    private fun replaceRuleTargetsWithMenuItems(
+        connection: Connection,
+        venueId: Long,
+        ruleId: Long,
+        menuItemIds: List<Long>,
+    ): VenuePromotionRule? {
         val distinctItemIds = menuItemIds.distinct()
         require(distinctItemIds.isNotEmpty()) { "menu_item_ids must not be empty" }
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    connection.autoCommit = false
-                    try {
-                        val exists = lockPromotionAndRuleForMutation(connection, venueId, ruleId) != null
-                        val result =
-                            if (!exists) {
-                                null
-                            } else {
-                                val items = loadTargetSelectionItems(connection, venueId, distinctItemIds)
-                                require(items.size == distinctItemIds.size) { "menu items must belong to venue" }
-                                val semanticTypes = items.map { it.semanticType }.toSet()
-                                require(
-                                    semanticTypes.size == 1,
-                                ) { "menu item targets must share the same semantic type" }
-                                val semanticType = semanticTypes.single()
-                                connection.prepareStatement(
-                                    """
-                                    UPDATE promotion_rules
-                                    SET target_type = ?,
-                                        target_value = ?,
-                                        executable_target_type = ?,
-                                        version = version + 1,
-                                        updated_at = CURRENT_TIMESTAMP
-                                    WHERE venue_id = ? AND id = ?
-                                    """.trimIndent(),
-                                ).use { statement ->
-                                    statement.setString(1, PromotionRuleTargetType.CATEGORY_TYPE.dbValue)
-                                    statement.setString(2, semanticType.dbValue)
-                                    statement.setString(3, PromotionRuleTargetType.MENU_ITEM.dbValue)
-                                    statement.setLong(4, venueId)
-                                    statement.setLong(5, ruleId)
-                                    statement.executeUpdate()
-                                }
-                                deleteRuleTargets(connection, ruleId)
-                                distinctItemIds.forEach { menuItemId ->
-                                    insertMenuItemTarget(connection, ruleId, menuItemId)
-                                }
-                                selectRule(connection, venueId, ruleId)
-                            }
-                        connection.commit()
-                        result
-                    } catch (e: Exception) {
-                        connection.rollback()
-                        throw e
-                    } finally {
-                        connection.autoCommit = true
-                    }
-                }
-            } catch (e: IllegalArgumentException) {
-                throw e
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
-            }
+        val items = loadTargetSelectionItems(connection, venueId, distinctItemIds)
+        require(items.size == distinctItemIds.size) { "menu items must belong to venue" }
+        val semanticTypes = items.map { it.semanticType }.toSet()
+        require(
+            semanticTypes.size == 1,
+        ) { "menu item targets must share the same semantic type" }
+        val semanticType = semanticTypes.single()
+        connection.prepareStatement(
+            """
+            UPDATE promotion_rules
+            SET target_type = ?,
+                target_value = ?,
+                executable_target_type = ?,
+                version = version + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE venue_id = ? AND id = ?
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setString(1, PromotionRuleTargetType.CATEGORY_TYPE.dbValue)
+            statement.setString(2, semanticType.dbValue)
+            statement.setString(3, PromotionRuleTargetType.MENU_ITEM.dbValue)
+            statement.setLong(4, venueId)
+            statement.setLong(5, ruleId)
+            statement.executeUpdate()
         }
+        deleteRuleTargets(connection, ruleId)
+        distinctItemIds.forEach { menuItemId ->
+            insertMenuItemTarget(connection, ruleId, menuItemId)
+        }
+        return selectRule(connection, venueId, ruleId)
     }
 
     suspend fun listRuleTargets(ruleId: Long): List<PromotionRuleTarget> {
@@ -1493,67 +1472,44 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
     suspend fun updateRuleSchedule(
         venueId: Long,
         ruleId: Long,
+        actor: PromotionConfigurationActor,
         startsTime: LocalTime,
         endsTime: LocalTime,
         daysOfWeek: Set<Int>,
     ): VenuePromotionRule? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
         validateSchedule(startsTime, endsTime, daysOfWeek)
         val normalizedDays =
             normalizeDaysOfWeek(daysOfWeek)
                 ?: throw IllegalArgumentException("days_of_week is required")
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    connection.autoCommit = false
-                    try {
-                        if (lockPromotionAndRuleForMutation(connection, venueId, ruleId) == null) {
-                            connection.rollback()
-                            return@use null
-                        }
-                        val updated =
-                            connection.prepareStatement(
-                                """
-                                UPDATE promotion_rules
-                                SET starts_time = ?,
-                                    ends_time = ?,
-                                    days_of_week = ?,
-                                    version = version + 1,
-                                    updated_at = CURRENT_TIMESTAMP
-                                WHERE venue_id = ? AND id = ?
-                                """.trimIndent(),
-                            ).use { statement ->
-                                statement.setTime(1, Time.valueOf(startsTime))
-                                statement.setTime(2, Time.valueOf(endsTime))
-                                statement.setString(3, normalizedDays.joinToString(","))
-                                statement.setLong(4, venueId)
-                                statement.setLong(5, ruleId)
-                                statement.executeUpdate()
-                            }
-                        val result =
-                            if (updated == 0) {
-                                null
-                            } else {
-                                replaceWeekdayWindows(
-                                    connection = connection,
-                                    ruleId = ruleId,
-                                    windows = legacyScheduleToNormalizedWindows(startsTime, endsTime, normalizedDays),
-                                )
-                                selectRule(connection, venueId, ruleId)
-                            }
-                        connection.commit()
-                        result
-                    } catch (e: Exception) {
-                        connection.rollback()
-                        throw e
-                    } finally {
-                        connection.autoCommit = true
-                    }
+        return editRuleConfiguration(venueId, ruleId, actor) { connection, _ ->
+            val updated =
+                connection.prepareStatement(
+                    """
+                    UPDATE promotion_rules
+                    SET starts_time = ?,
+                        ends_time = ?,
+                        days_of_week = ?,
+                        version = version + 1,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE venue_id = ? AND id = ?
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setTime(1, Time.valueOf(startsTime))
+                    statement.setTime(2, Time.valueOf(endsTime))
+                    statement.setString(3, normalizedDays.joinToString(","))
+                    statement.setLong(4, venueId)
+                    statement.setLong(5, ruleId)
+                    statement.executeUpdate()
                 }
-            } catch (e: IllegalArgumentException) {
-                throw e
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
+            if (updated == 0) {
+                null
+            } else {
+                replaceWeekdayWindows(
+                    connection = connection,
+                    ruleId = ruleId,
+                    windows = legacyScheduleToNormalizedWindows(startsTime, endsTime, normalizedDays),
+                )
+                selectRule(connection, venueId, ruleId)
             }
         }
     }
@@ -1561,55 +1517,34 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
     suspend fun clearRuleSchedule(
         venueId: Long,
         ruleId: Long,
+        actor: PromotionConfigurationActor,
     ): VenuePromotionRule? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    connection.autoCommit = false
-                    try {
-                        if (lockPromotionAndRuleForMutation(connection, venueId, ruleId) == null) {
-                            connection.rollback()
-                            return@use null
-                        }
-                        val updated =
-                            connection.prepareStatement(
-                                """
-                                UPDATE promotion_rules
-                                SET starts_time = NULL,
-                                    ends_time = NULL,
-                                    days_of_week = NULL,
-                                    version = version + 1,
-                                    updated_at = CURRENT_TIMESTAMP
-                                WHERE venue_id = ? AND id = ?
-                                """.trimIndent(),
-                            ).use { statement ->
-                                statement.setLong(1, venueId)
-                                statement.setLong(2, ruleId)
-                                statement.executeUpdate()
-                            }
-                        val result =
-                            if (updated == 0) {
-                                null
-                            } else {
-                                replaceWeekdayWindows(
-                                    connection = connection,
-                                    ruleId = ruleId,
-                                    windows = legacyScheduleToNormalizedWindows(null, null, null),
-                                )
-                                selectRule(connection, venueId, ruleId)
-                            }
-                        connection.commit()
-                        result
-                    } catch (e: Exception) {
-                        connection.rollback()
-                        throw e
-                    } finally {
-                        connection.autoCommit = true
-                    }
+        return editRuleConfiguration(venueId, ruleId, actor) { connection, _ ->
+            val updated =
+                connection.prepareStatement(
+                    """
+                    UPDATE promotion_rules
+                    SET starts_time = NULL,
+                        ends_time = NULL,
+                        days_of_week = NULL,
+                        version = version + 1,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE venue_id = ? AND id = ?
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setLong(1, venueId)
+                    statement.setLong(2, ruleId)
+                    statement.executeUpdate()
                 }
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
+            if (updated == 0) {
+                null
+            } else {
+                replaceWeekdayWindows(
+                    connection = connection,
+                    ruleId = ruleId,
+                    windows = legacyScheduleToNormalizedWindows(null, null, null),
+                )
+                selectRule(connection, venueId, ruleId)
             }
         }
     }
@@ -1617,63 +1552,39 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
     suspend fun updateRuleCompatibility(
         venueId: Long,
         ruleId: Long,
+        actor: PromotionConfigurationActor,
         stackable: Boolean,
         conflictGroup: String? = null,
     ): VenuePromotionRule? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
         val normalizedConflictGroup = conflictGroup?.trim()?.takeIf { it.isNotBlank() }
         require(normalizedConflictGroup == null || normalizedConflictGroup.length <= 64) {
             "conflict_group must be at most 64 characters"
         }
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    connection.autoCommit = false
-                    try {
-                        val current = lockPromotionAndRuleForMutation(connection, venueId, ruleId)
-                        require(
-                            current?.ruleType != PromotionRuleType.HAPPY_HOURS_PERCENT ||
-                                (!stackable && normalizedConflictGroup == null),
-                        ) {
-                            "Happy Hours rules are non-stackable"
-                        }
-                        val result =
-                            if (current == null) {
-                                null
-                            } else {
-                                val updated =
-                                    connection.prepareStatement(
-                                        """
-                                        UPDATE promotion_rules
-                                        SET stackable = ?,
-                                            conflict_group = ?,
-                                            version = version + 1,
-                                            updated_at = CURRENT_TIMESTAMP
-                                        WHERE venue_id = ? AND id = ?
-                                        """.trimIndent(),
-                                    ).use { statement ->
-                                        statement.setBoolean(1, stackable)
-                                        statement.setString(2, normalizedConflictGroup)
-                                        statement.setLong(3, venueId)
-                                        statement.setLong(4, ruleId)
-                                        statement.executeUpdate()
-                                    }
-                                if (updated == 0) null else selectRule(connection, venueId, ruleId)
-                            }
-                        connection.commit()
-                        result
-                    } catch (e: Exception) {
-                        connection.rollback()
-                        throw e
-                    } finally {
-                        connection.autoCommit = true
-                    }
-                }
-            } catch (e: IllegalArgumentException) {
-                throw e
-            } catch (e: SQLException) {
-                throw DatabaseUnavailableException()
+        return editRuleConfiguration(venueId, ruleId, actor) { connection, old ->
+            require(
+                old.ruleType != PromotionRuleType.HAPPY_HOURS_PERCENT ||
+                    (!stackable && normalizedConflictGroup == null),
+            ) {
+                "Happy Hours rules are non-stackable"
             }
+            val updated =
+                connection.prepareStatement(
+                    """
+                    UPDATE promotion_rules
+                    SET stackable = ?,
+                        conflict_group = ?,
+                        version = version + 1,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE venue_id = ? AND id = ?
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setBoolean(1, stackable)
+                    statement.setString(2, normalizedConflictGroup)
+                    statement.setLong(3, venueId)
+                    statement.setLong(4, ruleId)
+                    statement.executeUpdate()
+                }
+            if (updated == 0) null else selectRule(connection, venueId, ruleId)
         }
     }
 
@@ -2008,6 +1919,101 @@ class VenuePromotionRuleRepository(private val dataSource: DataSource?) {
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use { connection -> selectRule(connection, venueId, ruleId) }
+            } catch (e: SQLException) {
+                throw DatabaseUnavailableException()
+            }
+        }
+    }
+
+    internal fun editPromotionConfigurationRules(
+        connection: Connection,
+        venueId: Long,
+        promotionId: Long,
+        preserveVersionChange: Boolean,
+        edit: () -> Unit,
+    ): List<PromotionRuleConfigurationChange> {
+        val before = configurationRules(connection, venueId, promotionId)
+        val savepoint = connection.setSavepoint()
+        edit()
+        val after = configurationRules(connection, venueId, promotionId).associateBy { it.id }
+        if (before.map { it.id }.toSet() != after.keys) {
+            throw SQLException("Rule membership changed during promotion configuration edit")
+        }
+        val changes =
+            before.mapNotNull { old ->
+                val updated = after.getValue(old.id)
+                val change = PromotionRuleConfigurationChange(old, updated)
+                change.takeIf { !it.isEmpty || (preserveVersionChange && old.version != updated.version) }
+            }
+        if (changes.isEmpty()) connection.rollback(savepoint)
+        connection.releaseSavepoint(savepoint)
+        return changes
+    }
+
+    private fun configurationRules(
+        connection: Connection,
+        venueId: Long,
+        promotionId: Long,
+    ): List<VenuePromotionRule> =
+        connection.prepareStatement(
+            """
+            SELECT ${ruleColumns()}
+            FROM promotion_rules r
+            JOIN venue_promotions p ON p.id = r.promotion_id
+            WHERE r.venue_id = ? AND r.promotion_id = ? AND r.status <> ?
+            ORDER BY r.id
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setLong(1, venueId)
+            statement.setLong(2, promotionId)
+            statement.setString(3, VenuePromotionStatus.ARCHIVED.dbValue)
+            statement.executeQuery().use { rs -> attachTargets(connection, rs.toRules()) }
+        }
+
+    private suspend fun editRuleConfiguration(
+        venueId: Long,
+        ruleId: Long,
+        actor: PromotionConfigurationActor,
+        edit: (Connection, VenuePromotionRule) -> VenuePromotionRule?,
+    ): VenuePromotionRule? {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return withContext(Dispatchers.IO) {
+            try {
+                ds.connection.use { connection ->
+                    val originalAutoCommit = connection.autoCommit
+                    connection.autoCommit = false
+                    try {
+                        val locked = lockPromotionAndRuleForMutation(connection, venueId, ruleId)
+                        val old =
+                            locked?.takeUnless { it.status == VenuePromotionStatus.ARCHIVED }
+                                ?.let { selectRule(connection, venueId, ruleId) }
+                        if (old == null) {
+                            connection.rollback()
+                            return@use null
+                        }
+                        val updated = edit(connection, old)
+                        val change = updated?.let { PromotionRuleConfigurationChange(old, it) }
+                        if (change == null || change.isEmpty) {
+                            connection.rollback()
+                            return@use if (updated == null) null else old
+                        }
+                        auditLogWriter.appendPromotionConfigurationAudit(
+                            connection,
+                            actor,
+                            venueId,
+                            old.promotionId,
+                            PromotionConfigurationChanges(),
+                            listOf(change),
+                        )
+                        connection.commit()
+                        updated
+                    } catch (e: Exception) {
+                        connection.rollback()
+                        throw e
+                    } finally {
+                        connection.autoCommit = originalAutoCommit
+                    }
+                }
             } catch (e: SQLException) {
                 throw DatabaseUnavailableException()
             }

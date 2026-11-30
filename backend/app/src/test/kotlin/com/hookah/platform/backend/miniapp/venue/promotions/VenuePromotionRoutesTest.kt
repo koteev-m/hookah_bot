@@ -6,6 +6,7 @@ import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.module
+import com.hookah.platform.backend.telegram.db.VENUE_PROMOTION_CONFIGURATION_CHANGED_ACTION
 import com.hookah.platform.backend.telegram.db.VenuePromotion
 import com.hookah.platform.backend.telegram.db.VenuePromotionLifecycleMutation
 import com.hookah.platform.backend.telegram.db.VenuePromotionLifecycleOutcome
@@ -467,6 +468,33 @@ class VenuePromotionRoutesTest {
             assertEquals("MENU_CATEGORY", updatedRule.target?.type)
             assertEquals(categoryId, updatedRule.target?.menuCategoryId)
 
+            val configurationAudit =
+                loadPromotionAuditsByAction(jdbcUrl, VENUE_PROMOTION_CONFIGURATION_CHANGED_ACTION).single()
+            assertEquals(MANAGER_ID, configurationAudit.actorUserId)
+            assertEquals(promotionId, configurationAudit.entityId)
+            assertEquals(venueId, configurationAudit.payload.getValue("venueId").jsonPrimitive.long)
+            assertEquals("VENUE_MINI_APP", configurationAudit.payload.getValue("source").jsonPrimitive.content)
+            assertEquals(
+                """{"changed":true}""",
+                configurationAudit.payload.getValue("fields").jsonObject.getValue("title").toString(),
+            )
+
+            val replay =
+                client.put("/api/venue/$venueId/promotions/$promotionId") {
+                    authenticated(managerToken)
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        happyHoursBody(
+                            title = "Менеджер обновил",
+                            menuCategoryId = categoryId,
+                            discountPercent = 35,
+                        ),
+                    )
+                }
+            assertEquals(HttpStatusCode.OK, replay.status)
+            val replayed = json.decodeFromString(VenuePromotionResponse.serializer(), replay.bodyAsText()).promotion
+            assertEquals(2, replayed.rule?.version)
+
             val archiveResponse =
                 client.delete("/api/venue/$venueId/promotions/$promotionId") {
                     authenticated(managerToken)
@@ -561,6 +589,17 @@ class VenuePromotionRoutesTest {
             assertApiErrorEnvelope(foreignCreateResponse, ApiErrorCodes.FORBIDDEN)
 
             val foreignToken = issueToken(config, FOREIGN_ID)
+            val foreignUpdateResponse =
+                client.put("/api/venue/$venueId/promotions/$promotionId") {
+                    authenticated(foreignToken)
+                    contentType(ContentType.Application.Json)
+                    setBody(happyHoursBody(menuItemId = itemId))
+                }
+            assertEquals(HttpStatusCode.Forbidden, foreignUpdateResponse.status)
+            assertEquals(
+                listOf(configurationAudit),
+                loadPromotionAuditsByAction(jdbcUrl, VENUE_PROMOTION_CONFIGURATION_CHANGED_ACTION),
+            )
             val foreignStatusResponse =
                 client.post("/api/venue/$venueId/promotions/$promotionId/status") {
                     authenticated(foreignToken)
@@ -1371,16 +1410,23 @@ class VenuePromotionRoutesTest {
         }
 
     private fun loadPromotionCreationAudits(jdbcUrl: String): List<PromotionAuditRow> =
+        loadPromotionAuditsByAction(jdbcUrl, "VENUE_PROMOTION_CREATED")
+
+    private fun loadPromotionAuditsByAction(
+        jdbcUrl: String,
+        action: String,
+    ): List<PromotionAuditRow> =
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
                 SELECT actor_user_id, action, entity_type, entity_id, payload_json
                 FROM audit_log
                 WHERE entity_type = 'venue_promotion'
-                  AND action = 'VENUE_PROMOTION_CREATED'
+                  AND action = ?
                 ORDER BY id
                 """.trimIndent(),
             ).use { statement ->
+                statement.setString(1, action)
                 statement.executeQuery().use { rs ->
                     buildList {
                         while (rs.next()) {
