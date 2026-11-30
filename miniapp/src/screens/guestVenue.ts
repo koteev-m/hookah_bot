@@ -8,6 +8,7 @@ import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import {
   guestAddFavoriteVenue,
+  guestGetMenuItemPhoto,
   guestGetStaffCallStatus,
   guestGetVenue,
   guestGetVenueInfoSections,
@@ -52,6 +53,7 @@ import {
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
+import { loadMenuPhoto, menuPhotoId, menuPhotoImage } from '../shared/ui/menuPhoto'
 import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
 import { renderGuestShiftExtensionCard, type GuestShiftExtensionAvailability } from './guestShiftExtension'
@@ -376,7 +378,11 @@ function renderGuestPromotions(promotions: GuestVenuePromotionDto[], timezone?: 
   return section
 }
 
-function renderMenuCategory(category: MenuCategoryDto, itemRefs: Map<number, MenuItemRefs>) {
+function renderMenuCategory(
+  category: MenuCategoryDto,
+  itemRefs: Map<number, MenuItemRefs>,
+  renderPhoto: (item: MenuItemDto, anchor: HTMLElement, detail: HTMLElement, showThumbnail: boolean) => HTMLImageElement | null
+) {
   const categorySection = el('section', { className: 'menu-category' })
   const title = el('h4', { text: category.name })
   const list = el('div', { className: 'menu-items' })
@@ -388,10 +394,13 @@ function renderMenuCategory(category: MenuCategoryDto, itemRefs: Map<number, Men
     const name = el('strong', { text: item.name })
     const price = el('span', { className: 'menu-item-price', text: formatPrice(item.priceMinor, item.currency) })
     append(info, name)
-    if (item.description) {
-      info.appendChild(el('p', { className: 'menu-item-description', text: item.description }))
+    if (item.description) info.appendChild(el('p', { className: 'menu-item-description', text: item.description }))
+    if (item.description || menuPhotoId(item.photoId)) {
       const details = el('details', { className: 'menu-item-description-details' })
-      append(details, el('summary', { text: 'Подробнее' }), el('p', { className: 'menu-item-description-full', text: item.description }))
+      details.appendChild(el('summary', { text: 'Подробнее' }))
+      const thumbnail = renderPhoto(item, row, details, true)
+      if (thumbnail) info.prepend(thumbnail)
+      if (item.description) details.appendChild(el('p', { className: 'menu-item-description-full', text: item.description }))
       info.appendChild(details)
     }
     info.appendChild(price)
@@ -871,11 +880,15 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
         venueId,
         mode: 'menuDetail',
         onAvailabilityChange: (availability) => {
+          const wasVisible = shiftExtensionAvailability.visible
           shiftExtensionAvailability = availability
-          if (!availability.visible && selectedService === 'shift-extension') {
+          const closeExtension = !availability.visible && selectedService === 'shift-extension'
+          if (closeExtension) {
             selectedService = null
           }
-          if (menuRendererReady && renderedOrderMenuMode === true) {
+          const categoryListChanged = (wasVisible || availability.visible) &&
+            selectedCategoryId === null && selectedOptionItemId === null && selectedService === null
+          if (menuRendererReady && renderedOrderMenuMode === true && (categoryListChanged || closeExtension)) {
             renderMenu(latestCategories)
           }
         }
@@ -1428,6 +1441,18 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   const findMenuItem = (itemId: number) =>
     latestCategories.flatMap((category) => category.items).find((item) => item.id === itemId) ?? null
 
+  const renderMenuItemPhoto = (item: MenuItemDto, anchor: HTMLElement, detail: HTMLElement, showThumbnail: boolean) => {
+    const photoId = menuPhotoId(item.photoId)
+    if (!photoId || !venueId) return null
+    const image = menuPhotoImage(item.name, 'full')
+    const thumbnail = showThumbnail ? menuPhotoImage(item.name, 'thumbnail') : null
+    detail.appendChild(image)
+    itemDisposables.push(loadMenuPhoto(anchor, thumbnail ? [thumbnail, image] : [image],
+      signal => guestGetMenuItemPhoto(backendUrl, venueId, item.id, photoId, buildApiDeps(isDebug), signal),
+      () => image.replaceWith(el('p', { className: 'status', text: 'Фото недоступно.' }))))
+    return thumbnail
+  }
+
   const renderOptionPicker = (item: MenuItemDto, categories: MenuCategoryDto[]) => {
     const section = el('section', { className: 'card menu-option-picker' })
     const options = getAvailableItemOptions(item)
@@ -1437,6 +1462,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     if (selectedOptionChoice && !selectedOption) {
       selectedOptionChoice = null
     }
+    renderMenuItemPhoto(item, section, section, false)
     if (item.description) section.appendChild(el('p', { className: 'menu-item-description-full', text: item.description }))
     if (!options.length && item.description && !replaceCartLineRef) {
       section.appendChild(el('h4', { text: item.name }))
@@ -1629,7 +1655,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       const featured = categories.flatMap(c => c.items).filter(i => i.isAvailable && i.featuredOrder != null)
         .sort((a, b) => a.featuredOrder! - b.featuredOrder! || a.id - b.id).slice(0, 6)
       if (featured.length) {
-        const section = renderMenuCategory({ id: -1, name: 'Рекомендуем', categoryType: 'OTHER', items: featured }, itemRefs)
+        const section = renderMenuCategory({ id: -1, name: 'Рекомендуем', categoryType: 'OTHER', items: featured }, itemRefs, renderMenuItemPhoto)
         section.classList.add('menu-featured')
         refs.menuBody.appendChild(section)
         updateMenuOrderState(getCartSnapshot())
@@ -1650,7 +1676,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     backButton.addEventListener('click', backHandler)
     itemDisposables.push(() => backButton.removeEventListener('click', backHandler))
     refs.menuBody.appendChild(backButton)
-    refs.menuBody.appendChild(renderMenuCategory(selectedCategory, itemRefs))
+    refs.menuBody.appendChild(renderMenuCategory(selectedCategory, itemRefs, renderMenuItemPhoto))
 
     updateMenuOrderState(getCartSnapshot())
     bindItemActions()
@@ -1791,6 +1817,9 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   async function loadVenue() {
     if (disposed) return
     clearInfoMedia()
+    itemDisposables.forEach((dispose) => dispose())
+    itemDisposables = []
+    itemRefs.clear()
     refs.venueTitle.textContent = ''
     refs.venueLocation.textContent = ''
     refs.venueSchedule.textContent = ''

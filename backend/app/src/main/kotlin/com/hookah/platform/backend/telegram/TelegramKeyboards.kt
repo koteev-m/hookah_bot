@@ -4886,6 +4886,7 @@ object TelegramKeyboards {
         itemId: Long,
         isAvailable: Boolean,
         showFlavorProfile: Boolean = false,
+        showPhoto: Boolean = false,
     ): InlineKeyboardMarkup =
         InlineKeyboardMarkup(
             inlineKeyboard =
@@ -4929,6 +4930,9 @@ object TelegramKeyboards {
                             ),
                         ),
                     )
+                    if (showPhoto) {
+                        add(listOf(InlineKeyboardButton("📷 Фото позиции", callbackData = "mip:$venueId:$itemId")))
+                    }
                     add(
                         listOf(
                             InlineKeyboardButton(

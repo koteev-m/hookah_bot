@@ -136,7 +136,7 @@ does not expand the broader menu constructor, media/top-list or permission-parit
 | Option/value availability | Item option/flavor stop-list is documented and smoked. Preview/submit now identify own-cart removed/unavailable item or option lines with a typed server contract. | Guest sees only available choices or disabled copy by venue policy; stale preview/submit is rejected with actionable line recovery. | Keep option ownership, foreign-selection privacy, all-issues and stale availability tests in regression. |
 | Guest menu DTO | Guest Bot and Guest Mini App expose option picker where configured. | DTO includes item visibility/availability, option groups, values, price deltas and human copy without leaking internal media/provider data. | Needs verification before broad modifier expansion. |
 | Order item modifiers/options snapshot | Current docs say selected option id/name/price delta and line preference notes are preserved where implemented. | Snapshot item and selected option names/prices at submit time; later edits never rewrite old bills/history. | Keep cross-channel bill snapshots in regression; multi-option quantities/counts need future design if introduced. |
-| Photos/descriptions | Descriptions are locally implemented end to end; item photos and thumbnails remain absent. | Item photos can be shown in structured menu; descriptions are guest-safe. | Structured item media remains `MISSING / FUTURE`; description is `LOCAL IMPLEMENTED / REVIEW PENDING`. |
+| Photos/descriptions | Item descriptions and one optional item photo are implemented. Venue Bot/Mini App use own-venue `MENU_MANAGE`. Guest Mini App shows a thumbnail and full image, and Bot delivers the current photo in a private visit. | The photo is optional and independent of price, options, availability and historical snapshots. | Item photos are `LOCAL IMPLEMENTED / PRODUCTION ADMISSION PENDING`. |
 | Featured/top-list | Manual own-venue selection of up to six items is `LOCAL IMPLEMENTED / REVIEW PENDING`. | Venue manually pins items; not paid placement. | Paid placement/boosting belongs to Growth/Platform, not menu featured. |
 | PDF/media | `Фото-меню` is a flat info/media section, separate from structured orders. Bot authoring and direct OWNER/MANAGER Venue Mini App JPEG/PNG/PDF management coexist under the canonical media contract. | PDF/photo menu is view-only; no direct order unless item exists in structured menu. | PDF Inline UX has bounded owner-confirmed staging acceptance; broader media operations and optional subsections remain open. See `MEDIA_STORAGE_UPLOAD.md`. |
 | Shift check | **DONE / MVP / STAGING-SMOKE-PASSED**: OWNER/MANAGER Venue Mini App uses saved menu state, readiness counts, search/filters, local draft, a separate mass-selection mode, confirmation summary and one atomic request. STAFF has no entry/direct permission. | Venue Mode keeps optimistic availability checks, one bounded batch, no-op completion evidence and recoverable stale-state handling. | Keep role/tenant, atomicity, stale-state, Guest availability and Telegram stop-list parity in regression; Telegram shift-check UI and a queryable history table are not part of Phase 1. |
@@ -377,8 +377,9 @@ Guest behavior:
 - Venue Mini App implements OWNER/MANAGER direct JPEG/PNG/PDF upload, replace/delete and
   attachment/section visibility. PDF Inline UX is `USER_CONFIRMED_PASS / STAGING-SMOKE-PASSED`
   within the 2026-11-01 owner-confirmed iPhone scope in `TESTING_QA_SMOKE_STRATEGY.md`.
-- Current structured menu has no item photo/thumbnail/description contract in active
-  Bot/Venue/Guest paths; option/flavor media is absent.
+- Structured menu item photo management and delivery follow the
+  [item photo media contract](MEDIA_STORAGE_UPLOAD.md#structured-menu-item-photos).
+  Option/flavor media remains out of scope.
 - `menu_category_images` is currently test/seed-oriented with no owner CRUD or active Guest/Venue
   Mini App consumer; it is not structured menu-item photo support.
 - Media upload requires a safe storage/proxy strategy.

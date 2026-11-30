@@ -26,6 +26,10 @@ import com.hookah.platform.backend.miniapp.guest.db.MenuModel
 import com.hookah.platform.backend.miniapp.guest.db.VenueShort
 import com.hookah.platform.backend.miniapp.guest.db.effectiveType
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
+import com.hookah.platform.backend.miniapp.venue.media.MenuItemPhotoService
+import com.hookah.platform.backend.miniapp.venue.menu.menuPhotoScope
+import com.hookah.platform.backend.miniapp.venue.menu.photoId
+import com.hookah.platform.backend.miniapp.venue.menu.respondMenuPhoto
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import com.hookah.platform.backend.telegram.TelegramDownloadedFile
 import com.hookah.platform.backend.telegram.db.VenueInfoSectionMediaRepository
@@ -45,6 +49,8 @@ fun Route.guestVenueRoutes(
     guestMenuRepository: GuestMenuRepository,
     subscriptionRepository: SubscriptionRepository,
     guestVenueReadService: GuestVenueReadService,
+    photos: MenuItemPhotoService? = null,
+    maintenancePolicy: StagingMaintenancePolicy = StagingMaintenancePolicy.off(),
 ) {
     get("/catalog") {
         val userId = call.requireUserId()
@@ -94,7 +100,23 @@ fun Route.guestVenueRoutes(
         val venueId = rawId.toLongOrNull() ?: throw InvalidInputException("id must be a number")
         ensureGuestBrowseAvailable(venueId, guestVenueRepository, subscriptionRepository)
         val menu = guestMenuRepository.getMenu(venueId)
-        call.respond(menu.toResponse())
+        val photoIds =
+            if (photos?.available == true && !maintenancePolicy.active) {
+                photos.currentIds(
+                    venueId,
+                )
+            } else {
+                emptyMap()
+            }
+        call.respond(menu.toResponse(photoIds))
+    }
+
+    get("/venue/{id}/menu/items/{itemId}/photo/{photoId}") {
+        call.requireUserId()
+        if (maintenancePolicy.active) throw MaintenanceUnavailableException()
+        val scope = call.menuPhotoScope(call.requireLongParameter("id"))
+        val photo = photos?.guestBytes(scope, call.photoId()) ?: throw NotFoundException()
+        call.respondMenuPhoto(photo)
     }
 }
 
@@ -213,18 +235,18 @@ private fun io.ktor.server.application.ApplicationCall.requireLongParameter(name
     return raw.toLongOrNull() ?: throw InvalidInputException("$name must be a number")
 }
 
-private fun MenuModel.toResponse(): MenuResponse =
+private fun MenuModel.toResponse(photoIds: Map<Long, String>): MenuResponse =
     MenuResponse(
         venueId = venueId,
-        categories = categories.map { it.toDto() },
+        categories = categories.map { it.toDto(photoIds) },
     )
 
-private fun MenuCategoryModel.toDto(): MenuCategoryDto =
+private fun MenuCategoryModel.toDto(photoIds: Map<Long, String>): MenuCategoryDto =
     MenuCategoryDto(
         id = id,
         name = name,
         categoryType = categoryType.dbValue,
-        items = items.map { it.toDto(this) },
+        items = items.map { it.toDto(this).copy(photoId = photoIds[it.id]) },
     )
 
 private fun MenuItemModel.toDto(category: MenuCategoryModel): MenuItemDto =

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.sql.Connection
 
+internal const val GUEST_MENU_PHOTO_METHOD = "guestMenuPhoto"
 internal const val GUEST_TEARDOWN_MENU_METHOD = "guestTeardownMenu"
 
 enum class TelegramOutboxEnqueueOutcome {
@@ -207,6 +208,18 @@ class TelegramOutboxEnqueuer(
         ).toEnqueueOutcome()
     }
 
+    internal suspend fun enqueueGuestMenuPhoto(
+        chatId: Long,
+        delivery: GuestMenuPhotoDelivery,
+    ) {
+        if (!allowsOutboundChat(chatId) || chatId <= 0) return
+        repository.enqueue(
+            chatId,
+            GUEST_MENU_PHOTO_METHOD,
+            json.encodeToString(GuestMenuPhotoDelivery.serializer(), delivery),
+        )
+    }
+
     suspend fun enqueueSendPhoto(
         chatId: Long,
         photo: String,
@@ -308,3 +321,15 @@ class TelegramOutboxEnqueuer(
 
 @kotlinx.serialization.Serializable
 internal data class VenueInfoDelivery(val venueId: Long, val sectionId: Long, val mediaId: Long?, val last: Boolean)
+
+@kotlinx.serialization.Serializable
+internal data class GuestMenuPhotoDelivery(
+    val venueId: Long,
+    val tableId: Long,
+    val sessionId: Long?,
+    val generation: Long,
+    val actor: Long,
+    val itemId: Long,
+    val photoId: String,
+    val expiresAtEpochSeconds: Long,
+)

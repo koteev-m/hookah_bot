@@ -14,7 +14,8 @@ import time
 from unittest.mock import patch
 from uuid import UUID
 
-from production_profile import PROFILE, ROOT, Refused, require, require_empty_enrollment
+from production_profile import (MENU_ITEM_PHOTO_SCHEMA, PROFILE, ROOT, Refused, recovery_admission_sql, require,
+                                require_empty_enrollment)
 
 sys.path.insert(0, str(PROFILE))
 import media_backup
@@ -39,16 +40,35 @@ def sql(cid, query):
                            "-U", "postgres", "-d", "hookah_prod", payload=query.encode())
 
 
-@contextmanager
-def migrated_source(root, image):
+def migrate_source(root, cid, schema):
     libs = ROOT / "backend/app/build/install/app/lib"
     require(any(libs.glob("flyway-core-*.jar")), "run :backend:app:installDist first")
+    port = recovery.docker("port", cid, "5432/tcp").removeprefix("127.0.0.1:")
+    require(port.isdecimal(), "source fixture must bind to loopback")
+    java = root / "Migrate.java"
+    java.write_text("""import org.flywaydb.core.Flyway;
+class Migrate {
+    public static void main(String[] args) {
+        Flyway.configure().dataSource(args[0], "hookah_app", "synthetic-app")
+            .locations("classpath:db/migration/postgresql").target(args[1]).load().migrate();
+    }
+}""")
+    subprocess.run(["java", "-cp", str(libs / "*"), java, f"jdbc:postgresql://127.0.0.1:{port}/hookah_prod", str(schema)],
+                   check=True, stdout=subprocess.DEVNULL)
+
+
+@contextmanager
+def migrated_source(root, image, schema=143):
     cid = recovery.docker("run", "--pull", "never", "-d", "--platform", "linux/amd64",
                           "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_PASSWORD=synthetic-fixture",
                           "-e", "POSTGRES_DB=hookah_prod", "-p", "127.0.0.1::5432", image)
     try:
         wait_postgres(cid, tcp=True)
         sql(cid, "CREATE ROLE hookah_app LOGIN PASSWORD 'synthetic-app'; ALTER DATABASE hookah_prod OWNER TO hookah_app")
+        if schema != 143:
+            migrate_source(root, cid, schema)
+            yield cid
+            return
         traffic.check_successor_database(cid, pristine=True)
         sql(cid, "CREATE ROLE obsolete_custodian NOLOGIN")
         try:
@@ -58,18 +78,7 @@ def migrated_source(root, image):
         else:
             raise AssertionError("successor accepted an inherited role")
         sql(cid, "DROP ROLE obsolete_custodian")
-        port = recovery.docker("port", cid, "5432/tcp").removeprefix("127.0.0.1:")
-        require(port.isdecimal(), "source fixture must bind to loopback")
-        java = root / "Migrate.java"
-        java.write_text("""import org.flywaydb.core.Flyway;
-class Migrate {
-    public static void main(String[] args) {
-        Flyway.configure().dataSource(args[0], "hookah_app", "synthetic-app")
-            .locations("classpath:db/migration/postgresql").target("143").load().migrate();
-    }
-}""")
-        subprocess.run(["java", "-cp", str(libs / "*"), java, f"jdbc:postgresql://127.0.0.1:{port}/hookah_prod"],
-                       check=True, stdout=subprocess.DEVNULL)
+        migrate_source(root, cid, schema)
         traffic.check_successor_database(cid, pristine=False)
         with traffic.host.operator_lock(root / "open"), traffic.successor_binding_window(cid):
             writer = subprocess.run(["docker", "exec", "-i", cid, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
@@ -203,13 +212,13 @@ def rehearse_repair(root, cid, recipient, live_key, denied_keys):
     print("PASS authoritative PostgreSQL private repair, checksum, conditional create, tombstones and hidden media")
 
 
-def capture(point, cid, recipient, image, *, include_bytes):
+def capture(point, cid, recipient, image, *, include_bytes, schema=143):
     point.mkdir()
     members = ["database.dump.age", "postgres-image", "schema-version"]
     with patch.object(media_backup, "storage_client", return_value=SyntheticStorage()):
-        media_backup.capture(cid, {}, point, recipient, True, not include_bytes)
+        media_backup.capture(cid, {}, point, recipient, True, not include_bytes, expected_schema=schema)
     (point / "postgres-image").write_text(image + "\n")
-    (point / "schema-version").write_text("143\n")
+    (point / "schema-version").write_text(f"{schema}\n")
     if include_bytes:
         members.append("media.tar.age")
     coordinate = sql(cid, "SELECT system_identifier,oid,timeline_id,pg_current_wal_insert_lsn() "
@@ -252,15 +261,15 @@ def rehearse(root, image):
         shared = sql(cid, f"INSERT INTO tab(venue_id,table_session_id,type) VALUES({venue},{session},'SHARED') RETURNING id")
         sql(cid, f"INSERT INTO tab_member(tab_id,user_id,role) VALUES({shared},42,'MEMBER')")
         try:
-            require_empty_enrollment(cid)
+            require_empty_enrollment(cid, 143)
         except Refused:
             pass
         else:
             raise AssertionError("ordinary bind accepted an unmarked populated database")
         export_snapshot = media_backup.snapshot
         @contextmanager
-        def concurrent_change(target, *, online, pass_fds):
-            with export_snapshot(target, online=online, pass_fds=pass_fds) as frozen:
+        def concurrent_change(target, **kwargs):
+            with export_snapshot(target, **kwargs) as frozen:
                 sql(target, f"UPDATE venue_info_section_media SET is_visible=false WHERE object_key='{keys[0]}'")
                 require(sql(target, f"SELECT is_visible FROM venue_info_section_media WHERE object_key='{keys[0]}'") == "f",
                         "concurrent transaction did not commit the visibility change")
@@ -329,7 +338,7 @@ def rehearse(root, image):
         admission = (PROFILE / "recovery-admission.sql").read_text()
         require(sql(archive, admission) == "", "pre-revocation snapshot passed admission")
         with migrated_source(root, image) as replacement:
-            require_empty_enrollment(replacement)
+            require_empty_enrollment(replacement, 143)
             require(bool(re.fullmatch(r"[0-9A-F]+/[0-9A-F]+", sql(replacement, admission))), "fresh admission failed")
             sql(replacement, "INSERT INTO venues(name,status) VALUES('Reconciled venue','DRAFT'); "
                              "INSERT INTO users(telegram_user_id) VALUES(42);")
@@ -366,6 +375,110 @@ def rehearse(root, image):
             recovery.cleanup(receipt, recovery.docker("info", "--format", "{{.ID}}"))
 
 
+def rehearse_menu_photos(root, image):
+    identity = root / "menu-fixture.agekey"
+    subprocess.run(["age-keygen", "-o", identity], check=True, stderr=subprocess.DEVNULL)
+    recipient = subprocess.check_output(["age-keygen", "-y", identity], text=True).strip()
+    point, metadata = root / "menu-bytes", root / "menu-metadata"
+    schema = MENU_ITEM_PHOTO_SCHEMA
+    live, deleted, replaced, stopped, hidden, current = [f"venue-info/{UUID(int=n)}.jpg" for n in range(21, 27)]
+
+    with migrated_source(root, image, 147) as cid:
+        legacy = {}
+        legacy_key = f"venue-info/{UUID(int=20)}.jpg"
+        venue = sql(cid, "INSERT INTO venues(name,status) VALUES('Legacy fixture','PUBLISHED') RETURNING id")
+        section = sql(cid, f"INSERT INTO venue_info_sections(venue_id,title,section_type) "
+                           f"VALUES ({venue},'Legacy','text') RETURNING id")
+        sql(cid, f"INSERT INTO venue_subscriptions(venue_id,status) VALUES ({venue},'ACTIVE') "
+                 "ON CONFLICT (venue_id) DO UPDATE SET status='ACTIVE'; "
+                 "INSERT INTO venue_info_section_media(section_id,media_type,telegram_file_id,public_id,source_type,"
+                 f"object_key,status,size_bytes,checksum_sha256) VALUES ({section},'image','','{Path(legacy_key).stem}',"
+                 f"'OBJECT_STORAGE','{legacy_key}','READY',{len(legacy_key)},'{sha(legacy_key.encode())}'); "
+                 "INSERT INTO venue_info_media_cleanup(object_key,public_id,actor_id,venue_id,section_id) "
+                 f"VALUES('{legacy_key}','{Path(legacy_key).stem}',42,{venue},{section})")
+        for old_schema in (147, 148):
+            if old_schema == 148:
+                migrate_source(root, cid, old_schema)
+            old_point = root / f"menu-legacy-{old_schema}"
+            legacy[old_point] = capture(old_point, cid, recipient, image, include_bytes=True, schema=old_schema)
+        migrate_source(root, cid, schema)
+        sql(cid, "DELETE FROM venue_info_section_media; DELETE FROM venue_info_media_cleanup; "
+                 f"DELETE FROM venues WHERE id={venue}")
+        admission = recovery_admission_sql(schema)
+        require(bool(sql(cid, admission)), "clean current schema was refused")
+        sql(cid, f"INSERT INTO menu_item_photo_cleanup(object_key, due_at, deleted_at) VALUES ('{deleted}',now(),now())")
+        require(not sql(cid, admission), "historical menu-photo journal passed fresh replacement admission")
+        sql(cid, "DELETE FROM menu_item_photo_cleanup")
+
+        venue = sql(cid, "INSERT INTO venues(name,status) VALUES('Menu fixture','PUBLISHED') RETURNING id")
+        sql(cid, f"INSERT INTO venue_subscriptions(venue_id,status) VALUES ({venue},'ACTIVE') "
+                 "ON CONFLICT (venue_id) DO UPDATE SET status='ACTIVE'")
+        category = sql(cid, f"INSERT INTO menu_categories(venue_id,name) VALUES ({venue},'Menu') RETURNING id")
+        invisible = sql(cid, f"INSERT INTO menu_categories(venue_id,name,is_active) "
+                             f"VALUES ({venue},'Hidden',false) RETURNING id")
+
+        def upload(key, item):
+            asset = Path(key).stem
+            size, checksum = len(key), sha(key.encode())
+            sql(cid, f"INSERT INTO menu_item_photo_cleanup(object_key) VALUES ('{key}'); "
+                     "INSERT INTO menu_item_photos(id,venue_id,item_id,actor_id,request_id,input_sha256,"
+                     "object_key,checksum_sha256,size_bytes,mime_type,status,current_slot) "
+                     f"VALUES ('{asset}',{venue},{item},42,'{asset}','{checksum}',"
+                     f"'{key}','{checksum}',{size},'image/jpeg','READY',1)")
+
+        items = {}
+        for key in (live, deleted, replaced, stopped, hidden):
+            items[key] = sql(cid, f"INSERT INTO menu_items(venue_id,category_id,name,price_minor) "
+                                  f"VALUES ({venue},{invisible if key == hidden else category},'Item',350) RETURNING id")
+            upload(key, items[key])
+        before = media_backup.inventory(sql(cid, media_backup.inventory_sql(schema)))
+        require(set(before) == set(items) and not before[hidden][3], "menu bytes or hidden item missing from backup inventory")
+        with media_backup.snapshot(cid, repair=True):
+            writer = subprocess.run(["docker", "exec", "-i", cid, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
+                                     "-v", "VERBOSITY=verbose", "-U", "hookah_app", "-d", "hookah_prod"],
+                                    input=f"SET lock_timeout='250ms'; UPDATE menu_items SET is_available=false WHERE id={items[live]};",
+                                    capture_output=True, text=True, timeout=10)
+            require(writer.returncode and "55P03" in writer.stderr, "repair did not fence concurrent menu visibility changes")
+        pin = capture(point, cid, recipient, image, include_bytes=True, schema=schema)
+        tar = subprocess.check_output(["age", "-d", "-i", identity, point / "media.tar.age"])
+        with media_backup.tarfile.open(fileobj=io.BytesIO(tar)) as archive:
+            require({m.name: sha(archive.extractfile(m).read()) for m in archive} ==
+                    {key: before[key][1] for key in items}, "backup did not retain and verify each menu photo")
+
+        gone = f"object_key IN ('{deleted}','{replaced}')"
+        sql(cid, f"UPDATE menu_item_photos SET status='DELETED',current_slot=NULL WHERE {gone}; "
+                 f"UPDATE menu_item_photo_cleanup SET due_at=now()+interval '7 days' WHERE {gone}; "
+                 f"UPDATE menu_items SET is_available=false WHERE id={items[stopped]}")
+        upload(current, items[replaced])
+        rehearse_repair(root, cid, recipient, live, (deleted, replaced, stopped, hidden))
+        metadata_pin = capture(metadata, cid, recipient, image, include_bytes=False, schema=schema)
+
+    state = root / "hookah-production-restore"
+    options = {"env": dict(os.environ, XDG_STATE_HOME=str(root)), "check": True}
+    for old_point, old_pin in legacy.items():
+        subprocess.run(["bash", PROFILE / "restore-test.sh", old_point, identity, image, "--point-sha256", old_pin,
+                        "--release-json"], **options)
+    try:
+        subprocess.run(["bash", PROFILE / "restore-test.sh", point, identity, image, "--point-sha256", pin,
+                        "--metadata-point", metadata, "--metadata-sha256", metadata_pin, "--keep-quarantine"], **options)
+        receipt, = state.glob("*-quarantine.json")
+        recovered = "ht-restore-" + json.loads(receipt.read_bytes())["attempt"]
+        recovery.docker("restart", recovered)
+        wait_postgres(recovered)
+        require(sql(recovered, "SELECT object_key,encode(sha256(content),'hex') FROM hookah_recovery.objects") ==
+                live + "|" + sha(live.encode()), "deleted, replaced or hidden menu photo reappeared")
+        require(sql(recovered, "SELECT count(*) FROM menu_item_photo_cleanup WHERE due_at IS NOT NULL") == "2" and
+                sql(recovered, f"SELECT status FROM menu_item_photos WHERE object_key='{current}'") == "READY",
+                "later menu-photo metadata or tombstones were lost")
+        require(sql(recovered, "SELECT NOT rolcanlogin FROM pg_roles WHERE rolname='hookah_app'") == "t" and
+                recovery.docker("inspect", "--format", "{{.HostConfig.NetworkMode}}", recovered) == "none",
+                "menu photo restore escaped quarantine")
+    finally:
+        for receipt in state.glob("*.json"):
+            recovery.cleanup(receipt, recovery.docker("info", "--format", "{{.ID}}"))
+    print("PASS menu item photo inventory, encrypted bytes, isolated V147/V148 restores, V149 later metadata and repair")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("postgres_image", help="locally cached official PostgreSQL 17 linux/amd64 digest")
@@ -373,4 +486,5 @@ if __name__ == "__main__":
     require(re.fullmatch(recovery.PG_REF, image), "immutable PostgreSQL fixture image required")
     with tempfile.TemporaryDirectory(prefix="ht-media-recovery-") as temp:
         rehearse(Path(temp), image)
+        rehearse_menu_photos(Path(temp), image)
     print("Two-point and stale-only recovery, permanent archive isolation, replacement SQL admission and restart passed")

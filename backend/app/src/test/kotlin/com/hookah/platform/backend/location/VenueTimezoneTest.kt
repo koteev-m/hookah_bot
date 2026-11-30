@@ -197,8 +197,12 @@ class VenueTimezoneTest {
                         .dataSource(dataSource)
                         .locations("classpath:db/migration/postgresql")
                         .load()
-                assertEquals(1, upgraded.migrate().migrationsExecuted)
-                assertEquals("148", upgraded.info().current().version.version)
+                assertEquals(
+                    listOf("V148__venue_location_region.sql", "V149__menu_item_photos.sql"),
+                    upgraded.info().pending().map { it.script },
+                )
+                assertEquals(2, upgraded.migrate().migrationsExecuted)
+                assertEquals("149", upgraded.info().current().version.version)
                 assertEquals("Asia/Tomsk", VenueSettingsRepository(dataSource).find(venueId)?.timezone)
                 val publicCard = VenueRepository(dataSource)
                 val original = publicCard.findPublicCardSettings(venueId)

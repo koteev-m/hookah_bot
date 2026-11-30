@@ -854,6 +854,7 @@ export type VenueTableRotateTokensResponse = {
 
 export type VenueMenuResponse = {
   featuredVersion?: string
+  photoUploadAvailable?: boolean
   venueId: number
   categories: VenueMenuCategoryDto[]
 }
@@ -910,6 +911,7 @@ export type VenueMenuItemDto = {
   sortOrder: number
   itemType?: MenuSemanticType | null
   description?: string | null
+  photoId?: string | null
   featuredOrder?: number | null
   effectiveItemType: MenuSemanticType
   supportsBaseFlavorProfiles?: boolean

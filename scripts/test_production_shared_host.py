@@ -692,8 +692,9 @@ class SharedProductionTest(unittest.TestCase):
             root = Path(td)
             plan = root / "plan"
             plan.write_text(json.dumps({"x-hookah-schema": 143, "services": {"backend": {"environment": {}}}}))
-            def capture(cid, env, point, recipient, media_enabled, metadata_only, *, storage, online):
+            def capture(cid, env, point, recipient, media_enabled, metadata_only, *, storage, online, expected_schema):
                 self.assertFalse(online)
+                self.assertEqual(expected_schema, 143)
                 self.assertEqual((cid, media_enabled, metadata_only, storage), ("pg", True, False, (root, 1024, 512)))
                 for file in ("database.dump.age", "media.tar.age"):
                     (point / file).write_bytes(b"fixture cipher " + file.encode())

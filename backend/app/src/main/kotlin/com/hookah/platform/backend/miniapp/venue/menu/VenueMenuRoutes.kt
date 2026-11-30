@@ -6,6 +6,7 @@ import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
 import com.hookah.platform.backend.miniapp.venue.VenuePermissions
+import com.hookah.platform.backend.miniapp.venue.media.MenuItemPhotoService
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import com.hookah.platform.backend.miniapp.venue.resolveVenueRole
@@ -39,6 +40,7 @@ fun Route.venueMenuRoutes(
     venueAccessRepository: VenueAccessRepository,
     venueMenuRepository: VenueMenuRepository,
     auditLogRepository: AuditLogRepository,
+    photos: MenuItemPhotoService? = null,
 ) {
     route("/venue") {
         get("/menu") {
@@ -50,11 +52,14 @@ fun Route.venueMenuRoutes(
                 throw ForbiddenException()
             }
             val snapshot = venueMenuRepository.getMenuSnapshot(venueId)
+            val canManage = VenuePermission.MENU_MANAGE in permissions
+            val photoIds = if (canManage) photos?.currentIds(venueId).orEmpty() else emptyMap()
             call.respond(
                 VenueMenuResponse(
                     venueId = venueId,
-                    categories = snapshot.categories.map { it.toDto() },
+                    categories = snapshot.categories.map { it.toDto(photoIds) },
                     featuredVersion = snapshot.featuredVersion.toString(),
+                    photoUploadAvailable = canManage && photos?.available == true,
                 ),
             )
         }
@@ -302,10 +307,11 @@ fun Route.venueMenuRoutes(
                     optionChanges = payload.options,
                     auditLogRepository = auditLogRepository,
                 )
+            val photoIds = photos?.currentIds(venueId).orEmpty()
             call.respond(
                 MenuShiftCheckResponse(
                     venueId = venueId,
-                    categories = result.categories.map { it.toDto() },
+                    categories = result.categories.map { it.toDto(photoIds) },
                     changedItemCount = result.changedItemCount,
                     changedOptionCount = result.changedOptionCount,
                     reviewedItemCount = result.reviewedItemCount,
@@ -608,14 +614,14 @@ private suspend fun resolveCategoryForItem(
     item: VenueMenuItem,
 ): VenueMenuCategory? = venueMenuRepository.getMenu(venueId).firstOrNull { category -> category.id == item.categoryId }
 
-private fun VenueMenuCategory.toDto(): VenueMenuCategoryDto =
+private fun VenueMenuCategory.toDto(photoIds: Map<Long, String> = emptyMap()): VenueMenuCategoryDto =
     VenueMenuCategoryDto(
         id = id,
         name = name,
         sortOrder = sortOrder,
         categoryType = categoryType.dbValue,
         isActive = isActive,
-        items = items.map { it.toDto(this) },
+        items = items.map { it.toDto(this).copy(photoId = photoIds[it.id]) },
     )
 
 private fun VenueMenuItem.toDto(category: VenueMenuCategory): VenueMenuItemDto =

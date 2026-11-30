@@ -140,6 +140,7 @@ export type MenuCategoryDto = {
 export type MenuItemDto = {
   description?: string | null
   featuredOrder?: number | null
+  photoId?: string | null
   id: number
   name: string
   priceMinor: number

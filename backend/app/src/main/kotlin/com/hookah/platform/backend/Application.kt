@@ -94,10 +94,13 @@ import com.hookah.platform.backend.miniapp.venue.dashboard.venueDashboardRoutes
 import com.hookah.platform.backend.miniapp.venue.feedback.venueFeedbackRoutes
 import com.hookah.platform.backend.miniapp.venue.location.VenueLocationProvider
 import com.hookah.platform.backend.miniapp.venue.location.createVenueLocationProvider
+import com.hookah.platform.backend.miniapp.venue.media.MenuItemPhotoRepository
+import com.hookah.platform.backend.miniapp.venue.media.MenuItemPhotoService
 import com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaRepository
 import com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaService
 import com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaStorage
 import com.hookah.platform.backend.miniapp.venue.menu.VenueMenuRepository
+import com.hookah.platform.backend.miniapp.venue.menu.venueMenuItemPhotoRoutes
 import com.hookah.platform.backend.miniapp.venue.menu.venueMenuRoutes
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
 import com.hookah.platform.backend.miniapp.venue.orders.venueOrderRoutes
@@ -794,6 +797,14 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             overrides.venueInfoPdfValidator ?: com.hookah.platform.backend.miniapp.venue.media.pdf.PdfWorkerClient()
                 ::validate,
         )
+    val menuItemPhotoService =
+        MenuItemPhotoService(
+            MenuItemPhotoRepository(dataSource, auditLogRepository, staffOperationsClock),
+            infoMediaStorage,
+            miniAppAbuseProtection,
+            uploads = infoMediaService.uploads,
+            reads = infoMediaService.reads,
+        )
     val seatingRepository = SeatingRepository(dataSource, clock = overrides.seatingClock ?: Clock.systemUTC())
     val hallPlanService = HallPlanService(seatingRepository, infoMediaStorage)
     val guestTodayStaffResolver = GuestTodayStaffResolver(venueStaffProfileRepository, staffPhotoRepository)
@@ -895,6 +906,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
         telegramRouter =
             TelegramBotRouter(
                 venueInfoMediaService = infoMediaService,
+                menuItemPhotoService = menuItemPhotoService,
                 config = telegramConfig,
                 apiClient = telegramApiClient,
                 outboxEnqueuer = telegramOutboxEnqueuer,
@@ -1031,6 +1043,10 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     scope = telegramOutboxWorkerScope!!,
                     metrics = appMetrics,
                     recipientLocks = telegramRecipientLocks,
+                    guestMenuPhotoDispatch = { message, payload, client ->
+                        telegramRouter?.dispatchGuestMenuPhoto(message, payload, client)
+                            ?: com.hookah.platform.backend.telegram.TelegramCallResult.TrafficDenied
+                    },
                     venueInfoDispatch = { message, payload, client ->
                         telegramRouter?.dispatchVenueInfo(message, payload, client)
                             ?: com.hookah.platform.backend.telegram.TelegramCallResult.TrafficDenied
@@ -1061,6 +1077,20 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                                             throw e
                                         } catch (_: Exception) {
                                             logger.warn("Staff photo cleanup deferred")
+                                        }
+                                        delay(60_000)
+                                    }
+                                }
+                            }
+                            if (infoMediaStorage.available && appEnv != "test") {
+                                launch {
+                                    while (isActive) {
+                                        try {
+                                            menuItemPhotoService.cleanup()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            logger.warn("Menu item photo cleanup deferred")
                                         }
                                         delay(60_000)
                                     }
@@ -1198,6 +1228,8 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
         allowHeader(HttpHeaders.ContentType)
         allowHeader(HttpHeaders.Authorization)
         allowHeader("Idempotency-Key")
+        allowHeader("X-Media-Request-Id")
+        allowHeader("X-Media-Previous-Id")
         allowHeader("X-Media-Revision")
         allowHeader("X-Replaces-Media")
         appConfig.corsAllowedHosts().forEach { spec ->
@@ -1482,6 +1514,8 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                         guestMenuRepository = guestMenuRepository,
                         subscriptionRepository = subscriptionRepository,
                         guestVenueReadService = guestVenueReadService,
+                        photos = menuItemPhotoService,
+                        maintenancePolicy = stagingMaintenancePolicy,
                     )
                     guestFavoritesRoutes(
                         guestFavoritesRepository = guestFavoritesRepository,
@@ -1697,7 +1731,9 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     venueAccessRepository = venueAccessRepository,
                     venueMenuRepository = venueMenuRepository,
                     auditLogRepository = auditLogRepository,
+                    photos = menuItemPhotoService,
                 )
+                venueMenuItemPhotoRoutes(menuItemPhotoService)
                 placementRoutes(
                     venueAccessRepository,
                     platformConfig,

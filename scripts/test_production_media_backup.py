@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from production_profile import PROFILE, Refused
+from production_profile import MENU_ITEM_PHOTO_SCHEMA, PROFILE, Refused, check_history, plan_schema
 sys.path.insert(0, str(PROFILE))
 import media_backup as media
 import restore_test as recovery
@@ -101,6 +101,28 @@ class ProductionMediaBackupTest(unittest.TestCase):
                     recovery.check_pair(root, later)
             (later / "source-coordinate").write_text("1|42|2|B/00")
             recovery.check_pair(root, later)
+
+            (root / "schema-version").write_text(str(MENU_ITEM_PHOTO_SCHEMA))
+            (later / "schema-version").write_text("148")
+            with self.assertRaisesRegex(Refused, "older schema"):
+                recovery.check_pair(root, later)
+
+    def test_restore_manifests_and_queries_do_not_grant_production_admission(self):
+        from production_profile import history_for, recovery_admission_sql, source_manifest
+
+        for schema, rows in ((147, source_manifest()), *((n, source_manifest(restore_schema=n))
+                             for n in (148, MENU_ITEM_PHOTO_SCHEMA))):
+            with self.subTest(schema=schema):
+                raw = [dict(row, success=True) for row in history_for(rows)]
+                check_history(json.dumps(raw), [schema])
+                self.assertIn("staff_profile_photos", media.inventory_sql(schema))
+                self.assertEqual("menu_item_photos" in media.inventory_sql(schema), schema == MENU_ITEM_PHOTO_SCHEMA)
+                self.assertEqual("menu_item_photo_cleanup" in recovery_admission_sql(schema), schema == MENU_ITEM_PHOTO_SCHEMA)
+                with self.assertRaises(Refused):
+                    check_history(json.dumps(raw[:-1]), [schema])
+                if schema > 147:
+                    with self.assertRaises(Refused):
+                        plan_schema({"x-hookah-schema": schema})
 
     def test_stale_local_inventory_cannot_enable_export(self):
         result = subprocess.run([sys.executable, "-B", recovery.__file__, "point", "key", "image",
