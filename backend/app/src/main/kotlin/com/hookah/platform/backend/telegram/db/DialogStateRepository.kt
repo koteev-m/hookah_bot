@@ -191,6 +191,23 @@ class DialogStateRepository(
         }
     }
 
+    internal fun consumeVenuePromotionPeriod(
+        connection: Connection,
+        chatId: Long,
+        periodToken: String,
+    ): Boolean =
+        connection.prepareStatement(
+            """
+            DELETE FROM telegram_dialog_state
+            WHERE chat_id = ? AND state = ? AND payload ->> 'period_token' = ?
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setLong(1, chatId)
+            statement.setString(2, DialogStateType.VENUE_PROMOTION_WAIT_ENDS_AT.name)
+            statement.setString(3, periodToken)
+            statement.executeUpdate() == 1
+        }
+
     fun clear(
         connection: Connection,
         chatId: Long,

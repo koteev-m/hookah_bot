@@ -115,7 +115,7 @@ data class VenuePromotionCreateRequest(
     val description: String,
     val terms: String? = null,
     val startsAt: String,
-    val endsAt: String,
+    val endsAt: String?,
     val templateType: String = "TEXT_ONLY",
     val rule: VenuePromotionRuleMutationRequest? = null,
 )
@@ -126,7 +126,7 @@ data class VenuePromotionUpdateRequest(
     val description: String,
     val terms: String? = null,
     val startsAt: String,
-    val endsAt: String,
+    val endsAt: String?,
     val templateType: String = "TEXT_ONLY",
     val rule: VenuePromotionRuleMutationRequest? = null,
 )

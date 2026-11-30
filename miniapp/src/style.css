@@ -3804,6 +3804,12 @@ input[type="number"] {
 
 .venue-info-editor { margin: 12px 0; }
 .venue-info-editor summary { cursor: pointer; padding: 8px 0; }
+
+/* Upload feedback and cards reflow within the editor. Keep its outer position eligible as a scroll anchor. */
+.venue-info-editor > :not(summary),
+.venue-info-saved {
+  overflow-anchor: none;
+}
 .venue-info-section { border-top: 1px solid var(--app-border); padding: 12px 0; min-width: 0; }
 .venue-info-attachment { padding: 10px 0; border-top: 1px solid var(--app-border); }
 .venue-info-editor input[type=file] { display: block; width: 100%; max-width: 100%; margin: 10px 0; box-sizing: border-box; }

@@ -7,6 +7,7 @@ import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
+import com.hookah.platform.backend.promotions.validatePromotionPeriod
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.add
@@ -130,6 +131,9 @@ class VenuePromotionRepository(
         afterInsert: ((Connection, Long) -> Unit)? = null,
     ): VenuePromotion {
         val ds = dataSource ?: throw DatabaseUnavailableException()
+        if (templateType == VenuePromotionTemplateType.TEXT_ONLY && (startsAt != null || endsAt != null)) {
+            validatePromotionPeriod(templateType, startsAt, endsAt)
+        }
         val normalizedTitle = requireText(title, "title")
         val normalizedDescription = requireText(description, "description")
         val normalizedTerms = terms?.trim()?.takeIf { it.isNotBlank() }
@@ -219,9 +223,11 @@ class VenuePromotionRepository(
         clearTerms: Boolean = false,
         startsAt: Instant? = null,
         endsAt: Instant? = null,
+        clearEndsAt: Boolean = false,
         afterUpdate: ((Connection, VenuePromotion) -> Unit)? = null,
     ): VenuePromotion? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
+        require(!clearEndsAt || endsAt == null)
         val updates = mutableListOf<String>()
         val values = mutableListOf<Any?>()
         title?.let {
@@ -243,10 +249,13 @@ class VenuePromotionRepository(
             updates += "starts_at = ?"
             values += it
         }
-        endsAt?.let {
+        if (clearEndsAt) {
+            updates += "ends_at = NULL"
+        } else if (endsAt != null) {
             updates += "ends_at = ?"
-            values += it
+            values += endsAt
         }
+        val updatesPeriod = startsAt != null || endsAt != null || clearEndsAt
         if (updates.isEmpty() && afterUpdate == null) {
             return getPromotionForManagement(venueId, promotionId)
         }
@@ -291,9 +300,15 @@ class VenuePromotionRepository(
                             }
                         if (
                             result != null &&
-                            afterUpdate == null &&
-                            (startsAt != null || endsAt != null)
+                            updatesPeriod &&
+                            (clearEndsAt || result.templateType == VenuePromotionTemplateType.TEXT_ONLY)
                         ) {
+                            if (result.status == VenuePromotionStatus.ARCHIVED) {
+                                throw InvalidInputException("Архивную акцию нельзя редактировать.")
+                            }
+                            validatePromotionPeriod(result.templateType, result.startsAt, result.endsAt)
+                        }
+                        if (result != null && afterUpdate == null && updatesPeriod) {
                             lockPromotionRulesForUpdate(connection, venueId, promotionId)
                             connection.prepareStatement(
                                 """

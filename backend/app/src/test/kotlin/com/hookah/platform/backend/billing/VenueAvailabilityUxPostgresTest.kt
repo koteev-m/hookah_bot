@@ -36,6 +36,8 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.Timestamp
+import java.time.Instant
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -331,12 +333,19 @@ class VenueAvailabilityUxPostgresTest {
                     INSERT INTO venue_subscription_settings(venue_id,paid_start_date,base_price_minor,updated_by_user_id)
                         VALUES (104,'2026-09-01',2500,$PLATFORM),(108,'2026-09-01',2500,$PLATFORM);
                     UPDATE venue_subscriptions SET paid_start = '2026-09-05' WHERE venue_id = 104;
-                    INSERT INTO billing_invoices(venue_id,period_start,period_end,due_at,amount_minor,currency,
-                        description,provider,status,created_at) VALUES
-                        (104,'2026-09-01','2026-09-30','2026-09-09 21:00:00+00',2500,'RUB',
-                         'Synthetic debt','fake','PAST_DUE','2026-09-01');
                     """.trimIndent(),
                 )
+            }
+            val invoiceSql =
+                """
+                INSERT INTO billing_invoices(venue_id,period_start,period_end,due_at,amount_minor,currency,
+                    description,provider,status,created_at) VALUES
+                    (104,'2026-09-01','2026-09-30',?,2500,'RUB','Synthetic debt','fake','PAST_DUE','2026-09-01')
+                """.trimIndent()
+            connection.prepareStatement(invoiceSql).use { statement ->
+                // Match the production repository's binding for the timestamp without time zone.
+                statement.setTimestamp(1, Timestamp.from(Instant.parse("2026-09-09T21:00:00Z")))
+                statement.executeUpdate()
             }
         }
     }

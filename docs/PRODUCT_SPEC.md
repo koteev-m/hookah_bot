@@ -857,6 +857,10 @@ MUST:
 - `REPEAT_TEMPLATE`: repeat uses a saved template and applies it on the next verified table context; it must not create an order without QR/table context, selected tab and current menu/stop-list validation.
 - `POST_VISIT_FEEDBACK`: rating 1-5, tags and optional comment only after a confirmed visit/order close signal. Automated Telegram/worker prompts and public review automation remain disabled/future.
 - `VENUE_PROMOTION`: informational Phase 1 remains `DONE / MVP / STAGING-SMOKE-PASSED`.
+  `VENUE-PROMOTION-OPEN-END-001` adds an optional end for `TEXT_ONLY` in both Telegram Bot
+  and Venue Mini App. Owner/Manager set a start and can add or clear the end. Guest visibility
+  begins at the start for an active, guest-available promotion. An open-ended promotion stays
+  visible until paused or archived. The dated promotion and automatic rule policies stay the same.
   Promotion creation audit is **DANGEROUS ACTION AUDIT SLICE / PROMOTION CREATION AUDIT / DONE /
   MVP / STAGING-SMOKE-PASSED**. One committed Mini App or Telegram parent creation writes exactly
   one `VENUE_PROMOTION_CREATED` for entity `venue_promotion`; actor/source are server-derived, and

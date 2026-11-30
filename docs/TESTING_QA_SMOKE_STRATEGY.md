@@ -4637,6 +4637,25 @@ Required future coverage:
 
 Do not claim the media foundation release-ready from upload UI/API tests alone.
 
+## Open-ended informational promotions
+
+Run `VenuePromotionRoutesTest`, `VenuePromotionRepositoryTest`, the promotion Bot tests,
+the Mini App build and the focused promotion browser tests. Build the Mini App first
+and run `VenuePromotionOpenEndPostgresTest` with `RUN_VENUE_PROMOTION_BROWSER=1` and
+Chromium installed. The test uses Testcontainers PostgreSQL 17 or a disposable loopback
+cluster provided through `VENUE_PROMOTION_POSTGRES_PORT`. For the latter, provision a
+fresh `hookah_promotion_acceptance` database with the synthetic `hookah_promotion` role.
+The fixture creates a unique schema and starts Ktor on an ephemeral port.
+
+The acceptance test goes through the production Mini App build, actual Ktor endpoints and
+synthetic Telegram webhooks and Bot API responses. It covers creation, activation, scheduled
+visibility, dated-to-open and open-to-dated edits, cross-client guest reads, pause, finite
+period preservation, Staff and foreign owner denials, and venue isolation. API tests also
+reject an omitted or blank end for informational writes and a null end for rule-backed writes.
+
+On a separately authorized staging release, repeat the period edit and guest visibility
+checks in the real Telegram chat and WebView with a test venue.
+
 ## Executable Promotions Phase 2 Quality Gate
 
 The first runtime slice must prove one shared Bot/Mini App calculation path; parallel client-side

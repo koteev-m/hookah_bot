@@ -749,6 +749,66 @@ class VenuePromotionRoutesTest {
         }
 
     @Test
+    fun `explicit null end can be added and cleared only for informational promotions`() =
+        testApplication {
+            val jdbcUrl = buildJdbcUrl("venue-promotion-open-end")
+            val config = buildConfig(jdbcUrl)
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+            val venueId = seedVenueMembership(jdbcUrl, OWNER_ID, "OWNER")
+            val token = issueToken(config, OWNER_ID)
+            val url = "/api/venue/$venueId/promotions"
+            val openBody = validCreateBody(endsAt = null)
+
+            suspend fun create(body: String) =
+                client.post(url) {
+                    authenticated(token)
+                    contentType(ContentType.Application.Json)
+                    setBody(body)
+                }
+
+            val created = create(openBody)
+            assertEquals(HttpStatusCode.OK, created.status)
+            val promotion = json.decodeFromString<VenuePromotionResponse>(created.bodyAsText()).promotion
+            assertEquals("2030-05-10T18:00:00Z", promotion.startsAt)
+            assertNull(promotion.endsAt)
+            val path = "$url/${promotion.id}"
+
+            suspend fun update(body: String): VenuePromotionDto {
+                val response =
+                    client.put(path) {
+                        authenticated(token)
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+                assertEquals(HttpStatusCode.OK, response.status, response.bodyAsText())
+                return json.decodeFromString<VenuePromotionResponse>(response.bodyAsText()).promotion
+            }
+
+            assertEquals("2030-05-10T22:00:00Z", update(validCreateBody()).endsAt)
+            assertNull(update(openBody).endsAt)
+            val activated =
+                client.post("$path/status") {
+                    authenticated(token)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"status":"ACTIVE"}""")
+                }
+            assertEquals(HttpStatusCode.OK, activated.status)
+            assertEquals(
+                "ACTIVE",
+                json.decodeFromString<VenuePromotionResponse>(activated.bodyAsText()).promotion.status,
+            )
+            assertEquals(HttpStatusCode.BadRequest, create(openBody.substringBeforeLast(',') + "}").status)
+            assertEquals(HttpStatusCode.BadRequest, create(validCreateBody(endsAt = "")).status)
+            for (type in listOf("HAPPY_HOURS_PERCENT", "GIFT_WITH_ITEM")) {
+                val response = create(openBody.replaceFirst("{", """{"templateType":"$type","""))
+                assertEquals(HttpStatusCode.BadRequest, response.status)
+                assertApiErrorEnvelope(response, ApiErrorCodes.INVALID_INPUT)
+            }
+        }
+
+    @Test
     fun `invalid happy hours target is rejected without orphan promotion`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("venue-promotion-invalid-target")
@@ -1690,7 +1750,7 @@ class VenuePromotionRoutesTest {
         title: String = "Акция",
         description: String = "Описание",
         startsAt: String = "2030-05-10T18:00:00Z",
-        endsAt: String = "2030-05-10T22:00:00Z",
+        endsAt: String? = "2030-05-10T22:00:00Z",
     ): String =
         """
         {
