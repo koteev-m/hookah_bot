@@ -8,6 +8,10 @@ import java.sql.ResultSet
 import java.sql.SQLException
 import javax.sql.DataSource
 
+internal const val GUEST_MENU_ITEM_CATEGORY_JOIN =
+    "JOIN menu_categories mc ON mc.id = mi.category_id AND mc.venue_id = mi.venue_id"
+internal const val GUEST_MENU_ITEM_AVAILABILITY = "mi.is_available = TRUE AND mc.is_active = TRUE"
+
 class GuestMenuRepository(private val dataSource: DataSource?) {
     suspend fun getMenu(venueId: Long): MenuModel {
         val ds = dataSource ?: throw DatabaseUnavailableException()
@@ -99,10 +103,9 @@ class GuestMenuRepository(private val dataSource: DataSource?) {
                         """
                         SELECT mi.id
                         FROM menu_items mi
-                        JOIN menu_categories mc ON mc.id = mi.category_id
+                        $GUEST_MENU_ITEM_CATEGORY_JOIN
                         WHERE mi.venue_id = ?
-                          AND mi.is_available = true
-                          AND mc.is_active = true
+                          AND $GUEST_MENU_ITEM_AVAILABILITY
                           AND mi.id IN ($placeholders)
                         """.trimIndent()
                     connection.prepareStatement(sql).use { statement ->

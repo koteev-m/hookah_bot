@@ -19,6 +19,7 @@ data class GuestFavoriteVenueDto(
 @Serializable
 data class GuestFavoriteItemsResponse(
     val items: List<GuestFavoriteItemDto>,
+    val nextCursor: String? = null,
 )
 
 @Serializable
@@ -29,6 +30,8 @@ data class GuestFavoriteItemDto(
     val name: String,
     val priceMinor: Long,
     val currency: String,
+    val venueName: String,
+    val photoId: String? = null,
 )
 
 @Serializable

@@ -23,7 +23,7 @@ type GuestEntry = {
 const key = 'hookahGuestNavigation'
 
 const routeParams: Record<string, readonly string[]> = {
-  venue: ['id', 'staff', 'cartLineRef', 'browseMenu', 'media'],
+  venue: ['id', 'staff', 'cartLineRef', 'browseMenu', 'media', 'favoriteItemId'],
   cart: ['focusLineRef'],
   bookings: ['venueId', 'venue_id'],
   messages: ['venueId', 'venue_id', 'threadId', 'thread_id'],

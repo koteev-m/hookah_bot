@@ -241,10 +241,17 @@ Current implementation is **partial**:
 - Unavailable items, missing/unavailable options, legacy selected options without a reliable option ID and excluded/rejected/canceled lines are not substituted. A bad selected option skips the whole historical line. Reliable historical base-price snapshots are not available for every legacy line, so the MVP shows current prices without a universal old-vs-current price-change badge.
 - Guest Favorites Phase 1 is **DONE / MVP / STAGING-SMOKE-PASSED** for favorite venues only: authenticated catalog/detail DTOs expose current-user `isFavorite`; catalog resolves favorite IDs in one batch query; Mini App catalog, venue detail and Account add/remove/read the shared `GuestFavoritesRepository` source used by Telegram bot.
 - Favorites preserve current-user isolation and idempotency. Only guest-available `PUBLISHED` venues are addable/listed; hidden, paused, suspended, archived, deleted and subscription-blocked venues disclose no favorite card data. The row survives temporary unavailability and returns after republish; physical venue deletion keeps the existing cascade behavior.
-- Account `Избранное` lists favorite venues with open/book/ask/remove actions and paginates the
-  shared source by favorite creation time and venue ID. Legacy favorite-item storage/routes remain compatible but are not exposed in this UI.
+- Account `Избранное` lists favorite venues with open/book/ask/remove actions and menu items
+  in a separate `Позиции меню` section. The item list uses the same saved item IDs as Bot.
+  It displays the current item name, price and eligible menu photo. Opening a favorite takes
+  the guest to that item in the menu. Options are selected there under the normal visit and
+  ordering rules. A favorite stores only the item ID. Opening it from the Mini App profile
+  leaves the cart and order unchanged. Bot retains its regular quick-add action for a selected
+  item without options. Order submission remains a separate action.
+- Temporarily unavailable items and items from unavailable venues disappear from the list.
+  The same saved record becomes visible again when normal guest availability returns.
 - Telegram Bot exposes the same venue favorites from both Catalog and Profile. Back navigation is source-aware: a Catalog-opened list returns to Catalog and a Profile-opened list returns to Profile.
-- Closure evidence includes focused backend favorites tests, `compileKotlin`, `ktlintCheck`, Mini App build, full browser e2e smoke `62/62`, green GitHub Actions and manual staging smoke for catalog/detail/Account, two-user isolation, unavailable filtering/restoration, Bot/Mini App synchronization and both Telegram entrypoints.
+- Venue-favorites Phase 1 closure evidence includes focused backend favorites tests, `compileKotlin`, `ktlintCheck`, Mini App build, full browser e2e smoke `62/62`, green GitHub Actions and manual staging smoke for catalog/detail/Account, two-user isolation, unavailable filtering/restoration, Bot/Mini App synchronization and both Telegram entrypoints.
 - Booking `SEATED`, order close and table-session close signals exist as foundations for visit history; no-show remains a non-visit booking outcome.
 - Simple Venue Promotions Phase 1 is **DONE / MVP / STAGING-SMOKE-PASSED**. Venue Owner/Manager use the Venue Mini App to list, create, edit, activate, pause and archive informational `TEXT_ONLY` promotions; Staff is hidden and denied server-side. Rule-backed promotion templates remain in their existing Telegram flows and cannot be mutated through this focused API.
 - `VENUE-PROMOTION-OPEN-END-001`: Owner/Manager can choose «Без даты окончания» or enter a dated end when creating or editing an informational `TEXT_ONLY` promotion in Venue Mini App and Telegram Bot. The venue-local start is required. Bot’s «Период акции» action edits the start and end together. A Mini App create or update carries an explicit `endsAt: null` to save or clear the end, or a timestamp to set it. The selection keeps any typed end while switching modes within the same form.
@@ -359,8 +366,7 @@ Guest Favorites Phase 1 DONE scope:
 - Telegram Catalog and Profile entrypoints to the same list, with Back returning to the originating screen.
 
 Remaining Favorites/retention scope:
-- favorite menu-item Mini App/account parity; backend/API/Telegram item favorites already exist;
-- favorite menu options and unavailable/restoration policy;
+- favorite option combinations, which are outside the item-favorites MVP;
 - recommendations and frequent items;
 - persistent repeat-template library;
 - notification opt-in and any marketing or favorite-related sends;
@@ -530,7 +536,7 @@ Broader Growth smoke remains future:
 - Visit/order history foundation: `DONE / MVP / STAGING-SMOKE-PASSED`.
 - History detail legacy order compatibility: `DONE`.
 - Full base item historical snapshotting: `FUTURE/FOLLOW-UP` if a later audit still finds gaps beyond the current safe rendering.
-- Favorite venues Phase 1: `DONE / MVP / STAGING-SMOKE-PASSED`; favorite menu-item backend/API/Telegram foundation exists, while Mini App/account parity and option policy remain open.
+- Favorite venues Phase 1: `DONE / MVP / STAGING-SMOKE-PASSED`. Menu-item favorites in Bot and Guest Mini App have separate local acceptance under `GROWTH-FAVORITE-MENU-001`.
 - Repeat as Template Phase 1: `MVP IMPLEMENTED / LOCAL VALIDATION PASSED / DEFERRED MANUAL SMOKE`; [`REPEAT-MANUAL-001`](DEFERRED_MANUAL_SMOKE_BACKLOG.md#repeat-manual-001) remains open. Persistent template library remains `FUTURE`.
 - Simple Venue Promotions Phase 1: `DONE / MVP / STAGING-SMOKE-PASSED`.
 - Venue Promotions Current/Archived Tabs UX: `VENUE PROMOTIONS LIST / CURRENT AND ARCHIVED TABS UX / DONE / MVP / STAGING-SMOKE-PASSED`.

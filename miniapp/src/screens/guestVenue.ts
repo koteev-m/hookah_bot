@@ -37,6 +37,7 @@ import type {
   VenueGuestPreviewResponse
 } from '../shared/api/venueDtos'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
+import { parsePositiveInt } from '../shared/parse'
 import { updateItemCache } from '../shared/state/itemCache'
 import {
   addToCart,
@@ -57,6 +58,7 @@ import { loadMenuPhoto, menuPhotoId, menuPhotoImage } from '../shared/ui/menuPho
 import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
 import { renderGuestShiftExtensionCard, type GuestShiftExtensionAvailability } from './guestShiftExtension'
+import { createGuestMenuFavorites } from './guestMenuFavorites'
 
 const MAX_ITEM_QTY = 50
 const MAX_STAFF_COMMENT_LENGTH = 500
@@ -87,6 +89,8 @@ type VenueScreenOptions = {
 
 type MenuItemRefs = {
   item: MenuItemDto
+  row: HTMLElement
+  favoriteButton: HTMLButtonElement | null
   qtyLabel: HTMLSpanElement
   addButton: HTMLButtonElement
   minusButton: HTMLButtonElement
@@ -381,7 +385,8 @@ function renderGuestPromotions(promotions: GuestVenuePromotionDto[], timezone?: 
 function renderMenuCategory(
   category: MenuCategoryDto,
   itemRefs: Map<number, MenuItemRefs>,
-  renderPhoto: (item: MenuItemDto, anchor: HTMLElement, detail: HTMLElement, showThumbnail: boolean) => HTMLImageElement | null
+  renderPhoto: (item: MenuItemDto, anchor: HTMLElement, detail: HTMLElement, showThumbnail: boolean) => HTMLImageElement | null,
+  showFavorite: boolean
 ) {
   const categorySection = el('section', { className: 'menu-category' })
   const title = el('h4', { text: category.name })
@@ -390,6 +395,7 @@ function renderMenuCategory(
   category.items.forEach((item) => {
     const itemOptions = getAvailableItemOptions(item)
     const row = el('div', { className: 'menu-item' })
+    row.dataset.menuItemId = String(item.id)
     const info = el('div', { className: 'menu-item-info' })
     const name = el('strong', { text: item.name })
     const price = el('span', { className: 'menu-item-price', text: formatPrice(item.priceMinor, item.currency) })
@@ -419,6 +425,15 @@ function renderMenuCategory(
     const plusButton = el('button', { className: 'button-small', text: '+' }) as HTMLButtonElement
     append(qtyControls, minusButton, qtyLabel, plusButton)
     append(controls, addButton, qtyControls)
+    const favoriteButton = showFavorite && item.isAvailable
+      ? el('button', { className: 'button-small button-secondary favorite-toggle menu-item-favorite', text: '♡' })
+      : null
+    if (favoriteButton) {
+      favoriteButton.type = 'button'
+      favoriteButton.hidden = true
+      favoriteButton.dataset.testid = `favorite-menu-item-${item.id}`
+      controls.append(favoriteButton)
+    }
 
     if (!item.isAvailable) {
       const badge = el('span', { className: 'menu-item-badge', text: 'Нет в наличии' })
@@ -429,6 +444,8 @@ function renderMenuCategory(
 
     itemRefs.set(item.id, {
       item,
+      row,
+      favoriteButton,
       qtyLabel,
       addButton,
       minusButton,
@@ -853,6 +870,27 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   let staffPhotoAbort: AbortController | null = null
   const clearStaffPhotos = () => { staffPhotoAbort?.abort(); staffPhotoUrls.forEach((url) => URL.revokeObjectURL(url)); staffPhotoUrls.clear() }
   const itemRefs = new Map<number, MenuItemRefs>()
+  const favoriteItemStatus = el('p', { className: 'status guest-menu-favorite-status' })
+  favoriteItemStatus.setAttribute('role', 'status')
+  favoriteItemStatus.hidden = true
+  const itemFavorites = !readOnlyPreview && venueId
+    ? createGuestMenuFavorites(backendUrl, venueId, buildApiDeps(isDebug), syncFavoriteItemControls) : null
+  if (itemFavorites) refs.menuBody.before(favoriteItemStatus)
+  function syncFavoriteItemControls() {
+    if (!itemFavorites) return
+    favoriteItemStatus.textContent = shouldShowOrderMenu() ? itemFavorites.message() : ''
+    favoriteItemStatus.hidden = !favoriteItemStatus.textContent
+    for (const { item, favoriteButton } of itemRefs.values()) {
+      if (!favoriteButton) continue
+      const saved = itemFavorites.has(item.id)
+      favoriteButton.textContent = saved ? '♥' : '♡'
+      favoriteButton.setAttribute('aria-label', `${saved ? 'Убрать из избранного' : 'Добавить в избранное'} · ${item.name}`)
+      favoriteButton.setAttribute('aria-pressed', String(saved))
+      favoriteButton.dataset.favorite = String(saved)
+      favoriteButton.hidden = !itemFavorites.known()
+      favoriteButton.disabled = !itemFavorites.enabled()
+    }
+  }
   let itemDisposables: Array<() => void> = []
   let tableSnapshot = readOnlyPreview ? EMPTY_PREVIEW_TABLE_CONTEXT : getTableContext()
   let renderedOrderMenuMode: boolean | null = null
@@ -861,6 +899,12 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   let selectedOptionItemId: number | null = null
   let selectedOptionChoice: MenuItemOptionDto | null = null
   let replaceCartLineRef = options.replaceCartLineRef?.trim() || null
+  const favoriteTargetId = replaceCartLineRef || readOnlyPreview ? null : parsePositiveInt(routeParams.get('favoriteItemId'))
+  const favoriteTargetNotice = el('p', { className: 'status guest-menu-hint', text: 'Эта позиция сейчас недоступна. Выберите другую из меню.' })
+  favoriteTargetNotice.setAttribute('role', 'status')
+  favoriteTargetNotice.hidden = true
+  if (favoriteTargetId != null) refs.menuBody.before(favoriteTargetNotice)
+  let favoriteTargetInitialized = false
   let replacementInitialized = false
   let latestCategories: MenuCategoryDto[] = []
   let shiftExtensionAvailability: GuestShiftExtensionAvailability = {
@@ -1655,7 +1699,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       const featured = categories.flatMap(c => c.items).filter(i => i.isAvailable && i.featuredOrder != null)
         .sort((a, b) => a.featuredOrder! - b.featuredOrder! || a.id - b.id).slice(0, 6)
       if (featured.length) {
-        const section = renderMenuCategory({ id: -1, name: 'Рекомендуем', categoryType: 'OTHER', items: featured }, itemRefs, renderMenuItemPhoto)
+        const section = renderMenuCategory({ id: -1, name: 'Рекомендуем', categoryType: 'OTHER', items: featured }, itemRefs, renderMenuItemPhoto, Boolean(itemFavorites))
         section.classList.add('menu-featured')
         refs.menuBody.appendChild(section)
         updateMenuOrderState(getCartSnapshot())
@@ -1676,7 +1720,9 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     backButton.addEventListener('click', backHandler)
     itemDisposables.push(() => backButton.removeEventListener('click', backHandler))
     refs.menuBody.appendChild(backButton)
-    refs.menuBody.appendChild(renderMenuCategory(selectedCategory, itemRefs, renderMenuItemPhoto))
+    refs.menuBody.appendChild(renderMenuCategory(selectedCategory, itemRefs, renderMenuItemPhoto, Boolean(itemFavorites)))
+    const target = favoriteTargetId == null ? null : itemRefs.get(favoriteTargetId)
+    if (target?.isAvailable) target.row.dataset.favoriteTarget = 'true'
 
     updateMenuOrderState(getCartSnapshot())
     bindItemActions()
@@ -1685,7 +1731,9 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   menuRendererReady = true
 
   const bindItemActions = () => {
+    syncFavoriteItemControls()
     itemRefs.forEach((refs, itemId) => {
+      if (refs.favoriteButton && itemFavorites) refs.favoriteButton.onclick = () => void itemFavorites.toggle(itemId)
       const addHandler = () => {
         if (!canPlaceOrders()) {
           setMessage(resolveTableHint(tableSnapshot) ?? 'Сначала отсканируйте QR')
@@ -1832,6 +1880,8 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     refs.todayStaffSlot.replaceChildren()
     refs.todayStaffSlot.hidden = true
     refs.menuBody.replaceChildren()
+    favoriteItemStatus.hidden = true
+    favoriteTargetNotice.hidden = true
     if (readOnlyPreview) {
       refs.retryButton.hidden = true
     }
@@ -1982,6 +2032,14 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
         const menuData = detailsResult.data as MenuResponse
         const categories = menuData.categories ?? []
         latestCategories = categories
+        const targetCategory = favoriteTargetId == null ? null : categories.find(category =>
+          category.items.some(item => item.id === favoriteTargetId && item.isAvailable))
+        favoriteTargetNotice.hidden = favoriteTargetId == null || Boolean(targetCategory)
+        const openFavorite = targetCategory && !favoriteTargetInitialized
+        if (openFavorite) {
+          favoriteTargetInitialized = true
+          selectedCategoryId = targetCategory.id
+        }
         if (replaceCartLineRef && !replacementInitialized) {
           replacementInitialized = true
           const replacementLine = getCartSnapshot().items.get(replaceCartLineRef)
@@ -2011,6 +2069,16 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
           selectedOptionChoice = null
         }
         renderMenu(categories)
+        if (openFavorite && favoriteTargetId != null) {
+          const targetRow = itemRefs.get(favoriteTargetId)?.row
+          if (targetRow) window.requestAnimationFrame(() => {
+            if (!targetRow.isConnected) return
+            targetRow.tabIndex = -1
+            targetRow.focus({ preventScroll: true })
+            targetRow.scrollIntoView({ block: 'center' })
+          })
+        }
+        void itemFavorites?.load()
 
         const itemsToCache: MenuItemDto[] = categories.flatMap((category) => category.items)
         if (canPlaceOrders()) updateItemCache(
@@ -2116,6 +2184,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     dispatchStaffActionState()
     menuAbort?.abort()
     favoriteAbort?.abort()
+    itemFavorites?.dispose()
     staffAbort?.abort()
     stopStaffStatusPolling()
     extensionDispose()

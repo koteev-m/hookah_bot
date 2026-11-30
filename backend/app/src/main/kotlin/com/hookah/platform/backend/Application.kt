@@ -1519,6 +1519,8 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     )
                     guestFavoritesRoutes(
                         guestFavoritesRepository = guestFavoritesRepository,
+                        photos = menuItemPhotoService,
+                        maintenancePolicy = stagingMaintenancePolicy,
                     )
                     guestTableResolveRoutes(
                         transactions = guestOrderTransactionCoordinator,

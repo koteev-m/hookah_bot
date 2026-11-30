@@ -806,13 +806,16 @@ export type GuestFavoriteVenueDto = {
 
 export type GuestFavoriteItemsResponse = {
   items: GuestFavoriteItemDto[]
+  nextCursor?: string | null
 }
 
 export type GuestFavoriteItemDto = {
   itemId: number
   venueId: number
   categoryId: number
+  venueName: string
   name: string
   priceMinor: number
   currency: string
+  photoId?: string | null
 }

@@ -185,9 +185,7 @@ class GuestFavoritesRepository(private val dataSource: DataSource?) {
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use { connection ->
-                    if (!isVenueVisibleForGuest(connection, venueId) ||
-                        !isItemAvailableInVenue(connection, venueId, menuItemId)
-                    ) {
+                    if (!isItemVisibleForGuest(connection, venueId, menuItemId)) {
                         return@withContext false
                     }
                     upsertItemFavorite(connection, userId, venueId, menuItemId)
@@ -254,37 +252,49 @@ class GuestFavoritesRepository(private val dataSource: DataSource?) {
         userId: Long,
         venueId: Long,
         limit: Int = 20,
+    ): List<FavoriteMenuItem> = listFavoriteItems(userId, venueId, limit.coerceIn(1, 50))
+
+    internal suspend fun listFavoriteItems(
+        userId: Long,
+        venueId: Long?,
+        limit: Int,
+        before: FavoriteItemCursor? = null,
     ): List<FavoriteMenuItem> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
+        val venueFilter = if (venueId == null) "" else "AND fi.venue_id = ?"
+        val beforeFilter = if (before == null) "" else "AND (fi.created_at, fi.menu_item_id) < (?, ?)"
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use { connection ->
                     connection.prepareStatement(
                         """
-                        SELECT mi.id, mi.venue_id, mi.category_id, mi.name, mi.price_minor, mi.currency, fi.created_at
+                        SELECT mi.id, mi.venue_id, mi.category_id, mi.name, mi.price_minor, mi.currency,
+                               fi.created_at, v.name AS venue_name
                         FROM guest_favorite_items fi
-                        JOIN menu_items mi ON mi.id = fi.menu_item_id
+                        JOIN menu_items mi ON mi.id = fi.menu_item_id AND mi.venue_id = fi.venue_id
+                        $FAVORITE_ITEM_VISIBILITY_JOINS
                         WHERE fi.user_id = ?
-                          AND fi.venue_id = ?
-                          AND mi.venue_id = fi.venue_id
-                          AND mi.is_available = true
-                        ORDER BY fi.created_at DESC, mi.id DESC
+                          $venueFilter
+                          $beforeFilter
+                          AND $FAVORITE_ITEM_VISIBILITY_FILTER
+                        ORDER BY fi.created_at DESC, fi.menu_item_id DESC
                         LIMIT ?
                         """.trimIndent(),
                     ).use { statement ->
-                        statement.setLong(1, userId)
-                        statement.setLong(2, venueId)
-                        statement.setInt(3, limit.coerceIn(1, 50))
-                        statement.executeQuery().use { rs ->
-                            val result = mutableListOf<FavoriteMenuItem>()
-                            while (rs.next()) {
-                                result.add(rs.toFavoriteMenuItem())
-                            }
-                            result
+                        var index = 1
+                        statement.setLong(index++, userId)
+                        if (venueId != null) statement.setLong(index++, venueId)
+                        if (before != null) {
+                            statement.setTimestamp(index++, Timestamp.from(before.createdAt))
+                            statement.setLong(index++, before.itemId)
+                        }
+                        statement.setInt(index, limit.coerceIn(1, 51))
+                        statement.executeQuery().use { rows ->
+                            buildList { while (rows.next()) add(rows.toFavoriteMenuItem()) }
                         }
                     }
                 }
-            } catch (e: SQLException) {
+            } catch (_: SQLException) {
                 throw DatabaseUnavailableException()
             }
         }
@@ -315,25 +325,24 @@ class GuestFavoritesRepository(private val dataSource: DataSource?) {
         }
     }
 
-    private fun isItemAvailableInVenue(
+    private fun isItemVisibleForGuest(
         connection: Connection,
         venueId: Long,
         menuItemId: Long,
-    ): Boolean {
+    ): Boolean =
         connection.prepareStatement(
             """
             SELECT 1
-            FROM menu_items
-            WHERE id = ?
-              AND venue_id = ?
-              AND is_available = true
+            FROM menu_items mi
+            $FAVORITE_ITEM_VISIBILITY_JOINS
+            WHERE mi.id = ? AND mi.venue_id = ?
+              AND $FAVORITE_ITEM_VISIBILITY_FILTER
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, menuItemId)
             statement.setLong(2, venueId)
-            statement.executeQuery().use { rs -> return rs.next() }
+            statement.executeQuery().use { it.next() }
         }
-    }
 
     private fun upsertVenueFavorite(
         connection: Connection,
@@ -419,6 +428,27 @@ data class FavoriteVenue(
     val createdAt: Instant? = null,
 )
 
+internal data class FavoriteItemCursor(
+    val createdAt: Instant,
+    val itemId: Long,
+)
+
+private val openSubscriptionStatuses =
+    SubscriptionStatus.entries.filterNot(SubscriptionStatus::isBlockedForGuest).joinToString(", ") { "'${it.wire}'" }
+
+private const val FAVORITE_ITEM_VISIBILITY_JOINS = """
+    $GUEST_MENU_ITEM_CATEGORY_JOIN
+    JOIN venues v ON v.id = mi.venue_id
+    LEFT JOIN venue_subscriptions vs ON vs.venue_id = v.id
+"""
+
+private val FAVORITE_ITEM_VISIBILITY_FILTER =
+    """
+    $GUEST_MENU_ITEM_AVAILABILITY
+    AND v.status = '${VenueStatus.PUBLISHED.dbValue}'
+    AND (vs.venue_id IS NULL OR LOWER(vs.status) IN ($openSubscriptionStatuses))
+    """.trimIndent()
+
 data class FavoriteMenuItem(
     val itemId: Long,
     val venueId: Long,
@@ -426,6 +456,8 @@ data class FavoriteMenuItem(
     val name: String,
     val priceMinor: Long,
     val currency: String,
+    val venueName: String,
+    val createdAt: Instant,
 )
 
 private fun ResultSet.toFavoriteVenue(): FavoriteVenue =
@@ -445,4 +477,6 @@ private fun ResultSet.toFavoriteMenuItem(): FavoriteMenuItem =
         name = getString("name"),
         priceMinor = getLong("price_minor"),
         currency = getString("currency"),
+        venueName = getString("venue_name"),
+        createdAt = getTimestamp("created_at").toInstant(),
     )

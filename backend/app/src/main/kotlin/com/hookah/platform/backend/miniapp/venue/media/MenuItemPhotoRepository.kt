@@ -75,19 +75,35 @@ internal class MenuItemPhotoRepository(
             c.query(
                 """
                 SELECT p.id, p.object_key, p.checksum_sha256, p.size_bytes, p.mime_type
-                FROM menu_item_photos p
-                JOIN menu_items i ON (i.venue_id,i.id)=(p.venue_id,p.item_id)
-                JOIN menu_categories cat ON cat.id=i.category_id AND cat.venue_id=i.venue_id
-                JOIN venues v ON v.id=i.venue_id
-                JOIN venue_subscriptions s ON s.venue_id=v.id
-                WHERE p.venue_id=? AND p.item_id=? AND p.current_slot=1
-                  AND i.is_available AND cat.is_active AND v.status='PUBLISHED'
-                  AND s.status IN ('TRIAL','ACTIVE','PAST_DUE')
+                $GUEST_CURRENT_PHOTO_VISIBILITY
+                  AND p.venue_id=? AND p.item_id=?
                 """,
                 scope.venue,
                 scope.item,
             ) { if (it.next()) it.reference() else null }
         }
+
+    suspend fun guestIds(scopes: List<MenuPhotoScope>): Map<MenuPhotoScope, String> {
+        if (scopes.isEmpty()) return emptyMap()
+        val placeholders = scopes.joinToString(",") { "(?,?)" }
+        val parameters = scopes.flatMap { listOf(it.venue, it.item) }.toTypedArray()
+        return tx { c ->
+            c.query(
+                """
+                SELECT p.venue_id, p.item_id, p.id
+                $GUEST_CURRENT_PHOTO_VISIBILITY
+                  AND (p.venue_id, p.item_id) IN ($placeholders)
+                """,
+                *parameters,
+            ) { rows ->
+                buildMap {
+                    while (rows.next()) {
+                        put(MenuPhotoScope(rows.getLong(1), rows.getLong(2)), rows.getString(3))
+                    }
+                }
+            }
+        }
+    }
 
     suspend fun reserve(upload: MenuPhotoUpload): MenuPhotoReservation =
         tx { c ->
@@ -384,6 +400,17 @@ internal class MenuItemPhotoRepository(
         }
 
     private companion object {
+        const val GUEST_CURRENT_PHOTO_VISIBILITY = """
+            FROM menu_item_photos p
+            JOIN menu_items i ON (i.venue_id,i.id)=(p.venue_id,p.item_id)
+            JOIN menu_categories cat ON cat.id=i.category_id AND cat.venue_id=i.venue_id
+            JOIN venues v ON v.id=i.venue_id
+            JOIN venue_subscriptions s ON s.venue_id=v.id
+            WHERE p.current_slot=1
+              AND i.is_available AND cat.is_active AND v.status='PUBLISHED'
+              AND s.status IN ('TRIAL','ACTIVE','PAST_DUE')
+        """
+
         val UPLOAD_TTL: Duration = Duration.ofMinutes(10)
         val CLEANUP_RETRY: Duration = Duration.ofMinutes(1)
         val RETENTION: Duration = Duration.ofDays(7)
