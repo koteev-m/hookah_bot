@@ -1,5 +1,23 @@
 # Project Status
 
+## HT-VENUE-PROMOTION-OPEN-END-001 — локальная приёмка пройдена
+
+Ветка `codex/ht-venue-promotion-open-end-001` в worktree `hookah_bot_ANT_parallel`,
+база `1fb013fddf9e659b0411117169528b6bee5447eb`. Owner/Manager задают начало и
+необязательное окончание информационной акции в Bot и Venue Mini App. Использован
+существующий nullable `ends_at`. Видимость гостей учитывает начало, статус и
+доступность заведения.
+
+Локально прошёл 281 профильный backend-тест, включая
+`VenuePromotionOpenEndPostgresTest` на PostgreSQL 17.11, реальном Ktor, Chromium и
+синтетическом Telegram. Сборка Mini App и 32 профильных Playwright-теста прошли.
+Независимое ревью подтвердило исправления для точности даты, часового пояса и
+атомарного завершения Telegram-диалога. Контракт описан в Growth, Product Spec и
+Testing / QA, пункт roadmap актуализирован.
+
+Граница задачи — commit, push и Draft PR с проверкой точного remote SHA.
+Проверка в реальной Telegram WebView и staging smoke относятся к отдельному выпуску.
+
 ## HT-VENUE-SETTINGS-PARITY-001 — настройки уведомлений заведения
 
 Владелец управляет тремя флагами чата персонала из Venue Mini App и Telegram Bot.

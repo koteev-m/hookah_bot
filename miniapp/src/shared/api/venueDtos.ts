@@ -178,7 +178,7 @@ export type VenuePromotionMutationRequest = {
   description: string
   terms?: string | null
   startsAt: string
-  endsAt: string
+  endsAt: string | null
   templateType: VenuePromotionTemplateType
   rule?: VenuePromotionRuleMutationRequest | null
 }
