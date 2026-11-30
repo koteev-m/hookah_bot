@@ -8,6 +8,7 @@ import software.amazon.awssdk.core.sync.ResponseTransformer
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.model.S3Exception
 import software.amazon.awssdk.services.s3.model.StorageClass
+import java.time.Duration
 
 interface VenueInfoMediaStorage : AutoCloseable {
     val available: Boolean
@@ -18,6 +19,11 @@ interface VenueInfoMediaStorage : AutoCloseable {
     )
 
     suspend fun get(key: String): ByteArray?
+
+    suspend fun get(
+        key: String,
+        timeout: Duration,
+    ): ByteArray? = get(key)
 
     suspend fun delete(key: String)
 
@@ -57,11 +63,26 @@ class R2VenueInfoMediaStorage(private val client: S3Client, private val bucket: 
         Unit
     }
 
-    override suspend fun get(key: String): ByteArray? =
+    override suspend fun get(key: String): ByteArray? = getObject(key, null)
+
+    override suspend fun get(
+        key: String,
+        timeout: Duration,
+    ): ByteArray? = getObject(key, timeout)
+
+    private suspend fun getObject(
+        key: String,
+        timeout: Duration?,
+    ): ByteArray? =
         safe(key) {
             try {
                 client.getObject(
-                    { it.bucket(bucket).key(key) },
+                    { request ->
+                        request.bucket(bucket).key(key)
+                        if (timeout != null) {
+                            request.overrideConfiguration { it.apiCallTimeout(timeout).apiCallAttemptTimeout(timeout) }
+                        }
+                    },
                     ResponseTransformer { response, stream ->
                         if (response.contentLength() > VENUE_INFO_MEDIA_MAX_BYTES) {
                             throw VenueInfoMediaUnavailableException()

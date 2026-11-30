@@ -1,4 +1,4 @@
-import { requestApi, type RequestDependencies } from './request'
+import { requestApi, requestBinary, type RequestDependencies } from './request'
 import type {
   ActiveOrderResponse,
   AddBatchRequest,
@@ -122,6 +122,22 @@ export async function guestGetVenueMenu(
   signal?: AbortSignal
 ): Promise<ApiResult<MenuResponse>> {
   return requestApi<MenuResponse>(backendUrl, `/api/guest/venue/${venueId}/menu`, { signal }, deps)
+}
+
+export function guestGetMenuItemPhoto(
+  backendUrl: string,
+  venueId: number,
+  itemId: number,
+  photoId: string,
+  deps: RequestDependencies,
+  signal: AbortSignal
+) {
+  return requestBinary(
+    backendUrl,
+    `/api/guest/venue/${venueId}/menu/items/${itemId}/photo/${encodeURIComponent(photoId)}`,
+    { signal, cache: 'no-store' },
+    deps
+  )
 }
 
 export async function guestGetVenueInfoSections(

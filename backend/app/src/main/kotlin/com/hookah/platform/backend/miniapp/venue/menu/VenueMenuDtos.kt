@@ -7,6 +7,7 @@ data class VenueMenuResponse(
     val venueId: Long,
     val categories: List<VenueMenuCategoryDto>,
     val featuredVersion: String,
+    val photoUploadAvailable: Boolean = false,
 )
 
 @Serializable
@@ -40,6 +41,7 @@ data class VenueMenuItemDto(
     val supportsBaseFlavorProfiles: Boolean = false,
     val missingBaseFlavorProfilesCount: Int = 0,
     val options: List<VenueMenuOptionDto>,
+    val photoId: String? = null,
 )
 
 @Serializable

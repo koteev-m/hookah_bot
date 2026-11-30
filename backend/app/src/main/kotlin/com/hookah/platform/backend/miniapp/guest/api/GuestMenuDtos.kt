@@ -28,6 +28,7 @@ data class MenuItemDto(
     val description: String? = null,
     val featuredOrder: Int? = null,
     val options: List<MenuItemOptionDto> = emptyList(),
+    val photoId: String? = null,
 )
 
 @Serializable

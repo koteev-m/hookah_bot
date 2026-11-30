@@ -284,10 +284,7 @@ def reconcile_backlog(args, hold):
 
 
 def recovery_inventory(plan):
-    sql = (PROFILE / "recovery-admission.sql").read_text().rstrip().removesuffix(";")
-    if plan_schema(json.loads(plan.read_bytes())) == 147:
-        sql += " AND NOT EXISTS (SELECT FROM bot_prepared_checkouts) AND NOT EXISTS (SELECT FROM guest_visit_generations)"
-    return sql + ";"
+    return profile.recovery_admission_sql(plan_schema(json.loads(plan.read_bytes())))
 
 
 def accept_recovery(args, hold):
@@ -549,7 +546,7 @@ def successor_enrollment(args):
     db = profile.database_identity(plan)
     require(record.get("pristine") == db and pg == db["container"] == record["resources"]["postgres"],
             "not the freshly initialized successor cluster")
-    profile.require_empty_enrollment(pg)
+    profile.require_empty_enrollment(pg, plan_schema(doc))
     target = {"installation": installation, "release": profile.release_identity(doc),
               "database": db, "recipient": args.recipient}
     if args.action == "successor-target":

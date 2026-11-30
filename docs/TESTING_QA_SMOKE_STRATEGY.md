@@ -74,6 +74,18 @@ Require rollback to reject a mismatched image and incompatible schema, restore t
 compatible pair, and retain the same PostgreSQL and closed HTTPS.
 [Production operator procedure](PRODUCTION_PILOT.md#копия-и-восстановление-production-media).
 
+## Structured menu item photos
+
+Build Mini App and run `MenuItemPhotoPostgresTest` with `RUN_MENU_PHOTO_BROWSER=1` on
+PostgreSQL 17 and loopback Ktor. Chromium uses signed synthetic Telegram identities and the
+real HTTP routes. The test uploads through Venue Mini App, replaces and deletes through Bot,
+and verifies the Guest thumbnail and full image, an item without a photo, stale URLs, scope,
+menu shift-check, stop-list and subscription restrictions. The repository test exercises
+concurrent upload, stale delivery, failed replacement and seven-day cleanup with a test clock.
+Run `VenueInfoMediaStorageTest` for signed loopback S3 requests and the optional Bot read
+deadline. For restore, the existing production media restore fixture includes exact V147/V148
+compatibility plus V149 photo inventory, archive checksums, later metadata and guarded repair.
+
 ## Portable Mini App release — HT-PORTABLE-RELEASE-SAME-ORIGIN-01
 
 Release auth/API/media resolve against `window.location.origin`; launch/query parameters and

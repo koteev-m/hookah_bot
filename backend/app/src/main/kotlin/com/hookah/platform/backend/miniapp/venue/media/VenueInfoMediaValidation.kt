@@ -30,9 +30,23 @@ data class ValidatedVenueInfoMedia(val bytes: ByteArray, val mime: String) {
 }
 
 object VenueInfoMediaValidation {
+    fun validateImage(
+        bytes: ByteArray,
+        declared: String?,
+    ): ValidatedVenueInfoMedia = validate(bytes, declared, allowPdf = false)
+
     fun validate(
         bytes: ByteArray,
         declared: String?,
+        pdfValidator: (
+            ByteArray,
+        ) -> Unit = com.hookah.platform.backend.miniapp.venue.media.pdf.PdfWorkerClient()::validate,
+    ): ValidatedVenueInfoMedia = validate(bytes, declared, true, pdfValidator)
+
+    private fun validate(
+        bytes: ByteArray,
+        declared: String?,
+        allowPdf: Boolean,
         pdfValidator: (
             ByteArray,
         ) -> Unit = com.hookah.platform.backend.miniapp.venue.media.pdf.PdfWorkerClient()::validate,
@@ -54,6 +68,7 @@ object VenueInfoMediaValidation {
         }
         try {
             if (mime == "application/pdf") {
+                if (!allowPdf) throw VenueInfoMediaInvalidException("Выберите фотографию JPEG или PNG.")
                 VenueInfoPdfPreflight.check(bytes)
                 pdfValidator(bytes)
                 return ValidatedVenueInfoMedia(bytes, mime)

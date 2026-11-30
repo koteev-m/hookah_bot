@@ -27,9 +27,11 @@ import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { formatPrice } from '../shared/ui/price'
+import { menuPhotoId } from '../shared/ui/menuPhoto'
 import { showToast } from '../shared/ui/toast'
 
 import { menuDescriptionLength, normalizeMenuDescription } from '../shared/validation/menuDescription'
+import { createVenueMenuPhotoEditor } from './venueMenuPhoto'
 
 const DEFAULT_CURRENCY = 'RUB'
 
@@ -417,6 +419,7 @@ type MutationFailureHandler = (message: string) => void
 type MenuMutationHandlers = {
   expandedFlavorIds: Set<number>
   canFocusEditor: () => boolean
+  renderPhotoEditor: (item: VenueMenuItemDto) => HTMLElement | null
   onEditItem: (
     item: VenueMenuItemDto,
     name: string,
@@ -645,6 +648,7 @@ function renderItemRow(
   row.dataset.itemId = String(item.id)
   if (isHookah) row.classList.add('venue-menu-hookah')
   const feedback = buildMutationFeedback()
+  const photoEditor = handlers.renderPhotoEditor(item)
 
   const renderReadOnly = () => {
     const info = el('div', { className: 'venue-menu-item-info' })
@@ -715,7 +719,7 @@ function renderItemRow(
 
     row.replaceChildren(info, primaryActions)
     if (optionSection) row.appendChild(optionSection)
-    append(row, secondaryActions, feedback)
+    append(row, photoEditor, secondaryActions, feedback)
   }
 
   const renderOptionSection = () => {
@@ -856,6 +860,7 @@ function renderItemRow(
     append(actions, save, cancel)
     append(form, name.field, price.field, description.field, clear, actions)
     row.replaceChildren(form, feedback)
+    if (photoEditor) row.appendChild(photoEditor)
     if (handlers.canFocusEditor()) name.input.focus()
   }
 
@@ -1047,6 +1052,26 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
   let programmaticScrollPosition: { x: number; y: number } | null = null
   let activeInteractionScrollFrame: number | null = null
   let menu: VenueMenuCategoryDto[] = []
+  let photoUploadAvailable = false
+  const photoEditors = new Map<number, ReturnType<typeof createVenueMenuPhotoEditor>>()
+  const renderPhotoEditor = (item: VenueMenuItemDto) => {
+    const photoId = menuPhotoId(item.photoId)
+    if (!canManage || (!photoUploadAvailable && !photoId)) return null
+    let editor = photoEditors.get(item.id)
+    if (!editor) {
+      editor = createVenueMenuPhotoEditor({
+        backendUrl, venueId, itemId: item.id, deps,
+        onChange: (id) => {
+          const current = findItemById(item.id)
+          if (current) current.photoId = id
+        },
+        onRefresh: () => loadMenu()
+      })
+      photoEditors.set(item.id, editor)
+    }
+    editor.sync(item.name, photoId, photoUploadAvailable)
+    return editor.element
+  }
   const featuredPanel = el('details', { className: 'card venue-menu-featured' })
   if (canManage) refs.editingDetails.before(featuredPanel)
   let featuredExpected: number[] | null = null
@@ -2128,6 +2153,13 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
       else expandedFlavorIds.delete(id)
     })
     refs.categories.replaceChildren()
+    photoEditors.forEach((editor, itemId) => {
+      const item = findItemById(itemId)
+      if (!item || (!photoUploadAvailable && !menuPhotoId(item.photoId))) {
+        editor.dispose()
+        photoEditors.delete(itemId)
+      }
+    })
     refs.editingCategoryCount.textContent = String(menu.length)
     refs.editingItemCount.textContent = String(
       menu.reduce((total, category) => total + category.items.length, 0)
@@ -2151,6 +2183,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
           {
           expandedFlavorIds,
           canFocusEditor: () => programmaticRestoreDepth === 0,
+          renderPhotoEditor,
           onExpandedChange: (categoryId, expanded) => {
             if (expanded) expandedCategoryIds.add(categoryId)
             else expandedCategoryIds.delete(categoryId)
@@ -2490,6 +2523,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
         : null
     if (currentInteractionContext) refs.categories.style.overflowAnchor = 'none'
     menu = result.data.categories
+    photoUploadAvailable = result.data.photoUploadAvailable === true
     featuredServerVersion = typeof result.data.featuredVersion === 'string' && /^(0|[1-9]\d*)$/.test(result.data.featuredVersion) ? result.data.featuredVersion : null
     featuredServerIds = featuredIds()
     renderFeatured()
@@ -2907,6 +2941,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
     loadAbort = null
     confirmAbort = null
     clearShiftDraft()
+    photoEditors.forEach(editor => editor.dispose())
     disposables.forEach((dispose) => dispose())
   }
 }

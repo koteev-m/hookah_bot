@@ -16,6 +16,9 @@ import com.hookah.platform.backend.api.OrderIdempotencyPayloadMismatchException
 import com.hookah.platform.backend.api.ServiceSuspendedException
 import com.hookah.platform.backend.api.ShiftExtensionTermsChangedException
 import com.hookah.platform.backend.api.SubscriptionBlockedException
+import com.hookah.platform.backend.api.VenueInfoMediaConflictException
+import com.hookah.platform.backend.api.VenueInfoMediaInvalidException
+import com.hookah.platform.backend.api.VenueInfoMediaUnavailableException
 import com.hookah.platform.backend.api.VenueTimezoneChangeConflictException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
@@ -90,6 +93,10 @@ import com.hookah.platform.backend.miniapp.venue.VenuePublicationSource
 import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.miniapp.venue.appendStaffCallStatusAuditBestEffort
+import com.hookah.platform.backend.miniapp.venue.media.MenuItemPhotoService
+import com.hookah.platform.backend.miniapp.venue.media.MenuPhotoScope
+import com.hookah.platform.backend.miniapp.venue.media.VENUE_INFO_MEDIA_MAX_BYTES
+import com.hookah.platform.backend.miniapp.venue.media.menuPhotoUuid
 import com.hookah.platform.backend.miniapp.venue.menu.BASE_FLAVOR_PROFILE_ALREADY_EXISTS_MESSAGE
 import com.hookah.platform.backend.miniapp.venue.menu.HookahFlavorProfileService
 import com.hookah.platform.backend.miniapp.venue.menu.INITIAL_VENUE_MENU_CATEGORY_SEEDS
@@ -247,6 +254,7 @@ import com.hookah.platform.backend.telegram.db.VenueStatsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -345,6 +353,7 @@ class TelegramBotRouter internal constructor(
     private val venueOnboardingService: VenueOnboardingService =
         VenueOnboardingService(venueConnectionRequestRepository),
     private val scope: CoroutineScope,
+    private val menuItemPhotoService: MenuItemPhotoService? = null,
     private val venueInfoMediaService: com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaService? = null,
     private val venueInfoSectionsRepository: VenueInfoSectionsRepository = VenueInfoSectionsRepository(null),
     private val venueInfoSectionMediaRepository: VenueInfoSectionMediaRepository =
@@ -1029,6 +1038,23 @@ class TelegramBotRouter internal constructor(
             return
         }
         val state = dialogStateRepository.get(chatId)
+        if (message.chat.type == "private" && state.state in
+            setOf(
+                DialogStateType.OWNER_MENU_PHOTO_UPLOAD,
+                DialogStateType.OWNER_MENU_PHOTO_DELETE,
+            )
+        ) {
+            if (command != null || !text.isNullOrBlank() && isBotNavigationActionText(text)) {
+                dialogStateRepository.clear(chatId)
+                if (command?.name == "/cancel") {
+                    enqueueMessage(chatId, "Действие с фото отменено.")
+                    return
+                }
+            } else if (state.state == DialogStateType.OWNER_MENU_PHOTO_UPLOAD) {
+                uploadBotMenuPhoto(message, state)
+                return
+            }
+        }
         if (command != null && isVenueConnectionDialogState(state.state)) {
             dialogStateRepository.clear(chatId)
         }
@@ -2300,6 +2326,9 @@ class TelegramBotRouter internal constructor(
                 removeVenueOwnerOrderMenuItemFromStopList(chatId, callbackQuery.from.id, data)
             data?.startsWith("owner_venue_order_menu_stoplist:") == true ->
                 showVenueOwnerOrderMenuStopList(chatId, callbackQuery.from.id, data)
+            data?.startsWith("mip:") == true || data?.startsWith("mip_u:") == true ||
+                data?.startsWith("mip_d:") == true || data?.startsWith("mip_dc:") == true ->
+                if (sourceChatType == "private") handleOwnerMenuPhoto(chatId, callbackQuery.from.id, data) else Unit
             data?.startsWith("owner_venue_order_menu_item_add:") == true ->
                 promptVenueOwnerOrderMenuAddItem(chatId, callbackQuery.from.id, data)
             data?.startsWith("owner_venue_order_menu_item_more:") == true ->
@@ -19818,8 +19847,230 @@ class TelegramBotRouter internal constructor(
                 itemId = itemId,
                 isAvailable = item.isAvailable,
                 showFlavorProfile = isHookahMenuSection(category),
+                showPhoto =
+                    menuItemPhotoService?.let {
+                        it.available || it.managedId(MenuPhotoScope(venueId, itemId), userId) != null
+                    } == true,
             ),
         )
+    }
+
+    private suspend fun handleOwnerMenuPhoto(
+        chatId: Long,
+        actor: Long,
+        data: String,
+    ) {
+        val service = menuItemPhotoService ?: return
+        val parts = data.split(':')
+        try {
+            if (parts.first() == "mip_dc") {
+                val state = dialogStateRepository.get(chatId)
+                val scope = menuPhotoDialogScope(state, actor)
+                if (state.state != DialogStateType.OWNER_MENU_PHOTO_DELETE ||
+                    scope == null || parts.getOrNull(1) != state.payload["request"]
+                ) {
+                    enqueueMessage(chatId, "Откройте фото позиции и подтвердите удаление заново.")
+                    return
+                }
+                val id = state.payload["previous"]?.let(::menuPhotoUuid) ?: throw NotFoundException()
+                service.delete(scope, actor, id)
+                dialogStateRepository.clear(chatId)
+                enqueueMessage(chatId, "Фото удалено из меню.")
+                return
+            }
+            val venue = parts.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0 } ?: return
+            val item = parts.getOrNull(2)?.toLongOrNull()?.takeIf { it > 0 } ?: return
+            val scope = MenuPhotoScope(venue, item)
+            val id = service.managedId(scope, actor)
+            val request = UUID.randomUUID().toString()
+            val payload =
+                mapOf(
+                    "venue" to venue.toString(),
+                    "item" to item.toString(),
+                    "actor" to actor.toString(),
+                    "request" to request,
+                    "previous" to id?.toString().orEmpty(),
+                )
+            when (parts.first()) {
+                "mip_u" -> {
+                    if (!service.available) {
+                        enqueueMessage(chatId, "Загрузка фото временно недоступна.")
+                        return
+                    }
+                    dialogStateRepository.set(chatId, DialogState(DialogStateType.OWNER_MENU_PHOTO_UPLOAD, payload))
+                    val action = if (id == null) "добавить" else "заменить"
+                    enqueueMessage(
+                        chatId,
+                        "Отправьте одно фото JPEG или PNG до 10 МБ, чтобы $action фото позиции. /cancel — отменить.",
+                    )
+                }
+                "mip_d" -> {
+                    if (id == null) throw NotFoundException()
+                    dialogStateRepository.set(chatId, DialogState(DialogStateType.OWNER_MENU_PHOTO_DELETE, payload))
+                    enqueueMessage(
+                        chatId,
+                        "Удалить фото позиции? Оно сразу исчезнет из меню. Уже полученные копии останутся.",
+                        InlineKeyboardMarkup(
+                            listOf(listOf(InlineKeyboardButton("Удалить фото", callbackData = "mip_dc:$request"))),
+                        ),
+                    )
+                }
+                else -> {
+                    if (id != null && service.available) {
+                        try {
+                            sendMenuPhoto(chatId, service.managedBytes(scope, actor, id))
+                        } catch (e: ApiException) {
+                            if (e is ForbiddenException) throw e
+                            enqueueMessage(chatId, "Не удалось показать фото. Его можно заменить или удалить.")
+                        }
+                    }
+                    val rows =
+                        buildList {
+                            if (service.available) {
+                                val label = if (id == null) "Добавить фото" else "Заменить фото"
+                                add(listOf(InlineKeyboardButton(label, callbackData = "mip_u:$venue:$item")))
+                            }
+                            if (id != null) {
+                                add(listOf(InlineKeyboardButton("Удалить фото", callbackData = "mip_d:$venue:$item")))
+                            }
+                        }
+                    val text = if (id == null) "У позиции пока нет фото." else "Фото позиции"
+                    enqueueMessage(chatId, text, InlineKeyboardMarkup(rows).takeIf { rows.isNotEmpty() })
+                }
+            }
+        } catch (e: ApiException) {
+            enqueueMessage(chatId, menuPhotoError(e))
+        }
+    }
+
+    private suspend fun uploadBotMenuPhoto(
+        message: Message,
+        state: DialogState,
+    ) {
+        val chatId = message.chat.id
+        val actor = message.fromUser?.id ?: return
+        val scope = menuPhotoDialogScope(state, actor) ?: return
+        val service = menuItemPhotoService ?: return
+        val photo = message.photo?.maxByOrNull { it.width.toLong() * it.height }
+        val document = message.document
+        val fileId = photo?.fileId ?: document?.fileId
+        val size = photo?.fileSize ?: document?.fileSize
+        if (fileId == null || size != null && size > VENUE_INFO_MEDIA_MAX_BYTES) {
+            enqueueMessage(chatId, "Отправьте JPEG или PNG до 10 МБ. /cancel — отменить.")
+            return
+        }
+        try {
+            val request = UUID.nameUUIDFromBytes("${state.payload["request"]}:${message.messageId}".toByteArray())
+            val previous = state.payload["previous"]?.takeIf { it.isNotEmpty() }?.let(::menuPhotoUuid)
+            service.upload(scope, actor, request, previous, document?.mimeType) {
+                apiClient.downloadFile(fileId, VENUE_INFO_MEDIA_MAX_BYTES)?.bytes
+                    ?: throw VenueInfoMediaUnavailableException()
+            }
+            if (dialogStateRepository.get(chatId) == state) dialogStateRepository.clear(chatId)
+            enqueueMessage(
+                chatId,
+                "Фото позиции сохранено.",
+                InlineKeyboardMarkup(
+                    listOf(
+                        listOf(InlineKeyboardButton("Фото позиции", callbackData = "mip:${scope.venue}:${scope.item}")),
+                    ),
+                ),
+            )
+        } catch (e: ApiException) {
+            enqueueMessage(chatId, menuPhotoError(e))
+        }
+    }
+
+    private fun menuPhotoDialogScope(
+        state: DialogState,
+        actor: Long,
+    ): MenuPhotoScope? {
+        if (state.payload["actor"] != actor.toString()) return null
+        val venue = state.payload["venue"]?.toLongOrNull() ?: return null
+        val item = state.payload["item"]?.toLongOrNull() ?: return null
+        return MenuPhotoScope(venue, item)
+    }
+
+    private fun menuPhotoError(error: ApiException): String =
+        when (error) {
+            is ForbiddenException -> "Управлять фото может владелец или менеджер этого заведения."
+            is NotFoundException -> "Позиция или фото больше недоступны. Откройте карточку позиции заново."
+            is VenueInfoMediaConflictException ->
+                "Фото изменилось. Откройте карточку позиции заново."
+            is VenueInfoMediaInvalidException ->
+                "Отправьте JPEG или PNG до 10 МБ. /cancel — отменить."
+            else -> "Не удалось выполнить действие с фото. Проверьте карточку позиции и попробуйте снова."
+        }
+
+    private suspend fun enqueueGuestMenuPhoto(
+        chatId: Long,
+        actor: Long,
+        context: ResolvedChatContext,
+        item: Long,
+    ) {
+        val service = menuItemPhotoService ?: return
+        try {
+            val scope = MenuPhotoScope(context.table.venueId, item)
+            val photo = service.guestId(scope) ?: return
+            outboxEnqueuer.enqueueGuestMenuPhoto(
+                chatId,
+                GuestMenuPhotoDelivery(
+                    scope.venue,
+                    context.table.tableId,
+                    context.tableSessionId,
+                    context.visitGeneration,
+                    actor,
+                    item,
+                    photo.toString(),
+                    Instant.now().plusSeconds(30).epochSecond,
+                ),
+            )
+        } catch (_: ApiException) {
+            // The optional photo must not interrupt order interactions.
+        }
+    }
+
+    internal suspend fun dispatchGuestMenuPhoto(
+        message: com.hookah.platform.backend.telegram.db.TelegramOutboxMessage,
+        payload: kotlinx.serialization.json.JsonElement,
+        client: TelegramApiClient,
+    ): TelegramCallResult {
+        val service = menuItemPhotoService ?: return TelegramCallResult.TrafficDenied
+        val delivery =
+            runCatching {
+                json.decodeFromJsonElement(GuestMenuPhotoDelivery.serializer(), payload)
+            }.getOrNull() ?: return TelegramCallResult.TrafficDenied
+        if (message.chatId <= 0) return TelegramCallResult.TrafficDenied
+        val scope = MenuPhotoScope(delivery.venueId, delivery.itemId)
+
+        suspend fun stillBound(): Boolean {
+            if (Instant.now().epochSecond >= delivery.expiresAtEpochSeconds) return false
+            val visit = (loadContext(message.chatId) as? LoadContextResult.Loaded)?.context ?: return false
+            return visit.userId == delivery.actor && visit.table.venueId == scope.venue &&
+                visit.table.tableId == delivery.tableId && visit.tableSessionId == delivery.sessionId &&
+                visit.visitGeneration == delivery.generation
+        }
+        withTimeoutOrNull(4_000) {
+            try {
+                if (!stillBound()) return@withTimeoutOrNull
+                val id = menuPhotoUuid(delivery.photoId)
+                val photo = service.guestBytes(scope, id, storageTimeout = java.time.Duration.ofSeconds(2))
+                if (stillBound() && service.guestId(scope) == id) sendMenuPhoto(message.chatId, photo, client)
+            } catch (_: ApiException) {
+                // Stale or unavailable media is dropped without affecting the order UI.
+            }
+        }
+        return TelegramCallResult.Success(responseJson = null)
+    }
+
+    private suspend fun sendMenuPhoto(
+        chatId: Long,
+        photo: TelegramDownloadedFile,
+        client: TelegramApiClient = apiClient,
+    ) {
+        val mime = photo.contentType ?: return
+        val extension = if (mime == io.ktor.http.ContentType.Image.PNG) "png" else "jpg"
+        client.sendPhotoBytes(chatId, photo.bytes, "menu-item.$extension", photoContentType = mime)
     }
 
     private suspend fun showVenueOwnerOrderMenuItemFlavors(
@@ -29511,6 +29762,7 @@ class TelegramBotRouter internal constructor(
                 ),
                 sourceMessageId = sourceMessageId,
             )
+            enqueueGuestMenuPhoto(chatId, actorUserId, context, item.id)
             return
         }
         val currentTab = resolveCurrentBotTab(chatId, context, cartActivity = true) ?: return
@@ -29544,6 +29796,7 @@ class TelegramBotRouter internal constructor(
             ),
             sourceMessageId = sourceMessageId,
         )
+        enqueueGuestMenuPhoto(chatId, actorUserId, context, item.id)
     }
 
     private suspend fun addBotMenuItemOptionToCart(

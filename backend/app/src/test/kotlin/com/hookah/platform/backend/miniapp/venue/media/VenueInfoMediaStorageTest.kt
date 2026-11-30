@@ -8,12 +8,15 @@ import com.hookah.platform.backend.miniapp.venue.staff.privateR2Client
 import com.sun.net.httpserver.HttpServer
 import io.ktor.server.config.MapApplicationConfig
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.net.InetSocketAddress
 import java.net.URI
+import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -59,6 +62,39 @@ class VenueInfoMediaStorageTest {
             ) is com.hookah.platform.backend.miniapp.security.MiniAppRateLimitDecision.Allowed,
         )
     }
+
+    @Test
+    fun `optional Bot photo read uses its own SDK deadline`() =
+        runBlocking {
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            val received = CountDownLatch(1)
+            val finish = CountDownLatch(1)
+            server.createContext("/") { exchange ->
+                received.countDown()
+                finish.await()
+                exchange.close()
+            }
+            server.start()
+            try {
+                val client =
+                    privateR2Client(
+                        URI("http://127.0.0.1:${server.address.port}"),
+                        "synthetic-access",
+                        "synthetic-secret",
+                    )
+                R2VenueInfoMediaStorage(client, STAFF_PHOTO_STAGING_BUCKET).use { storage ->
+                    withTimeout(5_000) {
+                        assertFailsWith<VenueInfoMediaUnavailableException> {
+                            storage.get("venue-info/${UUID.randomUUID()}.png", Duration.ofSeconds(2))
+                        }
+                    }
+                    assertEquals(0L, received.count)
+                }
+            } finally {
+                finish.countDown()
+                server.stop(0)
+            }
+        }
 
     @ParameterizedTest
     @ValueSource(strings = [STAFF_PHOTO_STAGING_BUCKET, STAFF_PHOTO_PRODUCTION_BUCKET])

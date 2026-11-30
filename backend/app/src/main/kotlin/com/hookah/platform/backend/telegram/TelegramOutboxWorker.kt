@@ -38,6 +38,9 @@ class TelegramOutboxWorker(
     private val venueInfoDispatch: (
         suspend (TelegramOutboxMessage, JsonElement, TelegramApiClient) -> TelegramCallResult
     )? = null,
+    private val guestMenuPhotoDispatch: (
+        suspend (TelegramOutboxMessage, JsonElement, TelegramApiClient) -> TelegramCallResult
+    )? = null,
 ) {
     private val logger = LoggerFactory.getLogger(TelegramOutboxWorker::class.java)
 
@@ -126,7 +129,7 @@ class TelegramOutboxWorker(
             scheduleRetry(message, "Telegram API client unavailable", null)
             return
         }
-        if (message.method in setOf("sendMessage", "venueInfo", GUEST_TEARDOWN_MENU_METHOD)) {
+        if (message.method in setOf("sendMessage", "venueInfo", GUEST_TEARDOWN_MENU_METHOD, GUEST_MENU_PHOTO_METHOD)) {
             rateLimiter.awaitPermit(message.chatId)
         }
         if ((message.staffOrderRadar && message.staffLiveOrderId == null) ||
@@ -146,6 +149,8 @@ class TelegramOutboxWorker(
             try {
                 if (message.method == "venueInfo") {
                     venueInfoDispatch?.invoke(message, payload, apiClient) ?: TelegramCallResult.TrafficDenied
+                } else if (message.method == GUEST_MENU_PHOTO_METHOD) {
+                    guestMenuPhotoDispatch?.invoke(message, payload, apiClient) ?: TelegramCallResult.TrafficDenied
                 } else if (message.chatId < 0 && message.method in setOf("sendMessage", "editMessageText")) {
                     repository.dispatchClaimedStaffMessage(message) { canonicalMessageId ->
                         val cardPayload =

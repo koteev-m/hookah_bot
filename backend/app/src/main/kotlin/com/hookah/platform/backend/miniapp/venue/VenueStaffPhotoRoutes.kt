@@ -133,7 +133,7 @@ private suspend fun ApplicationCall.photoResponse(bytes: ByteArray) {
     respondBytes(bytes, ContentType.Image.JPEG)
 }
 
-private suspend fun ApplicationCall.receivePhotoBytes(limit: Int): ByteArray {
+internal suspend fun ApplicationCall.receivePhotoBytes(limit: Int): ByteArray {
     if ((request.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0) > limit) throw RequestBodyTooLargeException()
     val channel = receiveChannel()
     val output = ByteArrayOutputStream()

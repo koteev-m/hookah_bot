@@ -15,9 +15,11 @@ import tarfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 import production_host as host
-from production_profile import MEDIA_FLAG, PRODUCTION_BUCKET, Refused, check_media, require, verified_database
+from production_profile import (MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS,
+                                Refused, check_media, require, verified_database)
 
 INVENTORY = HERE / "media-inventory.sql"
+MENU_ITEM_PHOTO_INVENTORY = HERE / "menu-item-photo-inventory.sql"
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 KEY = re.compile(rf"(?:staff-photos/{UUID}\.jpg|venue-info/{UUID}\.(?:jpg|png|pdf))")
 
@@ -26,7 +28,7 @@ def recovery_tools(root):
     """Bind a rehearsal to the backup/restore implementation that produced and consumed the point."""
     files = ["deploy/production/" + n for n in (
         "backup.sh", "backup_points.py", "media_backup.py", "restore-test.sh", "restore_test.py", "restore-scheduled.py",
-        "history.sql", "media-inventory.sql")]
+        "history.sql", "media-inventory.sql", "menu-item-photo-inventory.sql", "recovery-admission.sql")]
     files += ["scripts/" + n for n in ("production_profile.py", "production_host.py", "production_traffic.py",
                                       "simple_staging.py")]
     migr = root / "backend/app/src/main/resources/db/migration/postgresql"
@@ -51,6 +53,17 @@ def inventory(raw):
                 all(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) for value in (sha, policy)), "invalid media inventory")
         rows[key] = (size, sha, policy, selectable)
     return rows
+
+
+def inventory_sql(schema):
+    require(schema in RESTORABLE_SCHEMAS, "unknown media inventory schema")
+    legacy = INVENTORY.read_text().strip().removesuffix(";")
+    if schema < MENU_ITEM_PHOTO_SCHEMA:
+        return legacy
+    menu = MENU_ITEM_PHOTO_INVENTORY.read_text().strip().removesuffix(";")
+    return ("SELECT coalesce(json_agg(entry ORDER BY entry ->> 0), '[]') FROM ("
+            f"SELECT json_array_elements(({legacy})) AS entry UNION ALL "
+            f"SELECT json_array_elements(({menu})) AS entry) AS objects")
 
 
 def verified_bytes(stream, row):
@@ -120,7 +133,7 @@ def storage_client(env):
 
 
 @contextmanager
-def snapshot(cid, *, repair=False, online=False, pass_fds=()):
+def snapshot(cid, *, repair=False, online=False, pass_fds=(), expected_schema=None):
     # Keep the exporting transaction alive until pg_dump finishes importing its MVCC snapshot.
     with subprocess.Popen(["docker", "exec", "-i", cid, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
                            "-U", "hookah_app", "-d", "hookah_prod"], stdin=subprocess.PIPE,
@@ -145,7 +158,16 @@ def snapshot(cid, *, repair=False, online=False, pass_fds=()):
             if online:
                 require(re.fullmatch(r"[0-9A-F]{1,8}/[0-9A-F]{1,8}", wal) and session.stdout.readline().strip() == wal,
                         "WAL advanced while acquiring the online snapshot")
-            query = INVENTORY.read_text().strip().removesuffix(";")
+            session.stdin.write("SELECT max(version::integer) FROM public.flyway_schema_history WHERE success;\n")
+            session.stdin.flush()
+            version = session.stdout.readline().strip()
+            require(version.isdecimal(), "missing snapshot schema")
+            schema = int(version)
+            require(expected_schema is None or schema == expected_schema, "snapshot schema differs from backup plan")
+            if repair and schema >= MENU_ITEM_PHOTO_SCHEMA:
+                session.stdin.write("LOCK TABLE menu_categories, menu_items, menu_item_photos, "
+                                    "menu_item_photo_cleanup IN SHARE MODE; ")
+            query = inventory_sql(schema)
             session.stdin.write("SELECT rows::jsonb::text FROM (" + query + ") AS captured(rows);\n")
             session.stdin.flush()
             yield token, inventory(session.stdout.readline()), wal
@@ -187,8 +209,9 @@ def file_limit(size):
     return apply
 
 
-def capture(cid, env, point, recipient, media, metadata_only, *, storage=None, pass_fds=(), online=False):
-    with snapshot(cid, online=online, pass_fds=pass_fds) as (token, rows, wal):
+def capture(cid, env, point, recipient, media, metadata_only, *, storage=None, pass_fds=(), online=False,
+            expected_schema=None):
+    with snapshot(cid, online=online, pass_fds=pass_fds, expected_schema=expected_schema) as (token, rows, wal):
         require(media or not rows, "database snapshot contains media without admitted R2")
         dump_limit = media_limit = None
         if storage is not None:
@@ -216,14 +239,14 @@ def capture(cid, env, point, recipient, media, metadata_only, *, storage=None, p
         return wal, rows, etags
 
 
-def verify_online_media(cid, env, rows, etags):
+def verify_online_media(cid, env, rows, etags, schema):
     from production_profile import pg_query
     client = storage_client(env)
     for key, tag in etags.items():
         current = client.head_object(Bucket=PRODUCTION_BUCKET, Key=key, IfMatch=tag)
         require(current.get("ETag") == tag and current.get("ContentLength") == rows[key][0],
                 "R2 object changed during backup")
-    latest = inventory(pg_query(cid, "hookah_app", INVENTORY.read_text()))
+    latest = inventory(pg_query(cid, "hookah_app", inventory_sql(schema)))
     require(all(latest.get(key) == row for key, row in rows.items()), "required media changed during backup")
 
 
@@ -300,7 +323,8 @@ def backup_locked(plan, point, recipient, metadata_only, *, online=False):
     storage = host.database_space(cid)
     point.mkdir(mode=0o700)
     doc = json.loads(plan.read_bytes())
-    (point / "schema-version").write_text(str(plan_schema(doc)) + "\n")
+    schema = plan_schema(doc)
+    (point / "schema-version").write_text(str(schema) + "\n")
     (point / "postgres-image").write_bytes(subprocess.check_output(["docker", "inspect", "--format", "{{.Config.Image}}", cid]))
     require(backup_target(plan, recipient, online=online) == binding, "backup target changed before snapshot")
     source = (" FROM pg_control_system(), pg_control_checkpoint(), pg_database "
@@ -309,7 +333,8 @@ def backup_locked(plan, point, recipient, metadata_only, *, online=False):
     if online:
         lineage = pg_query(cid, "postgres", lineage_sql + source)
     env = doc["services"]["backend"]["environment"]
-    captured = capture(cid, env, point, recipient, media, metadata_only, storage=storage, online=online, **host.lock_args())
+    captured = capture(cid, env, point, recipient, media, metadata_only, storage=storage, online=online,
+                       expected_schema=schema, **host.lock_args())
     members = ["database.dump.age", "postgres-image", "schema-version"]
     if media:
         if not metadata_only:
@@ -331,7 +356,7 @@ def backup_locked(plan, point, recipient, metadata_only, *, online=False):
     require(backup_target(plan, recipient, online=online) == binding, "backup target changed during capture")
     host.check_space([(point, 0), (storage[0], 0)])
     if online:
-        verify_online_media(cid, env, rows, etags)
+        verify_online_media(cid, env, rows, etags, schema)
     partial.rename(point / "SHA256SUMS")
     print("Encrypted backup written")
 

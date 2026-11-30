@@ -11,6 +11,36 @@ Old media and grants remain permanently offline after a catastrophic restore. Th
 separate business reconciliation, verified owners, fresh uploads and explicit publication. See the [production runbook](PRODUCTION_PILOT.md#приватные-фото-планы-залов-и-pdf).
 Provider provisioning, real credentials and operator recovery acceptance require a separate live operation.
 
+### Structured menu item photos
+
+`MEDIA-STRUCTURED-MENU-001` uses the existing private R2 adapter, immutable
+`venue-info/<uuid>.jpg|png` keys, and the existing JPEG/PNG decoder and normalization.
+PostgreSQL V149 and H2 V150 bind a single current photo to its exact venue and menu item.
+The cleanup journal survives a cascade. Menu descriptions, prices, options, availability and
+historical order snapshots keep their existing contracts.
+
+Current own-venue `MENU_MANAGE` authorizes viewing, adding, replacing and deleting photos in
+Venue Mini App and the private Bot. The photo endpoints accept a canonical request UUID and the
+expected current photo UUID. A replacement preserves the previous photo until commit. A
+successful replacement or deletion immediately denies new reads of the previous photo. Regular
+cleanup waits seven days, retries unacknowledged deletes, and rechecks tombstones. Expired or failed
+uploads are never published. A photo detached by a cascading item/venue deletion is discovered by
+the same maintenance writer and scheduled for physical cleanup.
+
+Guest Mini App fetches the normalized image through its authenticated venue-scoped endpoint. The
+menu uses a lazy thumbnail and displays the same bytes at full size in the item details. Bot
+sends the current photo in the private visit chat. Guest delivery rechecks publication,
+subscription, active category, available item and current photo after storage read, and verifies
+the SHA-256 and byte length. An absent or unavailable photo leaves menu ordering usable.
+
+The verified V147 recovery remains evidence for previously admitted media. Version-aware tools
+restore V147/V148 points and record V149 photos in the same PostgreSQL snapshot as the database
+dump. The manifest and archive verify byte length and SHA-256. Later metadata limits quarantine
+and targeted repair to unchanged, eligible objects. Hidden, stopped, deleted and replaced
+photos are excluded from selection. A clean replacement rejects carried-over menu photo rows
+and cleanup state. Retention, scheduling and custody stay under the existing recovery policy.
+See the [production admission conditions](PRODUCTION_PILOT.md#допуск-фото-позиций-меню-v149).
+
 ## Hall plans (HT-HALLS-SEATING-TABLE-BOOKING-01)
 
 Hall plans reuse `VenueInfoMediaStorage`, its configured private R2 bucket and existing JPEG/PNG

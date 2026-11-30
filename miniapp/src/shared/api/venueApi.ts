@@ -467,6 +467,42 @@ export async function venueGetMenu(
   )
 }
 
+function venueMenuPhotoPath(venueId: number, itemId: number, photoId?: string) {
+  const reference = photoId ? `/${encodeURIComponent(photoId)}` : ''
+  return `/api/venue/menu/items/${itemId}/photo${reference}?${new URLSearchParams({ venueId: String(venueId) })}`
+}
+
+export function venueGetMenuItemPhoto(
+  backendUrl: string, venueId: number, itemId: number, photoId: string,
+  deps: RequestDependencies, signal: AbortSignal
+) {
+  return requestBinary(backendUrl, venueMenuPhotoPath(venueId, itemId, photoId), { signal, cache: 'no-store' }, deps)
+}
+
+export function venueUploadMenuItemPhoto(
+  backendUrl: string, venueId: number, itemId: number,
+  upload: { file: File; requestId: string; previousId: string | null },
+  deps: RequestDependencies, signal: AbortSignal
+) {
+  const headers = new Headers({
+    'Content-Type': upload.file.type || 'application/octet-stream',
+    'X-Media-Request-Id': upload.requestId
+  })
+  if (upload.previousId) headers.set('X-Media-Previous-Id', upload.previousId)
+  return requestApi<{ photoId: string | null }>(backendUrl, venueMenuPhotoPath(venueId, itemId), {
+    method: 'PUT', headers, body: upload.file, signal
+  }, deps)
+}
+
+export function venueDeleteMenuItemPhoto(
+  backendUrl: string, venueId: number, itemId: number, photoId: string,
+  deps: RequestDependencies, signal: AbortSignal
+) {
+  return requestApi<{ photoId: string | null }>(backendUrl, venueMenuPhotoPath(venueId, itemId, photoId), {
+    method: 'DELETE', signal
+  }, deps)
+}
+
 export async function venueBootstrapMenu(
   backendUrl: string,
   venueId: number,

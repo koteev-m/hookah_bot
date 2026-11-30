@@ -16,7 +16,7 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
-from production_profile import GATE, Refused, check_history, require
+from production_profile import GATE, RESTORABLE_SCHEMAS, Refused, check_history, require
 import media_backup
 
 LABEL = "club.hookahtootah.production.restore-attempt"
@@ -86,13 +86,20 @@ def cleanup(journal, daemon):
     synced(journal.parent)
 
 
+def point_schema(point):
+    member = point / "schema-version"
+    version = member.read_text().strip() if member.exists() else "142"
+    require(version in tuple(map(str, RESTORABLE_SCHEMAS)), "unknown backup schema")
+    return int(version)
+
+
 def verify_archive(point, image, pin=None):
     require(re.fullmatch(PG_REF, image) and (point / "postgres-image").read_text().strip() == image,
             "backup PostgreSQL reference mismatch")
     sums = []
     members = ["database.dump.age", "postgres-image"]
     if (point / "schema-version").exists():
-        require((point / "schema-version").read_text().strip() in ("142", "143", "147"), "unknown backup schema")
+        point_schema(point)
         members.append("schema-version")
     if (point / "media.tar.age").exists():
         members.append("media.tar.age")
@@ -121,6 +128,7 @@ def check_pair(point, metadata):
     source, start = coordinate(point)
     target, end = coordinate(metadata)
     require(source == target and start < end, "recovery points are unordered or belong to different sources")
+    require(point_schema(point) <= point_schema(metadata), "later recovery point has an older schema")
 
 
 def restore(point, identity, image, assertions, attempt, metadata=None, keep=False):
@@ -155,13 +163,13 @@ def restore(point, identity, image, assertions, attempt, metadata=None, keep=Fal
         docker(*sql, payload=b"CREATE DATABASE archive_index OWNER hookah_app")
         source_sql = [*sql[:-1], "archive_index"]
         load_database(point, identity, cid, "archive_index", source_sql)
-        archived = media_backup.inventory(docker(*source_sql, payload=media_backup.INVENTORY.read_bytes()))
+        archived = media_backup.inventory(docker(*source_sql, payload=media_backup.inventory_sql(point_schema(point)).encode()))
         docker(*sql, payload=b"DROP DATABASE archive_index")
     load_database(metadata or point, identity, cid, "hookah_prod", sql)
     if assertions:
         with open(assertions, "rb") as f:
             subprocess.run(["docker", *sql], stdin=f, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-    rows = media_backup.inventory(docker(*sql, payload=media_backup.INVENTORY.read_bytes()))
+    rows = media_backup.inventory(docker(*sql, payload=media_backup.inventory_sql(point_schema(metadata or point)).encode()))
     if not metadata:
         archived = rows
     store = None
@@ -201,9 +209,7 @@ def load_database(point, identity, cid, database, sql):
         finally:
             decrypt.stdout.close()
         require(decrypt.wait() == 0, "age authentication failed")
-    schema = point / "schema-version"
-    check_history(docker(*sql, payload=(HERE / "history.sql").read_bytes()),
-                  [int(schema.read_text()) if schema.exists() else 142])
+    check_history(docker(*sql, payload=(HERE / "history.sql").read_bytes()), [point_schema(point)])
     docker("exec", cid, "pg_amcheck", "--install-missing", "-U", "postgres", "-d", database)
 
 

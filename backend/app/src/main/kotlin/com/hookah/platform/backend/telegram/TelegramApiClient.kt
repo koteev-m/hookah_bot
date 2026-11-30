@@ -8,13 +8,18 @@ import io.ktor.client.request.forms.submitFormWithBinaryData
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.readRemaining
+import kotlinx.coroutines.CancellationException
+import kotlinx.io.readByteArray
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -281,7 +286,10 @@ class TelegramApiClient(
         return TelegramCallResult.Success(response.result)
     }
 
-    suspend fun downloadFile(fileId: String): TelegramDownloadedFile? {
+    suspend fun downloadFile(
+        fileId: String,
+        maxBytes: Int? = null,
+    ): TelegramDownloadedFile? {
         if (
             !maintenancePolicy.allowsBotGlobalOperation(
                 StagingMaintenancePolicy.BotGlobalOperation.FILE_DOWNLOAD,
@@ -304,7 +312,23 @@ class TelegramApiClient(
             }
 
             val filePath = fileResponse.result?.filePath?.takeIf { it.isNotBlank() } ?: return@runCatching null
-            val response = client.get("https://api.telegram.org/file/bot$token/$filePath")
+            val url = "https://api.telegram.org/file/bot$token/$filePath"
+            if (maxBytes != null) {
+                return@runCatching client.prepareGet(url).execute { response ->
+                    if (!response.status.isSuccess() ||
+                        (response.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: 0L) > maxBytes
+                    ) {
+                        return@execute null
+                    }
+                    val bytes = response.bodyAsChannel().readRemaining(maxBytes.toLong() + 1).readByteArray()
+                    if (bytes.size > maxBytes) return@execute null
+                    TelegramDownloadedFile(
+                        bytes,
+                        response.headers[HttpHeaders.ContentType]?.let(ContentType::parse),
+                    )
+                }
+            }
+            val response = client.get(url)
             if (!response.status.isSuccess()) {
                 logger.warn("Telegram file download failed: status={}", response.status.value)
                 return@runCatching null
@@ -314,6 +338,7 @@ class TelegramApiClient(
                 contentType = response.headers[HttpHeaders.ContentType]?.let { ContentType.parse(it) },
             )
         }.onFailure { throwable ->
+            if (throwable is CancellationException) throw throwable
             logApiException("file download", throwable)
         }.getOrNull()
     }
@@ -373,6 +398,7 @@ class TelegramApiClient(
         filename: String,
         caption: String? = null,
         replyMarkup: ReplyMarkup? = null,
+        photoContentType: ContentType = ContentType.Image.PNG,
     ): Boolean {
         if (!trafficPolicy.allowsOutboundChat(chatId) || !maintenancePolicy.allowsOutboundChat(chatId)) return false
         return runCatching {
@@ -395,7 +421,7 @@ class TelegramApiClient(
                                 value = photoBytes,
                                 headers =
                                     Headers.build {
-                                        append(HttpHeaders.ContentType, "image/png")
+                                        append(HttpHeaders.ContentType, photoContentType.toString())
                                         append(
                                             HttpHeaders.ContentDisposition,
                                             "form-data; name=\"photo\"; filename=\"$filename\"",
@@ -411,6 +437,7 @@ class TelegramApiClient(
                 true
             }
         }.onFailure { throwable ->
+            if (throwable is CancellationException) throw throwable
             logApiException("sendPhoto", throwable)
         }.getOrDefault(false)
     }

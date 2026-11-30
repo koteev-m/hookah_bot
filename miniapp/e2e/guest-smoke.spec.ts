@@ -210,6 +210,7 @@ type GuestMenuOption = {
 }
 
 type GuestMenuItem = {
+  photoId?: string | null
   description?: string | null
   featuredOrder?: number | null
   id: number
@@ -241,6 +242,7 @@ type VenueMenuOptionFixture = {
 type VenueMenuItemFixture = {
   description?: string | null
   featuredOrder?: number | null
+  photoId?: string | null
   id: number
   categoryId: number
   name: string
@@ -7450,6 +7452,7 @@ async function mockVenueMenuApi(
     deleteItemErrors?: Record<number, ApiErrorFixture>
     updateItemErrors?: Record<number, ApiErrorFixture>
     loseFeaturedResponseOnce?: boolean
+    photoUploadAvailable?: boolean
   } = {}
 ) {
   const role = options.role ?? 'MANAGER'
@@ -7663,7 +7666,7 @@ async function mockVenueMenuApi(
         )
         return
       }
-      await route.fulfill(jsonResponse({ venueId: 1, categories: snapshot, featuredVersion: String(featuredVersion) }))
+      await route.fulfill(jsonResponse({ venueId: 1, categories: snapshot, featuredVersion: String(featuredVersion), photoUploadAvailable: options.photoUploadAvailable }))
     } catch {
       // A disposed menu screen aborts its own request during venue or account switching.
     } finally {
@@ -30223,12 +30226,146 @@ for (const theme of ['light', 'dark'] as const) {
 
 test('menu content staff has no description or featured management', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
-  await mockVenueMenuApi(page, { role: 'STAFF', permissions: ['MENU_VIEW', 'MENU_AVAILABILITY_MANAGE'] })
+  await mockVenueMenuApi(page, { role: 'STAFF', permissions: ['MENU_VIEW', 'MENU_AVAILABILITY_MANAGE'], photoUploadAvailable: true })
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   await openVenueSection(page, 'Заказное меню')
   await expect(page.locator('.venue-menu-featured')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Править позицию' })).toHaveCount(0)
   await expect(page.getByLabel('Описание', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Фото позиции', { exact: true })).toHaveCount(0)
+})
+
+test('structured menu photos use one authorized read for the thumbnail and expanded photo', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 })
+  await installTelegramWebApp(page, 123456789)
+  const categories = buildDefaultGuestMenu()
+  const item = categories[0].items[0]
+  const photoId = '0ab3cbbb-a7cb-49f2-9c9e-024c2dbfaa63'
+  item.featuredOrder = 1
+  item.photoId = photoId
+  const withoutPhoto = { ...item, id: 210, name: 'Позиция без фото', photoId: null, featuredOrder: 2 }
+  categories[0].items.push(withoutPhoto)
+  const api = await mockGuestApi(page, { menuCategories: categories })
+  let served = true
+  let photoRequests = 0
+  await page.route(`**/api/guest/venue/1/menu/items/${item.id}/photo/${photoId}`, async route => {
+    expect(route.request().headers().authorization).toMatch(/^Bearer /)
+    photoRequests++
+    if (served) await route.fulfill({ contentType: 'image/png', body: syntheticStaffPng })
+    else await route.fulfill(jsonResponse({ error: { code: 'NOT_FOUND' } }, 404))
+  })
+  await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  const featured = page.locator('.menu-featured')
+  const card = featured.locator('.menu-item').filter({ hasText: item.name })
+  await expect(card.locator('.menu-photo-thumbnail')).toBeVisible()
+  await card.getByText('Подробнее', { exact: true }).click()
+  await expect(card.getByRole('img', { name: `Фото позиции «${item.name}»` })).toBeVisible()
+  expect(photoRequests).toBe(1)
+  const plainCard = featured.locator('.menu-item').filter({ hasText: withoutPhoto.name })
+  await expect(plainCard.locator('img')).toHaveCount(0)
+  await plainCard.getByRole('button', { name: 'Добавить' }).click()
+  await expect(page.getByRole('button', { name: 'Корзина (1)' })).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+
+  served = false
+  await page.getByRole('button', { name: 'Обновить', exact: true }).click()
+  await card.getByText('Подробнее', { exact: true }).click()
+  await expect(card.getByText('Фото недоступно.')).toBeVisible()
+  await expect(card.locator('.menu-photo-thumbnail')).toBeHidden()
+  item.photoId = null
+  api.setMenuCategories(categories)
+  await page.getByRole('button', { name: 'Обновить', exact: true }).click()
+  await expect(card.getByText('Подробнее', { exact: true })).toHaveCount(0)
+  await expect(card.getByRole('button', { name: 'Добавить' })).toBeEnabled()
+  expect(photoRequests).toBe(2)
+})
+
+test('structured menu photos can be added, retried with the same identity, replaced and removed', async ({ page, browserName }) => {
+  await installTelegramWebApp(page, 123456789)
+  const categories = buildMenuShiftCheckFixture()
+  const item = categories.find(category => category.id === 30)!.items.find(item => item.id === 310)!
+  const first = '68b67628-d252-4b11-abef-746e893a8de1'
+  const replacement = 'ba153c3c-8315-4922-8f63-471bb935bd5e'
+  const writes: Array<{ id: string; previous: string | undefined }> = []
+  const webkitFileBodies: Buffer[] = []
+  if (browserName === 'webkit') {
+    // WebKit interception exposes the headers without the file-backed request body.
+    await page.exposeFunction('captureMenuPhotoUpload', (bytes: number[]) => webkitFileBodies.push(Buffer.from(bytes)))
+    await page.addInitScript(() => {
+      const send = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        if (typeof input === 'string' && input.includes('/api/venue/menu/items/310/photo?') && init?.method === 'PUT' && init.body instanceof File) {
+          const capture = (window as Window & { captureMenuPhotoUpload?: (bytes: number[]) => Promise<unknown> }).captureMenuPhotoUpload
+          await capture?.(Array.from(new Uint8Array(await init.body.arrayBuffer())))
+        }
+        return send(input, init)
+      }
+    })
+  }
+  await mockVenueMenuApi(page, { categories, photoUploadAvailable: true })
+  await page.route(/\/api\/venue\/menu\/items\/310\/photo(?:\/[^/?]+)?\?venueId=1$/, async route => {
+    const request = route.request()
+    const headers = request.headers()
+    const photoId = new URL(request.url()).pathname.split('/').at(-1)
+    expect(headers.authorization).toMatch(/^Bearer /)
+    if (request.method() === 'PUT') {
+      const id = headers['x-media-request-id']
+      const previous = headers['x-media-previous-id']
+      expect(id).toMatch(/^[0-9a-f-]{36}$/)
+      expect(headers['content-type']).toBe('image/png')
+      expect(browserName === 'webkit' ? webkitFileBodies.shift() : request.postDataBuffer()).toEqual(syntheticStaffPng)
+      writes.push({ id, previous })
+      if (writes.length === 1) {
+        await route.fulfill(jsonResponse({ error: { code: 'UNAVAILABLE' } }, 503))
+        return
+      }
+      item.photoId = previous ? replacement : first
+      await route.fulfill(jsonResponse({ photoId: item.photoId }))
+    } else if (request.method() === 'DELETE') {
+      expect(photoId).toBe(replacement)
+      item.photoId = null
+      await route.fulfill(jsonResponse({ photoId: null }))
+    } else {
+      expect(photoId).toBe(item.photoId)
+      await route.fulfill({ contentType: 'image/png', body: syntheticStaffPng })
+    }
+  })
+  await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await openVenueSection(page, 'Заказное меню')
+  const editing = page.locator('details.venue-menu-editing')
+  await editing.locator(':scope > summary').click()
+  const category = editing.locator('[data-category-id="30"]')
+  await category.locator(':scope > summary').click()
+  const row = category.locator('[data-item-id="310"]')
+  const editor = row.locator('.venue-menu-photo-editor')
+  await editor.getByText('Фото позиции', { exact: true }).click()
+  const photo = editor.getByRole('img', { name: `Фото позиции «${item.name}»` })
+  const file = editor.getByLabel('Выбрать фото')
+  await expect(editor.getByText('Фото не добавлено')).toBeVisible()
+  await file.setInputFiles(syntheticUpload)
+  await editor.getByRole('button', { name: 'Сохранить фото' }).click()
+  await expect(editor.getByText(/Результат загрузки не подтверждён/)).toBeVisible()
+  expect(writes).toHaveLength(1)
+  await editor.getByRole('button', { name: 'Повторить загрузку' }).click()
+  await expect(photo).toBeVisible()
+  expect(writes[1]).toEqual(writes[0])
+  expect(writes[0].previous).toBeUndefined()
+  const oldSource = await photo.getAttribute('src')
+
+  await file.setInputFiles(syntheticUpload)
+  await editor.getByRole('button', { name: 'Сохранить фото' }).click()
+  await expect(photo).toBeVisible()
+  await expect(photo).not.toHaveAttribute('src', oldSource!)
+  expect(writes[2].previous).toBe(first)
+  expect(writes[2].id).not.toBe(writes[1].id)
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('через 7 дней')
+    await dialog.accept()
+  })
+  await editor.getByRole('button', { name: 'Удалить фото' }).click()
+  await expect(editor.getByText('Фото удалено из меню.')).toBeVisible()
+  await expect(photo).toHaveCount(0)
+  await expect(row.getByRole('button', { name: 'Править позицию' })).toBeEnabled()
 })
 
 

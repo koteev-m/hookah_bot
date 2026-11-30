@@ -120,13 +120,20 @@ def render(values, release, *, bind_directory=None):
 
 PILOT_MANIFEST = "d1474a3b83ce086761a058edf124cecb3ca6d5687462a2bc868c2118e1f87b39"
 PARTICIPATION_MANIFEST = "111a982031d430f7528f0c87c1b8d150680b5e307188430a630d4439271ec97a"
+# Archive verification does not admit a schema for a serving production plan.
+MENU_ITEM_PHOTO_SCHEMA = 149
+RESTORABLE_SCHEMAS = (142, 143, 147, 148, MENU_ITEM_PHOTO_SCHEMA)
+RESTORE_MANIFESTS = {
+    148: "7882faeef2425d232f8dba0e543cacac22c3e52a513d75f2e52dc83cf383e915",
+    MENU_ITEM_PHOTO_SCHEMA: "9ed6dee1ac62ff7731a7f1ebeb2a72c203eb24749e7ea9ee32b8c725ca9486df",
+}
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",
     "image": "ghcr.io/koteev-m/hookah_bot/backend@sha256:842c7d4d0d7ab0af9ae162146c2da7083b748c0520491d098db949bded3c696f",
 }
 
 
-def source_manifest(*, historical=False):
+def source_manifest(*, historical=False, restore_schema=None):
     files = ROOT / "backend/app/src/main/resources/db/migration/postgresql"
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as jar:
@@ -136,8 +143,13 @@ def source_manifest(*, historical=False):
     require(len(rows) >= 143 and digest(rows[:143]) == PILOT_MANIFEST, "historical pilot migrations changed")
     if historical:
         return rows[:143]
-    require(len(rows) == 147 and digest(rows) == PARTICIPATION_MANIFEST, "expected reviewed V1–V147 manifest")
-    return rows
+    require(len(rows) >= 147 and digest(rows[:147]) == PARTICIPATION_MANIFEST, "expected reviewed V1–V147 manifest")
+    if restore_schema is None:
+        return rows[:147]
+    require(restore_schema in RESTORE_MANIFESTS and len(rows) >= restore_schema
+            and digest(rows[:restore_schema]) == RESTORE_MANIFESTS[restore_schema],
+            "expected reviewed restore migration manifest")
+    return rows[:restore_schema]
 
 
 def github_get(path):
@@ -289,7 +301,8 @@ def check_history(raw, allowed=(143,)):
     rows = json.loads(raw)
     require(isinstance(rows, list) and all(r.get("success") is True for r in rows), "unsuccessful Flyway history")
     actual = [{k: row[k] for k in ("version", "script", "checksum")} for row in rows]
-    expected = history_for(source_manifest(historical=max(allowed) <= 143))
+    latest = max(allowed)
+    expected = history_for(source_manifest(historical=latest <= 143, restore_schema=latest if latest > 147 else None))
     require(len(actual) in allowed and actual == expected[:len(actual)], "Flyway versions, scripts or checksums differ")
 
 
@@ -547,13 +560,23 @@ def verified_database(plan, recipient=None, transition_from=None):
     return observed["container"]
 
 
-def require_empty_enrollment(cid):
+def recovery_admission_sql(schema):
+    require(schema in RESTORABLE_SCHEMAS, "unknown recovery admission schema")
+    sql = (PROFILE / "recovery-admission.sql").read_text().rstrip().removesuffix(";")
+    if schema >= 147:
+        sql += " AND NOT EXISTS (SELECT FROM bot_prepared_checkouts) AND NOT EXISTS (SELECT FROM guest_visit_generations)"
+    if schema >= MENU_ITEM_PHOTO_SCHEMA:
+        sql += " AND NOT EXISTS (SELECT FROM menu_item_photos) AND NOT EXISTS (SELECT FROM menu_item_photo_cleanup)"
+    return sql + ";"
+
+
+def require_empty_enrollment(cid, schema):
     # First enrollment is documented before customer data. An ordinary bind must never
     # legitimize a raw pg_restore that predates the recovery schema marker.
     require(pg_query(cid, "postgres", "SELECT NOT EXISTS (SELECT FROM users) "
                      "AND NOT EXISTS (SELECT FROM venues) AND NOT EXISTS (SELECT FROM orders) "
                      "AND NOT EXISTS (SELECT FROM bookings) AND NOT EXISTS (SELECT FROM invoices)") == "t" and
-            pg_query(cid, "postgres", (PROFILE / "recovery-admission.sql").read_text()),
+            pg_query(cid, "postgres", recovery_admission_sql(schema)),
             "first enrollment requires a clean installation before business data or grants")
 
 
@@ -591,7 +614,7 @@ def enroll_database(plan, recipient, *, first_install=False):
         installed = intent["target"]
         require(installed["path"] == str(plan.resolve()) and installed["sha256"] == hashlib.sha256(plan.read_bytes()).hexdigest(),
                 "cannot enroll a different pending installation")
-    require_empty_enrollment(target["container"])
+    require_empty_enrollment(target["container"], plan_schema(json.loads(plan.read_bytes())))
     publish_binding(plan, dict(target, recipient=recipient))
     if os.path.lexists(pending):
         pending.unlink()

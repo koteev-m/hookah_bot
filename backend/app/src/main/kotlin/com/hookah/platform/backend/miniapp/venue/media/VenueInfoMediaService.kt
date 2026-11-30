@@ -26,9 +26,9 @@ class VenueInfoMediaService(
         ByteArray,
     ) -> Unit = com.hookah.platform.backend.miniapp.venue.media.pdf.PdfWorkerClient()::validate,
 ) {
-    private val uploads = Semaphore(2)
+    internal val uploads = Semaphore(2)
     private val pdfUploads = Semaphore(1)
-    private val reads = Semaphore(16)
+    internal val reads = Semaphore(16)
     private val readQuota = MiniAppAbuseProtection()
 
     suspend fun state(
