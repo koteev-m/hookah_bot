@@ -14,6 +14,7 @@ import { bindTelegramBackButton } from '../shared/telegramBackButton'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
+import { renderPlacementsScreen } from './placements'
 import { renderVenueChatLinkScreen } from './venueChatLink'
 import { renderVenueCallsScreen } from './venueCalls'
 import { renderVenueBookingsScreen } from './venueBookings'
@@ -79,6 +80,7 @@ type Route = {
   previewOrigin?: 'settings' | 'venue'
   settingsSection?: VenueSettingsSection
   previewSection?: VenueSettingsSection
+  showPlacements?: boolean
 }
 
 type NavRouteName = Exclude<RouteName, 'order' | 'more' | 'accounting' | 'hall-settings' | 'seating-rules'>
@@ -167,6 +169,7 @@ function resolveRoute(): Route {
   }
   return {
     name: route,
+    showPlacements: route === 'promotions' && segments[1] === 'placements',
     settingsSection: route === 'settings' ? segments[1] as VenueSettingsSection : undefined,
     previewSection: SETTINGS_SECTIONS.includes(query.get('section') as VenueSettingsSection) ? query.get('section') as VenueSettingsSection : undefined,
     orderId: null,
@@ -1029,7 +1032,9 @@ export function mountVenueApp(options: VenueAppOptions) {
       case 'menu':
         return renderVenueMenuScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
       case 'promotions':
-        return renderVenuePromotionsScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
+        return route.showPlacements
+          ? renderPlacementsScreen({ root: screenRoot, backendUrl, isDebug, venueId })
+          : renderVenuePromotionsScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
       case 'hall':
       case 'hall-settings':
       case 'seating-rules':
@@ -1287,6 +1292,10 @@ export function mountVenueApp(options: VenueAppOptions) {
         navigate(canAccessRoute('orders') ? '#/orders' : '#/dashboard')
         return
       }
+      if (currentRoute.showPlacements) {
+        navigate(canAccessRoute('promotions') ? '#/promotions' : '#/dashboard')
+        return
+      }
       if (currentRoute.name === 'guest-preview' && currentRoute.previewOrigin === 'settings') {
         navigate(canAccessRoute('settings') ? `#/settings${currentRoute.previewSection ? `/${currentRoute.previewSection}` : ''}` : '#/more')
         return
@@ -1321,7 +1330,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     renderedUrl = window.location.href
     updateNav(refs.navButtons, route.name === 'order' ? 'orders' : route.name)
     const owner = currentRole !== null
-    const routeChanged = previousRoute.name !== route.name || previousRoute.settingsSection !== route.settingsSection
+    const routeChanged = previousRoute.name !== route.name || previousRoute.settingsSection !== route.settingsSection ||
+      previousRoute.showPlacements !== route.showPlacements
     if (owner && previousRoute.name !== route.name && (['dashboard', 'more', 'settings'].includes(previousRoute.name))) {
       ownerSectionOrigin = previousRoute.name === 'settings' && previousRoute.settingsSection ? `settings/${previousRoute.settingsSection}` : previousRoute.name
     }

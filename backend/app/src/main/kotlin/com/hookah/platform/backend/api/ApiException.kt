@@ -449,3 +449,9 @@ class ShiftExtensionTermsChangedException : ApiException(
     httpStatus = HttpStatusCode.Conflict,
     message = "Условия продления изменились. Проверьте их и подтвердите заново.",
 )
+
+class PlacementStateConflictException : ApiException(
+    code = "PLACEMENT_STATE_CONFLICT",
+    httpStatus = HttpStatusCode.Conflict,
+    message = "Статус размещения изменился. Обновите список.",
+)

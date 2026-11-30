@@ -86,6 +86,16 @@ class TelegramOutboxEnqueuer(
         replyMarkup: ReplyMarkup? = null,
         parseMode: String? = null,
         dedupeKey: String? = null,
+    ): TelegramOutboxEnqueueOutcome =
+        enqueueWorkflowSendMessageInTransaction(connection, chatId, text, replyMarkup, parseMode, dedupeKey)
+
+    internal fun enqueueWorkflowSendMessageInTransaction(
+        connection: Connection,
+        chatId: Long,
+        text: String,
+        replyMarkup: ReplyMarkup? = null,
+        parseMode: String? = null,
+        dedupeKey: String? = null,
     ): TelegramOutboxEnqueueOutcome {
         if (!allowsOutboundChat(chatId)) {
             return TelegramOutboxEnqueueOutcome.SKIPPED_TRAFFIC_POLICY

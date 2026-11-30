@@ -197,6 +197,7 @@ import com.hookah.platform.backend.telegram.db.OrderBatchItemInput
 import com.hookah.platform.backend.telegram.db.OrderItemSelectedOptionDetails
 import com.hookah.platform.backend.telegram.db.OrderServiceChargeDetails
 import com.hookah.platform.backend.telegram.db.OrdersRepository
+import com.hookah.platform.backend.telegram.db.PlacementKind
 import com.hookah.platform.backend.telegram.db.PromotionPlacement
 import com.hookah.platform.backend.telegram.db.PromotionPlacementRepository
 import com.hookah.platform.backend.telegram.db.PromotionPlacementStatus
@@ -251,6 +252,8 @@ import com.hookah.platform.backend.telegram.db.VenueRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import com.hookah.platform.backend.telegram.db.VenueStatsReport
 import com.hookah.platform.backend.telegram.db.VenueStatsRepository
+import com.hookah.platform.backend.telegram.db.placementDayEnd
+import com.hookah.platform.backend.telegram.db.placementPresetPeriod
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -33159,10 +33162,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val zone = resolveVenueZoneId(placement.venueId)
-        val startDate = LocalDate.now(zone).plusDays(1)
-        val endDate = startDate.plusDays(approvedDays - 1)
-        val startsAt = startDate.atStartOfDay(zone).toInstant()
-        val endsAt = endDate.plusDays(1).atStartOfDay(zone).toInstant().minusMillis(1)
+        val (startsAt, endsAt) = placementPresetPeriod(PlacementKind.VENUE, approvedDays, zone, Instant.now())
         val updated =
             try {
                 promotionVenuePlacementRepository.approve(placementId, from.id, startsAt, endsAt)
@@ -33171,12 +33171,16 @@ class TelegramBotRouter internal constructor(
                 return
             }
         if (updated == null) {
-            enqueueCallbackAnswer(chatId, callbackQueryId, text = "Размещение не найдено", showAlert = true)
+            enqueueCallbackAnswer(
+                chatId,
+                callbackQueryId,
+                text = "Размещение не найдено или его статус изменился.",
+                showAlert = true,
+            )
             return
         }
         enqueueCallbackAnswer(chatId, callbackQueryId, text = "Размещение одобрено.")
         enqueueMessage(chatId, "Размещение одобрено.")
-        notifyVenueTopPlacementRequesterApproved(updated)
         enqueueMessage(
             chatId,
             buildPlatformVenueTopPlacementText(updated),
@@ -33303,8 +33307,13 @@ class TelegramBotRouter internal constructor(
             return
         }
         val approvedDays = days ?: return
-        val startsAt = Instant.now()
-        val endsAt = startsAt.plusSeconds(approvedDays * 24 * 60 * 60)
+        val (startsAt, endsAt) =
+            placementPresetPeriod(
+                PlacementKind.PROMOTION,
+                approvedDays,
+                ZoneOffset.UTC,
+                Instant.now(),
+            )
         val updated =
             try {
                 promotionPlacementRepository.approveForPeriod(placementId, from.id, startsAt, endsAt)
@@ -33313,7 +33322,12 @@ class TelegramBotRouter internal constructor(
                 return
             }
         if (updated == null) {
-            enqueueCallbackAnswer(chatId, callbackQueryId, text = "Размещение не найдено", showAlert = true)
+            enqueueCallbackAnswer(
+                chatId,
+                callbackQueryId,
+                text = "Размещение не найдено или его статус изменился.",
+                showAlert = true,
+            )
             return
         }
         enqueueCallbackAnswer(chatId, callbackQueryId, text = "Размещение одобрено.")
@@ -33395,7 +33409,7 @@ class TelegramBotRouter internal constructor(
         }
         val zone = resolveVenueZoneId(placement.venueId)
         val startsAt = Instant.now()
-        val endsAt = date.plusDays(1).atStartOfDay(zone).toInstant().minusMillis(1)
+        val endsAt = placementDayEnd(date, zone)
         if (endsAt <= startsAt) {
             enqueueMessage(
                 chatId,
@@ -33413,7 +33427,7 @@ class TelegramBotRouter internal constructor(
             }
         dialogStateRepository.clear(chatId)
         if (updated == null) {
-            enqueueMessage(chatId, "Размещение не найдено.")
+            enqueueMessage(chatId, "Размещение не найдено или его статус изменился.")
             return
         }
         enqueueMessage(chatId, "Размещение одобрено.")
@@ -33495,7 +33509,7 @@ class TelegramBotRouter internal constructor(
             )
             return
         }
-        val endsAt = endDate.plusDays(1).atStartOfDay(zone).toInstant().minusMillis(1)
+        val endsAt = placementDayEnd(endDate, zone)
         if (endsAt <= Instant.now()) {
             enqueueMessage(
                 chatId,
@@ -33513,11 +33527,10 @@ class TelegramBotRouter internal constructor(
             }
         dialogStateRepository.clear(chatId)
         if (updated == null) {
-            enqueueMessage(chatId, "Размещение не найдено.")
+            enqueueMessage(chatId, "Размещение не найдено или его статус изменился.")
             return
         }
         enqueueMessage(chatId, "Размещение одобрено.")
-        notifyVenueTopPlacementRequesterApproved(updated)
         enqueueMessage(
             chatId,
             buildPlatformVenueTopPlacementText(updated),
@@ -33550,8 +33563,8 @@ class TelegramBotRouter internal constructor(
                 when (action) {
                     "approve" -> promotionPlacementRepository.approve(placementId, from.id)
                     "reject" -> promotionPlacementRepository.reject(placementId, from.id)
-                    "pause" -> promotionPlacementRepository.pause(placementId)
-                    "archive" -> promotionPlacementRepository.archive(placementId)
+                    "pause" -> promotionPlacementRepository.pause(placementId, from.id)
+                    "archive" -> promotionPlacementRepository.archive(placementId, from.id)
                     else -> null
                 }
             } catch (e: DatabaseUnavailableException) {
@@ -33559,7 +33572,12 @@ class TelegramBotRouter internal constructor(
                 return
             }
         if (updated == null) {
-            enqueueCallbackAnswer(chatId, callbackQueryId, text = "Размещение не найдено", showAlert = true)
+            enqueueCallbackAnswer(
+                chatId,
+                callbackQueryId,
+                text = "Размещение не найдено или его статус изменился.",
+                showAlert = true,
+            )
             return
         }
         enqueueCallbackAnswer(chatId, callbackQueryId, text = humanizePromotionPlacementActionResult(action))
@@ -33596,8 +33614,8 @@ class TelegramBotRouter internal constructor(
             try {
                 when (action) {
                     "reject" -> promotionVenuePlacementRepository.reject(placementId, from.id)
-                    "pause" -> promotionVenuePlacementRepository.pause(placementId)
-                    "archive" -> promotionVenuePlacementRepository.archive(placementId)
+                    "pause" -> promotionVenuePlacementRepository.pause(placementId, from.id)
+                    "archive" -> promotionVenuePlacementRepository.archive(placementId, from.id)
                     else -> null
                 }
             } catch (e: DatabaseUnavailableException) {
@@ -33605,11 +33623,13 @@ class TelegramBotRouter internal constructor(
                 return
             }
         if (updated == null) {
-            enqueueCallbackAnswer(chatId, callbackQueryId, text = "Размещение не найдено", showAlert = true)
+            enqueueCallbackAnswer(
+                chatId,
+                callbackQueryId,
+                text = "Размещение не найдено или его статус изменился.",
+                showAlert = true,
+            )
             return
-        }
-        if (action == "reject") {
-            notifyVenueTopPlacementRequesterRejected(updated)
         }
         enqueueCallbackAnswer(chatId, callbackQueryId, text = humanizePromotionPlacementActionResult(action))
         enqueueMessage(chatId, humanizePromotionPlacementActionResult(action))
@@ -33690,31 +33710,6 @@ class TelegramBotRouter internal constructor(
                 append("\nПричина отказа: ").append(reason)
             }
         }
-
-    private suspend fun notifyVenueTopPlacementRequesterApproved(placement: PromotionVenuePlacement) {
-        val start = placement.startsAt?.let { formatPromotionVenuePlacementDate(it, placement.venueId) } ?: "сейчас"
-        val end = placement.endsAt?.let { formatPromotionVenuePlacementDate(it, placement.venueId) } ?: "без окончания"
-        enqueueMessage(
-            placement.requestedByUserId,
-            "Заявка одобрена. Заведение будет в блоке «Рекомендуем» с $start по $end.",
-        )
-    }
-
-    private suspend fun notifyVenueTopPlacementRequesterRejected(placement: PromotionVenuePlacement) {
-        val message =
-            buildString {
-                append("Заявка отклонена.")
-                placement.rejectedReason?.takeIf { it.isNotBlank() }?.let { reason ->
-                    append("\nПричина: ").append(reason)
-                }
-            }
-        enqueueMessage(placement.requestedByUserId, message)
-    }
-
-    private suspend fun formatPromotionVenuePlacementDate(
-        value: Instant,
-        venueId: Long,
-    ): String = value.atZone(resolveVenueZoneId(venueId)).toLocalDate().format(bookingDateConfirmFormatter)
 
     private suspend fun formatPromotionVenuePlacementCreatedAt(placement: PromotionVenuePlacement): String =
         placement.createdAt.atZone(resolveVenueZoneId(placement.venueId)).format(promotionDateTimeFormatter)

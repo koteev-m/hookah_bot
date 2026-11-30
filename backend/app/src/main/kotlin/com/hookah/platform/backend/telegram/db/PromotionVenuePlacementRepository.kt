@@ -2,7 +2,9 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
+import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
@@ -37,7 +39,11 @@ data class PromotionVenuePlacement(
     val activePromotionsCount: Int,
 )
 
-class PromotionVenuePlacementRepository(private val dataSource: DataSource?) {
+class PromotionVenuePlacementRepository(
+    private val dataSource: DataSource?,
+    private val audit: TransactionalAuditLogWriter? = null,
+    private val outbox: TelegramOutboxEnqueuer? = null,
+) {
     suspend fun createRequest(
         venueId: Long,
         requestedByUserId: Long,
@@ -45,10 +51,9 @@ class PromotionVenuePlacementRepository(private val dataSource: DataSource?) {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             try {
-                ds.connection.use { connection ->
-                    if (!venueExists(connection, venueId)) {
-                        return@withContext null
-                    }
+                createPlacementRequest(ds, venueId) { connection ->
+                    val pending = pendingId(connection, venueId)
+                    if (pending != null) return@createPlacementRequest selectPlacement(connection, pending)
                     val id =
                         connection.prepareStatement(
                             """
@@ -69,7 +74,16 @@ class PromotionVenuePlacementRepository(private val dataSource: DataSource?) {
                                 keys.getLong(1)
                             }
                         }
-                    selectPlacement(connection, id)
+                    val row = checkNotNull(selectPlacement(connection, id))
+                    recordPlacementAudit(
+                        audit,
+                        connection,
+                        requestedByUserId,
+                        "PLACEMENT_REQUESTED",
+                        PlacementKind.VENUE,
+                        row.state(),
+                    )
+                    row
                 }
             } catch (_: SQLException) {
                 throw DatabaseUnavailableException()
@@ -185,59 +199,74 @@ class PromotionVenuePlacementRepository(private val dataSource: DataSource?) {
         startsAt: Instant,
         endsAt: Instant,
         priority: Int = 100,
-    ): PromotionVenuePlacement? {
-        validatePeriod(startsAt, endsAt)
-        val ds = dataSource ?: throw DatabaseUnavailableException()
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    val updated =
-                        connection.prepareStatement(
-                            """
-                            UPDATE promotion_venue_placements
-                            SET status = ?,
-                                starts_at = ?,
-                                ends_at = ?,
-                                priority = ?,
-                                approved_by_user_id = ?,
-                                approved_at = CURRENT_TIMESTAMP,
-                                rejected_reason = NULL,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE id = ?
-                            """.trimIndent(),
-                        ).use { statement ->
-                            statement.setString(1, PromotionPlacementStatus.ACTIVE.dbValue)
-                            statement.setTimestamp(2, Timestamp.from(startsAt))
-                            statement.setTimestamp(3, Timestamp.from(endsAt))
-                            statement.setInt(4, priority)
-                            statement.setLong(5, platformUserId)
-                            statement.setLong(6, id)
-                            statement.executeUpdate()
-                        }
-                    if (updated == 0) null else selectPlacement(connection, id)
-                }
-            } catch (_: SQLException) {
-                throw DatabaseUnavailableException()
-            }
+    ): PromotionVenuePlacement? =
+        botPlacementModeration {
+            val decision =
+                PlacementDecision(PlacementAction.APPROVE, platformUserId, startsAt, endsAt, priority = priority)
+            moderate(id, decision)
         }
-    }
 
     suspend fun reject(
         id: Long,
         platformUserId: Long,
         reason: String? = null,
     ): PromotionVenuePlacement? =
-        updateStatus(
-            id = id,
-            status = PromotionPlacementStatus.REJECTED,
-            rejectedReason = reason?.trim()?.takeIf { it.isNotBlank() },
+        botPlacementModeration {
+            moderate(id, PlacementDecision(PlacementAction.REJECT, platformUserId, rejectedReason = reason?.trim()))
+        }
+
+    suspend fun pause(
+        id: Long,
+        platformUserId: Long? = null,
+    ): PromotionVenuePlacement? =
+        botPlacementModeration { moderate(id, PlacementDecision(PlacementAction.PAUSE, platformUserId)) }
+
+    suspend fun archive(
+        id: Long,
+        platformUserId: Long? = null,
+    ): PromotionVenuePlacement? =
+        botPlacementModeration { moderate(id, PlacementDecision(PlacementAction.ARCHIVE, platformUserId)) }
+
+    internal suspend fun moderate(
+        id: Long,
+        decision: PlacementDecision,
+    ): PlacementMutation<PromotionVenuePlacement>? {
+        if (decision.action == PlacementAction.APPROVE && decision.approval == null) {
+            validatePeriod(checkNotNull(decision.startsAt), checkNotNull(decision.endsAt))
+        }
+        return moderatePlacement(
+            dataSource,
+            PlacementKind.VENUE,
+            id,
+            decision,
+            audit,
+            ::selectPlacement,
+            { it.state() },
+        ) { connection, placement ->
+            enqueueDecisionNotice(connection, placement, decision.action)
+        }
+    }
+
+    private fun enqueueDecisionNotice(
+        connection: Connection,
+        placement: PromotionVenuePlacement,
+        action: PlacementAction,
+    ) {
+        val enqueuer = outbox ?: return
+        val text =
+            when (action) {
+                PlacementAction.APPROVE ->
+                    venueTopApprovalMessage(placement, connection.placementZone(placement.venueId))
+                PlacementAction.REJECT -> venueTopRejectionMessage(placement)
+                else -> return
+            }
+        enqueuer.enqueueWorkflowSendMessageInTransaction(
+            connection,
+            placement.requestedByUserId,
+            text,
+            dedupeKey = "placement:venue:${placement.id}:${action.name}",
         )
-
-    suspend fun pause(id: Long): PromotionVenuePlacement? =
-        updateStatus(id = id, status = PromotionPlacementStatus.PAUSED)
-
-    suspend fun archive(id: Long): PromotionVenuePlacement? =
-        updateStatus(id = id, status = PromotionPlacementStatus.ARCHIVED)
+    }
 
     suspend fun listActiveForGlobalFeed(
         now: Instant = Instant.now(),
@@ -383,61 +412,19 @@ class PromotionVenuePlacementRepository(private val dataSource: DataSource?) {
         }
     }
 
-    private suspend fun updateStatus(
-        id: Long,
-        status: PromotionPlacementStatus,
-        platformUserId: Long? = null,
-        rejectedReason: String? = null,
-    ): PromotionVenuePlacement? {
-        val ds = dataSource ?: throw DatabaseUnavailableException()
-        return withContext(Dispatchers.IO) {
-            try {
-                ds.connection.use { connection ->
-                    val updated =
-                        connection.prepareStatement(
-                            """
-                            UPDATE promotion_venue_placements
-                            SET status = ?,
-                                approved_by_user_id = CASE WHEN ? IS NULL THEN approved_by_user_id ELSE ? END,
-                                rejected_reason = ?,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE id = ?
-                            """.trimIndent(),
-                        ).use { statement ->
-                            statement.setString(1, status.dbValue)
-                            if (platformUserId == null) {
-                                statement.setObject(2, null)
-                                statement.setObject(3, null)
-                            } else {
-                                statement.setLong(2, platformUserId)
-                                statement.setLong(3, platformUserId)
-                            }
-                            statement.setString(4, rejectedReason)
-                            statement.setLong(5, id)
-                            statement.executeUpdate()
-                        }
-                    if (updated == 0) null else selectPlacement(connection, id)
-                }
-            } catch (_: SQLException) {
-                throw DatabaseUnavailableException()
-            }
-        }
-    }
-
-    private fun venueExists(
+    private fun pendingId(
         connection: Connection,
         venueId: Long,
-    ): Boolean =
+    ): Long? =
         connection.prepareStatement(
             """
-            SELECT 1
-            FROM venues
-            WHERE id = ?
-            LIMIT 1
+            SELECT id FROM promotion_venue_placements
+            WHERE venue_id = ? AND status = 'PENDING'
+            ORDER BY id LIMIT 1
             """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, venueId)
-            statement.executeQuery().use { rs -> rs.next() }
+        ).use { query ->
+            query.setLong(1, venueId)
+            query.executeQuery().use { if (it.next()) it.getLong(1) else null }
         }
 
     private fun selectPlacement(

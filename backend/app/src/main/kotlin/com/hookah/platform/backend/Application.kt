@@ -104,6 +104,7 @@ import com.hookah.platform.backend.miniapp.venue.menu.venueMenuItemPhotoRoutes
 import com.hookah.platform.backend.miniapp.venue.menu.venueMenuRoutes
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
 import com.hookah.platform.backend.miniapp.venue.orders.venueOrderRoutes
+import com.hookah.platform.backend.miniapp.venue.promotions.placementRoutes
 import com.hookah.platform.backend.miniapp.venue.promotions.venuePromotionRoutes
 import com.hookah.platform.backend.miniapp.venue.seating.HallPlanService
 import com.hookah.platform.backend.miniapp.venue.seating.SeatingRepository
@@ -577,9 +578,19 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             ruleRepository = venuePromotionRuleRepository,
             auditLogWriter = auditLogRepository,
         )
+    val telegramOutboxRepository =
+        TelegramOutboxRepository(dataSource, telegramTrafficPolicy, stagingMaintenancePolicy)
+    val telegramOutboxEnqueuer =
+        TelegramOutboxEnqueuer(
+            telegramOutboxRepository,
+            telegramJson,
+            telegramTrafficPolicy,
+            stagingMaintenancePolicy,
+        )
     val venuePromotionMediaRepository = VenuePromotionMediaRepository(dataSource)
-    val promotionPlacementRepository = PromotionPlacementRepository(dataSource)
-    val promotionVenuePlacementRepository = PromotionVenuePlacementRepository(dataSource)
+    val promotionPlacementRepository = PromotionPlacementRepository(dataSource, auditLogRepository)
+    val promotionVenuePlacementRepository =
+        PromotionVenuePlacementRepository(dataSource, auditLogRepository, telegramOutboxEnqueuer)
     val promotionApplicationRepository = PromotionApplicationRepository(dataSource)
     val loyaltyRepository = LoyaltyRepository(dataSource)
     val ordersRepository =
@@ -746,15 +757,6 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
     var telegramOutboxWorkerScope: CoroutineScope? = null
     var telegramOutboxWorkerJob: Job? = null
     val telegramInboundUpdateQueueRepository = TelegramInboundUpdateQueueRepository(dataSource)
-    val telegramOutboxRepository =
-        TelegramOutboxRepository(dataSource, telegramTrafficPolicy, stagingMaintenancePolicy)
-    val telegramOutboxEnqueuer =
-        TelegramOutboxEnqueuer(
-            telegramOutboxRepository,
-            telegramJson,
-            telegramTrafficPolicy,
-            stagingMaintenancePolicy,
-        )
     val bookingMessageStaffChatNotifier =
         BookingMessageStaffChatNotifier(
             outboxEnqueuer = telegramOutboxEnqueuer,
@@ -1732,6 +1734,13 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     photos = menuItemPhotoService,
                 )
                 venueMenuItemPhotoRoutes(menuItemPhotoService)
+                placementRoutes(
+                    venueAccessRepository,
+                    platformConfig,
+                    promotionPlacementRepository,
+                    promotionVenuePlacementRepository,
+                    venueSettingsRepository,
+                )
                 venuePromotionRoutes(
                     venueAccessRepository = venueAccessRepository,
                     venuePromotionRepository = venuePromotionRepository,
