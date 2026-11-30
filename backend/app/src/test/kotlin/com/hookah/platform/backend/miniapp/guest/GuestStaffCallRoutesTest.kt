@@ -901,6 +901,7 @@ class GuestStaffCallRoutesTest {
                 "db.jdbcUrl" to jdbcUrl,
                 "db.user" to "sa",
                 "db.password" to "",
+                "billing.subscription.intervalSeconds" to "0",
             )
         if (guestStaffCallMaxRequests != null) {
             entries.add("guest.rateLimit.staffCall.maxRequests" to guestStaffCallMaxRequests.toString())

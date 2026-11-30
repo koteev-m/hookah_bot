@@ -534,15 +534,21 @@ class SeatingCheckoutConcurrencyPostgresTest {
                         var query: String? = null
                         while (query == null) {
                             query =
-                                ds.connection.use {
-                                        c ->
-                                    c.rows(
-                                        "SELECT query FROM pg_stat_activity WHERE pid = ? " +
-                                            "AND ? = ANY(pg_blocking_pids(pid))",
-                                        secondPid.get(), firstPid.get(),
-                                    ) {
-                                        it.getString(1)
-                                    }.singleOrNull()
+                                ds.connection.use { c ->
+                                    val blockedByFirst =
+                                        c.rows(
+                                            "SELECT ? = ANY(pg_blocking_pids(?))",
+                                            firstPid.get(), secondPid.get(),
+                                        ) { it.getBoolean(1) }.single()
+                                    // Read SQL in a fresh statement once the lock wait is established.
+                                    // A single mixed sample can describe the previous query on this connection.
+                                    if (blockedByFirst) {
+                                        c.rows("SELECT query FROM pg_stat_activity WHERE pid = ?", secondPid.get()) {
+                                            it.getString(1)
+                                        }.single()
+                                    } else {
+                                        null
+                                    }
                                 }
                             if (query == null) delay(10)
                         }
