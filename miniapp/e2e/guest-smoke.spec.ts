@@ -1,4 +1,5 @@
 import type { OrderDetailDto } from '../src/shared/api/venueDtos'
+import type { Placement } from '../src/shared/api/placementsApi'
 import { infoMediaPdf } from './fixtures/info-media'
 import { visitRecord, storedPointer, storedCart, seedCart } from './fixtures/visit-record.cjs'
 import { statsResponse } from './fixtures/venue-stats'
@@ -20938,6 +20939,11 @@ test('venue staff does not see statistics section', async ({ page }) => {
 test('venue staff does not see or open promotions section', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   await mockVenuePromotionsApi(page, { role: 'STAFF' })
+  const placementRequests: string[] = []
+  await page.route('**/api/venue/*/placements', route => {
+    placementRequests.push(route.request().method())
+    return route.fulfill(jsonResponse({ items: [] }))
+  })
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
@@ -20947,6 +20953,10 @@ test('venue staff does not see or open promotions section', async ({ page }) => 
   })
   await expect(page.getByRole('heading', { name: 'Недостаточно прав' })).toBeVisible()
   await expect(page.getByRole('tablist', { name: 'Списки акций', exact: true })).toHaveCount(0)
+  await page.evaluate(() => { window.location.hash = '#/promotions/placements' })
+  await expect(page.getByRole('heading', { name: 'Недостаточно прав' })).toBeVisible()
+  await expect(page.getByTestId('placements-venue')).toHaveCount(0)
+  expect(placementRequests).toEqual([])
 })
 
 test('venue manager can create promotions from the management section', async ({ page }) => {
@@ -20976,6 +20986,84 @@ test('venue manager can create promotions from the management section', async ({
   await currentTab.click()
   await expect(page.locator('[data-promotion-id="1"]')).toContainText('Акция менеджера')
   expect(api.getMutations()).toEqual(['create'])
+
+  await page.route('**/api/venue/1/placements', route => route.fulfill(jsonResponse({
+    items: [{
+      id: 12, kind: 'VENUE', venueId: 1, surface: 'GLOBAL_PROMOTIONS_TOP', status: 'PENDING', bucket: 'PENDING',
+      createdAt: '2030-05-10T12:00:00Z', timezone: 'Asia/Yekaterinburg', scheduled: false, allowedActions: [],
+      activePromotionsCount: 2, requester: { name: 'Имя доступно платформе', username: 'contact_name', role: 'OWNER' }
+    }],
+    eligiblePromotions: []
+  })))
+  await page.getByRole('link', { name: 'Размещения', exact: true }).click()
+  const workspace = page.getByTestId('placements-venue')
+  await expect(workspace.getByRole('heading', { name: 'На проверке', exact: true })).toBeVisible()
+  await expect(workspace.getByText('Активных акций: 2')).toBeVisible()
+  await expect(workspace.getByText(/Имя доступно платформе|contact_name/)).toHaveCount(0)
+  await expect(workspace.getByTestId('placement-request-promotion').getByRole('button', { name: 'Отправить заявку' })).toBeDisabled()
+  await expect(workspace.getByTestId('placement-request-venue').getByRole('button', { name: 'Отправить заявку' })).toBeEnabled()
+  await clickTelegramBackButton(page)
+  await expect(page.getByRole('heading', { name: 'Акции', exact: true })).toBeVisible()
+})
+
+test('platform placements validate period and refresh stale moderation without false success', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockPlatformBillingApi(page)
+  let placement: Placement = {
+    id: 10, kind: 'VENUE', venueId: 1, venueName: 'Тестовое заведение', surface: 'GLOBAL_PROMOTIONS_TOP',
+    status: 'PENDING', bucket: 'PENDING', timezone: 'Asia/Yekaterinburg', scheduled: false,
+    requester: { name: 'Ирина', username: 'fixture_contact', role: 'MANAGER' }, activePromotionsCount: 2,
+    createdAt: '2030-05-10T12:00:00Z', allowedActions: ['APPROVE', 'REJECT']
+  }
+  const scheduled: Placement = {
+    ...placement, id: 11, status: 'ACTIVE', bucket: 'ACTIVE', scheduled: true,
+    requester: { username: 'https://example.invalid/contact' },
+    startsAt: '2030-05-11T22:30:00Z', endsAt: '2030-05-12T18:59:59Z', allowedActions: ['PAUSE', 'ARCHIVE']
+  }
+  let reads = 0
+  const moderation: unknown[] = []
+  await page.route('**/api/platform/placements', route => {
+    reads++
+    return route.fulfill(jsonResponse({ items: [placement, scheduled] }))
+  })
+  await page.route('**/api/platform/placements/VENUE/10/moderate', route => {
+    moderation.push(route.request().postDataJSON())
+    placement = { ...placement, status: 'REJECTED', bucket: 'FINISHED', allowedActions: [], rejectedReason: 'Требуется согласование' }
+    return route.fulfill(jsonResponse({ error: { code: 'PLACEMENT_STATE_CONFLICT' } }, 409))
+  })
+
+  await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await page.getByRole('button', { name: 'Размещения', exact: true }).click()
+  const workspace = page.getByTestId('placements-platform')
+  const card = workspace.getByTestId('placements-entry-VENUE-10')
+  const scheduledCard = workspace.getByTestId('placements-entry-VENUE-11')
+  await expect(card).toContainText('Заявитель: Ирина · управляющий')
+  await expect(card.getByRole('link', { name: '@fixture_contact' })).toHaveAttribute('href', 'https://t.me/fixture_contact')
+  await expect(card).toContainText('Активных акций: 2')
+  await expect(scheduledCard).toContainText('Статус: Запланировано')
+  await expect(scheduledCard).toContainText(/Начало: 12\.05\.2030, 03:30/)
+  await expect(scheduledCard).toContainText(/Окончание: 12\.05\.2030, 23:59/)
+  await expect(scheduledCard.getByRole('link')).toHaveCount(0)
+  await workspace.getByRole('region', { name: 'На проверке' }).getByRole('button', { name: 'Одобрить', exact: true }).click()
+  const period = card.getByLabel('Срок размещения')
+  await expect(period).toBeFocused()
+  await expect(period.locator('option')).toHaveText(['Выберите срок', '1 день', '7 дней', '30 дней', 'Указать даты'])
+  await period.selectOption('manual')
+  await card.getByLabel('Дата начала').fill('2030-05-11')
+  await card.getByLabel('Дата окончания включительно').fill('2030-05-11')
+  await card.getByRole('button', { name: 'Подтвердить одобрение' }).click()
+  await expect(card.getByText('Дата окончания должна быть позже даты начала.')).toBeVisible()
+  expect(moderation).toEqual([])
+
+  await card.getByLabel('Дата окончания включительно').fill('2030-05-12')
+  await card.getByRole('button', { name: 'Подтвердить одобрение' }).click()
+  await expect(workspace.getByRole('region', { name: 'Завершённые / Архив' }).getByTestId('placements-entry-VENUE-10')).toContainText('Отклонено')
+  await expect(card).toContainText('Причина отказа: Требуется согласование')
+  await expect(workspace.getByText('Список обновлён', { exact: false })).toBeVisible()
+  await expect(workspace.getByText('Размещение одобрено.', { exact: true })).toHaveCount(0)
+  await expect(card.getByRole('button')).toHaveCount(0)
+  expect(reads).toBe(2)
+  expect(moderation).toEqual([{ action: 'APPROVE', startDate: '2030-05-11', endDate: '2030-05-12' }])
 })
 
 test('venue menu bootstraps an empty venue before the first authoritative display', async ({ page }) => {

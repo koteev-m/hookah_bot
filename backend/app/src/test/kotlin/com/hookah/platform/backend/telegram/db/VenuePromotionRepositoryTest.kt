@@ -964,7 +964,7 @@ class VenuePromotionRepositoryTest {
                     .map { it.id },
             )
 
-            val now = Instant.parse("2026-05-18T10:00:00Z")
+            val now = Instant.now()
             val activePlacement =
                 assertNotNull(
                     placementRepository.approveForPeriod(
@@ -1136,7 +1136,7 @@ class VenuePromotionRepositoryTest {
             val fixture = seedFixture(jdbcUrl)
             val promotionRepository = VenuePromotionRepository(dataSource(jdbcUrl))
             val placementRepository = PromotionVenuePlacementRepository(dataSource(jdbcUrl))
-            val now = Instant.parse("2026-05-18T10:00:00Z")
+            val now = Instant.now()
             val activePromotion =
                 promotionRepository.createPromotion(
                     venueId = fixture.visibleVenueId,

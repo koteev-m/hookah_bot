@@ -543,7 +543,7 @@ Broader Growth smoke remains future:
 - Manual `5/5` public review link CTA: `DONE / MVP`; automated review prompts and public review automation remain `FUTURE / disabled`.
 - Low-rating manual follow-up through exact `VENUE_CHAT`: `DONE / MVP`; Platform feedback analytics dashboard remains `FUTURE`.
 - Nth Hookah loyalty: the approved paid lifecycle, frozen terms and exact-unit closed/multi-unit compensation are LOCAL IMPLEMENTED / REVIEW PENDING; promised discounts are honored as venue-funded bonuses. Points/cashback/tiers and referrals remain future.
-- Manual placement foundation exists; Mini App parity is open, while charging/boosting remains a separate blocked product decision.
+- Manual placement management is available in Bot and the Platform and Venue Mini Apps. Charging and automatic boosting remain separate product decisions.
 - Visit history foundation: implemented on top of order/session/booking lifecycle; keep privacy, dedup and terminal-status tests in regression.
 
 ## Latest Bounded Runtime Block
