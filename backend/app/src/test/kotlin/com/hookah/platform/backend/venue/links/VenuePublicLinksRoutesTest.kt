@@ -57,6 +57,8 @@ class VenuePublicLinksRoutesTest {
                         "db.password" to "",
                         "api.session.jwtSecret" to "links-test-secret",
                         "telegram.enabled" to "false",
+                        // The read-only checks start with no subscription; the test creates the suspended row.
+                        "billing.subscription.intervalSeconds" to "0",
                         "telegram.trafficPolicy" to "PRODUCT",
                         "telegram.webAppPublicUrl" to "https://$stagingHost/miniapp/",
                         "telegram.botUsername" to bot,

@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.miniapp.guest
 
 import com.hookah.platform.backend.api.ApiErrorCodes
+import com.hookah.platform.backend.miniapp.guest.api.GuestFavoriteItemsResponse
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
@@ -9,6 +10,7 @@ import com.hookah.platform.backend.test.assertApiErrorEnvelope
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
@@ -25,6 +27,7 @@ import java.sql.Statement
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class GuestFavoritesRoutesTest {
     private val json = Json { ignoreUnknownKeys = true }
@@ -152,6 +155,98 @@ class GuestFavoritesRoutesTest {
                 fixture.availableItemId,
                 items.first().jsonObject.getValue("itemId").jsonPrimitive.content.toLong(),
             )
+        }
+
+    @Test
+    fun `item favorites page across venues with stable ties and isolate guests and item paths`() =
+        testApplication {
+            val jdbcUrl = buildJdbcUrl("guest-favorites-item-pagination")
+            val config = buildConfig(jdbcUrl)
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+            val fixture = seedFixture(jdbcUrl)
+            val (otherVenueId, otherItemId) =
+                DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                    val venue = insertVenue(connection, "Steam", VenueStatus.PUBLISHED.dbValue)
+                    val category = insertCategory(connection, venue)
+                    venue to insertItem(connection, venue, category, "Чай", available = true)
+                }
+            val token = issueToken(config, GUEST_ONE)
+            val otherToken = issueToken(config, GUEST_TWO)
+            val favorites = "/api/guest/favorites/items"
+            val firstItem = fixture.availableItemId
+
+            assertEquals(HttpStatusCode.Unauthorized, client.get(favorites).status)
+
+            suspend fun add(
+                item: Long,
+                venue: Long,
+            ) = client.post("$favorites/$item") {
+                parameter("venueId", venue)
+                headers { append(HttpHeaders.Authorization, "Bearer $token") }
+            }
+            assertEquals(HttpStatusCode.NotFound, add(otherItemId, fixture.visibleVenueId).status)
+            assertEquals(HttpStatusCode.OK, add(firstItem, fixture.visibleVenueId).status)
+            assertEquals(HttpStatusCode.OK, add(otherItemId, otherVenueId).status)
+            assertEquals(HttpStatusCode.OK, add(otherItemId, otherVenueId).status)
+
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.createStatement().use {
+                    assertEquals(
+                        2,
+                        it.executeUpdate(
+                            "UPDATE guest_favorite_items SET created_at = TIMESTAMP '2026-01-01 00:00:00'",
+                        ),
+                    )
+                }
+            }
+
+            suspend fun page(
+                auth: String = token,
+                venueId: Long? = null,
+                cursor: String? = null,
+            ): GuestFavoriteItemsResponse {
+                val response =
+                    client.get(favorites) {
+                        parameter("limit", 1)
+                        venueId?.let { parameter("venueId", it) }
+                        cursor?.let { parameter("cursor", it) }
+                        headers { append(HttpHeaders.Authorization, "Bearer $auth") }
+                    }
+                assertEquals(HttpStatusCode.OK, response.status)
+                return json.decodeFromString<GuestFavoriteItemsResponse>(response.bodyAsText())
+            }
+
+            val firstPage = page()
+            assertEquals(otherItemId, firstPage.items.single().itemId)
+            assertEquals("Steam", firstPage.items.single().venueName)
+            val secondPage = page(cursor = requireNotNull(firstPage.nextCursor))
+            assertEquals(firstItem, secondPage.items.single().itemId)
+            assertEquals("Mix", secondPage.items.single().venueName)
+            assertEquals(null, secondPage.nextCursor)
+            assertEquals(secondPage, page(venueId = fixture.visibleVenueId))
+            assertTrue(page(auth = otherToken).items.isEmpty())
+            val invalidScope =
+                client.get("$favorites?venueId=-1") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                }
+            assertApiErrorEnvelope(invalidScope, ApiErrorCodes.INVALID_INPUT)
+
+            val otherGuestDelete =
+                client.delete("$favorites/$firstItem") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $otherToken") }
+                }
+            assertEquals(HttpStatusCode.OK, otherGuestDelete.status)
+            assertEquals(firstItem, page(venueId = fixture.visibleVenueId).items.single().itemId)
+            val delete =
+                client.delete("$favorites/$firstItem") {
+                    parameter("itemId", otherItemId)
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                }
+            assertEquals(HttpStatusCode.OK, delete.status)
+            assertTrue(page(venueId = fixture.visibleVenueId).items.isEmpty())
+            assertEquals(otherItemId, page().items.single().itemId)
         }
 
     private fun buildJdbcUrl(name: String): String =

@@ -30,6 +30,7 @@ import { append, el, on } from '../shared/ui/dom'
 import { formatPrice } from '../shared/ui/price'
 import { renderGuestProfile, type GuestProfileDraft } from './guestProfile'
 import { renderGuestLoyalty } from './guestLoyalty'
+import { mountGuestFavoriteItems } from './guestFavoriteItems'
 import { parsePositiveInt } from '../shared/parse'
 
 type AccountSection = 'home' | 'profile' | 'history' | 'favorites' | 'loyalty' | 'venue-application'
@@ -845,7 +846,8 @@ function renderFavoritesSection(
   onBack: () => void,
   onOpenVenue: (venueId: number) => void,
   onBookVenue: (venueId: number) => void,
-  onAskVenue: (venueId: number) => void
+  onAskVenue: (venueId: number) => void,
+  navigate: GuestAccountScreenOptions['navigate']
 ) {
   const controller = new AbortController()
   const deps = requestDeps(isDebug)
@@ -910,10 +912,16 @@ function renderFavoritesSection(
   const header = el('section', { className: 'card' })
   const backButton = el('button', { text: 'К профилю', className: 'button-secondary button-small' })
   const more = el('button', { text: 'Показать ещё', className: 'button-secondary button-small' })
+  const favoriteVenues = el('section', { className: 'guest-favorite-venues' })
+  const venueHeading = el('h2', { id: 'favorite-venues-title', text: 'Заведения' })
+  favoriteVenues.setAttribute('aria-labelledby', venueHeading.id)
   message.setAttribute('role', 'status')
   append(header, backButton, el('h1', { text: 'Избранное' }))
-  append(wrapper, header, message, list, more)
+  append(favoriteVenues, venueHeading, message, list, more)
+  append(wrapper, header, favoriteVenues)
   root.replaceChildren(wrapper)
+  const disposeItems = mountGuestFavoriteItems(wrapper, backendUrl, isDebug, item =>
+    navigate(`#/venue/${item.venueId}?browseMenu=1&favoriteItemId=${item.itemId}`))
   backButton.addEventListener('click', onBack)
   const loadPage = async () => {
     if (loading) return
@@ -943,6 +951,7 @@ function renderFavoritesSection(
   return () => {
     disposed = true
     controller.abort()
+    disposeItems()
     mutationControllers.forEach((mutationController) => mutationController.abort())
     cardDisposables.forEach((dispose) => dispose())
   }
@@ -964,7 +973,7 @@ export function renderGuestAccountScreen(options: GuestAccountScreenOptions) {
     case 'history':
       return renderHistorySection(root, backendUrl, isDebug, tableContext, onNavigateCart, onBack, navigate)
     case 'favorites':
-      return renderFavoritesSection(root, backendUrl, isDebug, onBack, onOpenVenue, onBookVenue, onAskVenue)
+      return renderFavoritesSection(root, backendUrl, isDebug, onBack, onOpenVenue, onBookVenue, onAskVenue, navigate)
     case 'loyalty':
       return renderGuestLoyalty(root, backendUrl, isDebug, selectedVenueId, tableContext, onBack, onOpenVenue, navigate)
     default:

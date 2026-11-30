@@ -99,6 +99,17 @@
 }
 .guest-shell :is(input, textarea)::placeholder { color: var(--guest-muted); opacity: 1; }
 .guest-shell .favorite-toggle[data-favorite] { border: 1px solid var(--guest-control-border); color: var(--guest-text); background: var(--guest-surface); box-shadow: none; }
+.guest-shell .menu-item-favorite { justify-self: end; min-width: 44px; padding: .375rem; font-size: 1.5rem; line-height: 1; }
+.guest-shell .menu-item[data-favorite-target] { outline: 2px solid var(--guest-accent); outline-offset: 2px; }
+.guest-shell :is(.guest-favorite-items, .guest-favorite-venues, .guest-favorite-menu-item, .guest-favorite-menu-item-details) {
+  display: grid;
+  gap: .5rem;
+}
+.guest-shell :is(.guest-favorite-items, .guest-favorite-venues, .guest-favorite-menu-item-details) > :is(h2, h3, p) { margin: 0; }
+.guest-shell :is(.guest-favorite-items, .guest-favorite-venues) > .status:empty { display: none; }
+.guest-shell :is(.guest-favorite-items, .guest-favorite-venues) > button { justify-self: start; }
+.guest-shell .guest-favorite-menu-item-main { display: flex; gap: .75rem; align-items: center; }
+.guest-shell .guest-favorite-menu-item-details { min-width: 0; overflow-wrap: anywhere; }
 
 .app-shell.guest-shell[data-table-severity] .table-status,
 .guest-shell .table-status {

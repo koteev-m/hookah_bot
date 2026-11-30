@@ -193,6 +193,23 @@ class GuestFavoritesRepositoryTest {
             assertEquals(listOf(fixture.availableItemId), guestTwoItems.map { it.itemId })
             assertTrue(repository.isItemFavorite(GUEST_ONE, fixture.availableItemId))
 
+            insertSubscription(jdbcUrl, fixture.visibleVenueId, "SUSPENDED_BY_PLATFORM")
+            assertEquals(emptyList(), repository.listFavoriteItemsForVenue(GUEST_ONE, fixture.visibleVenueId))
+            assertTrue(repository.isItemFavorite(GUEST_ONE, fixture.availableItemId))
+            assertFalse(repository.addItemFavorite(GUEST_ONE, fixture.visibleVenueId, fixture.availableItemId))
+
+            insertSubscription(jdbcUrl, fixture.visibleVenueId, "PAST_DUE")
+            assertEquals(1, repository.listFavoriteItemsForVenue(GUEST_ONE, fixture.visibleVenueId).size)
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.prepareStatement("UPDATE menu_categories SET is_active = false WHERE venue_id = ?").use {
+                    it.setLong(1, fixture.visibleVenueId)
+                    it.executeUpdate()
+                }
+            }
+            assertEquals(emptyList(), repository.listFavoriteItems(GUEST_ONE, venueId = null, limit = 1))
+            assertTrue(repository.isItemFavorite(GUEST_ONE, fixture.availableItemId))
+            assertFalse(repository.addItemFavorite(GUEST_ONE, fixture.visibleVenueId, fixture.availableItemId))
+
             assertTrue(repository.removeItemFavorite(GUEST_ONE, fixture.availableItemId))
             assertFalse(repository.removeItemFavorite(GUEST_ONE, fixture.availableItemId))
             assertFalse(repository.isItemFavorite(GUEST_ONE, fixture.availableItemId))

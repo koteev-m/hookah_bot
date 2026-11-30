@@ -1088,17 +1088,34 @@ export async function guestRemoveFavoriteVenue(
 
 export async function guestGetFavoriteItems(
   backendUrl: string,
-  venueId: number,
+  venueId: number | null,
   deps: RequestDependencies,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cursor?: string | null
 ): Promise<ApiResult<GuestFavoriteItemsResponse>> {
-  if (!Number.isFinite(venueId) || !Number.isInteger(venueId) || venueId <= 0) {
+  if (venueId !== null && (!Number.isSafeInteger(venueId) || venueId <= 0)) {
     return invalidPositiveIdResult('venueId')
   }
+  const query = new URLSearchParams({ limit: '50' })
+  if (venueId !== null) query.set('venueId', String(venueId))
+  if (cursor) query.set('cursor', cursor)
   return requestApi<GuestFavoriteItemsResponse>(
     backendUrl,
-    `/api/guest/favorites/items?venueId=${encodeURIComponent(String(venueId))}`,
+    `/api/guest/favorites/items?${query}`,
     { signal },
     deps
   )
+}
+
+export async function guestAddFavoriteItem(backendUrl: string, venueId: number, itemId: number, deps: RequestDependencies, signal?: AbortSignal): Promise<ApiResult<GuestFavoriteMutationResponse>> {
+  if (!Number.isSafeInteger(venueId) || venueId <= 0) return invalidPositiveIdResult('venueId')
+  if (!Number.isSafeInteger(itemId) || itemId <= 0) return invalidPositiveIdResult('itemId')
+  return requestApi<GuestFavoriteMutationResponse>(backendUrl, `/api/guest/favorites/items/${itemId}?venueId=${venueId}`,
+    { method: 'POST', signal }, deps)
+}
+
+export async function guestRemoveFavoriteItem(backendUrl: string, itemId: number, deps: RequestDependencies, signal?: AbortSignal): Promise<ApiResult<GuestFavoriteMutationResponse>> {
+  if (!Number.isSafeInteger(itemId) || itemId <= 0) return invalidPositiveIdResult('itemId')
+  return requestApi<GuestFavoriteMutationResponse>(backendUrl, `/api/guest/favorites/items/${itemId}`,
+    { method: 'DELETE', signal }, deps)
 }

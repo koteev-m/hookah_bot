@@ -28,6 +28,15 @@ class MenuItemPhotoService internal constructor(
 
     internal suspend fun currentIds(venue: Long) = repository.currentIds(venue)
 
+    internal suspend fun guestIds(scopes: List<MenuPhotoScope>) =
+        if (available) {
+            repository.guestIds(
+                scopes,
+            )
+        } else {
+            emptyMap()
+        }
+
     internal suspend fun managedId(
         scope: MenuPhotoScope,
         actor: Long,

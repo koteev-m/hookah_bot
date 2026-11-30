@@ -16775,6 +16775,8 @@ class TelegramBotRouterTableTokenTest {
                         name = "Кальян классический",
                         priceMinor = 25000L,
                         currency = "RUB",
+                        venueName = "Venue",
+                        createdAt = Instant.EPOCH,
                     ),
                 )
 

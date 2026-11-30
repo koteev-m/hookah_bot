@@ -38,7 +38,6 @@ import com.hookah.platform.backend.miniapp.guest.RepeatOrderResolver
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
 import com.hookah.platform.backend.miniapp.guest.db.ConfirmedPlatformGuestMutationContext
 import com.hookah.platform.backend.miniapp.guest.db.CreateInviteResult
-import com.hookah.platform.backend.miniapp.guest.db.FavoriteMenuItem
 import com.hookah.platform.backend.miniapp.guest.db.GuestAttendanceConfirmationStatus
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.miniapp.guest.db.GuestFavoritesRepository
@@ -29540,11 +29539,6 @@ class TelegramBotRouter internal constructor(
                     return
                 }
             }
-        val item = findCurrentVenueMenuItem(chatId, context.table.venueId, itemId)
-        if (item == null) {
-            enqueueCallbackAnswer(chatId, callbackQueryId, text = "Эта позиция сейчас недоступна.", showAlert = true)
-            return
-        }
         val added =
             try {
                 guestFavoritesRepository.addItemFavorite(
@@ -29583,34 +29577,6 @@ class TelegramBotRouter internal constructor(
         }
         enqueueCallbackAnswer(chatId, callbackQueryId, text = "Убрали позицию из любимых.")
         enqueueMessage(chatId, "Убрали позицию из любимых.")
-    }
-
-    private suspend fun findCurrentVenueMenuItem(
-        chatId: Long,
-        venueId: Long,
-        itemId: Long,
-    ): FavoriteMenuItem? {
-        val menu =
-            try {
-                guestMenuRepository.getMenu(venueId)
-            } catch (e: DatabaseUnavailableException) {
-                enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                return null
-            }
-        menu.categories.forEach { category ->
-            val item = category.items.firstOrNull { it.id == itemId }
-            if (item != null) {
-                return FavoriteMenuItem(
-                    itemId = item.id,
-                    venueId = venueId,
-                    categoryId = category.id,
-                    name = item.name,
-                    priceMinor = item.priceMinor,
-                    currency = item.currency,
-                )
-            }
-        }
-        return null
     }
 
     private suspend fun showBotSplitBillEntry(chatId: Long) {
