@@ -198,6 +198,7 @@ import com.hookah.platform.backend.telegram.db.OrderItemSelectedOptionDetails
 import com.hookah.platform.backend.telegram.db.OrderServiceChargeDetails
 import com.hookah.platform.backend.telegram.db.OrdersRepository
 import com.hookah.platform.backend.telegram.db.PlacementKind
+import com.hookah.platform.backend.telegram.db.PromotionConfigurationActor
 import com.hookah.platform.backend.telegram.db.PromotionPlacement
 import com.hookah.platform.backend.telegram.db.PromotionPlacementRepository
 import com.hookah.platform.backend.telegram.db.PromotionPlacementStatus
@@ -10610,7 +10611,15 @@ class TelegramBotRouter internal constructor(
         }
         val updated =
             try {
-                venuePromotionRepository.updatePromotion(venueId = venueId, promotionId = promotionId, title = title)
+                venuePromotionRepository.updatePromotion(
+                    venueId = venueId,
+                    promotionId = promotionId,
+                    title = title,
+                    actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
+                )
+            } catch (e: InvalidInputException) {
+                enqueueMessage(chatId, e.message ?: "Не удалось обновить акцию.")
+                return
             } catch (e: DatabaseUnavailableException) {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
@@ -10745,10 +10754,14 @@ class TelegramBotRouter internal constructor(
         val updated =
             try {
                 venuePromotionRepository.updatePromotion(
+                    actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = venueId,
                     promotionId = promotionId,
                     description = description,
                 )
+            } catch (e: InvalidInputException) {
+                enqueueMessage(chatId, e.message ?: "Не удалось обновить акцию.")
+                return
             } catch (e: DatabaseUnavailableException) {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
@@ -10942,11 +10955,15 @@ class TelegramBotRouter internal constructor(
         val updated =
             try {
                 venuePromotionRepository.updatePromotion(
+                    actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = venueId,
                     promotionId = promotionId,
                     terms = normalizedTerms,
                     clearTerms = normalizedTerms == null,
                 )
+            } catch (e: InvalidInputException) {
+                enqueueMessage(chatId, e.message ?: "Не удалось обновить акцию.")
+                return
             } catch (e: DatabaseUnavailableException) {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
@@ -11117,6 +11134,7 @@ class TelegramBotRouter internal constructor(
                     val current = loadVenuePromotionForManagement(chatId, venueId, promotionId) ?: return
                     if (current.templateType != VenuePromotionTemplateType.TEXT_ONLY) return
                     venuePromotionRepository.updatePromotion(
+                        actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                         venueId = venueId,
                         promotionId = promotionId,
                         startsAt = startsAt,
@@ -11671,6 +11689,7 @@ class TelegramBotRouter internal constructor(
         val updated =
             try {
                 venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
+                    actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = venueId,
                     ruleId = ruleId,
                     menuItemIds = selected,
@@ -11898,6 +11917,7 @@ class TelegramBotRouter internal constructor(
             val updated =
                 try {
                     venuePromotionRuleRepository.replaceRuleTargetsWithCategory(
+                        actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                         venueId = venueId,
                         ruleId = giftRule.id,
                         semanticType = targetType,
@@ -11990,6 +12010,7 @@ class TelegramBotRouter internal constructor(
             val updated =
                 try {
                     venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
+                        actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                         venueId = venueId,
                         ruleId = rule.id,
                         menuItemIds = selected,
@@ -12280,6 +12301,7 @@ class TelegramBotRouter internal constructor(
             try {
                 if (existingRule != null) {
                     venuePromotionRuleRepository.updateGiftWithItemRewardOptions(
+                        actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                         venueId = venueId,
                         ruleId = existingRule.id,
                         rewardMenuItemIds = selected,
@@ -12308,28 +12330,16 @@ class TelegramBotRouter internal constructor(
                         showVenuePromotionRuleDetailByIds(chatId, userId, venueId, promotionId, duplicate.id)
                         return
                     }
-                    val createdRule =
-                        venuePromotionRuleRepository.createGiftWithItemRule(
-                            venueId = venueId,
-                            promotionId = promotionId,
-                            targetValue = draft.targetType,
-                            rewardMenuItemId = selected.first(),
-                            createdByUserId = userId,
-                        )
-                    val targetRule =
-                        if (draft.targetMenuItemIds.isNotEmpty()) {
-                            venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
-                                venueId = venueId,
-                                ruleId = createdRule.id,
-                                menuItemIds = draft.targetMenuItemIds,
-                            ) ?: createdRule
-                        } else {
-                            createdRule
-                        }
-                    venuePromotionRuleRepository.updateGiftWithItemRewardOptions(
+                    venuePromotionRuleRepository.createGiftWithItemRule(
                         venueId = venueId,
-                        ruleId = targetRule.id,
-                        rewardMenuItemIds = selected,
+                        promotionId = promotionId,
+                        targetValue = draft.targetType,
+                        rewardMenuItemId = selected.first(),
+                        createdByUserId = userId,
+                        initialTargetMenuItemIds = draft.targetMenuItemIds,
+                        initialRewardOptionMenuItemIds = selected,
+                        configurationActor =
+                            PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     )
                 }
             } catch (e: IllegalArgumentException) {
@@ -12406,6 +12416,7 @@ class TelegramBotRouter internal constructor(
             val updated =
                 try {
                     venuePromotionRuleRepository.updateGiftWithItemReward(
+                        actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                         venueId = venueId,
                         ruleId = existingRule.id,
                         rewardMenuItemId = rewardItemId,
@@ -12454,23 +12465,19 @@ class TelegramBotRouter internal constructor(
         }
         val created =
             try {
-                val createdRule =
-                    venuePromotionRuleRepository.createGiftWithItemRule(
-                        venueId = venueId,
-                        promotionId = promotionId,
-                        targetValue = draft.targetType,
-                        rewardMenuItemId = rewardItemId,
-                        createdByUserId = userId,
-                    )
-                if (draft.targetMenuItemIds.isNotEmpty()) {
-                    venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
-                        venueId = venueId,
-                        ruleId = createdRule.id,
-                        menuItemIds = draft.targetMenuItemIds,
-                    ) ?: createdRule
-                } else {
-                    createdRule
-                }
+                venuePromotionRuleRepository.createGiftWithItemRule(
+                    venueId = venueId,
+                    promotionId = promotionId,
+                    targetValue = draft.targetType,
+                    rewardMenuItemId = rewardItemId,
+                    createdByUserId = userId,
+                    initialTargetMenuItemIds = draft.targetMenuItemIds,
+                    configurationActor =
+                        PromotionConfigurationActor(
+                            userId,
+                            VenuePromotionLifecycleSource.TELEGRAM_BOT,
+                        ),
+                )
             } catch (e: IllegalArgumentException) {
                 enqueueMessage(chatId, "Выберите корректные условие и подарок из меню этого заведения.")
                 return
@@ -12645,6 +12652,7 @@ class TelegramBotRouter internal constructor(
             val updated =
                 try {
                     venuePromotionRuleRepository.updateHappyHoursRule(
+                        actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                         venueId = venueId,
                         ruleId = ruleId,
                         discountPercent = percent,
@@ -12713,23 +12721,19 @@ class TelegramBotRouter internal constructor(
         }
         val created =
             try {
-                val createdRule =
-                    venuePromotionRuleRepository.createHappyHoursRule(
-                        venueId = venueId,
-                        promotionId = promotionId,
-                        targetValue = createTargetType,
-                        discountPercent = percent,
-                        createdByUserId = userId,
-                    )
-                if (targetMenuItemIds.isNotEmpty()) {
-                    venuePromotionRuleRepository.replaceRuleTargetsWithMenuItems(
-                        venueId = venueId,
-                        ruleId = createdRule.id,
-                        menuItemIds = targetMenuItemIds,
-                    ) ?: createdRule
-                } else {
-                    createdRule
-                }
+                venuePromotionRuleRepository.createHappyHoursRule(
+                    venueId = venueId,
+                    promotionId = promotionId,
+                    targetValue = createTargetType,
+                    discountPercent = percent,
+                    createdByUserId = userId,
+                    initialTargetMenuItemIds = targetMenuItemIds,
+                    configurationActor =
+                        PromotionConfigurationActor(
+                            userId,
+                            VenuePromotionLifecycleSource.TELEGRAM_BOT,
+                        ),
+                )
             } catch (e: IllegalArgumentException) {
                 enqueueMessage(
                     chatId,
@@ -12958,6 +12962,7 @@ class TelegramBotRouter internal constructor(
         val updated =
             try {
                 venuePromotionRuleRepository.updateRuleCompatibility(
+                    actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = venueId,
                     ruleId = ruleId,
                     stackable = stackable,
@@ -13034,7 +13039,11 @@ class TelegramBotRouter internal constructor(
         }
         val updated =
             try {
-                venuePromotionRuleRepository.clearRuleSchedule(venueId, ruleId)
+                venuePromotionRuleRepository.clearRuleSchedule(
+                    venueId,
+                    ruleId,
+                    actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
+                )
             } catch (e: DatabaseUnavailableException) {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
@@ -13297,6 +13306,7 @@ class TelegramBotRouter internal constructor(
         val updated =
             try {
                 venuePromotionRuleRepository.updateRuleSchedule(
+                    actor = PromotionConfigurationActor(userId, VenuePromotionLifecycleSource.TELEGRAM_BOT),
                     venueId = venueId,
                     ruleId = ruleId,
                     startsTime = start,

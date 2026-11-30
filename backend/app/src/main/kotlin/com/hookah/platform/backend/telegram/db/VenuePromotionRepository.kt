@@ -217,6 +217,7 @@ class VenuePromotionRepository(
     suspend fun updatePromotion(
         venueId: Long,
         promotionId: Long,
+        actor: PromotionConfigurationActor,
         title: String? = null,
         description: String? = null,
         terms: String? = null,
@@ -224,6 +225,7 @@ class VenuePromotionRepository(
         startsAt: Instant? = null,
         endsAt: Instant? = null,
         clearEndsAt: Boolean = false,
+        editRule: ((Connection, VenuePromotion) -> Unit)? = null,
         afterUpdate: ((Connection, VenuePromotion) -> Unit)? = null,
     ): VenuePromotion? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
@@ -256,7 +258,7 @@ class VenuePromotionRepository(
             values += endsAt
         }
         val updatesPeriod = startsAt != null || endsAt != null || clearEndsAt
-        if (updates.isEmpty() && afterUpdate == null) {
+        if (updates.isEmpty() && editRule == null && afterUpdate == null) {
             return getPromotionForManagement(venueId, promotionId)
         }
         if (updates.isNotEmpty()) {
@@ -268,47 +270,48 @@ class VenuePromotionRepository(
                     val originalAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
-                        val result =
+                        val old = selectPromotion(connection, venueId, promotionId, forUpdate = true)
+                        if (old == null) {
+                            connection.rollback()
+                            return@use null
+                        }
+                        if (old.status == VenuePromotionStatus.ARCHIVED) {
+                            throw InvalidInputException("Архивную акцию нельзя редактировать.")
+                        }
+                        val parentSavepoint = connection.setSavepoint()
+                        val updated =
                             if (updates.isEmpty()) {
-                                selectPromotion(
-                                    connection,
-                                    venueId = venueId,
-                                    promotionId = promotionId,
-                                    forUpdate = true,
-                                )
+                                old
                             } else {
-                                val updated =
-                                    connection.prepareStatement(
-                                        """
-                                        UPDATE venue_promotions
-                                        SET ${updates.joinToString(", ")}
-                                        WHERE venue_id = ? AND id = ?
-                                        """.trimIndent(),
-                                    ).use { statement ->
-                                        values.forEachIndexed { index, value ->
-                                            setStatementValue(statement, index + 1, value)
-                                        }
-                                        statement.setLong(values.size + 1, venueId)
-                                        statement.setLong(values.size + 2, promotionId)
-                                        statement.executeUpdate()
+                                connection.prepareStatement(
+                                    """
+                                    UPDATE venue_promotions
+                                    SET ${updates.joinToString(", ")}
+                                    WHERE venue_id = ? AND id = ?
+                                    """.trimIndent(),
+                                ).use { statement ->
+                                    values.forEachIndexed { index, value ->
+                                        setStatementValue(statement, index + 1, value)
                                     }
-                                if (updated == 0) {
-                                    null
-                                } else {
-                                    selectPromotion(connection, venueId = venueId, promotionId = promotionId)
+                                    statement.setLong(values.size + 1, venueId)
+                                    statement.setLong(values.size + 2, promotionId)
+                                    statement.executeUpdate()
                                 }
+                                selectPromotion(connection, venueId, promotionId)
+                                    ?: throw SQLException("Locked promotion disappeared during configuration edit")
                             }
+                        val fields = old.configurationChangesTo(updated)
+                        if (fields.isEmpty) connection.rollback(parentSavepoint)
+                        connection.releaseSavepoint(parentSavepoint)
+                        val result = if (fields.isEmpty) old else updated
                         if (
-                            result != null &&
                             updatesPeriod &&
                             (clearEndsAt || result.templateType == VenuePromotionTemplateType.TEXT_ONLY)
                         ) {
-                            if (result.status == VenuePromotionStatus.ARCHIVED) {
-                                throw InvalidInputException("Архивную акцию нельзя редактировать.")
-                            }
                             validatePromotionPeriod(result.templateType, result.startsAt, result.endsAt)
                         }
-                        if (result != null && afterUpdate == null && updatesPeriod) {
+                        val periodChanged = old.startsAt != result.startsAt || old.endsAt != result.endsAt
+                        if (editRule == null && afterUpdate == null && periodChanged) {
                             lockPromotionRulesForUpdate(connection, venueId, promotionId)
                             connection.prepareStatement(
                                 """
@@ -323,7 +326,28 @@ class VenuePromotionRepository(
                                 statement.executeUpdate()
                             }
                         }
-                        result?.let { afterUpdate?.invoke(connection, it) }
+                        val ruleChanges =
+                            if (editRule == null) {
+                                emptyList()
+                            } else {
+                                ruleRepository.editPromotionConfigurationRules(
+                                    connection,
+                                    venueId,
+                                    promotionId,
+                                    preserveVersionChange = !fields.isEmpty,
+                                ) {
+                                    editRule(connection, result)
+                                }
+                            }
+                        afterUpdate?.invoke(connection, result)
+                        auditLogWriter.appendPromotionConfigurationAudit(
+                            connection,
+                            actor,
+                            venueId,
+                            promotionId,
+                            fields,
+                            ruleChanges,
+                        )
                         connection.commit()
                         result
                     } catch (e: Exception) {

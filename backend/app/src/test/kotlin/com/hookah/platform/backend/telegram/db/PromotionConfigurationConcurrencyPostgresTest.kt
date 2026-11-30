@@ -9,6 +9,7 @@ import com.hookah.platform.backend.miniapp.venue.menu.MENU_CATEGORY_DELETED_AUDI
 import com.hookah.platform.backend.miniapp.venue.menu.MENU_ITEM_DELETED_AUDIT_ACTION
 import com.hookah.platform.backend.miniapp.venue.menu.MenuCategoryDeleteSource
 import com.hookah.platform.backend.miniapp.venue.menu.MenuItemDeleteSource
+import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
 import com.hookah.platform.backend.miniapp.venue.menu.VenueMenuRepository
 import com.hookah.platform.backend.promotions.GiftDecisionCommand
 import com.hookah.platform.backend.promotions.GiftDecisionScopeTokenService
@@ -443,6 +444,233 @@ class PromotionConfigurationConcurrencyPostgresTest {
                 } finally {
                     executor.shutdownNow()
                     executor.awaitTermination(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                }
+            }
+        }
+
+    @Test
+    fun `configuration audit commits persisted changes and ignores Mini App and Bot replays on PostgreSQL`() =
+        runBlocking {
+            val database = PostgresTestEnv.createDatabase()
+            PostgresTestEnv.createDataSource(database).use { dataSource ->
+                val fixture = seedFixture(dataSource)
+                val initialAuditCount = countConfigurationAudits(dataSource)
+                val first = assertNotNull(editToVersionTwo(dataSource, fixture))
+                val replay = assertNotNull(editToVersionTwo(dataSource, fixture))
+                assertEquals(first, replay)
+                assertLiveVersionTwo(dataSource, fixture)
+                assertEquals(initialAuditCount + 1, countConfigurationAudits(dataSource))
+
+                val repository = VenuePromotionRuleRepository(dataSource)
+                val bot = PromotionConfigurationActor(USER_ID, VenuePromotionLifecycleSource.TELEGRAM_BOT)
+                val changed =
+                    assertNotNull(
+                        repository.updateHappyHoursRule(fixture.venueId, fixture.ruleId, bot, discountPercent = 65),
+                    )
+                assertEquals(3, changed.version)
+                assertEquals(
+                    changed,
+                    repository.updateHappyHoursRule(fixture.venueId, fixture.ruleId, bot, discountPercent = 65),
+                )
+                assertNull(
+                    repository.updateHappyHoursRule(fixture.venueId + 1, fixture.ruleId, bot, discountPercent = 70),
+                )
+
+                dataSource.connection.use { connection ->
+                    connection.prepareStatement(
+                        """
+                        SELECT actor_user_id, created_at, payload_json FROM audit_log
+                        WHERE entity_type = 'venue_promotion' AND entity_id = ? AND action = ?
+                        ORDER BY id
+                        """.trimIndent(),
+                    ).use { statement ->
+                        statement.setLong(1, fixture.promotionId)
+                        statement.setString(2, VENUE_PROMOTION_CONFIGURATION_CHANGED_ACTION)
+                        statement.executeQuery().use { rs ->
+                            val expected = listOf("VENUE_MINI_APP" to 50, "TELEGRAM_BOT" to 65)
+                            expected.forEachIndexed { index, (source, percent) ->
+                                assertTrue(rs.next())
+                                assertEquals(USER_ID, rs.getLong("actor_user_id"))
+                                assertNotNull(rs.getTimestamp("created_at"))
+                                val payload = Json.parseToJsonElement(rs.getString("payload_json")).jsonObject
+                                assertEquals(setOf("venueId", "promotionId", "source", "fields", "rules"), payload.keys)
+                                assertEquals(
+                                    fixture.venueId.toString(),
+                                    payload.getValue("venueId").jsonPrimitive.content,
+                                )
+                                assertEquals(source, payload.getValue("source").jsonPrimitive.content)
+                                val fields = payload.getValue("fields").jsonObject
+                                assertEquals(if (index == 0) setOf("title") else emptySet(), fields.keys)
+                                if (index == 0) {
+                                    assertEquals("""{"changed":true}""", fields.getValue("title").toString())
+                                }
+                                val rule = payload.getValue("rules").jsonArray.single().jsonObject
+                                assertEquals((index + 1).toString(), rule.getValue("oldVersion").jsonPrimitive.content)
+                                assertEquals((index + 2).toString(), rule.getValue("newVersion").jsonPrimitive.content)
+                                val changes = rule.getValue("fields").jsonObject
+                                val discount = changes.getValue("discountPercent").jsonObject
+                                assertEquals(percent.toString(), discount.getValue("new").jsonPrimitive.content)
+                                if (index == 0) {
+                                    val targetReferences = changes.getValue("targetReferences")
+                                    assertEquals("""{"changed":true}""", targetReferences.toString())
+                                }
+                            }
+                            assertFalse(rs.next())
+                        }
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun `configuration audit append failure rolls back parent and rule on both PostgreSQL write paths`() =
+        runBlocking {
+            val database = PostgresTestEnv.createDatabase()
+            PostgresTestEnv.createDataSource(database).use { dataSource ->
+                val fixture = seedFixture(dataSource)
+                val initialAuditCount = countConfigurationAudits(dataSource)
+                val realWriter = AuditLogRepository(dataSource)
+                val failingWriter =
+                    TransactionalAuditLogWriter { connection, actor, action, entityType, entityId, payload ->
+                        assertFalse(connection.autoCommit)
+                        realWriter.appendJson(connection, actor, action, entityType, entityId, payload)
+                        throw SQLException("Synthetic configuration audit failure", "XX999")
+                    }
+                val ruleRepository = VenuePromotionRuleRepository(dataSource, failingWriter)
+                val promotionRepository = VenuePromotionRepository(dataSource, ruleRepository, failingWriter)
+                val parentBefore = promotionRepository.getPromotionForManagement(fixture.venueId, fixture.promotionId)
+                val ruleBefore = ruleRepository.getRuleForManagement(fixture.venueId, fixture.ruleId)
+
+                assertFailsWith<DatabaseUnavailableException> {
+                    promotionRepository.updatePromotion(
+                        venueId = fixture.venueId,
+                        promotionId = fixture.promotionId,
+                        actor = PromotionConfigurationActor(USER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
+                        title = "Must rollback",
+                        editRule = { connection, _ ->
+                            assertNotNull(
+                                ruleRepository.updateHappyHoursDraftRule(
+                                    connection = connection,
+                                    venueId = fixture.venueId,
+                                    promotionId = fixture.promotionId,
+                                    ruleId = fixture.ruleId,
+                                    target =
+                                        HappyHoursRuleTargetInput(PromotionRuleTargetType.MENU_ITEM, fixture.itemBId),
+                                    discountPercent = 25,
+                                    weekdayWindows = listOf(PromotionWeekdayWindow(MONDAY, 600, 720)),
+                                ),
+                            )
+                        },
+                    )
+                }
+                assertFailsWith<DatabaseUnavailableException> {
+                    ruleRepository.updateHappyHoursRule(
+                        venueId = fixture.venueId,
+                        ruleId = fixture.ruleId,
+                        actor = PromotionConfigurationActor(USER_ID, VenuePromotionLifecycleSource.TELEGRAM_BOT),
+                        discountPercent = 55,
+                    )
+                }
+
+                assertEquals(
+                    parentBefore,
+                    promotionRepository.getPromotionForManagement(fixture.venueId, fixture.promotionId),
+                )
+                assertEquals(ruleBefore, ruleRepository.getRuleForManagement(fixture.venueId, fixture.ruleId))
+                assertEquals(initialAuditCount, countConfigurationAudits(dataSource))
+            }
+        }
+
+    @Test
+    fun `Bot initial configuration and audit roll back together on PostgreSQL`() =
+        runBlocking {
+            val database = PostgresTestEnv.createDatabase()
+            PostgresTestEnv.createDataSource(database).use { dataSource ->
+                val fixture = seedFixture(dataSource)
+                val beforeRules = countRows(dataSource, "promotion_rules")
+                val beforeAudits = countConfigurationAudits(dataSource)
+                val realWriter = AuditLogRepository(dataSource)
+                val failing =
+                    VenuePromotionRuleRepository(
+                        dataSource,
+                        TransactionalAuditLogWriter { connection, actor, action, entityType, entityId, payload ->
+                            realWriter.appendJson(connection, actor, action, entityType, entityId, payload)
+                            throw SQLException("Synthetic initial configuration audit failure", "XX999")
+                        },
+                    )
+                val bot = PromotionConfigurationActor(USER_ID, VenuePromotionLifecycleSource.TELEGRAM_BOT)
+                assertFailsWith<DatabaseUnavailableException> {
+                    failing.createHappyHoursRule(
+                        venueId = fixture.venueId,
+                        promotionId = fixture.promotionId,
+                        targetValue = MenuSemanticType.HOOKAH,
+                        discountPercent = 25,
+                        createdByUserId = USER_ID,
+                        initialTargetMenuItemIds = listOf(fixture.itemBId),
+                        configurationActor = bot,
+                    )
+                }
+                assertEquals(beforeRules, countRows(dataSource, "promotion_rules"))
+                assertEquals(beforeAudits, countConfigurationAudits(dataSource))
+
+                val repository = VenuePromotionRepository(dataSource)
+                val parent = assertNotNull(repository.getPromotionForManagement(fixture.venueId, fixture.promotionId))
+                assertNotNull(
+                    repository.mutatePromotionLifecycle(
+                        fixture.venueId,
+                        fixture.promotionId,
+                        parent.status,
+                        VenuePromotionStatus.ARCHIVED,
+                        USER_ID,
+                        VenuePromotionLifecycleSource.TELEGRAM_BOT,
+                    ),
+                )
+                assertFailsWith<IllegalArgumentException> {
+                    VenuePromotionRuleRepository(dataSource).createHappyHoursRule(
+                        venueId = fixture.venueId,
+                        promotionId = fixture.promotionId,
+                        targetValue = MenuSemanticType.HOOKAH,
+                        discountPercent = 25,
+                        createdByUserId = USER_ID,
+                        initialTargetMenuItemIds = listOf(fixture.itemBId),
+                        configurationActor = bot,
+                    )
+                }
+                assertEquals(beforeRules, countRows(dataSource, "promotion_rules"))
+                assertEquals(beforeAudits, countConfigurationAudits(dataSource))
+            }
+        }
+
+    @Test
+    fun `clearing an already unrestricted legacy gift schedule writes no audit on PostgreSQL`() =
+        runBlocking {
+            val database = PostgresTestEnv.createDatabase()
+            PostgresTestEnv.createDataSource(database).use { dataSource ->
+                val fixture = seedGiftConcurrencyFixture(dataSource)
+                val repository = VenuePromotionRuleRepository(dataSource)
+                val bot = PromotionConfigurationActor(USER_ID, VenuePromotionLifecycleSource.TELEGRAM_BOT)
+                val gift =
+                    repository.createGiftWithItemRule(
+                        venueId = fixture.venueId,
+                        promotionId = null,
+                        targetValue = MenuSemanticType.HOOKAH,
+                        rewardMenuItemId = fixture.rewardItemId,
+                        createdByUserId = USER_ID,
+                    )
+                assertTrue(gift.weekdayWindows.isEmpty())
+                val baseline = countConfigurationAudits(dataSource)
+                assertEquals(gift, repository.clearRuleSchedule(fixture.venueId, gift.id, bot))
+                assertEquals(baseline, countConfigurationAudits(dataSource))
+            }
+        }
+
+    private fun countConfigurationAudits(dataSource: DataSource): Int =
+        dataSource.connection.use { connection ->
+            connection.prepareStatement("SELECT COUNT(*) FROM audit_log WHERE action = ?").use { statement ->
+                statement.setString(1, VENUE_PROMOTION_CONFIGURATION_CHANGED_ACTION)
+                statement.executeQuery().use { rs ->
+                    check(rs.next())
+                    rs.getInt(1)
                 }
             }
         }
@@ -1361,10 +1589,11 @@ class PromotionConfigurationConcurrencyPostgresTest {
         val promotionRepository = VenuePromotionRepository(dataSource)
         val ruleRepository = VenuePromotionRuleRepository(dataSource)
         return promotionRepository.updatePromotion(
+            actor = PromotionConfigurationActor(USER_ID, VenuePromotionLifecycleSource.VENUE_MINI_APP),
             venueId = fixture.venueId,
             promotionId = fixture.promotionId,
             title = NEW_TITLE,
-            afterUpdate = { connection, _ ->
+            editRule = { connection, _ ->
                 checkNotNull(
                     ruleRepository.updateHappyHoursDraftRule(
                         connection = connection,
