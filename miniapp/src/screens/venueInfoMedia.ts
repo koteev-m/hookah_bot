@@ -14,8 +14,9 @@ export function createVenueInfoMediaEditor(backendUrl: string, isDebug: boolean,
   const element = el('details', { className: 'venue-info-editor' })
   const savedMaterials = el('div', { className: 'venue-info-saved' })
   const content = el('div')
+  const summary = el('summary', { text: 'Управлять фотографиями и PDF' })
   const status = el('p', { className: 'venue-info-result', text: '' }); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite')
-  append(element, el('summary', { text: 'Управлять фотографиями и PDF' }), status, content)
+  append(element, summary, status, content)
   const deps = { isDebug, getAccessToken, clearSession }
   const path = `/api/venue/${venueId}`
   let state: VenueInfoMediaState | null = null
@@ -33,6 +34,15 @@ export function createVenueInfoMediaEditor(backendUrl: string, isDebug: boolean,
   const markSuccess = (job: Upload) => { job.progress.status = 'SUCCESS' }
   const clearPreviews = () => sections.forEach((section) => section.items.forEach((item) => item.preview?.dispose()))
   const controller = new AbortController()
+  const reservedAttachments = new Set<HTMLElement>()
+  const clearAttachmentSpacing = () => {
+    reservedAttachments.forEach((attachments) => attachments.style.removeProperty('padding-block-start'))
+    reservedAttachments.clear()
+  }
+  window.addEventListener('scroll', () => {
+    // Collapse the space once the reader returns to the editor header, above all saved cards.
+    if (reservedAttachments.size && summary.getBoundingClientRect().bottom > 0) clearAttachmentSpacing()
+  }, { passive: true, signal: controller.signal })
   let focusTarget: string | null = null
   let updatingDom = false
   const abandonFocus = () => { if (!updatingDom) focusTarget = null }
@@ -97,13 +107,34 @@ export function createVenueInfoMediaEditor(backendUrl: string, isDebug: boolean,
           : `${result.error.message || 'Ответ не получен.'} Проверьте список. Повтор отправит тот же файл с тем же ключом операции; новая копия не создаётся. При перезагрузке приложения выбранный файл может потеряться.`
         return
       }
-      state = result.data; outcome = 'SUCCESS'; markSuccess(job); pending.shift(); render()
-      if (pending.length) pending[0].revision = state.sections.find((s) => s.id === pending[0].section)?.revision ?? pending[0].revision
+      state = result.data; outcome = 'SUCCESS'; markSuccess(job); pending.shift()
+      if (pending.length) {
+        render()
+        pending[0].revision = state.sections.find((s) => s.id === pending[0].section)?.revision ?? pending[0].revision
+      }
     }
-    busy = false; render()
+    const reading = element.open && summary.getBoundingClientRect().bottom <= 0
+      ? Array.from(element.querySelectorAll<HTMLElement>('.venue-info-attachment')).find((card) => {
+          const bounds = card.getBoundingClientRect()
+          return bounds.bottom > 0 && bounds.top < window.innerHeight
+        })
+      : undefined
+    const readingTop = reading ? reading.getBoundingClientRect().top + window.scrollY : null
+    busy = false
     const saved = progress.filter((item) => item.status === 'SUCCESS')
     const sectionTitle = state.sections.find(item => item.id === saved[0]?.section)?.title
     status.textContent = `${saved.length === 1 ? (saved[0].pdf ? 'PDF загружен' : 'Изображение загружено') : `Загружено файлов: ${saved.length} из ${progress.length}`}. ${sectionTitle ? `Материалы сохранены в разделе «${sectionTitle}».` : 'Материалы сохранены.'}`
+    render()
+    if (readingTop !== null && reading?.isConnected && reading.parentElement) {
+      const shift = readingTop - (reading.getBoundingClientRect().top + window.scrollY)
+      if (shift > 0) {
+        // Keep a visible saved card in place when the finished upload controls above it shrink.
+        const attachments = reading.parentElement
+        const existing = Number.parseFloat(attachments.style.paddingBlockStart) || 0
+        attachments.style.paddingBlockStart = `${existing + shift}px`
+        reservedAttachments.add(attachments)
+      }
+    }
   }
   const select = (section: Section, files: File[], replace?: string) => {
     if (busy || uncertain || pending.length) return
@@ -271,7 +302,7 @@ export function createVenueInfoMediaEditor(backendUrl: string, isDebug: boolean,
     }
   }
   element.addEventListener('toggle', () => {
-    if (!element.open) return
+    if (!element.open) { clearAttachmentSpacing(); return }
     if (!state && !busy) void refresh()
     else render()
   })

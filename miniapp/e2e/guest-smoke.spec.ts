@@ -27944,17 +27944,24 @@ for (const count of [1, 3]) {
       await expect(editor.getByRole('progressbar')).toHaveAttribute('aria-label', `Загрузка файла ${index + 1} из ${count}`)
       await expect(editor.locator('.venue-info-upload-file[data-state=success]')).toHaveCount(index)
       await expect(editor.locator('.venue-info-attachment')).toHaveCount(index)
-      if (count === 3 && index === count - 1) {
+      const readingCard = count === 3 && index === count - 1 ? editor.locator('.venue-info-attachment').first() : null
+      const readingTop = readingCard ? await readingCard.evaluate(async (card) => {
         // The owner can scroll to a saved attachment while the last upload is still pending.
-        await editor.locator('.venue-info-attachment').first().evaluate(async (card) => {
-          window.scrollTo(0, Math.round(window.scrollY + card.getBoundingClientRect().top - 8))
-          await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-        })
-      }
+        window.scrollTo(0, Math.round(window.scrollY + card.getBoundingClientRect().top - 8))
+        await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+        return card.getBoundingClientRect().top
+      }) : null
+      if (readingTop !== null) expect(Math.abs(readingTop - 8)).toBeLessThan(20)
       const scrollBefore = await page.evaluate(() => document.scrollingElement!.scrollTop)
       releases[index]()
       await expect(editor.locator('.venue-info-attachment')).toHaveCount(index + 1)
       expect(Math.abs(await page.evaluate(() => document.scrollingElement!.scrollTop) - scrollBefore)).toBeLessThan(20)
+      if (readingCard && readingTop !== null) {
+        const after = await readingCard.evaluate((card) => card.getBoundingClientRect().top)
+        expect(Math.abs(after - readingTop)).toBeLessThan(20)
+        await editor.locator('summary').scrollIntoViewIfNeeded()
+        await expect.poll(() => readingCard.evaluate((card) => getComputedStyle(card.parentElement!).paddingBlockStart)).toBe('0px')
+      }
       await expect(editor).toHaveAttribute('open', '')
     }
     await expect(editor.getByRole('progressbar')).toHaveCount(0)
