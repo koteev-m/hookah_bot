@@ -516,8 +516,11 @@ BASE-PROFILE NORMALIZATION INCLUDED / DONE / MVP / STAGING-SMOKE-PASSED**.
 - Historical order option rows retain immutable name/price snapshots while the live option FK is
   set to null by the existing `ON DELETE SET NULL`. Deleted selections cannot be newly submitted
   and receive the current safe validation error. Promotion rules still hold no menu-option id.
-- Owner/Manager own-venue behavior is unchanged; Staff, foreign and unaffiliated users are denied.
-  The pre-existing membership-check/revoke race remains separate P2 hardening.
+- Owner and Manager retain own-venue `MENU_MANAGE`. For direct delete and Bot normalization, the
+  repository locks the venue row and reads the actor’s current membership under a row lock
+  before locking the item. The venue and membership locks last through the option writes and
+  audit commit or rollback. A removal or demotion committed before this check denies the action.
+  Staff, foreign and unaffiliated users remain denied. See `MENU-RBAC-RACE-001` for release status.
 - For release HEAD `03ae0af`, which matches `origin/main` at this handoff, the user-confirmed
   evidence records fully green GitHub Actions, staging deploy and the bounded 17-scenario
   role/parity/audit/history/stale-cart/normalization smoke passed, including ordinary cleanup.

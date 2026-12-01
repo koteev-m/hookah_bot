@@ -13864,7 +13864,7 @@ class TelegramBotRouterTableTokenTest {
         }
 
     @Test
-    fun `owner flavor delete database failure has no false success`() =
+    fun `owner flavor delete database error or final denial has no false success`() =
         runBlocking {
             val before =
                 listOf(
@@ -13874,30 +13874,41 @@ class TelegramBotRouterTableTokenTest {
                 )
             coEvery { venueAccessRepository.hasVenueAdminOrOwner(200L, 10L) } returns true
             coEvery { venueMenuRepository.getMenu(10L) } returns before
-            coEvery {
-                venueMenuRepository.deleteOption(
-                    venueId = 10L,
-                    optionId = 1L,
-                    actorUserId = 200L,
-                    source = MenuOptionDeleteSource.TELEGRAM_BOT,
+            val failures =
+                listOf(
+                    DatabaseUnavailableException() to "База недоступна, попробуйте позже.",
+                    ForbiddenException() to "Нет доступа к заведению.",
                 )
-            } throws DatabaseUnavailableException()
+            failures.forEachIndexed { index, (failure, message) ->
+                coEvery {
+                    venueMenuRepository.deleteOption(
+                        venueId = 10L,
+                        optionId = 1L,
+                        actorUserId = 200L,
+                        source = MenuOptionDeleteSource.TELEGRAM_BOT,
+                    )
+                } throws failure
 
-            router.process(
-                TelegramUpdate(
-                    updateId = 10_004_383,
-                    callbackQuery =
-                        CallbackQuery(
-                            id = "private-failure-callback-payload",
-                            from = User(id = 200L, username = "private_username"),
-                            message = Message(messageId = 30_004_383, chat = Chat(id = 100, type = "private")),
-                            data = "owner_venue_order_menu_item_option_delete_confirm:10:501:7001:1",
-                        ),
-                ),
-            )
+                router.process(
+                    TelegramUpdate(
+                        updateId = 10_004_383L + index,
+                        callbackQuery =
+                            CallbackQuery(
+                                id = "private-failure-callback-payload-$index",
+                                from = User(id = 200L, username = "private_username"),
+                                message =
+                                    Message(
+                                        messageId = 30_004_383L + index,
+                                        chat = Chat(id = 100, type = "private"),
+                                    ),
+                                data = "owner_venue_order_menu_item_option_delete_confirm:10:501:7001:1",
+                            ),
+                    ),
+                )
 
-            coVerify(exactly = 1) {
-                outboxEnqueuer.enqueueSendMessage(100, "База недоступна, попробуйте позже.", null)
+                coVerify(exactly = 1) {
+                    outboxEnqueuer.enqueueSendMessage(100, message, null)
+                }
             }
             coVerify(exactly = 0) {
                 outboxEnqueuer.enqueueSendMessage(100, "✅ Вкус удалён.", null)
