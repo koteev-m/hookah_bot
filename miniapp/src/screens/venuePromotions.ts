@@ -111,6 +111,7 @@ type PromotionEffectiveState =
   | 'SCHEDULED'
   | 'ACTIVE_NOW'
   | 'EXPIRED'
+  | 'INVALID_PERIOD'
 
 type PromotionEffectivePresentation = {
   state: PromotionEffectiveState
@@ -121,6 +122,7 @@ type PromotionEffectivePresentation = {
   canPause: boolean
   canPublish: boolean
   canExtend: boolean
+  nextChangeAt?: number
 }
 
 type PromotionCardItem = {
@@ -176,6 +178,7 @@ function buildPromotionsDom(root: HTMLDivElement): PromotionRefs {
   append(header, title, subtitle, notice, happyHoursNotice, giftNotice, headerActions)
 
   const status = el('p', { className: 'status', text: '' })
+  status.setAttribute('role', 'status')
   const error = el('div', { className: 'error-card' }) as HTMLDivElement
   error.hidden = true
   const errorTitle = el('h3')
@@ -331,7 +334,9 @@ function buildPromotionsDom(root: HTMLDivElement): PromotionRefs {
   })
   currentPanel.setAttribute('role', 'tabpanel')
   currentPanel.setAttribute('aria-labelledby', currentTab.id)
+  currentPanel.tabIndex = 0
   const currentEmpty = el('div', { className: 'venue-promotion-empty' })
+  currentEmpty.hidden = true
   append(
     currentEmpty,
     el('p', { className: 'venue-empty', text: 'Текущих акций пока нет.' }),
@@ -349,11 +354,13 @@ function buildPromotionsDom(root: HTMLDivElement): PromotionRefs {
   })
   archivedPanel.setAttribute('role', 'tabpanel')
   archivedPanel.setAttribute('aria-labelledby', archivedTab.id)
+  archivedPanel.tabIndex = 0
   const archivedEmpty = el('p', {
     className: 'venue-empty',
     text: 'Архивных акций пока нет.'
   })
   const archivedList = el('div', { className: 'venue-promotion-groups' }) as HTMLDivElement
+  archivedEmpty.hidden = true
   append(archivedPanel, archivedEmpty, archivedList)
 
   append(wrapper, header, status, error, formCard, tabs, currentPanel, archivedPanel)
@@ -482,11 +489,11 @@ function formatWindowSummary(windows: VenuePromotionWeekdayWindowDto[]): string[
 }
 
 function formatDateTime(value: string | null | undefined, timezone: string): string {
-  if (!value) return 'не указано'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
+  const time = promotionTime(value)
+  if (time === null) return 'не указано'
+  if (!time) return 'некорректная дата'
   try {
-    return date.toLocaleString('ru-RU', {
+    return new Date(time.milliseconds).toLocaleString('ru-RU', {
       timeZone: timezone,
       day: '2-digit',
       month: '2-digit',
@@ -495,14 +502,13 @@ function formatDateTime(value: string | null | undefined, timezone: string): str
       minute: '2-digit'
     })
   } catch {
-    return value
+    return 'не удалось отобразить дату'
   }
 }
 
 function toVenueLocalInput(value: string | null | undefined, timezone: string): string {
-  if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
+  const time = promotionTime(value)
+  if (!time) return ''
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: timezone,
@@ -512,18 +518,37 @@ function toVenueLocalInput(value: string | null | undefined, timezone: string): 
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23'
-    }).formatToParts(date)
+    }).formatToParts(new Date(time.milliseconds))
     const byType = Object.fromEntries(parts.map((part) => [part.type, part.value]))
     return `${byType.year}-${byType.month}-${byType.day}T${byType.hour}:${byType.minute}`
   } catch {
-    return value.slice(0, 16)
+    return ''
   }
 }
 
-function promotionTime(value: string | null | undefined): number | null {
-  if (!value) return null
-  const timestamp = Date.parse(value)
-  return Number.isFinite(timestamp) ? timestamp : null
+type PromotionTime = { milliseconds: number; nanosAfterMillisecond: number }
+
+// null is a missing date; undefined is a malformed value received from the API.
+function promotionTime(value: string | null | undefined): PromotionTime | null | undefined {
+  if (value == null) return null
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,9}))?(?:Z|[+-][0-2]\d:[0-5]\d)$/.exec(value)
+  if (!match) return undefined
+  const [, yearText, monthText, dayText, fraction = ''] = match
+  const year = Number(yearText)
+  const month = Number(monthText)
+  const day = Number(dayText)
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  if (month < 1 || month > 12 || day < 1 || day > days[month - 1]) return undefined
+  const wholeMilliseconds = fraction.padEnd(3, '0').slice(0, 3)
+  const iso = fraction ? value.replace(/\.\d+/, `.${wholeMilliseconds}`) : value
+  const milliseconds = Date.parse(iso)
+  if (!Number.isFinite(milliseconds)) return undefined
+  return { milliseconds, nanosAfterMillisecond: Number(fraction.slice(3).padEnd(6, '0')) }
+}
+
+function comparePromotionTime(left: PromotionTime, right: PromotionTime): number {
+  return left.milliseconds - right.milliseconds || left.nanosAfterMillisecond - right.nanosAfterMillisecond
 }
 
 function derivePromotionEffectiveState(
@@ -564,7 +589,27 @@ function derivePromotionEffectiveState(
     case 'ACTIVE': {
       const startsAt = promotionTime(promotion.startsAt)
       const endsAt = promotionTime(promotion.endsAt)
-      if (startsAt != null && startsAt > now) {
+      if (
+        startsAt === undefined ||
+        endsAt === undefined ||
+        (startsAt !== null && endsAt !== null && comparePromotionTime(startsAt, endsAt) >= 0) ||
+        (promotionTemplateType(promotion) !== 'TEXT_ONLY' && (startsAt === null || endsAt === null))
+      ) {
+        return {
+          state: 'INVALID_PERIOD',
+          badge: 'Проверьте период',
+          groupKey: 'invalid-period',
+          groupTitle: 'Требуют проверки',
+          explanatoryCopy: 'Не удалось определить период акции. Проверьте даты в настройках акции.',
+          canPause: true,
+          canPublish: false,
+          canExtend: false
+        }
+      }
+      const firstActiveMs = startsAt ? startsAt.milliseconds + Number(startsAt.nanosAfterMillisecond > 0) : undefined
+      // The server treats the end as inclusive, so the next whole clock tick is the first expired instant.
+      const firstExpiredMs = endsAt ? endsAt.milliseconds + 1 : undefined
+      if (firstActiveMs != null && firstActiveMs > now) {
         return {
           state: 'SCHEDULED',
           badge: 'Запланирована',
@@ -573,10 +618,11 @@ function derivePromotionEffectiveState(
           explanatoryCopy: 'Акция начнёт показываться гостям в указанный период.',
           canPause: true,
           canPublish: false,
-          canExtend: false
+          canExtend: false,
+          nextChangeAt: firstActiveMs
         }
       }
-      if (endsAt != null && endsAt < now) {
+      if (firstExpiredMs != null && firstExpiredMs <= now) {
         return {
           state: 'EXPIRED',
           badge: 'Период завершён',
@@ -595,7 +641,8 @@ function derivePromotionEffectiveState(
         groupTitle: 'Действуют сейчас',
         canPause: true,
         canPublish: false,
-        canExtend: false
+        canExtend: false,
+        nextChangeAt: firstExpiredMs
       }
     }
   }
@@ -613,7 +660,7 @@ function groupPromotions(items: VenuePromotionDto[], now: number): PromotionGrou
     group.items.push({ promotion, effective })
     groups.set(group.key, group)
   })
-  return ['active', 'scheduled', 'drafts', 'paused', 'expired', 'archived']
+  return ['active', 'scheduled', 'drafts', 'paused', 'expired', 'invalid-period', 'archived']
     .map((key) => groups.get(key))
     .filter((group): group is PromotionGroup => group != null)
 }
@@ -629,6 +676,10 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
   let loadAbort: AbortController | null = null
   let mutationAbort: AbortController | null = null
   let inFlight = false
+  let listReady = false
+  let boundaryTimer: number | undefined
+  let nextBoundary: number | undefined
+  let renderedAt = Date.now()
   let mutationPending = false
   let activeTab: PromotionTab = 'current'
   let items: VenuePromotionDto[] = []
@@ -963,8 +1014,8 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     const templateType = refs.templateTypeSelect.value as VenuePromotionTemplateType
     const originalStart = templateType === 'TEXT_ONLY' ? editingPromotion?.startsAt : null
     const originalEnd = templateType === 'TEXT_ONLY' ? editingPromotion?.endsAt : null
-    const keepStart = originalStart != null && localStart === toVenueLocalInput(originalStart, timezone)
-    const keepEnd = originalEnd != null && localEnd === toVenueLocalInput(originalEnd, timezone)
+    const keepStart = originalStart != null && localStart !== '' && localStart === toVenueLocalInput(originalStart, timezone)
+    const keepEnd = originalEnd != null && localEnd !== '' && localEnd === toVenueLocalInput(originalEnd, timezone)
     const startsAt = keepStart ? originalStart : localStart
     const endsAt = keepEnd ? originalEnd : localEnd
     let error = ''
@@ -1296,24 +1347,55 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     return card
   }
 
+  const updateListStatus = () => {
+    refs.currentPanel.setAttribute('aria-busy', String(inFlight))
+    refs.archivedPanel.setAttribute('aria-busy', String(inFlight))
+    refs.currentEmpty.hidden = !listReady || refs.currentList.childElementCount > 0
+    refs.archivedEmpty.hidden = !listReady || refs.archivedList.childElementCount > 0
+  }
+
+  const recheckPromotionTime = () => {
+    if (disposed) return
+    const now = Date.now()
+    if (now < renderedAt || (nextBoundary != null && now >= nextBoundary)) {
+      renderList()
+    } else {
+      schedulePromotionBoundary(now)
+    }
+  }
+
+  const schedulePromotionBoundary = (now: number) => {
+    window.clearTimeout(boundaryTimer)
+    boundaryTimer = nextBoundary == null
+      ? undefined
+      : window.setTimeout(recheckPromotionTime, Math.min(nextBoundary - now, 2_147_483_647))
+  }
+
   const renderList = () => {
+    const focused = document.activeElement
+    const focusedCard = focused instanceof HTMLButtonElement && refs.currentList.contains(focused)
+      ? focused.closest<HTMLElement>('[data-promotion-id]')
+      : null
     cardDisposables.splice(0).forEach((dispose) => dispose())
     refs.currentList.replaceChildren()
     refs.archivedList.replaceChildren()
-    const now = Date.now()
+    renderedAt = Date.now()
+    nextBoundary = undefined
     const currentItems = items.filter(
       (promotion) =>
         promotion.status === 'DRAFT' || promotion.status === 'ACTIVE' || promotion.status === 'PAUSED'
     )
     const archivedItems = items.filter((promotion) => promotion.status === 'ARCHIVED')
-    refs.currentEmpty.hidden = currentItems.length > 0
-    refs.archivedEmpty.hidden = archivedItems.length > 0
-    groupPromotions(currentItems, now).forEach((group) => {
+    groupPromotions(currentItems, renderedAt).forEach((group) => {
       const section = el('section', { className: 'venue-promotion-group' })
       section.dataset.group = group.key
       section.appendChild(el('h3', { text: group.title }))
       const cards = el('div', { className: 'venue-promotion-list' })
-      group.items.forEach((item) => cards.appendChild(renderCard(item)))
+      group.items.forEach((item) => {
+        const boundary = item.effective.nextChangeAt
+        if (boundary != null && (nextBoundary == null || boundary < nextBoundary)) nextBoundary = boundary
+        cards.appendChild(renderCard(item))
+      })
       section.appendChild(cards)
       refs.currentList.appendChild(section)
     })
@@ -1321,13 +1403,24 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
       const section = el('section', { className: 'venue-promotion-group' })
       section.dataset.group = 'archived'
       const cards = el('div', { className: 'venue-promotion-list' })
-      groupPromotions(archivedItems, now)
-        .flatMap((group) => group.items)
-        .forEach((item) => cards.appendChild(renderCard(item)))
+      archivedItems.forEach((promotion) => cards.appendChild(renderCard({
+        promotion,
+        effective: derivePromotionEffectiveState(promotion, renderedAt)
+      })))
       section.appendChild(cards)
       refs.archivedList.appendChild(section)
     }
     setMutationState(mutationPending)
+    updateListStatus()
+    schedulePromotionBoundary(Date.now())
+    if (focusedCard && activeTab === 'current') {
+      const card = refs.currentList.querySelector(`[data-promotion-id="${CSS.escape(focusedCard.dataset.promotionId ?? '')}"]`)
+      const buttons = Array.from(card?.querySelectorAll<HTMLButtonElement>('button:enabled') ?? [])
+      const target = buttons.find((button) => button.textContent === focused?.textContent)
+        ?? buttons.find((button) => button.textContent === 'Редактировать')
+        ?? refs.currentPanel
+      target.focus()
+    }
   }
 
   async function load(force = false): Promise<PromotionLoadResult> {
@@ -1339,6 +1432,8 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
       return { ok: false }
     }
     inFlight = true
+    listReady = false
+    updateListStatus()
     refs.status.textContent = 'Загрузка...'
     hideError()
     loadAbort?.abort()
@@ -1349,6 +1444,7 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     inFlight = false
     loadAbort = null
     if (!result.ok) {
+      updateListStatus()
       refs.status.textContent = ''
       if (result.error.code !== REQUEST_ABORTED_CODE) {
         showError(result.error, () => void load())
@@ -1356,7 +1452,13 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
       return { ok: false, error: result.error }
     }
     timezone = result.data.timezone || timezone
-    items = result.data.items.filter((promotion) => promotionTemplateType(promotion) != null)
+    const byId = new Map<number, VenuePromotionDto>()
+    for (const promotion of result.data.items) {
+      if (promotionTemplateType(promotion) == null) continue
+      // During a rolling upgrade the old two-query response can contain both versions.
+      if (!byId.has(promotion.id) || promotion.status === 'ARCHIVED') byId.set(promotion.id, promotion)
+    }
+    items = Array.from(byId.values())
     menuCategories = result.data.menuCategories ?? []
     menuItems = result.data.menuItems ?? []
     refs.timezoneHint.textContent = `Часовой пояс заведения: ${timezone}`
@@ -1369,6 +1471,7 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
       renderRuleSummary()
     }
     refs.status.textContent = ''
+    listReady = true
     renderList()
     return { ok: true }
   }
@@ -1522,10 +1625,20 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
   ]
 
   selectTab('current')
+  const recheckOnVisible = () => {
+    if (document.visibilityState === 'visible') recheckPromotionTime()
+  }
+  document.addEventListener('visibilitychange', recheckOnVisible)
+  window.addEventListener('focus', recheckPromotionTime)
+  window.addEventListener('pageshow', recheckPromotionTime)
   void load()
 
   return () => {
     disposed = true
+    window.clearTimeout(boundaryTimer)
+    document.removeEventListener('visibilitychange', recheckOnVisible)
+    window.removeEventListener('focus', recheckPromotionTime)
+    window.removeEventListener('pageshow', recheckPromotionTime)
     loadAbort?.abort()
     mutationAbort?.abort()
     cardDisposables.splice(0).forEach((dispose) => dispose())
