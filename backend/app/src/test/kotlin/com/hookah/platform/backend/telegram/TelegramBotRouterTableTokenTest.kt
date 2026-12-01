@@ -2874,13 +2874,39 @@ class TelegramBotRouterTableTokenTest {
             coEvery { apiClient.sendPhotoBytes(any(), any(), any(), any(), any()) } returns true
             val view = "owner_venue_tables_qr_table:$venue:$table"
             val rotate = "owner_venue_tables_qr_rotate:$venue:$table"
+            val prompts = captureTableQrReissuePrompts()
             processBotCallback(92_001L, "show-missing", view, bot)
             val original = tables.listTablesWithTokens(venue).single().token
+            val resolver = TableTokenRepository(ds)
             processBotCallback(92_002L, "show-existing", view, bot)
             assertTrue(tables.ensureActiveToken(venue, table, actor))
             assertTrue(tables.listTablesWithTokens(venue).single().token == original)
             assertEquals(1, countRows(ds, "table_tokens"))
             assertEquals(1, countRows(ds, "audit_log", "TABLE_TOKEN_PROVISION"))
+            processBotCallback(92_010L, "ask-then-cancel", rotate, bot)
+            val cancelled = prompts.single().inlineKeyboard.flatten()
+            val confirmCancelled = requireNotNull(cancelled.single { it.text == "Перевыпустить QR" }.callbackData)
+            val cancel = requireNotNull(cancelled.single { it.text == "Отмена" }.callbackData)
+            assertTrue(cancelled.all { requireNotNull(it.callbackData).toByteArray().size <= 64 })
+            assertFalse(cancelled.any { it.callbackData.orEmpty().contains(original) })
+            coVerify {
+                outboxEnqueuer.enqueueSendMessage(
+                    100,
+                    match {
+                        it.contains("Старый QR перестанет работать") && it.contains("Замените напечатанную карточку")
+                    },
+                    any(),
+                )
+            }
+            assertEquals(table, resolver.resolve(original)?.tableId)
+            assertEquals(0, countRows(ds, "audit_log", "TABLE_TOKEN_ROTATE"))
+            processBotCallback(92_011L, "cancel", cancel, bot)
+            processBotCallback(92_012L, "confirm-after-cancel", confirmCancelled, bot)
+            coVerify(exactly = 1) { outboxEnqueuer.enqueueSendMessage(100, "Перевыпуск отменён.", null) }
+            assertEquals(table, resolver.resolve(original)?.tableId)
+            assertEquals(1, countRows(ds, "table_tokens"))
+            assertEquals(0, countRows(ds, "audit_log", "TABLE_TOKEN_ROTATE"))
+
             ds.connection.use { c ->
                 c.createStatement().use {
                     it.execute(
@@ -2888,7 +2914,9 @@ class TelegramBotRouterTableTokenTest {
                     )
                 }
             }
-            processBotCallback(92_003L, "failed-rotation", rotate, bot)
+            processBotCallback(92_013L, "ask-before-rollback", rotate, bot)
+            val rollbackConfirm = qrReissueConfirmCallback(prompts.last())
+            processBotCallback(92_003L, "failed-rotation", rollbackConfirm, bot)
             coVerify { outboxEnqueuer.enqueueSendMessage(100, "База недоступна, попробуйте позже.", null) }
             coVerify(exactly = 2) { apiClient.sendPhotoBytes(any(), any(), any(), any(), any()) }
             assertTrue(tables.listTablesWithTokens(venue).single().token == original)
@@ -2897,10 +2925,22 @@ class TelegramBotRouterTableTokenTest {
             ds.connection.use { connection ->
                 connection.createStatement().use { it.execute("ALTER TABLE audit_log DROP CONSTRAINT reject_rotation") }
             }
-            processBotCallback(92_004L, "committed-rotation", rotate, bot)
-            val resolver = TableTokenRepository(ds)
+            processBotCallback(92_014L, "ask-before-superseded", rotate, bot)
+            val superseded = qrReissueConfirmCallback(prompts.last())
+            processBotCallback(92_015L, "ask-before-commit", rotate, bot)
+            val confirm = qrReissueConfirmCallback(prompts.last())
+            processBotCallback(92_016L, "superseded-confirmation", superseded, bot)
+            processBotCallback(92_017L, "foreign-actor", confirm, bot, actorId = 201)
+            processBotCallback(92_018L, "foreign-chat", confirm, bot, chatId = 999)
+            processBotCallback(92_019L, "replay-after-failure", rollbackConfirm, bot)
+            assertEquals(table, resolver.resolve(original)?.tableId)
+            assertEquals(0, countRows(ds, "audit_log", "TABLE_TOKEN_ROTATE"))
+            processBotCallback(92_004L, "committed-rotation", confirm, bot)
+            processBotCallback(92_020L, "replay-after-commit", confirm, bot)
             assertNull(resolver.resolve(original))
             assertEquals(table, resolver.resolve(tables.listTablesWithTokens(venue).single().token)?.tableId)
+            assertEquals(2, countRows(ds, "table_tokens"))
+            coVerify(exactly = 3) { apiClient.sendPhotoBytes(any(), any(), any(), any(), any()) }
             coVerify(exactly = 1) { outboxEnqueuer.enqueueSendMessage(100, "✅ QR перевыпущен.", any()) }
             ds.connection.use { c ->
                 c.createStatement().use {
@@ -2973,16 +3013,29 @@ class TelegramBotRouterTableTokenTest {
                 if (rotate) allowed else revokeAfterCheck(allowed)
             }
             coEvery { venueAccessRepository.hasVenueOwner(actor, venue) } coAnswers {
-                revokeAfterCheck(access.hasVenueOwner(actor, venue))
+                access.hasVenueOwner(actor, venue)
             }
             val bot =
                 routerWithWebAppPublicUrl(null, botUsername = "test_qr_bot", venueTableRepositoryOverride = tables)
-            val action = if (rotate) "owner_venue_tables_qr_rotate" else "owner_venue_tables_qr_table"
-            processBotCallback(92_005L, "stale-qr-permission", "$action:$venue:$table", bot)
+            val action =
+                if (rotate) {
+                    val prompts = captureTableQrReissuePrompts()
+                    processBotCallback(
+                        92_021L,
+                        "before-membership-revoked",
+                        "owner_venue_tables_qr_rotate:$venue:$table",
+                        bot,
+                    )
+                    revokeAfterCheck(access.hasVenueOwner(actor, venue))
+                    qrReissueConfirmCallback(prompts.single())
+                } else {
+                    "owner_venue_tables_qr_table:$venue:$table"
+                }
+            processBotCallback(92_005L, "stale-qr-permission", action, bot)
             coVerify(exactly = 1) {
                 outboxEnqueuer.enqueueSendMessage(100, "Нет доступа к управлению QR этого стола.", null)
             }
-            coVerify(exactly = 1) { outboxEnqueuer.enqueueSendMessage(100, any(), any()) }
+            coVerify(exactly = if (rotate) 2 else 1) { outboxEnqueuer.enqueueSendMessage(100, any(), any()) }
             coVerify(exactly = 0) { apiClient.sendPhotoBytes(any(), any(), any(), any(), any()) }
             assertNull(access.findVenueMembership(actor, venue))
             assertTrue(before == tables.listTablesWithTokens(venue))
@@ -3012,7 +3065,7 @@ class TelegramBotRouterTableTokenTest {
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(100, "Нет доступа", any())
             }
-            coVerify(exactly = 0) { venueTableRepository.rotateToken(any(), any(), any()) }
+            coVerify(exactly = 0) { venueTableRepository.rotateTokenIfCurrent(any(), any(), any(), any()) }
         }
 
     @Test
@@ -14802,7 +14855,7 @@ class TelegramBotRouterTableTokenTest {
             )
 
             coVerify(exactly = 0) { venueTableRepository.setTableActive(10L, 21L, any(), any()) }
-            coVerify(exactly = 0) { venueTableRepository.rotateToken(10L, 21L, any()) }
+            coVerify(exactly = 0) { venueTableRepository.rotateTokenIfCurrent(10L, 21L, any(), any()) }
             coVerify(exactly = 2) {
                 outboxEnqueuer.enqueueSendMessage(100, "Управление столами доступно менеджеру или владельцу.", null)
             }
@@ -39689,6 +39742,8 @@ class TelegramBotRouterTableTokenTest {
         callbackId: String,
         data: String,
         bot: TelegramBotRouter = router,
+        actorId: Long = 200,
+        chatId: Long = 100,
     ) {
         bot.performGuestAction(
             TelegramUpdate(
@@ -39696,11 +39751,11 @@ class TelegramBotRouterTableTokenTest {
                 callbackQuery =
                     CallbackQuery(
                         id = callbackId,
-                        from = User(id = 200),
+                        from = User(id = actorId),
                         message =
                             Message(
                                 messageId = updateId + 100_000L,
-                                chat = Chat(id = 100, type = "private"),
+                                chat = Chat(id = chatId, type = "private"),
                                 text = null,
                             ),
                         data = data,
@@ -39708,6 +39763,21 @@ class TelegramBotRouterTableTokenTest {
             ),
         )
     }
+
+    private fun captureTableQrReissuePrompts(): List<InlineKeyboardMarkup> {
+        val prompts = mutableListOf<InlineKeyboardMarkup>()
+        coEvery {
+            outboxEnqueuer.enqueueSendMessage(
+                100,
+                match { it.startsWith("Перевыпустить QR для стола") },
+                capture(prompts),
+            )
+        } returns TelegramOutboxEnqueueOutcome.ENQUEUED
+        return prompts
+    }
+
+    private fun qrReissueConfirmCallback(prompt: InlineKeyboardMarkup): String =
+        requireNotNull(prompt.inlineKeyboard.flatten().single { it.text == "Перевыпустить QR" }.callbackData)
 
     private fun staffChatOrderDetail(
         batchId: Long,

@@ -1019,11 +1019,11 @@ Bot bindings, exit markers and participation generations. Verify that the databa
 
 **Table QR rotation (`HT-TABLE-QR-ATOMIC-ROTATION-01`).** `VenueTableRoutesTest` covers single,
 selected and all-table rotation, audit contents, role/venue boundaries and guest resolution after
-a rejected audit insert. `TelegramBotRouterTableTokenTest` covers the owner callback, missing-token
-provisioning, repeat viewing, rollback before delivery and loss of membership between the bot's
-preliminary check and the token transaction. `VenueTableBatchPostgresTest` checks audit rejection
-and competing single, selected and all-table rotations on PostgreSQL. The legacy H2 V6 unique index
-permits only one inactive token per table.
+a rejected audit insert. `TelegramBotRouterTableTokenTest` covers the owner prompt, cancellation,
+replay, wrong actor or chat, missing-token provisioning, repeat viewing, rollback before delivery
+and loss of membership before confirmation. `TableQrReissueConfirmationsTest` checks expiry.
+`VenueTableBatchPostgresTest` checks audit rejection, competing API rotations and two confirmations
+for the same QR on PostgreSQL. The legacy H2 V6 unique index permits only one inactive token per table.
 
 Manual staging smoke is pending. Use disposable tables in two test venues and a fresh guest flow
 for each scan. Save only table IDs and outcomes as evidence.
@@ -1038,10 +1038,11 @@ for each scan. Save only table IDs and outcomes as evidence.
    `tableIds`. Check the returned IDs and count against one `TABLE_TOKEN_ROTATE_BATCH` event.
    Each old selected code must be rejected, each replacement must open its table, and the
    original code of an unselected table must still work.
-4. **Telegram, one table.** Tap the Owner’s «Перевыпустить QR» once. The current bot performs the
-   reissue immediately. Verify the delivered QR opens the intended table, the previous code is
-   rejected and exactly one `TABLE_TOKEN_ROTATE` exists. The confirmation UX is tracked separately
-   as `SECURITY-TABLE-QR-TG-CONFIRM-001` in the [roadmap](UPDATED_PRODUCT_AI_ROADMAP.md).
+4. **Telegram, one table.** Tap the Owner’s «Перевыпустить QR». Verify that the prompt warns about
+   replacing the printed card. Cancel and verify the original QR still opens the table and there
+   is no rotation event. Open a new prompt, confirm and verify the delivered QR opens the intended
+   table, the previous code is rejected and exactly one `TABLE_TOKEN_ROTATE` exists. Repeat the
+   confirmation and verify the new QR and audit count are unchanged.
 
 Check the actor and venue on each event, verify a control QR in the second venue still works,
 and confirm Staff cannot rotate.
