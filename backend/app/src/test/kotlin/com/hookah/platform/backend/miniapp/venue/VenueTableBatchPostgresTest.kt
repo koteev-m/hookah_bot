@@ -20,6 +20,7 @@ import javax.sql.DataSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class VenueTableBatchPostgresTest {
@@ -174,6 +175,54 @@ class VenueTableBatchPostgresTest {
                         listOf("TABLE_TOKEN_ROTATE", "TABLE_TOKEN_ROTATE_ALL", "TABLE_TOKEN_ROTATE_BATCH"),
                         actions,
                     )
+                }
+            }
+        }
+
+    @Test
+    fun `competing confirmations tied to the same QR commit a single replacement`() =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val venue = seedOwnerVenue(ds)
+                val other =
+                    ds.connection.use { connection ->
+                        val id = connection.insert("INSERT INTO venues (name, status) VALUES ('Other', 'PUBLISHED')")
+                        connection.write(
+                            "INSERT INTO venue_members (venue_id, user_id, role) VALUES (?, ?, 'OWNER')",
+                            id,
+                            OWNER,
+                        )
+                        id
+                    }
+                val tables = VenueTableRepository(ds)
+                val table = tables.batchCreateTables(venue, listOf(1)).single().tableId
+                val otherTable = tables.batchCreateTables(other, listOf(1)).single().tableId
+                val original = tables.listTablesWithTokens(venue).single().token
+                val otherOriginal = tables.listTablesWithTokens(other).single().token
+                assertNull(tables.rotateTokenIfCurrent(other, table, OWNER, original))
+                assertNull(tables.rotateTokenIfCurrent(venue, table, OWNER, null))
+                val start = CompletableDeferred<Unit>()
+                val confirmations =
+                    List(2) {
+                        async {
+                            start.await()
+                            tables.rotateTokenIfCurrent(venue, table, OWNER, original)
+                        }
+                    }
+                start.complete(Unit)
+                assertEquals(listOf(table), confirmations.awaitAll().filterNotNull().map { it.tableId })
+                val current = tables.listTablesWithTokens(venue).single().token
+                assertTrue(current != original)
+                assertNull(tables.rotateTokenIfCurrent(venue, table, OWNER, original))
+                assertEquals(current, tables.listTablesWithTokens(venue).single().token)
+                assertEquals(otherOriginal, tables.listTablesWithTokens(other, otherTable).single().token)
+                ds.connection.use { connection ->
+                    val events =
+                        connection.rows("SELECT count(*) FROM audit_log WHERE action = 'TABLE_TOKEN_ROTATE'") {
+                            it.getInt(1)
+                        }
+                    assertEquals(1, events.single())
+                    assertEquals(3, connection.rows("SELECT count(*) FROM table_tokens") { it.getInt(1) }.single())
                 }
             }
         }

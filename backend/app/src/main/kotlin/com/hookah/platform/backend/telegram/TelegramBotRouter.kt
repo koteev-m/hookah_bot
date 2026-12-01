@@ -458,6 +458,7 @@ class TelegramBotRouter internal constructor(
     private val botBookingScreenMessageIds = ConcurrentHashMap<BotBookingScreenKey, Long>()
     private val productCallbackVenueIds = ConcurrentHashMap<String, Long>()
     private val platformGuestQrPendingStore = PlatformGuestQrPendingConfirmationStore()
+    private val tableQrReissueConfirmations = TableQrReissueConfirmations()
     private val venueBookingCancelReasonDrafts = ConcurrentHashMap<Long, VenueBookingCancelReasonDraft>()
     private val botVenuePreviewContexts = ConcurrentHashMap<Long, BotVenuePreviewContext>()
     private val botDraftCartOrderSeq = AtomicLong(0L)
@@ -2394,8 +2395,29 @@ class TelegramBotRouter internal constructor(
                 promptVenueOwnerEditTableCapacity(chatId, callbackQuery.from.id, data)
             data?.startsWith("owner_venue_tables_qr:") == true ->
                 showVenueOwnerTablesQr(chatId, callbackQuery.from.id, data)
-            data?.startsWith("owner_venue_tables_qr_rotate:") == true ->
-                rotateVenueOwnerTableQr(chatId, callbackQuery.from.id, data)
+            data?.startsWith("owner_venue_tables_qr_rotate:") == true -> {
+                if (sourceChatType == "private") promptVenueOwnerTableQrReissue(chatId, callbackQuery.from.id, data)
+            }
+            data?.startsWith(TABLE_QR_CONFIRM_PREFIX) == true -> {
+                if (sourceChatType == "private") {
+                    finishVenueOwnerTableQrReissue(
+                        chatId,
+                        callbackQuery.from.id,
+                        data.removePrefix(TABLE_QR_CONFIRM_PREFIX),
+                        confirmed = true,
+                    )
+                }
+            }
+            data?.startsWith(TABLE_QR_CANCEL_PREFIX) == true -> {
+                if (sourceChatType == "private") {
+                    finishVenueOwnerTableQrReissue(
+                        chatId,
+                        callbackQuery.from.id,
+                        data.removePrefix(TABLE_QR_CANCEL_PREFIX),
+                        confirmed = false,
+                    )
+                }
+            }
             data?.startsWith("owner_venue_tables_qr_table:") == true ->
                 showVenueOwnerTableQr(chatId, callbackQuery.from.id, data)
             data?.startsWith("owner_venue_staff_root:") == true ->
@@ -18758,11 +18780,10 @@ class TelegramBotRouter internal constructor(
             userId = userId,
             venueId = venueId,
             tableId = tableId,
-            rotateToken = false,
         )
     }
 
-    private suspend fun rotateVenueOwnerTableQr(
+    private suspend fun promptVenueOwnerTableQrReissue(
         chatId: Long,
         userId: Long,
         data: String,
@@ -18774,13 +18795,73 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, tableId) = parsed
         if (!ensureTableManageAccess(chatId, userId, venueId)) return
-        showVenueOwnerTableQrByIds(
-            chatId = chatId,
-            userId = userId,
-            venueId = venueId,
-            tableId = tableId,
-            rotateToken = true,
+        val canRotate =
+            runCatching { venueAccessRepository.hasVenueOwner(userId, venueId) }
+                .onFailure { logBestEffort("check venue owner access on table QR reissue", it) }
+                .getOrDefault(false)
+        if (!canRotate) {
+            enqueueMessage(chatId, "Нет доступа")
+            return
+        }
+        val table = loadOwnerVenueTable(chatId, venueId, tableId, "load table for QR reissue") ?: return
+        if (!table.isActive) {
+            enqueueMessage(chatId, "Стол отключён. Включите его, чтобы перевыпустить QR.")
+            return
+        }
+        if (config.botUsername?.trim()?.removePrefix("@").isNullOrBlank()) {
+            enqueueMessage(chatId, "Не удалось сформировать QR: не задан TELEGRAM_BOT_USERNAME.")
+            return
+        }
+        val reference = tableQrReissueConfirmations.offer(userId, chatId, venueId, tableId, table.token, Instant.now())
+        enqueueMessage(
+            chatId,
+            "Перевыпустить QR для стола №${table.tableNumber}?\n\n" +
+                "Старый QR перестанет работать. Замените напечатанную карточку на новую.",
+            TelegramKeyboards.inlineVenueOwnerTableQrReissueConfirmation(reference),
         )
+    }
+
+    private suspend fun finishVenueOwnerTableQrReissue(
+        chatId: Long,
+        userId: Long,
+        reference: String,
+        confirmed: Boolean,
+    ) {
+        val pending = tableQrReissueConfirmations.consume(userId, chatId, reference, Instant.now())
+        if (pending == null) {
+            enqueueMessage(chatId, "Подтверждение больше не действует. Откройте карточку стола и начните заново.")
+            return
+        }
+        if (!confirmed) {
+            enqueueMessage(chatId, "Перевыпуск отменён.")
+            return
+        }
+        val rotated =
+            try {
+                venueTableRepository.rotateTokenIfCurrent(
+                    pending.venueId,
+                    pending.tableId,
+                    userId,
+                    pending.expectedToken,
+                )
+            } catch (e: ForbiddenException) {
+                enqueueMessage(chatId, "Нет доступа к управлению QR этого стола.")
+                return
+            } catch (e: DatabaseUnavailableException) {
+                enqueueMessage(chatId, "База недоступна, попробуйте позже.")
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logBestEffort("rotate table token from owner bot flow", e)
+                enqueueMessage(chatId, "Не удалось перевыпустить QR. Попробуйте ещё раз.")
+                return
+            }
+        if (rotated == null) {
+            enqueueMessage(chatId, "Стол или его QR изменился. Откройте карточку стола и начните заново.")
+            return
+        }
+        showVenueOwnerTableQrByIds(chatId, userId, pending.venueId, pending.tableId, qrReissued = true)
     }
 
     private suspend fun showVenueOwnerTableQrByIds(
@@ -18788,7 +18869,7 @@ class TelegramBotRouter internal constructor(
         userId: Long,
         venueId: Long,
         tableId: Long,
-        rotateToken: Boolean,
+        qrReissued: Boolean = false,
     ) {
         val hasAccess =
             runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
@@ -18797,16 +18878,6 @@ class TelegramBotRouter internal constructor(
         if (!hasAccess) {
             enqueueMessage(chatId, "Нет доступа к заведению.")
             return
-        }
-        if (rotateToken) {
-            val canRotate =
-                runCatching { venueAccessRepository.hasVenueOwner(userId, venueId) }
-                    .onFailure { logBestEffort("check venue owner access on table QR rotate", it) }
-                    .getOrDefault(false)
-            if (!canRotate) {
-                enqueueMessage(chatId, "Нет доступа")
-                return
-            }
         }
         val table = loadOwnerVenueTable(chatId, venueId, tableId, "load table qr actions") ?: return
         val botUsername = config.botUsername?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
@@ -18818,27 +18889,8 @@ class TelegramBotRouter internal constructor(
             )
             return
         }
-        if (rotateToken) {
-            val rotated =
-                try {
-                    venueTableRepository.rotateToken(venueId, tableId, userId)
-                } catch (e: ForbiddenException) {
-                    enqueueMessage(chatId, "Нет доступа к управлению QR этого стола.")
-                    return
-                } catch (e: DatabaseUnavailableException) {
-                    enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                    return
-                } catch (e: Exception) {
-                    logBestEffort("rotate table token from owner bot flow", e)
-                    enqueueMessage(chatId, "Не удалось перевыпустить QR. Попробуйте ещё раз.")
-                    return
-                }
-            if (rotated == null) {
-                enqueueMessage(chatId, "Стол не найден.")
-                return
-            }
-        }
-        val tableWithToken = resolveOwnerTableForQr(chatId, userId, venueId, tableId) ?: return
+        val tableWithToken =
+            if (qrReissued) table else resolveOwnerTableForQr(chatId, userId, venueId, tableId) ?: return
         val token = tableWithToken.token
         if (token.isNullOrBlank()) {
             enqueueMessage(chatId, "Не удалось сформировать QR: у стола отсутствует активный токен.")
@@ -18880,7 +18932,7 @@ class TelegramBotRouter internal constructor(
             )
             return
         }
-        if (rotateToken) {
+        if (qrReissued) {
             enqueueMessage(
                 chatId,
                 "✅ QR перевыпущен.",

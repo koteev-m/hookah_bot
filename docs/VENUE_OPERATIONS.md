@@ -805,9 +805,14 @@ API (authenticated, `venueId` remains required):
   order. An omitted list targets all active tables in the venue. Revocation, replacement and
   one audit row commit together. An audit write error leaves every original code usable.
   Mini App single/all confirmation warns the Owner to replace printed codes.
-- The Telegram Owner’s «Перевыпустить QR» uses the same single-table operation. When a manager
-  or Owner opens a table without a usable code, the bot provisions it once under lock.
-  Opening an existing code preserves it.
+- In the Telegram Bot, «Перевыпустить QR» warns the Owner that the old code will stop working
+  and the printed card must be replaced. «Отмена» leaves the code usable. Confirmation is
+  single-use, belongs to the requesting actor and private chat, and expires after five minutes.
+  A new prompt supersedes the previous one for that actor and chat. After a Bot restart, open a new
+  prompt. The same single-table transaction rechecks the current Owner role, table ownership and
+  the QR shown at the time of the request before committing the replacement and audit together.
+  When a manager or Owner opens a table without a usable code, the Bot provisions it once under
+  lock. Opening an existing code preserves it.
 - `GET /api/venue/tables/qr-package`: UI requests `format=pdf` as the primary format.
   Existing omitted-format ZIP and explicit `format=zip` contracts are preserved.
   `format=png&tableId=...` exports exactly one active own-venue table. PDF has one numbered page

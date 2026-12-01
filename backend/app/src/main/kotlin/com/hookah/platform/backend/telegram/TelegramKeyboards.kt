@@ -4769,6 +4769,14 @@ object TelegramKeyboards {
                 },
         )
 
+    internal fun inlineVenueOwnerTableQrReissueConfirmation(reference: String): InlineKeyboardMarkup =
+        InlineKeyboardMarkup(
+            listOf(
+                listOf(InlineKeyboardButton("Перевыпустить QR", callbackData = TABLE_QR_CONFIRM_PREFIX + reference)),
+                listOf(InlineKeyboardButton("Отмена", callbackData = TABLE_QR_CANCEL_PREFIX + reference)),
+            ),
+        )
+
     fun inlineVenueOwnerTableQrFallbackActions(
         venueId: Long,
         tableId: Long,

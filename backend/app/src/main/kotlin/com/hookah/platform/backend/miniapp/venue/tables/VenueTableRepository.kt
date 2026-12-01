@@ -487,9 +487,25 @@ class VenueTableRepository(private val dataSource: DataSource?) {
         venueId: Long,
         tableId: Long,
         actorUserId: Long,
+    ): VenueTableCreated? = rotateToken(venueId, tableId, actorUserId, expected = null)
+
+    internal suspend fun rotateTokenIfCurrent(
+        venueId: Long,
+        tableId: Long,
+        actorUserId: Long,
+        expectedToken: String?,
+    ): VenueTableCreated? = rotateToken(venueId, tableId, actorUserId, ExpectedToken(expectedToken))
+
+    private class ExpectedToken(val value: String?)
+
+    private suspend fun rotateToken(
+        venueId: Long,
+        tableId: Long,
+        actorUserId: Long,
+        expected: ExpectedToken?,
     ): VenueTableCreated? =
         tokenTransaction(venueId, actorUserId, VenuePermission.TABLE_TOKEN_ROTATE) { connection ->
-            val rotated = replaceToken(connection, venueId, tableId) ?: return@tokenTransaction null
+            val rotated = replaceToken(connection, venueId, tableId, expected) ?: return@tokenTransaction null
             audit.appendJson(
                 connection,
                 actorUserId,
@@ -593,8 +609,16 @@ class VenueTableRepository(private val dataSource: DataSource?) {
         connection: Connection,
         venueId: Long,
         tableId: Long,
+        expected: ExpectedToken? = null,
     ): VenueTableCreated? {
         val tableNumber = lockActiveTable(connection, venueId, tableId) ?: return null
+        if (expected != null) {
+            val activeTokens =
+                connection.rows("SELECT token FROM table_tokens WHERE table_id = ? AND is_active = true", tableId) {
+                    it.getString(1)
+                }
+            if (activeTokens != listOfNotNull(expected.value)) return null
+        }
         revokeActiveToken(connection, tableId)
         val issuedAt = Instant.now()
         insertToken(connection, tableId, issuedAt)
