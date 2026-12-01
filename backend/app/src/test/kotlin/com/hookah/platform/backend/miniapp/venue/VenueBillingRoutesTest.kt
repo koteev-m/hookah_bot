@@ -142,7 +142,8 @@ class VenueBillingRoutesTest {
     fun `venue owner checkout ensure is idempotent audited and scoped to own venue`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("venue-billing-checkout")
-            val config = buildConfig(jdbcUrl, genericCheckout = true)
+            val platformOwnerId = 6203L
+            val config = buildConfig(jdbcUrl, genericCheckout = true, platformOwnerId = platformOwnerId)
 
             environment { this.config = config }
             application { module() }
@@ -166,6 +167,27 @@ class VenueBillingRoutesTest {
             assertEquals(HttpStatusCode.Forbidden, crossVenueResponse.status)
             assertApiErrorEnvelope(crossVenueResponse, ApiErrorCodes.FORBIDDEN)
 
+            val root = "/api/venue/$venueId/subscription"
+
+            suspend fun assertVenueBillingDenied(token: String) {
+                for (denied in listOf(
+                    client.get(root) { headers { append(HttpHeaders.Authorization, "Bearer $token") } },
+                    client.post("$root/checkout") { headers { append(HttpHeaders.Authorization, "Bearer $token") } },
+                )) {
+                    assertEquals(HttpStatusCode.Forbidden, denied.status)
+                    assertApiErrorEnvelope(denied, ApiErrorCodes.FORBIDDEN)
+                }
+            }
+
+            val platformToken = issueToken(config, platformOwnerId)
+            assertEquals(
+                HttpStatusCode.OK,
+                client.get("/api/platform/venues/$venueId/billing") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $platformToken") }
+                }.status,
+            )
+            assertVenueBillingDenied(platformToken)
+
             repeat(2) {
                 val response =
                     client.post("/api/venue/$venueId/subscription/checkout") {
@@ -181,9 +203,18 @@ class VenueBillingRoutesTest {
                 assertTrue(payload.checkoutUrl?.startsWith("https://pay.example.test/checkout?") == true)
             }
 
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.prepareStatement("DELETE FROM venue_members WHERE venue_id = ? AND user_id = ?").use {
+                    it.setLong(1, venueId)
+                    it.setLong(2, ownerUserId)
+                    assertEquals(1, it.executeUpdate())
+                }
+            }
+            assertVenueBillingDenied(ownerToken)
             assertEquals(1, countInvoices(jdbcUrl, venueId))
             assertEquals(0, countInvoices(jdbcUrl, otherVenueId))
             assertEquals(2, countAuditActions(jdbcUrl, "BILLING_CHECKOUT_ENSURE", ownerUserId))
+            assertEquals(0, countAuditActions(jdbcUrl, "BILLING_CHECKOUT_ENSURE", platformOwnerId))
         }
 
     @Test

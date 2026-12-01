@@ -37,7 +37,8 @@ class AccountingRoutesTest {
                     "db.user" to "sa",
                     "db.password" to "",
                     "telegram.enabled" to "false",
-                    "billing.subscriptionJob.enabled" to "false",
+                    "platform.ownerUserId" to "301",
+                    "billing.subscription.intervalSeconds" to "0",
                 )
             environment { this.config = config }
             application { module() }
@@ -53,11 +54,16 @@ class AccountingRoutesTest {
             ).use { ds ->
                 seedAccounting(ds)
 
+                fun token(actor: Long) = tokens.issueToken(actor).token
+                val managerToken = token(102)
+
                 suspend fun send(
                     actor: Long,
                     command: AccountingCommand,
-                ) = client.post("/api/venue/1/accounting/commands") {
-                    header(HttpHeaders.Authorization, "Bearer ${tokens.issueToken(actor).token}")
+                    venue: Long = 1,
+                    authToken: String = token(actor),
+                ) = client.post("/api/venue/$venue/accounting/commands") {
+                    header(HttpHeaders.Authorization, "Bearer $authToken")
                     contentType(ContentType.Application.Json)
                     setBody(Json.encodeToString(command))
                 }
@@ -77,6 +83,65 @@ class AccountingRoutesTest {
                 val created = send(103, manual(shift.shiftId))
                 assertEquals(HttpStatusCode.OK, created.status)
                 val report = json.decodeFromString<AccountingReport>(created.bodyAsText())
+                val openedOther = send(201, command("OPEN"), venue = 2)
+                assertEquals(HttpStatusCode.OK, openedOther.status)
+                val other = json.decodeFromString<AccountingReport>(openedOther.bodyAsText())
+                val createdOther = send(201, manual(other.shiftId).copy(tableId = 12), venue = 2)
+                assertEquals(HttpStatusCode.OK, createdOther.status)
+                val otherSale = json.decodeFromString<AccountingReport>(createdOther.bodyAsText()).sales.single()
+                val pay = command("PAY", other.shiftId, otherSale).copy(paymentMethod = "CARD", amountMinor = 10_000)
+
+                suspend fun detail(
+                    authToken: String,
+                    shiftId: Long,
+                    venue: Long = 1,
+                ) = client.get("/api/venue/$venue/accounting/$shiftId") {
+                    header(HttpHeaders.Authorization, "Bearer $authToken")
+                }
+
+                fun financialWrites() =
+                    ds.connection.use { connection ->
+                        listOf("venue_accounting_commands", "venue_accounting_events", "audit_log").map {
+                            connection.count(it)
+                        }
+                    }
+                val checkpoint = financialWrites()
+                assertEquals(HttpStatusCode.NotFound, detail(managerToken, other.shiftId).status)
+                assertEquals(HttpStatusCode.NotFound, send(102, pay).status)
+                assertEquals(HttpStatusCode.NotFound, send(102, pay.copy(shiftId = shift.shiftId)).status)
+                assertEquals(HttpStatusCode.Forbidden, send(102, pay, venue = 2).status)
+                assertEquals(HttpStatusCode.Forbidden, detail(token(301), shift.shiftId).status)
+                assertEquals(HttpStatusCode.Forbidden, send(301, command("OPEN")).status)
+                assertEquals(
+                    HttpStatusCode.Forbidden,
+                    send(103, command("RECONCILE_TEXT", shift.shiftId, report.sales.single())).status,
+                )
+                assertEquals(HttpStatusCode.OK, detail(managerToken, shift.shiftId).status)
+                ds.connection.use { it.exec("DELETE FROM venue_members WHERE venue_id = 1 AND user_id = 102") }
+                assertEquals(HttpStatusCode.Forbidden, detail(managerToken, shift.shiftId).status)
+                val ownPay =
+                    command(
+                        "PAY",
+                        shift.shiftId,
+                        report.sales.single(),
+                    ).copy(paymentMethod = "CASH", amountMinor = 10_000)
+                assertEquals(HttpStatusCode.Forbidden, send(102, ownPay, authToken = managerToken).status)
+                assertEquals(checkpoint, financialWrites())
+                ds.connection.use {
+                    it.exec("INSERT INTO venue_members (venue_id, user_id, role) VALUES (1, 102, 'MANAGER')")
+                }
+                assertEquals(
+                    0L,
+                    json.decodeFromString<AccountingReport>(
+                        detail(managerToken, shift.shiftId).bodyAsText(),
+                    ).totals.paidMinor,
+                )
+                assertEquals(
+                    0L,
+                    json.decodeFromString<AccountingReport>(
+                        detail(token(201), other.shiftId, venue = 2).bodyAsText(),
+                    ).totals.paidMinor,
+                )
                 val close =
                     command(
                         "CLOSE",

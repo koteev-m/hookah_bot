@@ -6516,6 +6516,27 @@ class GuestOrderRoutesTest {
                         "/api/guest/order/active?tableToken=$tableToken&tableSessionId=$sessionId&tabId=$tabId",
                     ) { headers { append(HttpHeaders.Authorization, "Bearer $token") } }
                 assertEquals(expected, read.status, deny)
+                if (deny.startsWith("DELETE FROM tab_member")) {
+                    val preview =
+                        client.post("/api/guest/order/preview") {
+                            contentType(ContentType.Application.Json)
+                            headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                            setBody(
+                                json.encodeToString(
+                                    CartPreviewRequest.serializer(),
+                                    CartPreviewRequest(
+                                        tableToken = tableToken,
+                                        tableSessionId = sessionId,
+                                        tabId = tabId,
+                                        items = request.items,
+                                        expectedVisitGeneration = "0",
+                                    ),
+                                ),
+                            )
+                        }
+                    assertEquals(HttpStatusCode.Forbidden, preview.status)
+                    assertApiErrorEnvelope(preview, ApiErrorCodes.FORBIDDEN)
+                }
                 val bill =
                     client.post("/api/guest/order/bill-request") {
                         contentType(ContentType.Application.Json)

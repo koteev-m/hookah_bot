@@ -225,6 +225,61 @@ class GuestTabsRoutesTest {
                 }
             val tabsPayload = json.decodeFromString(GuestTabsResponse.serializer(), tabsResponse.bodyAsText())
             assertTrue(tabsPayload.tabs.any { it.id == sharedTab.id })
+
+            val memberInvite =
+                client.post("/api/guest/tabs/${sharedTab.id}/invite") {
+                    contentType(ContentType.Application.Json)
+                    headers { append(HttpHeaders.Authorization, "Bearer $guestToken") }
+                    setBody(
+                        json.encodeToString(
+                            CreateTabInviteRequest.serializer(),
+                            CreateTabInviteRequest(tableSessionId, 600, "0"),
+                        ),
+                    )
+                }
+            assertEquals(HttpStatusCode.Forbidden, memberInvite.status)
+            assertApiErrorEnvelope(memberInvite, ApiErrorCodes.FORBIDDEN)
+
+            val foreignVenue = seedVenue(jdbcUrl, VenueStatus.PUBLISHED.dbValue)
+            val foreignTable = seedTable(jdbcUrl, foreignVenue, 31)
+            seedSubscription(jdbcUrl, foreignVenue, "ACTIVE")
+            val foreignSession = seedTableSession(jdbcUrl, foreignVenue, foreignTable)
+            val foreignGuest = 30304L
+            admit(jdbcUrl, foreignVenue, foreignSession, foreignGuest)
+            val foreignToken = issueToken(config, foreignGuest)
+            val foreignJoin =
+                JoinTabRequest(
+                    tableSessionId = foreignSession,
+                    token = inviteToken,
+                    consent = true,
+                    expectedVisitGeneration = "0",
+                    inviteId = target.inviteId,
+                    expectedTabId = target.tabId,
+                )
+            for (route in listOf("join-target", "join")) {
+                val response =
+                    client.post("/api/guest/tabs/$route") {
+                        contentType(ContentType.Application.Json)
+                        headers { append(HttpHeaders.Authorization, "Bearer $foreignToken") }
+                        setBody(json.encodeToString(JoinTabRequest.serializer(), foreignJoin))
+                    }
+                assertEquals(HttpStatusCode.NotFound, response.status, route)
+                assertApiErrorEnvelope(response, ApiErrorCodes.NOT_FOUND)
+            }
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("SELECT COUNT(*) FROM tab_invite WHERE tab_id = ${sharedTab.id}").use {
+                        assertTrue(it.next())
+                        assertEquals(1, it.getInt(1))
+                    }
+                    statement.executeQuery(
+                        "SELECT COUNT(*) FROM tab_member WHERE tab_id = ${sharedTab.id} AND user_id = $foreignGuest",
+                    ).use {
+                        assertTrue(it.next())
+                        assertEquals(0, it.getInt(1))
+                    }
+                }
+            }
         }
 
     @Test

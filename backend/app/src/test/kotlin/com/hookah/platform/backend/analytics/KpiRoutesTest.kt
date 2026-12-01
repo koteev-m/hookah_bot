@@ -184,11 +184,25 @@ class KpiRoutesTest {
                 ),
                 Json.parseToJsonElement(old.bodyAsText()).jsonObject.keys,
             )
-            sql("DELETE FROM venue_members WHERE venue_id = $venue AND user_id = 7")
+            val legacy = "/api/venue/$venue/stats?period=today"
+            val platformToken = tokens.issueToken(99L).token
             assertEquals(
                 HttpStatusCode.Forbidden,
-                client.get(path) { header(HttpHeaders.Authorization, "Bearer $owner") }.status,
+                client.get(legacy) { header(HttpHeaders.Authorization, "Bearer $platformToken") }.status,
             )
+            assertEquals(
+                HttpStatusCode.Forbidden,
+                client.get("/api/venue/$foreign/stats?period=today") {
+                    header(HttpHeaders.Authorization, "Bearer $owner")
+                }.status,
+            )
+            sql("DELETE FROM venue_members WHERE venue_id = $venue AND user_id = 7")
+            for (reportPath in listOf(path, legacy)) {
+                assertEquals(
+                    HttpStatusCode.Forbidden,
+                    client.get(reportPath) { header(HttpHeaders.Authorization, "Bearer $owner") }.status,
+                )
+            }
             DriverManager.getConnection(url, "sa", "").use { c ->
                 for (table in listOf("venue_subscriptions", "analytics_events", "venue_accounting_commands")) {
                     c.createStatement().use { s ->
