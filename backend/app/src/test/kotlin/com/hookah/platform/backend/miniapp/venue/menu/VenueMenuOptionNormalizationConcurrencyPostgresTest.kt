@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.miniapp.venue.menu
 
+import com.hookah.platform.backend.api.ApiErrorCodes
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
@@ -12,6 +13,7 @@ import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffRepository
 import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffUpdateResult
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -35,6 +37,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -2506,6 +2509,118 @@ class VenueMenuOptionNormalizationConcurrencyPostgresTest {
                 assertEquals(5, countAuditRows(dataSource))
             }
         }
+
+    @Test
+    fun `committed relocation makes a waiting same venue item edit retryable without a loser audit`() =
+        runBlocking { assertRelocationConflict(removeSource = false) }
+
+    @Test
+    fun `relocation remains retryable when the hinted source category disappears`() =
+        runBlocking { assertRelocationConflict(removeSource = true) }
+
+    private suspend fun assertRelocationConflict(removeSource: Boolean) {
+        val database = PostgresTestEnv.createDatabase()
+        PostgresTestEnv.createDataSource(database).use { dataSource ->
+            val fixture = seedFixture(dataSource)
+            val destination = insertCategory(dataSource, fixture.venueId, "Destination", 1)
+            val foreignVenue =
+                dataSource.connection.use { connection ->
+                    insertReturningId(
+                        connection,
+                        "INSERT INTO venues (name, status) VALUES ('Other menu', 'PUBLISHED')",
+                    )
+                }
+            val foreignCategory = insertCategory(dataSource, foreignVenue, "Other tenant", 0)
+            val original = assertNotNull(readFullItem(dataSource, fixture.itemId))
+            val holder = HeldCategoryLockDataSource(dataSource)
+            val waiter = TrackedCategoryLockDataSource(dataSource)
+            val auditLog = AuditLogRepository(dataSource)
+            val moveWriter =
+                TransactionalAuditLogWriter { connection, actor, action, type, id, payload ->
+                    auditLog.appendJson(connection, actor, action, type, id, payload)
+                    if (removeSource && action == MENU_ITEM_CATEGORY_MOVED_AUDIT_ACTION) {
+                        // Simulate an empty source disappearing before the waiting category lock is acquired.
+                        connection.prepareStatement("DELETE FROM menu_categories WHERE venue_id = ? AND id = ?").use {
+                            it.setLong(1, fixture.venueId)
+                            it.setLong(2, fixture.categoryId)
+                            assertEquals(1, it.executeUpdate())
+                        }
+                    }
+                }
+            val newName = "Renamed after reload"
+
+            suspend fun editName(
+                repository: VenueMenuRepository,
+                venueId: Long = fixture.venueId,
+                itemId: Long = fixture.itemId,
+                categoryId: Long? = null,
+            ) = repository.updateItem(
+                venueId = venueId,
+                itemId = itemId,
+                categoryId = categoryId,
+                name = newName,
+                priceMinor = null,
+                currency = null,
+                isAvailable = null,
+                actorUserId = SECOND_ACTOR_ID,
+                source = MenuItemAvailabilitySource.TELEGRAM_BOT,
+            )
+
+            val (moved, conflict) =
+                runWithHeldCategoryLock(
+                    observerDataSource = dataSource,
+                    holderDataSource = holder,
+                    waiterDataSource = waiter,
+                    beforeRelease = {
+                        assertEquals(original, readFullItem(dataSource, fixture.itemId))
+                        assertEquals(0, countAuditRows(dataSource))
+                    },
+                    holderAction = {
+                        runBlocking {
+                            VenueMenuRepository(holder, moveWriter).updateItem(
+                                venueId = fixture.venueId,
+                                itemId = fixture.itemId,
+                                categoryId = destination,
+                                name = null,
+                                priceMinor = null,
+                                currency = null,
+                                isAvailable = null,
+                                actorUserId = FIRST_ACTOR_ID,
+                                source = MenuItemAvailabilitySource.VENUE_MINI_APP,
+                            )
+                        }
+                    },
+                    waiterAction = { runBlocking { runCatching { editName(VenueMenuRepository(waiter)) } } },
+                )
+
+            assertEquals(destination, assertNotNull(moved).categoryId)
+            val failure = assertIs<DatabaseUnavailableException>(conflict.exceptionOrNull())
+            assertEquals(ApiErrorCodes.DATABASE_UNAVAILABLE, failure.code)
+            assertEquals(HttpStatusCode.ServiceUnavailable, failure.httpStatus)
+            assertEquals(original.name, readFullItem(dataSource, fixture.itemId)?.name)
+            assertEquals(destination, readFullItem(dataSource, fixture.itemId)?.categoryId)
+            val moveAudit = readAudits(dataSource, MENU_ITEM_CATEGORY_MOVED_AUDIT_ACTION).single()
+            assertEquals(FIRST_ACTOR_ID, moveAudit.actorUserId)
+            assertEquals(fixture.categoryId, moveAudit.payload.longValue("oldCategoryId"))
+            assertEquals(destination, moveAudit.payload.longValue("newCategoryId"))
+            assertEquals(1, countAuditRows(dataSource))
+
+            val repository = VenueMenuRepository(dataSource)
+            assertEquals(!removeSource, repository.categoryExists(fixture.venueId, fixture.categoryId))
+            assertNull(editName(repository, venueId = foreignVenue))
+            assertNull(editName(repository, itemId = Long.MAX_VALUE))
+            assertNull(editName(repository, categoryId = foreignCategory))
+            assertEquals(1, countAuditRows(dataSource))
+
+            val retried = assertNotNull(editName(repository))
+            assertEquals(destination, retried.categoryId)
+            assertEquals(newName, retried.name)
+            val renameAudit = readAudits(dataSource, MENU_ITEM_RENAMED_AUDIT_ACTION).single()
+            assertEquals(SECOND_ACTOR_ID, renameAudit.actorUserId)
+            assertEquals(fixture.itemId, renameAudit.entityId)
+            assertEquals(2, countAuditRows(dataSource))
+        }
+    }
 
     @Test
     fun `item move waits for source category reorder and preserves both committed audits`() =
