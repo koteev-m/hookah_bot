@@ -606,9 +606,11 @@ NORMALIZATION INCLUDED / DONE / MVP / STAGING-SMOKE-PASSED**.
 - Mini App actor is the authenticated session subject; Telegram actor is the authenticated
   callback/message user. Source is server-owned `VENUE_MINI_APP` or `TELEGRAM_BOT`. Actor/source is
   never accepted from body, query, path or callback data.
-- Direct delete locks the parent item before its option rows, rechecks authoritative venue/item/
-  option scope, deletes and writes the audit through the same JDBC connection before one commit.
-  A non-locking item-id hint avoids an option-then-item deadlock edge.
+- Direct delete and Bot normalization acquire venue and actor membership locks before checking
+  current `MENU_MANAGE` and locking the item and its options. A revocation committed first denies
+  the write. A revocation after authorization waits until deletion and audit commit or roll back.
+  Direct delete uses a non-locking item-id hint before the item lock and rechecks tenant scope
+  under the existing item and option locks.
 - One Telegram base-profile callback executes as one authoritative repository transaction. It locks
   the item, then option rows ascending by id, rereads the profile set, preserves current canonical
   and custom options, deletes obsolete standard options and creates missing canonical options using

@@ -1,10 +1,16 @@
 package com.hookah.platform.backend.miniapp.venue.menu
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.MenuShiftCheckStaleException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
+import com.hookah.platform.backend.miniapp.venue.VenueRole
+import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffMutationSource
+import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffRepository
+import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffUpdateResult
+import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -34,6 +40,151 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class VenueMenuOptionNormalizationConcurrencyPostgresTest {
+    @Test
+    fun `committed membership removal after preflight denies option delete for both channels`() =
+        runBlocking {
+            for (source in MenuOptionDeleteSource.entries) {
+                val database = PostgresTestEnv.createDatabase()
+                PostgresTestEnv.createDataSource(database).use { dataSource ->
+                    val fixture = seedFixture(dataSource)
+                    // The request passed the same early membership lookup used by the interfaces.
+                    val access = VenueAccessRepository(dataSource)
+                    assertTrue(access.hasVenueAdminOrOwner(SECOND_ACTOR_ID, fixture.venueId))
+                    val waiter =
+                        TrackedCategoryLockDataSource(dataSource) { sql ->
+                            sql.contains("FROM venue_members") && sql.contains("FOR SHARE")
+                        }
+                    val executor = Executors.newSingleThreadExecutor()
+                    try {
+                        dataSource.connection.use { revoker ->
+                            revoker.autoCommit = false
+                            revoker.prepareStatement(
+                                "DELETE FROM venue_members WHERE venue_id = ? AND user_id = ?",
+                            ).use {
+                                it.setLong(1, fixture.venueId)
+                                it.setLong(2, SECOND_ACTOR_ID)
+                                assertEquals(1, it.executeUpdate())
+                            }
+                            val attempt =
+                                executor.submit(
+                                    Callable {
+                                        runBlocking {
+                                            assertFailsWith<ForbiddenException> {
+                                                VenueMenuRepository(waiter).deleteOption(
+                                                    fixture.venueId,
+                                                    fixture.customOptionId,
+                                                    SECOND_ACTOR_ID,
+                                                    source,
+                                                )
+                                            }
+                                        }
+                                    },
+                                )
+                            assertTrue(waiter.categoryLockAttempted.await(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                            dataSource.connection.use { observer ->
+                                val block =
+                                    awaitPostgresBlock(observer, waiter.backendPid.get(), backendPid(revoker), attempt)
+                                assertTrue(block.blocked, block.diagnostic)
+                            }
+                            revoker.commit()
+                            attempt.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        }
+                    } finally {
+                        executor.shutdownNow()
+                        executor.awaitTermination(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    }
+                    assertTrue(VenueMenuRepository(dataSource).optionExists(fixture.venueId, fixture.customOptionId))
+                    assertTrue(readDeleteAudits(dataSource).isEmpty())
+                }
+            }
+        }
+
+    @Test
+    fun `authorized option delete holds authority through audit commit before staff downgrade`() =
+        runBlocking {
+            val database = PostgresTestEnv.createDatabase()
+            PostgresTestEnv.createDataSource(database).use { dataSource ->
+                val fixture = seedFixture(dataSource)
+                val optionDeleted = CountDownLatch(1)
+                val allowCommit = CountDownLatch(1)
+                val deletePid = AtomicInteger()
+                val writer = AuditLogRepository(dataSource)
+                val deleting =
+                    VenueMenuRepository(
+                        dataSource,
+                        TransactionalAuditLogWriter { connection, actor, action, type, entity, payload ->
+                            writer.appendJson(connection, actor, action, type, entity, payload)
+                            deletePid.set(backendPid(connection))
+                            optionDeleted.countDown()
+                            check(allowCommit.await(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                        },
+                    )
+                val staffWaiter =
+                    TrackedCategoryLockDataSource(dataSource) { sql ->
+                        sql == "SELECT id FROM venues WHERE id = ? FOR UPDATE"
+                    }
+                val executor = Executors.newFixedThreadPool(2)
+                try {
+                    val deletion =
+                        executor.submit(
+                            Callable {
+                                runBlocking {
+                                    deleting.deleteOption(
+                                        fixture.venueId,
+                                        fixture.customOptionId,
+                                        SECOND_ACTOR_ID,
+                                        MenuOptionDeleteSource.TELEGRAM_BOT,
+                                    )
+                                }
+                            },
+                        )
+                    assertTrue(optionDeleted.await(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                    val downgrade =
+                        executor.submit(
+                            Callable {
+                                runBlocking {
+                                    VenueStaffRepository(staffWaiter).updateRoleWithOwnerGuard(
+                                        fixture.venueId,
+                                        FIRST_ACTOR_ID,
+                                        SECOND_ACTOR_ID,
+                                        VenueRole.STAFF,
+                                        VenueStaffMutationSource.VENUE_MINI_APP,
+                                    )
+                                }
+                            },
+                        )
+                    assertTrue(staffWaiter.categoryLockAttempted.await(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                    dataSource.connection.use { observer ->
+                        val block =
+                            awaitPostgresBlock(observer, staffWaiter.backendPid.get(), deletePid.get(), downgrade)
+                        assertTrue(block.blocked, block.diagnostic)
+                    }
+                    assertTrue(readDeleteAudits(dataSource).isEmpty())
+                    allowCommit.countDown()
+                    assertTrue(deletion.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                    assertTrue(downgrade.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS) is VenueStaffUpdateResult.Success)
+                } finally {
+                    allowCommit.countDown()
+                    executor.shutdownNow()
+                    executor.awaitTermination(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                }
+                assertFalse(deleting.optionExists(fixture.venueId, fixture.customOptionId))
+                assertEquals(SECOND_ACTOR_ID, readDeleteAudits(dataSource).single().actorUserId)
+                assertFailsWith<ForbiddenException> {
+                    deleting.normalizeHookahFlavorProfiles(
+                        fixture.venueId,
+                        fixture.itemId,
+                        SECOND_ACTOR_ID,
+                        MenuOptionDeleteSource.TELEGRAM_BOT,
+                        MenuOptionCreateSource.TELEGRAM_BOT,
+                    )
+                }
+                assertTrue(deleting.optionExists(fixture.venueId, fixture.obsoleteOptionIds.first()))
+                assertEquals(1, readDeleteAudits(dataSource).size)
+                assertTrue(readCreateAudits(dataSource).isEmpty())
+            }
+        }
+
     @Test
     fun `concurrent normalizations serialize with one audited winner`() =
         runBlocking {
@@ -3642,6 +3793,15 @@ class VenueMenuOptionNormalizationConcurrencyPostgresTest {
                         connection,
                         "INSERT INTO venues (name, status) VALUES ('Option concurrency venue', 'PUBLISHED')",
                     )
+                connection.prepareStatement(
+                    "INSERT INTO venue_members (venue_id, user_id, role) VALUES (?, ?, 'OWNER'), (?, ?, 'MANAGER')",
+                ).use { statement ->
+                    statement.setLong(1, venueId)
+                    statement.setLong(2, FIRST_ACTOR_ID)
+                    statement.setLong(3, venueId)
+                    statement.setLong(4, SECOND_ACTOR_ID)
+                    statement.executeUpdate()
+                }
                 val categoryId =
                     insertReturningId(
                         connection,

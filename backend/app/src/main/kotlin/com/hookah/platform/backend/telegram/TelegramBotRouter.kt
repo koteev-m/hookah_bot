@@ -20394,6 +20394,9 @@ class TelegramBotRouter internal constructor(
                     deleteSource = MenuOptionDeleteSource.TELEGRAM_BOT,
                     createSource = MenuOptionCreateSource.TELEGRAM_BOT,
                 )
+            } catch (_: ForbiddenException) {
+                enqueueMessage(chatId, "Нет доступа к заведению.")
+                return
             } catch (e: DatabaseUnavailableException) {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
@@ -20769,6 +20772,9 @@ class TelegramBotRouter internal constructor(
                     actorUserId = userId,
                     source = MenuOptionDeleteSource.TELEGRAM_BOT,
                 )
+            } catch (_: ForbiddenException) {
+                enqueueMessage(chatId, "Нет доступа к заведению.")
+                return
             } catch (e: DatabaseUnavailableException) {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return

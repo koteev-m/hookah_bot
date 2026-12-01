@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.miniapp.venue.menu
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.MenuFeaturedOperationConflictException
 import com.hookah.platform.backend.api.MenuFeaturedStaleException
@@ -9,6 +10,9 @@ import com.hookah.platform.backend.api.MenuShiftCheckStaleException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
+import com.hookah.platform.backend.miniapp.venue.VenuePermission
+import com.hookah.platform.backend.miniapp.venue.VenuePermissions
+import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonNull
@@ -1814,6 +1818,35 @@ class VenueMenuRepository(
         }
     }
 
+    private fun requireOptionDeleteAuthority(
+        connection: Connection,
+        venueId: Long,
+        actorUserId: Long,
+    ) {
+        // Follow the staff mutation lock order. PostgreSQL share locks allow other authorized menu writes to proceed.
+        val lock = if (connection.metaData.databaseProductName == "PostgreSQL") "FOR SHARE" else "FOR UPDATE"
+        val venueExists =
+            connection.prepareStatement(
+                "SELECT id FROM venues WHERE id = ? AND COALESCE(status, 'DRAFT') <> 'DELETED' $lock",
+            ).use { statement ->
+                statement.setLong(1, venueId)
+                statement.executeQuery().use { it.next() }
+            }
+        if (!venueExists) throw ForbiddenException()
+
+        val role =
+            connection.prepareStatement(
+                "SELECT role FROM venue_members WHERE venue_id = ? AND user_id = ? $lock",
+            ).use { statement ->
+                statement.setLong(1, venueId)
+                statement.setLong(2, actorUserId)
+                statement.executeQuery().use { if (it.next()) VenueRoleMapping.fromDb(it.getString("role")) else null }
+            }
+        if (role == null || VenuePermission.MENU_MANAGE !in VenuePermissions.forRole(role)) {
+            throw ForbiddenException()
+        }
+    }
+
     suspend fun deleteOption(
         venueId: Long,
         optionId: Long,
@@ -1827,6 +1860,7 @@ class VenueMenuRepository(
                     val originalAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
+                        requireOptionDeleteAuthority(connection, venueId, actorUserId)
                         val itemId = loadOptionItemId(connection, venueId, optionId)
                         if (itemId == null || lockItemForOptionMutation(connection, venueId, itemId) == null) {
                             connection.commit()
@@ -1877,6 +1911,7 @@ class VenueMenuRepository(
                     val originalAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
+                        requireOptionDeleteAuthority(connection, venueId, actorUserId)
                         val itemScope = lockItemForOptionMutation(connection, venueId, itemId)
                         if (itemScope == null) {
                             connection.commit()

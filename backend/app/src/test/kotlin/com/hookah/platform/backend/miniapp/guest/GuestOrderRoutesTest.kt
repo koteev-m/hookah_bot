@@ -1311,11 +1311,22 @@ class GuestOrderRoutesTest {
             assertEquals("Ягодный микс", notification.bill?.activeItems?.single()?.selectedOption?.name)
             assertEquals("поменьше холодка", notification.bill?.activeItems?.single()?.preferenceNote)
 
+            val menuManager = 8_000_456L
+            h2DataSource(jdbcUrl).connection.use { connection ->
+                ensureUser(connection, menuManager)
+                connection.prepareStatement(
+                    "INSERT INTO venue_members (venue_id, user_id, role) VALUES (?, ?, 'MANAGER')",
+                ).use { statement ->
+                    statement.setLong(1, venueId)
+                    statement.setLong(2, menuManager)
+                    statement.executeUpdate()
+                }
+            }
             assertTrue(
                 VenueMenuRepository(h2DataSource(jdbcUrl)).deleteOption(
                     venueId = venueId,
                     optionId = optionId,
-                    actorUserId = TELEGRAM_USER_ID,
+                    actorUserId = menuManager,
                     source = MenuOptionDeleteSource.VENUE_MINI_APP,
                 ),
             )

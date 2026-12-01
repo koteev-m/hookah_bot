@@ -4936,20 +4936,29 @@ class VenueMenuRepositoryTest {
                 statement.setLong(1, AUDIT_ACTOR_ID)
                 statement.executeUpdate()
             }
-            connection.prepareStatement(
-                """
-                INSERT INTO venues (name, city, address, status)
-                VALUES ('Mix', 'Москва', 'Тверская, 1', ?)
-                """.trimIndent(),
-                Statement.RETURN_GENERATED_KEYS,
-            ).use { statement ->
-                statement.setString(1, VenueStatus.PUBLISHED.dbValue)
-                statement.executeUpdate()
-                statement.generatedKeys.use { keys ->
-                    keys.next()
-                    keys.getLong(1)
+            val venueId =
+                connection.prepareStatement(
+                    """
+                    INSERT INTO venues (name, city, address, status)
+                    VALUES ('Mix', 'Москва', 'Тверская, 1', ?)
+                    """.trimIndent(),
+                    Statement.RETURN_GENERATED_KEYS,
+                ).use { statement ->
+                    statement.setString(1, VenueStatus.PUBLISHED.dbValue)
+                    statement.executeUpdate()
+                    statement.generatedKeys.use { keys ->
+                        keys.next()
+                        keys.getLong(1)
+                    }
                 }
+            connection.prepareStatement(
+                "INSERT INTO venue_members (venue_id, user_id, role) VALUES (?, ?, 'MANAGER')",
+            ).use {
+                it.setLong(1, venueId)
+                it.setLong(2, AUDIT_ACTOR_ID)
+                it.executeUpdate()
             }
+            venueId
         }
 
     private companion object {
