@@ -26,7 +26,7 @@ import { finishExit } from '../shared/state/visitSelection'
 import { getCartSnapshot, resolveCartConflict, retryCartStorage, setCartTableToken, subscribeCart } from '../shared/state/cartStore'
 import { parsePositiveInt } from '../shared/parse'
 import { bindTelegramBackButton } from '../shared/telegramBackButton'
-import { applicationHash, guestApplicationUrl, createGuestNavigation, guestRouteHash } from '../shared/guestNavigation'
+import { applicationHash, guestApplicationUrl, createGuestNavigation, guestMenuItemParent, guestRouteHash } from '../shared/guestNavigation'
 import { getTelegramContext, getTelegramQrScanner } from '../shared/telegram'
 import { openBotChat } from '../shared/telegramActions'
 import { extractTableTokenFromScannedText, tableTokenQueryParamKeys } from '../shared/validation/tableToken'
@@ -212,7 +212,8 @@ function renderRouteContent(
   conversations: Record<'messages' | 'support', GuestConversationState>,
   onAskVenue: (venueId: number) => void,
   navigate: (hash: string, options?: { replace?: boolean; focusVenue?: number; parent?: string }) => void,
-  startVenueChat: boolean
+  startVenueChat: boolean,
+  bindMenuItemRoute: (sync: () => void) => void
 ): () => void {
   const screenRoot = document.createElement('div')
   screenRoot.className = 'screen-root'
@@ -235,7 +236,8 @@ function renderRouteContent(
           navigate(`#/bookings?venueId=${venueId}`)
         },
         onAskVenue,
-        navigate
+        navigate,
+        bindMenuItemRoute
       })
     case 'cart':
       return renderCartScreen({
@@ -738,6 +740,10 @@ function mountGuestScreens(options: GuestAppOptions) {
   const fallbackBackHash = (): string | null => {
     const hash = guestRouteHash()
     if (hash === '#/catalog') return null
+    const itemParent = guestMenuItemParent(hash)
+    if (itemParent) return navigation.previousHash() ?? (
+      itemParent.includes('?') ? itemParent : `${itemParent}?browseMenu=1`
+    )
     if (currentRoute.name === 'catalog') return '#/catalog'
     if (hash === '#/account/venue-application') return navigation.previousHash() ?? '#/account'
     if (currentRoute.name === 'account' && hash !== '#/account') {
@@ -1033,6 +1039,8 @@ function mountGuestScreens(options: GuestAppOptions) {
     document.removeEventListener('visibilitychange', handleVisibilityChange)
   })
   let currentDispose: (() => void) | null = null
+  let syncMenuItemRoute: (() => void) | null = null
+  let renderedHash = ''
 
   const router = {
     getRouteName: () => currentRoute.name,
@@ -1049,6 +1057,8 @@ function mountGuestScreens(options: GuestAppOptions) {
 
   const render = () => {
     const route = resolveRoute()
+    renderedHash = guestRouteHash()
+    syncMenuItemRoute = null
     currentRoute = route
     const guestId = getTelegramContext().telegramUserId
     if (guestId !== draftOwner) {
@@ -1141,14 +1151,24 @@ function mountGuestScreens(options: GuestAppOptions) {
       conversations,
       askVenue,
       navigate,
-      startVenueChat
+      startVenueChat,
+      (sync) => { syncMenuItemRoute = sync }
     )
   }
   rerenderForTableChange = render
 
   function onNavigationChange() {
     if (resolveTableMode(tableSnapshot) !== 'ended-table' && tableSnapshot.status !== 'rescan' && tableSnapshot.status !== 'error') refs.statusDetails.textContent = ''
-    render()
+    const hash = guestRouteHash()
+    const oldParent = guestMenuItemParent(renderedHash)
+    const newParent = guestMenuItemParent(hash)
+    if (syncMenuItemRoute && hash !== renderedHash && (oldParent || newParent) &&
+      (oldParent ?? renderedHash) === (newParent ?? hash)) {
+      renderedHash = hash
+      syncMenuItemRoute()
+    } else {
+      render()
+    }
     notifyRouteChange()
   }
 

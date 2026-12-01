@@ -23,7 +23,7 @@ type GuestEntry = {
 const key = 'hookahGuestNavigation'
 
 const routeParams: Record<string, readonly string[]> = {
-  venue: ['id', 'staff', 'cartLineRef', 'browseMenu', 'media', 'favoriteItemId'],
+  venue: ['id', 'staff', 'cartLineRef', 'browseMenu', 'media', 'favoriteItemId', 'menuItemId'],
   cart: ['focusLineRef'],
   bookings: ['venueId', 'venue_id'],
   messages: ['venueId', 'venue_id', 'threadId', 'thread_id'],
@@ -45,6 +45,15 @@ export function guestRouteHash(hash = window.location.hash): string {
 }
 
 export const applicationHash = '#/account/venue-application'
+
+export function guestMenuItemParent(hash: string): string | null {
+  const [path, query] = guestRouteHash(hash).split('?')
+  if (!/^#\/venue(?:\/\d+)?$/.test(path)) return null
+  const params = new URLSearchParams(query)
+  if (!params.has('menuItemId')) return null
+  params.delete('menuItemId')
+  return `${path}${params.size ? `?${params}` : ''}`
+}
 
 export function guestApplicationUrl(url: URL) {
   const home = url.searchParams.get('mode') === 'home' || !url.searchParams.has('mode')

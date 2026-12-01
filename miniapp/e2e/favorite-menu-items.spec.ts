@@ -12,8 +12,12 @@ const favorite: GuestFavoriteItemDto = {
 const otherFavorite: GuestFavoriteItemDto = { ...favorite, itemId: 302, name: 'Чай с мятой', photoId: null }
 const menu = '?mode=guest#/venue/101?browseMenu=1'
 const profile = '?mode=guest#/account/favorites'
+const longName = 'Чай с мятой и жасмином в большом чайнике для компании'
+const portraitDescription =
+  'Чёрный листовой чай с дольками лимона. Подаём в большом чайнике. ' +
+  'Можно выбрать добавку и попросить заварить чай покрепче.'
 
-async function setup(page: Page, options: { saved?: boolean; paginate?: boolean; loseWrite?: boolean } = {}) {
+async function setup(page: Page, options: { saved?: boolean; paginate?: boolean; loseWrite?: boolean; gallery?: boolean } = {}) {
   const favorites = new Map<number, GuestFavoriteItemDto>(options.saved ? [[favorite.itemId, favorite]] : [])
   if (options.paginate) favorites.set(otherFavorite.itemId, otherFavorite)
   let targetAvailable = true
@@ -25,7 +29,20 @@ async function setup(page: Page, options: { saved?: boolean; paginate?: boolean;
   const opaqueCursor = 'next+page/with=padding'
 
   await page.addInitScript(({ initData, actor }) => {
-    Object.assign(window, { Telegram: { WebApp: { initData, initDataUnsafe: { user: { id: actor } }, ready() {}, expand() {} } } })
+    let back: (() => void) | undefined
+    Object.assign(window, {
+      telegramBackVisible: false, telegramCloses: 0, pressTelegramBack: () => back?.(),
+      Telegram: { WebApp: {
+        initData, initDataUnsafe: { user: { id: actor } }, ready() {}, expand() {},
+        close() { (window as any).telegramCloses++ },
+        BackButton: {
+          onClick(handler: () => void) { back = handler },
+          offClick() { back = undefined },
+          show() { (window as any).telegramBackVisible = true },
+          hide() { (window as any).telegramBackVisible = false }
+        }
+      } }
+    })
   }, { initData: telegramLaunchInitData, actor })
   await page.route('https://**/*', route => route.abort())
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
@@ -43,9 +60,20 @@ async function setup(page: Page, options: { saved?: boolean; paginate?: boolean;
     if (pathname === '/api/guest/venue/101/menu') {
       const items = [favorite, otherFavorite].map(row => ({
         id: row.itemId, name: row.name, priceMinor: row.priceMinor, currency: row.currency, photoId: row.photoId,
+        description: options.gallery && row.itemId === favorite.itemId ? portraitDescription : null,
         isAvailable: row.itemId !== favorite.itemId || targetAvailable,
         options: row.itemId === favorite.itemId ? [{ id: 51, name: 'Лимон', priceDeltaMinor: 0, isAvailable: true }] : []
       }))
+      if (options.gallery) {
+        items[1].name = longName
+        items.push(
+          { ...items[1], id: 303, name: 'Имбирный чай', photoId, description: 'Имбирь, липовый мёд и лимон.' },
+          ...Array.from({ length: 12 }, (_, index) => ({
+            ...items[1], id: 400 + index, name: `Чайная коллекция ${index + 1}`,
+            description: 'Листовой чай, заваренный по вашему вкусу.'
+          }))
+        )
+      }
       return route.fulfill({ json: { categories: [{ id: 201, name: 'Чай', categoryType: 'TEA', items }] } })
     }
     if (pathname === `/api/guest/venue/101/menu/items/301/photo/${photoId}`) {
@@ -83,7 +111,7 @@ async function setup(page: Page, options: { saved?: boolean; paginate?: boolean;
   return { reads, writes, commerceWrites, photoReads, opaqueCursor, setAvailable: (value: boolean) => { targetAvailable = value } }
 }
 
-test('menu favorite reconciles a lost response and current profile card opens a read-only highlight', async ({ page }) => {
+test('menu favorite reconciles a lost response and details return to the favorites profile', async ({ page }) => {
   const api = await setup(page, { loseWrite: true })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto(menu)
@@ -91,8 +119,13 @@ test('menu favorite reconciles a lost response and current profile card opens a 
   const heart = page.getByTestId('favorite-menu-item-301')
   await expect(heart).toBeEnabled()
   await expect(heart).toHaveAttribute('aria-pressed', 'false')
-  await heart.click()
+  await page.getByRole('button', { name: 'Открыть позицию «Чай с лимоном»' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(heart).toBeFocused()
+  await page.keyboard.press('Enter')
   await expect(heart).toHaveAttribute('aria-pressed', 'true')
+  await expect(heart).toHaveAccessibleName('Избранное · Чай с лимоном')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByText('Изменение не подтверждено. Показано текущее избранное.')).toBeVisible()
   expect(api.writes).toEqual([{ method: 'POST', path: '/api/guest/favorites/items/301?venueId=101' }])
 
@@ -110,13 +143,11 @@ test('menu favorite reconciles a lost response and current profile card opens a 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
 
   await entry.getByRole('button', { name: 'Открыть в меню' }).click()
-  const row = page.locator('[data-menu-item-id="301"]')
-  await expect(row).toHaveAttribute('data-favorite-target', 'true')
-  await expect(row).toBeFocused()
-  await expect(row.getByRole('button', { name: 'Выбрать' })).toHaveCount(0)
-  await expect(page.getByRole('heading', { name: 'Выберите опцию' })).toHaveCount(0)
+  const details = page.getByRole('dialog', { name: 'Чай с лимоном' })
+  await expect(details.getByRole('button', { name: /Лимон/ })).toBeVisible()
+  await expect(details.getByRole('button', { name: 'Добавить в корзину' })).toHaveCount(0)
   expect(api.commerceWrites).toEqual([])
-  await page.goBack()
+  await details.getByRole('button', { name: 'Закрыть' }).click()
   await expect(entry).toBeVisible()
   await entry.getByRole('button', { name: 'Убрать из избранного' }).click()
   await expect(entry).toHaveCount(0)
@@ -157,4 +188,138 @@ test('a stale favorite target offers regular menu and returns when its availabil
   await expect(entry).toBeVisible()
   expect(api.writes).toEqual([])
   expect(api.commerceWrites).toEqual([])
+})
+
+test('compact menu item details keep category, scroll and focus and stay read-only without QR', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const api = await setup(page, { gallery: true })
+  const portrait = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 240
+    canvas.height = 480
+    const context = canvas.getContext('2d')!
+    const backdrop = context.createLinearGradient(0, 0, 240, 480)
+    backdrop.addColorStop(0, '#f9d58d')
+    backdrop.addColorStop(1, '#935025')
+    context.fillStyle = backdrop
+    context.fillRect(0, 0, 240, 480)
+    context.fillStyle = '#573422'
+    context.fillRect(0, 355, 240, 125)
+    context.fillStyle = '#d78d48'
+    context.beginPath()
+    context.roundRect(48, 130, 144, 235, 20)
+    context.fill()
+    context.strokeStyle = '#fff1bb'
+    context.lineWidth = 5
+    context.stroke()
+    context.fillStyle = '#ffcf55'
+    context.beginPath()
+    context.arc(153, 202, 34, 0, Math.PI * 2)
+    context.fill()
+    context.fillStyle = '#436039'
+    context.beginPath()
+    context.ellipse(115, 140, 10, 28, -0.8, 0, Math.PI * 2)
+    context.fill()
+    return canvas.toDataURL().split(',')[1]
+  })
+  let release!: () => void
+  const photoGate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/guest/venue/101/menu/items/301/photo/**', async route => {
+    await photoGate
+    await route.fulfill({ contentType: 'image/png', body: Buffer.from(portrait, 'base64') })
+  })
+  await page.route('**/api/guest/venue/101/menu/items/303/photo/**', route => route.fulfill({ status: 404 }))
+  await page.goto(menu)
+  await page.locator('.menu-category-button').filter({ hasText: 'Чай' }).click()
+  const first = page.locator('[data-menu-item-id="301"]')
+  const second = page.locator('[data-menu-item-id="302"]')
+  const firstAction = first.getByRole('button', { name: /Открыть позицию/ })
+  await expect(first.locator('.menu-item-photo-thumbnail')).toBeVisible()
+  const nextTop = (await second.boundingBox())!.y
+  release()
+  await expect(first.locator('img')).toBeVisible()
+  expect(Math.abs((await second.boundingBox())!.y - nextTop)).toBeLessThan(2)
+  for (const row of [first, second]) {
+    const price = row.locator('.menu-item-price-line strong')
+    const heart = row.getByRole('button', { name: /^Избранное ·/ })
+    await expect(price).toHaveCSS('font-weight', '700')
+    await expect(heart).toBeVisible()
+    const priceBox = (await price.boundingBox())!
+    const heartBox = (await heart.boundingBox())!
+    expect(Math.abs(priceBox.y + priceBox.height / 2 - heartBox.y - heartBox.height / 2)).toBeLessThan(2)
+    expect(heartBox.width).toBeGreaterThanOrEqual(44)
+    expect(heartBox.height).toBeGreaterThanOrEqual(44)
+    await expect(row.locator('.menu-item-controls')).toBeHidden()
+  }
+  const thumbnail = (await first.locator('img').boundingBox())!
+  const firstPriceLine = (await first.locator('.menu-item-price-line').boundingBox())!
+  expect(thumbnail.x).toBeGreaterThanOrEqual(firstPriceLine.x + firstPriceLine.width)
+  await expect(second.locator('.menu-item-photo-frame')).toHaveCount(0)
+  expect((await second.locator('.menu-item-price-line').boundingBox())!.width).toBeGreaterThan(firstPriceLine.width)
+  await expect(firstAction).toHaveAccessibleDescription(/219,00\s*₽/)
+  await expect(first.getByText('Выберите опцию', { exact: true })).toHaveCount(0)
+  await expect(first.locator('.menu-item-description')).toHaveCSS('-webkit-line-clamp', '2')
+  await expect(firstAction).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(first.locator('img')).toHaveCount(1)
+  await expect(second.locator('img')).toHaveCount(0)
+  await expect(first.getByText('Подробнее', { exact: true })).toHaveCount(0)
+  await first.evaluate(row => window.scrollBy(0, row.getBoundingClientRect().top - 240))
+  await page.screenshot({ path: testInfo.outputPath('menu-list.png') })
+  await first.locator('img').scrollIntoViewIfNeeded()
+  const tap = (await first.locator('img').boundingBox())!
+  await page.mouse.click(tap.x + tap.width / 2, tap.y + tap.height / 2)
+  const details = page.getByRole('dialog', { name: 'Чай с лимоном' })
+  await expect(details.locator('.menu-item-description-full')).toHaveText(portraitDescription)
+  await expect(details.getByText(portraitDescription, { exact: true })).toHaveCount(1)
+  const full = details.getByRole('img')
+  await expect(full).toHaveCount(1)
+  await expect(full).toBeVisible()
+  await expect(full).toHaveCSS('object-fit', 'contain')
+  expect((await full.boundingBox())!.height).toBeLessThanOrEqual(300)
+  await expect(details.getByRole('button', { name: 'Закрыть' })).toBeFocused()
+  await page.screenshot({ path: testInfo.outputPath('menu-item-details.png') })
+  await details.getByRole('button', { name: /Лимон/ }).click()
+  await expect(details).toContainText('Для заказа отсканируйте QR на столе.')
+  await expect(details.getByRole('button', { name: 'Добавить в корзину' })).toHaveCount(0)
+  await expect(details.getByRole('img')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(details).toBeHidden()
+  await expect(firstAction).toBeFocused()
+
+  const far = page.locator('[data-menu-item-id="409"]').getByRole('button', { name: /Открыть позицию/ })
+  await far.scrollIntoViewIfNeeded()
+  const scroll = await page.evaluate(() => window.scrollY)
+  expect(scroll).toBeGreaterThan(400)
+  await far.click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as any).telegramBackVisible)).toBe(true)
+  await page.evaluate(() => (window as any).pressTelegramBack())
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(far).toBeFocused()
+  await expect.poll(() => page.evaluate(y => Math.abs(window.scrollY - y), scroll)).toBeLessThan(5)
+  await far.click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.goBack()
+  await expect(far).toBeFocused()
+  await expect.poll(() => page.evaluate(y => Math.abs(window.scrollY - y), scroll)).toBeLessThan(5)
+  expect(await page.evaluate(() => (window as any).telegramCloses)).toBe(0)
+
+  await page.setViewportSize({ width: 320, height: 740 })
+  await page.addStyleTag({ content: 'html { font-size: 150%; }' })
+  await first.evaluate(row => window.scrollBy(0, row.getBoundingClientRect().top - 24))
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  await expect(second.getByRole('button', { name: `Избранное · ${longName}` })).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: testInfo.outputPath('menu-list-large-text.png'), scale: 'css' })
+  await second.getByRole('button', { name: /Открыть позицию/ }).click()
+  const plain = page.getByRole('dialog', { name: longName })
+  await expect(plain.getByRole('heading', { name: longName })).toBeVisible()
+  await expect(plain.getByRole('img')).toHaveCount(0)
+  await plain.getByRole('button', { name: 'Закрыть' }).click()
+  await page.locator('[data-menu-item-id="303"]').getByRole('button', { name: /Открыть позицию/ }).click()
+  const failed = page.getByRole('dialog', { name: 'Имбирный чай' })
+  await expect(failed.getByText('Фото недоступно.')).toBeVisible()
+  await expect(failed.getByText('Имбирь, липовый мёд и лимон.')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  expect(api.commerceWrites).toEqual([])
+  expect(api.writes).toEqual([])
 })

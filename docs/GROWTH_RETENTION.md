@@ -244,8 +244,9 @@ Current implementation is **partial**:
 - Account `Избранное` lists favorite venues with open/book/ask/remove actions and menu items
   in a separate `Позиции меню` section. The item list uses the same saved item IDs as Bot.
   It displays the current item name, price and eligible menu photo. Opening a favorite takes
-  the guest to that item in the menu. Options are selected there under the normal visit and
-  ordering rules. A favorite stores only the item ID. Opening it from the Mini App profile
+  the guest directly to the same item dialog used by the menu. Closing it returns to the
+  favorites screen. Options follow the normal visit and ordering rules. A favorite stores
+  only the item ID. Opening it from the Mini App profile
   leaves the cart and order unchanged. Bot retains its regular quick-add action for a selected
   item without options. Order submission remains a separate action.
 - Temporarily unavailable items and items from unavailable venues disappear from the list.

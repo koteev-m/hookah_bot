@@ -70,13 +70,13 @@ async function verify(page) {
   if (phase === 'cross') {
     await list.getByTestId('favorite-item-303').getByRole('button', { name: 'Открыть в меню' }).click()
     await expect(page).toHaveURL(/\/venue\/102\?browseMenu=1&favoriteItemId=303/)
-    const otherItem = page.locator('[data-menu-item-id="303"]')
-    await expect(otherItem).toHaveAttribute('data-favorite-target', 'true')
-    await expect(otherItem.getByRole('button', { name: /^(Добавить|Выбрать)$/ })).toHaveCount(0)
+    const otherItem = page.getByRole('dialog')
+    await expect(otherItem).toBeVisible()
+    await expect(otherItem.getByRole('button', { name: 'Добавить в корзину' })).toHaveCount(0)
     await page.evaluate(() => { window.location.hash = '#/venue/101?browseMenu=1&favoriteItemId=301' })
-    const currentItem = page.locator('[data-menu-item-id="301"]')
-    await expect(currentItem.getByRole('button', { name: 'Выбрать', exact: true })).toBeEnabled()
-    await expect(page.getByText('Активное посещение', { exact: true })).toBeVisible()
+    const currentItem = page.getByRole('dialog', { name: 'Обновлённый чай' })
+    await expect(currentItem.getByRole('button', { name: /Лимон/ })).toBeEnabled()
+    await expect(currentItem.getByText('Для заказа отсканируйте QR на столе.')).toHaveCount(0)
     return
   }
   const entry = list.getByTestId('favorite-item-301')
@@ -102,10 +102,11 @@ async function verify(page) {
   const row = page.locator('[data-menu-item-id="301"]')
   await expect(row).toHaveAttribute('data-favorite-target', 'true')
   await expect(handle).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.getByRole('heading', { name: 'Выберите опцию' })).toHaveCount(0)
-  await row.getByRole('button', { name: 'Выбрать', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Выберите опцию' })).toBeVisible()
-  await expect(page.getByRole('button', { name: /Лимон/ })).toBeVisible()
+  const details = page.getByRole('dialog', { name: 'Обновлённый чай' })
+  await expect(details.getByRole('heading', { name: 'Выберите опцию' })).toBeVisible()
+  await expect(details.getByRole('button', { name: /Лимон/ })).toBeVisible()
+  await details.getByRole('button', { name: 'Закрыть' }).click()
+  await expect(entry).toBeVisible()
   await expect(page.getByRole('button', { name: /^Корзина \([1-9]/ })).toHaveCount(0)
 }
 

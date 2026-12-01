@@ -66,8 +66,8 @@
   box-shadow: none;
   transition: none;
 }
-.guest-shell button:not(:disabled, .button-secondary, .button-danger, .menu-category-button),
-.guest-shell button:not(:disabled, .button-secondary, .button-danger, .menu-category-button):hover {
+.guest-shell button:not(:disabled, .button-secondary, .button-danger, .menu-category-button, .menu-item-open),
+.guest-shell button:not(:disabled, .button-secondary, .button-danger, .menu-category-button, .menu-item-open):hover {
   background: var(--guest-accent);
   color: var(--guest-on-accent);
 }
@@ -227,7 +227,7 @@
 .guest-chat-message .status { font-size: .75rem; }
 .guest-chat-message-text { margin: .25rem 0 0; white-space: pre-wrap; }
 .guest-shell :is(.menu-item, .guest-venue-promotion, .venue-textarea) { background: var(--guest-surface); color: var(--guest-text); border-color: var(--guest-border); }
-.guest-shell :is(.menu-item-price, .menu-item-option-hint, .venue-order-sub, .venue-empty) { color: var(--guest-muted); }
+.guest-shell :is(.menu-item-price, .venue-order-sub, .venue-empty) { color: var(--guest-muted); }
 .guest-shell .error-card { color: var(--guest-text); background: var(--guest-surface); border-color: var(--guest-danger); }
 body:has(.guest-shell) .toast { bottom: calc(4.5rem + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px)); max-width: calc(100vw - 1.5rem); }
 
