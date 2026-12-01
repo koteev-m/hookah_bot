@@ -14108,13 +14108,13 @@ test('guest mini app uses context-aware placeholder and submits structured selec
   await page.getByRole('button', { name: /Кальянное меню/ }).click()
 
   await expect(page.getByText('Кальян', { exact: true })).toBeVisible()
-  await expect(page.getByText('Выберите вкус')).toBeVisible()
+  await expect(page.getByText('Выберите вкус', { exact: true })).toHaveCount(0)
   const hookahItem = page.locator('.menu-item').filter({ hasText: 'Кальян' })
   const waterItem = page.locator('.menu-item').filter({ hasText: 'Вода' })
   await expect(waterItem.getByText('Выберите вкус')).toHaveCount(0)
   await expect(waterItem.getByText('Выберите опцию')).toHaveCount(0)
   const teaItem = page.locator('.menu-item').filter({ hasText: 'Чай' })
-  await expect(teaItem.getByText('Выберите опцию')).toBeVisible()
+  await expect(teaItem.getByText('Выберите опцию')).toHaveCount(0)
   await teaItem.getByRole('button', { name: 'Выбрать' }).click()
 
   await expect(page.getByRole('heading', { name: 'Выберите опцию' })).toBeVisible()
@@ -14122,12 +14122,12 @@ test('guest mini app uses context-aware placeholder and submits structured selec
   const drinkNoteInput = page.getByLabel('Пожелания к приготовлению')
   await expect(drinkNoteInput).toHaveAttribute('placeholder', 'Например: без сахара, без льда, потеплее')
   await page.getByRole('button', { name: /К выбору опции/ }).click()
-  await page.getByRole('button', { name: '← Назад' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Закрыть' }).click()
 
   await hookahItem.getByRole('button', { name: 'Выбрать' }).click()
 
   await expect(page.getByRole('heading', { name: 'Выберите вкус' })).toBeVisible()
-  await expect(page.getByText('Кальян', { exact: true })).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('heading', { name: 'Кальян', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: /Яблоко/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /Ягодный/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /Мята/ })).toBeVisible()
@@ -30312,6 +30312,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(card.locator('img')).toHaveCount(0)
     await card.getByRole('button', { name: 'Выбрать' }).click()
     await expect(page.locator('.menu-item-description-full')).toHaveText(first.description)
+    await expect(page.getByRole('button', { name: /^Корзина \([1-9]/ })).toHaveCount(0)
     await page.getByRole('button', { name: /Манго/ }).click()
     await page.getByRole('button', { name: 'Добавить в корзину', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Корзина (1)' })).toBeVisible()
@@ -30333,7 +30334,7 @@ test('menu content staff has no description or featured management', async ({ pa
   await expect(page.getByText('Фото позиции', { exact: true })).toHaveCount(0)
 })
 
-test('structured menu photos use one authorized read for the thumbnail and expanded photo', async ({ page }) => {
+test('structured menu photos reuse the authorized thumbnail bytes in item details', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 })
   await installTelegramWebApp(page, 123456789)
   const categories = buildDefaultGuestMenu()
@@ -30356,9 +30357,11 @@ test('structured menu photos use one authorized read for the thumbnail and expan
   const featured = page.locator('.menu-featured')
   const card = featured.locator('.menu-item').filter({ hasText: item.name })
   await expect(card.locator('.menu-photo-thumbnail')).toBeVisible()
-  await card.getByText('Подробнее', { exact: true }).click()
-  await expect(card.getByRole('img', { name: `Фото позиции «${item.name}»` })).toBeVisible()
+  await card.getByRole('button', { name: `Открыть позицию «${item.name}»` }).click()
+  const details = page.getByRole('dialog', { name: item.name, exact: true })
+  await expect(details.getByRole('img', { name: `Фото позиции «${item.name}»` })).toBeVisible()
   expect(photoRequests).toBe(1)
+  await details.getByRole('button', { name: 'Закрыть' }).click()
   const plainCard = featured.locator('.menu-item').filter({ hasText: withoutPhoto.name })
   await expect(plainCard.locator('img')).toHaveCount(0)
   await plainCard.getByRole('button', { name: 'Добавить' }).click()
@@ -30367,15 +30370,17 @@ test('structured menu photos use one authorized read for the thumbnail and expan
 
   served = false
   await page.getByRole('button', { name: 'Обновить', exact: true }).click()
-  await card.getByText('Подробнее', { exact: true }).click()
-  await expect(card.getByText('Фото недоступно.')).toBeVisible()
+  await expect(card.locator('.menu-item-photo-thumbnail')).toHaveAttribute('data-unavailable', 'true')
+  await card.getByRole('button', { name: `Открыть позицию «${item.name}»` }).click()
+  await expect(details.getByText('Фото недоступно.')).toBeVisible()
+  await details.getByRole('button', { name: 'Закрыть' }).click()
   await expect(card.locator('.menu-photo-thumbnail')).toBeHidden()
   item.photoId = null
   api.setMenuCategories(categories)
   await page.getByRole('button', { name: 'Обновить', exact: true }).click()
   await expect(card.getByText('Подробнее', { exact: true })).toHaveCount(0)
   await expect(card.getByRole('button', { name: 'Добавить' })).toBeEnabled()
-  expect(photoRequests).toBe(2)
+  expect(photoRequests).toBe(3)
 })
 
 test('structured menu photos can be added, retried with the same identity, replaced and removed', async ({ page, browserName }) => {
@@ -30498,8 +30503,11 @@ test('menu content browse full description without ordering context and no empty
   await page.getByRole('button', { name: 'Открыть', exact: true }).click()
   await page.getByRole('button', { name: 'Меню', exact: true }).click()
   const featured = page.locator('.menu-featured')
-  await featured.getByText('Подробнее', { exact: true }).click()
-  await expect(featured.locator('.menu-item-description-full')).toBeVisible()
+  await featured.getByRole('button', { name: `Открыть позицию «${item.name}»` }).click()
+  const details = page.getByRole('dialog', { name: item.name, exact: true })
+  await expect(details.locator('.menu-item-description-full')).toBeVisible()
+  await expect(details.getByRole('button', { name: 'Добавить в корзину' })).toHaveCount(0)
+  await details.getByRole('button', { name: 'Закрыть' }).click()
   await expect(featured.locator('.menu-item-controls button').first()).toBeDisabled()
   item.featuredOrder = null
   item.description = null
@@ -30589,7 +30597,7 @@ test('menu content stale removed options never add a replacement as an ordinary 
 
     await expect(page.getByText('Для этой позиции сейчас нет доступных вариантов.')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Добавить в корзину', exact: true })).toHaveCount(0)
-    await page.getByRole('button', { name: 'Корзина (2)' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Закрыть' }).click()
     await expect(page.locator('.cart-item').filter({ hasText: 'Вариант: Ягодный' }).locator('.qty-input')).toHaveValue('2')
     await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeDisabled()
 })

@@ -28,10 +28,16 @@ uploads are never published. A photo detached by a cascading item/venue deletion
 the same maintenance writer and scheduled for physical cleanup.
 
 Guest Mini App fetches the normalized image through its authenticated venue-scoped endpoint. The
-menu uses a lazy thumbnail and displays the same bytes at full size in the item details. Bot
-sends the current photo in the private visit chat. Guest delivery rechecks publication,
+menu reserves a square for a lazy thumbnail to the right of the name, excerpt and price. The
+item dialog shows one bounded, uncropped photo and reuses the loaded thumbnail bytes when
+available. Bot sends the current photo in the private visit chat. Guest delivery rechecks publication,
 subscription, active category, available item and current photo after storage read, and verifies
 the SHA-256 and byte length. An absent or unavailable photo leaves menu ordering usable.
+
+`HT-MENU-ITEM-CARD-UX-01` follows the owner's preliminary iPhone observation that the photo
+loaded on staging at reported revision `80c8ee79` (Flyway V149). The observation covered the
+previous layout. Local Chromium and WebKit checks use synthetic images for the replacement.
+Telegram WebView acceptance of the new layout and the other device checks remain separate.
 
 The verified V147 recovery remains evidence for previously admitted media. Version-aware tools
 restore V147/V148 points and record V149 photos in the same PostgreSQL snapshot as the database

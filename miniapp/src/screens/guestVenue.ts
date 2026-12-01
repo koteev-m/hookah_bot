@@ -54,6 +54,7 @@ import {
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
+import { guestRouteHash } from '../shared/guestNavigation'
 import { loadMenuPhoto, menuPhotoId, menuPhotoImage } from '../shared/ui/menuPhoto'
 import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
@@ -81,6 +82,7 @@ type VenueScreenOptions = {
   onOpenHelp?: (venueId: number) => void
   onBack?: () => void
   navigate?: (hash: string, options?: { replace?: boolean; parent?: string }) => void
+  bindMenuItemRoute?: (sync: () => void) => void
   readOnlyPreview?: boolean
   onPreviewLoaded?: (
     preview: Pick<VenueGuestPreviewResponse, 'mode' | 'venueAvailabilityLabel'>
@@ -90,7 +92,9 @@ type VenueScreenOptions = {
 type MenuItemRefs = {
   item: MenuItemDto
   row: HTMLElement
+  openButton: HTMLButtonElement
   favoriteButton: HTMLButtonElement | null
+  orderControls: HTMLDivElement
   qtyLabel: HTMLSpanElement
   addButton: HTMLButtonElement
   minusButton: HTMLButtonElement
@@ -385,7 +389,7 @@ function renderGuestPromotions(promotions: GuestVenuePromotionDto[], timezone?: 
 function renderMenuCategory(
   category: MenuCategoryDto,
   itemRefs: Map<number, MenuItemRefs>,
-  renderPhoto: (item: MenuItemDto, anchor: HTMLElement, detail: HTMLElement, showThumbnail: boolean) => HTMLImageElement | null,
+  renderThumbnail: (item: MenuItemDto) => HTMLElement | null,
   showFavorite: boolean
 ) {
   const categorySection = el('section', { className: 'menu-category' })
@@ -396,25 +400,25 @@ function renderMenuCategory(
     const itemOptions = getAvailableItemOptions(item)
     const row = el('div', { className: 'menu-item' })
     row.dataset.menuItemId = String(item.id)
-    const info = el('div', { className: 'menu-item-info' })
+    const summary = el('div', { className: 'menu-item-summary' })
+    const text = el('div', { className: 'menu-item-summary-text' })
+    const openButton = el('button', { className: 'menu-item-open' })
+    openButton.type = 'button'
+    openButton.setAttribute('aria-label', `Открыть позицию «${item.name}»`)
+    const info = el('span', { className: 'menu-item-info' })
     const name = el('strong', { text: item.name })
-    const price = el('span', { className: 'menu-item-price', text: formatPrice(item.priceMinor, item.currency) })
+    const price = el('strong', { id: `guest-menu-price-${item.id}`, text: formatPrice(item.priceMinor, item.currency) })
+    openButton.setAttribute('aria-describedby', price.id)
+    const priceLine = el('div', { className: 'menu-item-price-line' })
+    priceLine.appendChild(price)
     append(info, name)
-    if (item.description) info.appendChild(el('p', { className: 'menu-item-description', text: item.description }))
-    if (item.description || menuPhotoId(item.photoId)) {
-      const details = el('details', { className: 'menu-item-description-details' })
-      details.appendChild(el('summary', { text: 'Подробнее' }))
-      const thumbnail = renderPhoto(item, row, details, true)
-      if (thumbnail) info.prepend(thumbnail)
-      if (item.description) details.appendChild(el('p', { className: 'menu-item-description-full', text: item.description }))
-      info.appendChild(details)
-    }
-    info.appendChild(price)
-    if (itemOptions.length > 0) {
-      info.appendChild(el('span', { className: 'menu-item-option-hint', text: getOptionCopy(item, category).hint }))
-    }
+    if (item.description) info.appendChild(el('span', { className: 'menu-item-description', text: item.description }))
+    openButton.appendChild(info)
+    append(text, openButton, priceLine)
+    append(summary, text, renderThumbnail(item))
 
     const controls = el('div', { className: 'menu-item-controls' })
+    controls.hidden = true
     const addButton = el('button', {
       className: 'button-small',
       text: itemOptions.length > 0 ? 'Выбрать' : 'Добавить'
@@ -432,7 +436,7 @@ function renderMenuCategory(
       favoriteButton.type = 'button'
       favoriteButton.hidden = true
       favoriteButton.dataset.testid = `favorite-menu-item-${item.id}`
-      controls.append(favoriteButton)
+      priceLine.appendChild(favoriteButton)
     }
 
     if (!item.isAvailable) {
@@ -445,7 +449,9 @@ function renderMenuCategory(
     itemRefs.set(item.id, {
       item,
       row,
+      openButton,
       favoriteButton,
+      orderControls: controls,
       qtyLabel,
       addButton,
       minusButton,
@@ -455,8 +461,7 @@ function renderMenuCategory(
       hasOptions: itemOptions.length > 0 || Boolean(item.description)
     })
 
-    row.appendChild(info)
-    row.appendChild(controls)
+    append(row, summary, controls)
     list.appendChild(row)
   })
 
@@ -502,7 +507,6 @@ function findMenuItemCategory(item: MenuItemDto, categories: MenuCategoryDto[]) 
 function getOptionCopy(item: MenuItemDto, category?: MenuCategoryDto | null) {
   const isHookah = isHookahMenuContext(item, category)
   return {
-    hint: isHookah ? 'Выберите вкус' : 'Выберите опцию',
     chooseTitle: isHookah ? 'Выберите вкус' : 'Выберите опцию',
     selectedLabel: isHookah ? 'Вкус' : 'Опция',
     backToChoice: isHookah ? '← К выбору вкуса' : '← К выбору опции',
@@ -795,6 +799,7 @@ function scopedInfoMediaPath(
 
 function updateItemControls(refs: MenuItemRefs, qty: number, canOrder: boolean) {
   refs.qtyLabel.textContent = String(qty)
+  refs.orderControls.hidden = !canOrder
   if (!canOrder) {
     refs.addButton.hidden = true
     refs.qtyControls.style.display = 'none'
@@ -884,7 +889,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       if (!favoriteButton) continue
       const saved = itemFavorites.has(item.id)
       favoriteButton.textContent = saved ? '♥' : '♡'
-      favoriteButton.setAttribute('aria-label', `${saved ? 'Убрать из избранного' : 'Добавить в избранное'} · ${item.name}`)
+      favoriteButton.setAttribute('aria-label', `Избранное · ${item.name}`)
       favoriteButton.setAttribute('aria-pressed', String(saved))
       favoriteButton.dataset.favorite = String(saved)
       favoriteButton.hidden = !itemFavorites.known()
@@ -898,6 +903,24 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   let selectedService: 'shift-extension' | null = null
   let selectedOptionItemId: number | null = null
   let selectedOptionChoice: MenuItemOptionDto | null = null
+  const itemDialog = document.createElement('dialog')
+  itemDialog.className = 'guest-menu-item-dialog'
+  itemDialog.setAttribute('aria-labelledby', 'guest-menu-item-title')
+  const itemClose = el('button', { className: 'button-secondary button-small', text: 'Закрыть' })
+  itemClose.type = 'button'
+  itemClose.autofocus = true
+  const itemTitle = el('h2', { id: 'guest-menu-item-title' })
+  const itemPrice = el('p', { className: 'menu-item-price' })
+  const itemHero = el('div', { className: 'guest-menu-item-hero' })
+  const itemControls = el('div')
+  const itemFeedback = el('p', { className: 'status menu-item-dialog-feedback' })
+  itemFeedback.setAttribute('role', 'status')
+  append(itemDialog, append(el('div', { className: 'guest-menu-item-dialog-header' }), itemTitle, itemClose),
+    itemHero, itemPrice, itemControls, itemFeedback)
+  root.appendChild(itemDialog)
+  let itemPhotoDispose: (() => void) | null = null
+  let itemOpener: HTMLElement | null = null
+  let itemOrderAllowed = false
   let replaceCartLineRef = options.replaceCartLineRef?.trim() || null
   const favoriteTargetId = replaceCartLineRef || readOnlyPreview ? null : parsePositiveInt(routeParams.get('favoriteItemId'))
   const favoriteTargetNotice = el('p', { className: 'status guest-menu-hint', text: 'Эта позиция сейчас недоступна. Выберите другую из меню.' })
@@ -1086,6 +1109,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     if (readOnlyPreview) return false
     const explicitMenu = routeParams.get('browseMenu')
     return (explicitMenu === '1' || Boolean(replaceCartLineRef) ||
+      parsePositiveInt(routeParams.get('menuItemId')) != null ||
       (explicitMenu !== '0' && !isPersonalVenueBrowse(venueId) && canPlaceOrders()))
   }
 
@@ -1485,59 +1509,80 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   const findMenuItem = (itemId: number) =>
     latestCategories.flatMap((category) => category.items).find((item) => item.id === itemId) ?? null
 
-  const renderMenuItemPhoto = (item: MenuItemDto, anchor: HTMLElement, detail: HTMLElement, showThumbnail: boolean) => {
+  const createItemPhoto = (item: MenuItemDto, size: 'thumbnail' | 'full') => {
     const photoId = menuPhotoId(item.photoId)
     if (!photoId || !venueId) return null
-    const image = menuPhotoImage(item.name, 'full')
-    const thumbnail = showThumbnail ? menuPhotoImage(item.name, 'thumbnail') : null
-    detail.appendChild(image)
-    itemDisposables.push(loadMenuPhoto(anchor, thumbnail ? [thumbnail, image] : [image],
+    const frame = el(size === 'thumbnail' ? 'span' : 'div', { className: `menu-item-photo-frame menu-item-photo-${size}` })
+    const image = menuPhotoImage(item.name, size)
+    frame.appendChild(image)
+    const unavailable = () => {
+      frame.dataset.unavailable = 'true'
+      if (size === 'full') frame.appendChild(el('p', { className: 'status', text: 'Фото недоступно.' }))
+    }
+    const thumbnail = size === 'full'
+      ? itemRefs.get(item.id)?.row.querySelector<HTMLImageElement>('.menu-photo-thumbnail:not([hidden])')
+      : null
+    if (thumbnail?.src.startsWith('blob:')) {
+      image.addEventListener('load', () => { image.hidden = false }, { once: true })
+      image.addEventListener('error', unavailable, { once: true })
+      image.src = thumbnail.src
+      return { frame, dispose: () => { image.removeAttribute('src') } }
+    }
+    const dispose = loadMenuPhoto(frame, [image],
       signal => guestGetMenuItemPhoto(backendUrl, venueId, item.id, photoId, buildApiDeps(isDebug), signal),
-      () => image.replaceWith(el('p', { className: 'status', text: 'Фото недоступно.' }))))
-    return thumbnail
+      unavailable)
+    return { frame, dispose }
+  }
+
+  const renderThumbnail = (item: MenuItemDto) => {
+    const photo = createItemPhoto(item, 'thumbnail')
+    if (!photo) return null
+    itemDisposables.push(photo.dispose)
+    return photo.frame
   }
 
   const renderOptionPicker = (item: MenuItemDto, categories: MenuCategoryDto[]) => {
-    const section = el('section', { className: 'card menu-option-picker' })
+    const section = el('section', { className: 'menu-option-picker' })
     const options = getAvailableItemOptions(item)
     const optionCopy = getOptionCopy(item, findMenuItemCategory(item, categories))
-    const selectedOption =
-      selectedOptionChoice && options.some((option) => option.id === selectedOptionChoice?.id) ? selectedOptionChoice : null
+    const selectedOption = options.find((option) => option.id === selectedOptionChoice?.id) ?? null
     if (selectedOptionChoice && !selectedOption) {
       selectedOptionChoice = null
     }
-    renderMenuItemPhoto(item, section, section, false)
-    if (item.description) section.appendChild(el('p', { className: 'menu-item-description-full', text: item.description }))
-    if (!options.length && item.description && !replaceCartLineRef) {
-      section.appendChild(el('h4', { text: item.name }))
-      section.appendChild(el('p', { text: formatPrice(item.priceMinor, item.currency) }))
-      const add = el('button', { className: 'button-small', text: 'Добавить в корзину' }) as HTMLButtonElement
-      add.disabled = !canPlaceOrders() || !item.isAvailable
-      add.addEventListener('click', () => {
-        if (!canPlaceOrders()) return
-        const result = addToCart(item.id)
-        if (!result.ok) { setMessage('Не удалось добавить позицию. Проверьте корзину.'); return }
-        selectedOptionItemId = null
-        renderMenu(categories)
-      })
-      section.appendChild(add)
+    const canOrder = canPlaceOrders() && item.isAvailable
+    if (!item.isAvailable) {
+      section.appendChild(el('p', { className: 'menu-item-badge', text: 'Нет в наличии' }))
+    } else if (!canOrder) {
+      section.appendChild(el('p', { className: 'status guest-menu-hint', text: 'Для заказа отсканируйте QR на столе.' }))
+    }
+    itemPrice.textContent = formatPrice(item.priceMinor + (selectedOption?.priceDeltaMinor ?? 0), item.currency)
+    if (!options.length && !replaceCartLineRef) {
+      if (canOrder) {
+        const add = el('button', { className: 'button-small', text: 'Добавить в корзину' })
+        add.onclick = () => {
+          if (!canPlaceOrders() || !findMenuItem(item.id)?.isAvailable) return
+          const result = addToCart(item.id)
+          if (!result.ok) { itemFeedback.textContent = 'Не удалось добавить позицию. Проверьте корзину.'; return }
+          closeItemRoute()
+        }
+        section.appendChild(add)
+      }
       return section
     }
     if (selectedOption) {
-      section.appendChild(el('h4', { text: 'Пожелания к приготовлению' }))
-      section.appendChild(el('p', { className: 'menu-option-item-name', text: item.name }))
       section.appendChild(el('p', { className: 'menu-option-selected', text: `${optionCopy.selectedLabel}: ${selectedOption.name}` }))
-      const noteField = el('label', { className: 'menu-option-note-field' })
-      const noteText = el('span', { text: 'Пожелания к приготовлению' })
+      const noteField = el('div', { className: 'menu-option-note-field' })
+      const noteTitle = el('h3', { id: 'guest-menu-item-note-title', text: 'Пожелания к приготовлению' })
       const noteInput = document.createElement('input')
       noteInput.className = 'menu-option-note-input'
       noteInput.type = 'text'
+      noteInput.setAttribute('aria-labelledby', noteTitle.id)
       noteInput.maxLength = MAX_ITEM_PREFERENCE_NOTE_LENGTH
       noteInput.placeholder = optionCopy.notePlaceholder
       if (replaceCartLineRef) {
         noteInput.value = getCartSnapshot().items.get(replaceCartLineRef)?.preferenceNote ?? ''
       }
-      append(noteField, noteText, noteInput)
+      append(noteField, noteTitle, noteInput)
       const helper = el('p', {
         className: 'menu-option-note-helper',
         text: 'Если пожеланий нет, просто добавьте в корзину.'
@@ -1553,11 +1598,11 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       }) as HTMLButtonElement
       const backHandler = () => {
         selectedOptionChoice = null
-        renderMenu(categories)
+        renderItemOptions(item, true)
       }
       const addHandler = () => {
-        if (!canPlaceOrders()) {
-          setMessage(resolveTableHint(tableSnapshot) ?? 'Сначала отсканируйте QR')
+        if (!canPlaceOrders() || !findMenuItem(item.id)?.isAvailable) {
+          itemFeedback.textContent = resolveTableHint(tableSnapshot) ?? 'Позиция недоступна для заказа.'
           return
         }
         const result = replaceCartLineRef
@@ -1569,69 +1614,120 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
               preferenceNote: noteInput.value
             })
         if (!result.ok) {
-          setMessage(
+          itemFeedback.textContent =
             result.reason === 'limit'
               ? 'Лимит: не более 50 позиций в корзине.'
               : result.reason === 'conflict'
                 ? 'Такой вариант уже есть в корзине. Выберите другой вариант или удалите проблемную позицию.'
                 : 'Не удалось обновить позицию. Вернитесь в корзину и повторите.'
-          )
           return
         }
         if (replaceCartLineRef && 'lineKey' in result) {
           navigate(`#/cart?focusLineRef=${encodeURIComponent(result.lineKey)}`)
           return
         }
-        selectedOptionItemId = null
-        selectedOptionChoice = null
-        setMessage('')
-        renderMenu(categories)
+        closeItemRoute()
       }
-      backButton.addEventListener('click', backHandler)
-      addButton.addEventListener('click', addHandler)
-      itemDisposables.push(() => {
-        backButton.removeEventListener('click', backHandler)
-        addButton.removeEventListener('click', addHandler)
-      })
-      append(actions, backButton, addButton)
-      append(section, noteField, helper, actions)
-      if (replaceCartLineRef) {
-        window.requestAnimationFrame(() => noteInput.focus())
+      backButton.onclick = backHandler
+      addButton.onclick = addHandler
+      actions.appendChild(backButton)
+      if (canOrder) {
+        actions.appendChild(addButton)
+        append(section, noteField, helper)
       }
+      section.appendChild(actions)
       return section
     }
 
     section.appendChild(el('h4', { text: optionCopy.chooseTitle }))
-    section.appendChild(el('p', { className: 'menu-option-item-name', text: item.name }))
     const optionList = el('div', { className: 'menu-option-list' })
     options.forEach((option) => {
       const button = el('button', {
         className: 'menu-option-button',
         text: formatOptionButtonText(option, item.currency)
       }) as HTMLButtonElement
-      const handler = () => {
-        if (!canPlaceOrders()) {
-          setMessage(resolveTableHint(tableSnapshot) ?? 'Сначала отсканируйте QR')
-          return
-        }
+      button.disabled = !item.isAvailable
+      button.onclick = () => {
+        if (!findMenuItem(item.id)?.isAvailable) return
         selectedOptionChoice = option
-        setMessage('')
-        renderMenu(categories)
+        itemFeedback.textContent = ''
+        renderItemOptions(item, true)
       }
-      button.addEventListener('click', handler)
-      itemDisposables.push(() => button.removeEventListener('click', handler))
       optionList.appendChild(button)
     })
     if (!options.length) {
       section.appendChild(el('p', { className: 'status', text: 'Для этой позиции сейчас нет доступных вариантов.' }))
     } else {
       section.appendChild(optionList)
-      if (replaceCartLineRef) {
-        window.requestAnimationFrame(() => optionList.querySelector<HTMLButtonElement>('button')?.focus())
-      }
     }
     return section
   }
+
+  const renderItemOptions = (item: MenuItemDto, focus = false) => {
+    itemOrderAllowed = canPlaceOrders()
+    itemControls.replaceChildren(renderOptionPicker(item, latestCategories))
+    if (focus) itemControls.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus()
+  }
+
+  const closeItemDialog = () => {
+    if (itemDialog.open) itemDialog.close()
+    itemPhotoDispose?.()
+    itemPhotoDispose = null
+    itemHero.replaceChildren()
+    itemControls.replaceChildren()
+    selectedOptionItemId = null
+    selectedOptionChoice = null
+    if (!disposed && itemOpener?.isConnected) itemOpener.focus({ preventScroll: true })
+    itemOpener = null
+  }
+
+  const closeItemRoute = () => options.onBack?.()
+
+  const openItemRoute = (itemId: number, opener: HTMLElement) => {
+    itemOpener = opener
+    const hash = guestRouteHash()
+    navigate(`${hash}${hash.includes('?') ? '&' : '?'}menuItemId=${itemId}`)
+  }
+
+  const syncItemRoute = () => {
+    const params = new URLSearchParams(guestRouteHash().split('?')[1])
+    const favoriteId = parsePositiveInt(params.get('favoriteItemId'))
+    const itemId = parsePositiveInt(params.get('menuItemId')) ??
+      (replaceCartLineRef ? selectedOptionItemId : favoriteId)
+    const item = itemId === null ? null : findMenuItem(itemId)
+    if (!item || (favoriteId === itemId && !item.isAvailable)) {
+      if (itemDialog.open) closeItemDialog()
+      return
+    }
+    if (selectedOptionItemId !== item.id || !itemDialog.open) {
+      selectedOptionChoice = null
+      itemFeedback.textContent = ''
+    }
+    selectedOptionItemId = item.id
+    itemTitle.textContent = item.name
+    itemPhotoDispose?.()
+    itemPhotoDispose = null
+    itemHero.replaceChildren()
+    const photo = createItemPhoto(item, 'full')
+    if (photo) {
+      itemHero.appendChild(photo.frame)
+      itemPhotoDispose = photo.dispose
+    }
+    if (item.description) itemHero.appendChild(el('p', { className: 'menu-item-description-full', text: item.description }))
+    renderItemOptions(item)
+    if (!itemDialog.open) {
+      itemDialog.showModal()
+      itemDialog.scrollTop = 0
+      if (replaceCartLineRef) itemControls.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
+    }
+  }
+
+  itemClose.onclick = closeItemRoute
+  itemDialog.addEventListener('cancel', (event) => {
+    event.preventDefault()
+    closeItemRoute()
+  })
+  options.bindMenuItemRoute?.(syncItemRoute)
 
   const renderMenu = (categories: MenuCategoryDto[]) => {
     clearInfoMedia()
@@ -1669,28 +1765,6 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       refs.menuBody.appendChild(refs.extensionSlot)
       return
     }
-    if (selectedOptionItemId != null) {
-      const item = findMenuItem(selectedOptionItemId)
-      if (!item) {
-        selectedOptionItemId = null
-        selectedOptionChoice = null
-        renderMenu(categories)
-        return
-      }
-      if (!selectedOptionChoice) {
-        const backButton = el('button', { className: 'button-small button-secondary', text: '← Назад' }) as HTMLButtonElement
-        const backHandler = () => {
-          selectedOptionItemId = null
-          selectedOptionChoice = null
-          renderMenu(categories)
-        }
-        backButton.addEventListener('click', backHandler)
-        itemDisposables.push(() => backButton.removeEventListener('click', backHandler))
-        refs.menuBody.appendChild(backButton)
-      }
-      refs.menuBody.appendChild(renderOptionPicker(item, categories))
-      return
-    }
     const selectedCategory = selectedCategoryId
       ? categories.find((category) => category.id === selectedCategoryId) ?? null
       : null
@@ -1699,7 +1773,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       const featured = categories.flatMap(c => c.items).filter(i => i.isAvailable && i.featuredOrder != null)
         .sort((a, b) => a.featuredOrder! - b.featuredOrder! || a.id - b.id).slice(0, 6)
       if (featured.length) {
-        const section = renderMenuCategory({ id: -1, name: 'Рекомендуем', categoryType: 'OTHER', items: featured }, itemRefs, renderMenuItemPhoto, Boolean(itemFavorites))
+        const section = renderMenuCategory({ id: -1, name: 'Рекомендуем', categoryType: 'OTHER', items: featured }, itemRefs, renderThumbnail, Boolean(itemFavorites))
         section.classList.add('menu-featured')
         refs.menuBody.appendChild(section)
         updateMenuOrderState(getCartSnapshot())
@@ -1720,7 +1794,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     backButton.addEventListener('click', backHandler)
     itemDisposables.push(() => backButton.removeEventListener('click', backHandler))
     refs.menuBody.appendChild(backButton)
-    refs.menuBody.appendChild(renderMenuCategory(selectedCategory, itemRefs, renderMenuItemPhoto, Boolean(itemFavorites)))
+    refs.menuBody.appendChild(renderMenuCategory(selectedCategory, itemRefs, renderThumbnail, Boolean(itemFavorites)))
     const target = favoriteTargetId == null ? null : itemRefs.get(favoriteTargetId)
     if (target?.isAvailable) target.row.dataset.favoriteTarget = 'true'
 
@@ -1733,6 +1807,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   const bindItemActions = () => {
     syncFavoriteItemControls()
     itemRefs.forEach((refs, itemId) => {
+      refs.openButton.onclick = () => openItemRoute(itemId, refs.openButton)
       if (refs.favoriteButton && itemFavorites) refs.favoriteButton.onclick = () => void itemFavorites.toggle(itemId)
       const addHandler = () => {
         if (!canPlaceOrders()) {
@@ -1740,10 +1815,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
           return
         }
         if (refs.hasOptions) {
-          selectedOptionItemId = itemId
-          selectedOptionChoice = null
-          selectedService = null
-          renderMenu(latestCategories)
+          openItemRoute(itemId, refs.addButton.hidden ? refs.plusButton : refs.addButton)
           return
         }
         const result = addToCart(itemId)
@@ -2069,15 +2141,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
           selectedOptionChoice = null
         }
         renderMenu(categories)
-        if (openFavorite && favoriteTargetId != null) {
-          const targetRow = itemRefs.get(favoriteTargetId)?.row
-          if (targetRow) window.requestAnimationFrame(() => {
-            if (!targetRow.isConnected) return
-            targetRow.tabIndex = -1
-            targetRow.focus({ preventScroll: true })
-            targetRow.scrollIntoView({ block: 'center' })
-          })
-        }
+        syncItemRoute()
         void itemFavorites?.load()
 
         const itemsToCache: MenuItemDto[] = categories.flatMap((category) => category.items)
@@ -2127,6 +2191,8 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
         tableSnapshot = snapshot
         updateStaffState()
         updateMenuOrderState()
+        const openItem = selectedOptionItemId == null ? null : findMenuItem(selectedOptionItemId)
+        if (itemDialog.open && openItem && itemOrderAllowed !== canPlaceOrders()) renderItemOptions(openItem)
         const nextOrderMenuMode = shouldShowOrderMenu()
         if (renderedOrderMenuMode !== null && nextOrderMenuMode !== renderedOrderMenuMode) {
           void loadVenue()
@@ -2178,6 +2244,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
 
   return () => {
     disposed = true
+    closeItemDialog()
     clearStaffPhotos()
     clearInfoMedia()
     latestStaffCall = null

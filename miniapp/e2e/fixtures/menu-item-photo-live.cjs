@@ -118,12 +118,14 @@ async function verifyGuest(page, rgb) {
   if (phase !== 'absent') {
     const thumbnail = card.locator('img.menu-photo-thumbnail')
     await checkImage(thumbnail, rgb)
-    await card.getByText('Подробнее', { exact: true }).click()
-    const full = card.getByRole('img', { name: `Фото позиции «${itemName}»` })
+    await card.getByRole('button', { name: `Открыть позицию «${itemName}»` }).click()
+    const detail = page.getByRole('dialog', { name: itemName, exact: true })
+    const full = detail.getByRole('img', { name: `Фото позиции «${itemName}»` })
     await checkImage(full, rgb)
     expect(await full.getAttribute('src')).toBe(await thumbnail.getAttribute('src'))
     expect(reads).toHaveLength(1)
     verifyPhotoResponse(reads[0])
+    await detail.getByRole('button', { name: 'Закрыть' }).click()
   } else {
     await expect(card.locator('img')).toHaveCount(0)
     expect(reads).toHaveLength(0)
