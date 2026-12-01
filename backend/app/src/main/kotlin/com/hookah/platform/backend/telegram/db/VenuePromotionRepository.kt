@@ -526,6 +526,45 @@ class VenuePromotionRepository(
         }
     }
 
+    internal suspend fun listPromotionTabsForManagement(
+        venueId: Long,
+        limitPerTab: Int,
+    ): List<VenuePromotion> {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return withContext(Dispatchers.IO) {
+            try {
+                ds.connection.use { connection ->
+                    // A single statement keeps both tabs on the same snapshot during archiving.
+                    connection.prepareStatement(
+                        """
+                        SELECT *
+                        FROM (
+                            SELECT ${promotionColumns()},
+                                   ROW_NUMBER() OVER (
+                                       PARTITION BY CASE WHEN p.status = ? THEN 1 ELSE 0 END
+                                       ORDER BY p.updated_at DESC, p.id DESC
+                                   ) AS tab_rank
+                            FROM venue_promotions p
+                            JOIN venues v ON v.id = p.venue_id
+                            WHERE p.venue_id = ? AND p.template_type <> ?
+                        ) AS promotion_tabs
+                        WHERE tab_rank <= ?
+                        ORDER BY updated_at DESC, id DESC
+                        """.trimIndent(),
+                    ).use { statement ->
+                        statement.setString(1, VenuePromotionStatus.ARCHIVED.dbValue)
+                        statement.setLong(2, venueId)
+                        statement.setString(3, VenuePromotionTemplateType.LOYALTY_NTH_HOOKAH.dbValue)
+                        statement.setInt(4, limitPerTab.coerceIn(1, 100))
+                        statement.executeQuery().use { it.toPromotions() }
+                    }
+                }
+            } catch (e: SQLException) {
+                throw DatabaseUnavailableException()
+            }
+        }
+    }
+
     suspend fun getPromotionForManagement(
         venueId: Long,
         promotionId: Long,

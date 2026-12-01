@@ -66,10 +66,7 @@ fun Route.venuePromotionRoutes(
                     fallback = ZoneId.of(VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE),
                 ).id
             val promotions =
-                (
-                    venuePromotionRepository.listVenuePromotionsForManagement(venueId, limit = 100) +
-                        venuePromotionRepository.listArchivedPromotionsForManagement(venueId, limit = 100)
-                ).filter {
+                venuePromotionRepository.listPromotionTabsForManagement(venueId, limitPerTab = 100).filter {
                     it.templateType in
                         setOf(
                             VenuePromotionTemplateType.TEXT_ONLY,
@@ -77,7 +74,6 @@ fun Route.venuePromotionRoutes(
                             VenuePromotionTemplateType.GIFT_WITH_ITEM,
                         )
                 }
-                    .sortedWith(compareByDescending<VenuePromotion> { it.updatedAt }.thenByDescending { it.id })
             val menu = venueMenuRepository?.getMenu(venueId).orEmpty()
             call.respond(
                 VenuePromotionListResponse(

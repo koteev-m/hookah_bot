@@ -2970,9 +2970,14 @@ input[type="number"] {
   border-color: var(--app-border);
   background: var(--app-accent);
   color: var(--app-on-accent);
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.25em;
 }
 
-.venue-promotion-tabs button:focus-visible {
+.venue-promotion-tabs button:focus-visible,
+.venue-promotion-panel:focus-visible {
   outline: 3px solid var(--app-accent);
   outline-offset: 2px;
 }
