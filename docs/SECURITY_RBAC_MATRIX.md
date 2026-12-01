@@ -466,6 +466,21 @@ checkout may cause AUTO_OPEN with its real initiator, without granting that user
 or accounting/closure access. The shift, order, event and semantic audit roll back together.
 Existing Stats, guest bill, schedule, support and Platform permissions remain.
 
+### Priority HTTP denial coverage before pilot
+
+`HT-QA-RBAC-DIRECT-DENIAL-001` adds direct-route regressions with authenticated requests and
+temporary data. Venue order detail, close and discount cover foreign order IDs, missing venue
+membership, the configured Platform Owner without a venue grant and reuse of a JWT after
+membership removal. Venue accounting covers foreign shift and sale IDs, the STAFF text
+reconciliation limit and revocation before a payment. Billing covers subscription and checkout for
+Platform-only and revoked Venue Owners. Legacy and v1 reports check venue membership with the
+same JWT after revocation. Guest coverage includes a revoked member's cart preview, invite creation
+by a shared-tab member and an attempt to inspect or use a valid invite from another venue.
+
+The new regressions reuse the existing personal-bill, guest checkout, shared-bill, Staff accounting
+and audit tests. This evidence covers the listed paths and leaves the broader direct-denial
+inventory open. Concurrent results remain covered by the respective transaction-specific suites.
+
 ## Dangerous Actions
 
 These actions require server-side authorization and should require confirmation, reason and/or audit according to risk and current implementation:

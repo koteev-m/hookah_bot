@@ -1016,6 +1016,106 @@ class VenueOrderRoutesTest {
         }
 
     @Test
+    fun `direct order and bill routes reject mismatched venue and revoked or platform-only authority`() =
+        testApplication {
+            val jdbcUrl = buildJdbcUrl("orders-direct-denial")
+            val platformOwner = 701L
+            val config = buildConfig(jdbcUrl).apply { put("platform.ownerUserId", platformOwner.toString()) }
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+
+            val manager = TELEGRAM_USER_ID
+            val foreignOwner = TELEGRAM_USER_ID + 1
+            val venue = seedVenueWithRole(jdbcUrl, manager, "MANAGER")
+            val foreignVenue = seedVenueWithRole(jdbcUrl, foreignOwner, "OWNER")
+            val table = seedTable(jdbcUrl, foreignVenue, 7)
+            val menuItem = seedMenu(jdbcUrl, foreignVenue, "Foreign bill item", 20_000)
+            val order = seedOrder(jdbcUrl, foreignVenue, table, "ACTIVE")
+            val batch = seedBatch(jdbcUrl, order, "DELIVERED", Instant.now())
+            val item = seedBatchItem(jdbcUrl, batch, menuItem)
+            val managerToken = issueToken(config, manager)
+            val ownerToken = issueToken(config, foreignOwner)
+            val platformToken = issueToken(config, platformOwner)
+
+            suspend fun read(
+                token: String,
+                targetVenue: Long,
+                id: String = order.toString(),
+            ) = client.get("/api/venue/orders/$id?venueId=$targetVenue") {
+                headers { append(HttpHeaders.Authorization, "Bearer $token") }
+            }
+
+            suspend fun write(
+                token: String,
+                targetVenue: Long,
+                action: String,
+                body: String? = null,
+            ) = client.post("/api/venue/orders/$order/$action?venueId=$targetVenue") {
+                headers {
+                    append(HttpHeaders.Authorization, "Bearer $token")
+                    if (body != null) append(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                }
+                if (body != null) setBody(body)
+            }
+            val original = read(ownerToken, foreignVenue)
+            assertEquals(HttpStatusCode.OK, original.status)
+            val before = json.decodeFromString(OrderDetailResponse.serializer(), original.bodyAsText()).order
+            val queue = read(managerToken, venue, "queue")
+            assertEquals(HttpStatusCode.OK, queue.status)
+            for (denied in listOf(
+                read(managerToken, venue),
+                write(managerToken, venue, "close"),
+                write(managerToken, venue, "items/$item/discount", """{"discountPercent":15}"""),
+            )) {
+                assertEquals(HttpStatusCode.NotFound, denied.status)
+                assertApiErrorEnvelope(denied, ApiErrorCodes.NOT_FOUND)
+            }
+            for (token in listOf(managerToken, platformToken)) {
+                val denied = read(token, foreignVenue)
+                assertEquals(HttpStatusCode.Forbidden, denied.status)
+                assertApiErrorEnvelope(denied, ApiErrorCodes.FORBIDDEN)
+                assertEquals(HttpStatusCode.Forbidden, write(token, foreignVenue, "close").status)
+            }
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.createStatement().use { statement ->
+                    assertEquals(
+                        1,
+                        statement.executeUpdate(
+                            "DELETE FROM venue_members WHERE venue_id = $foreignVenue AND user_id = $foreignOwner",
+                        ),
+                    )
+                }
+            }
+            assertEquals(HttpStatusCode.Forbidden, read(ownerToken, foreignVenue, "queue").status)
+            assertEquals(HttpStatusCode.Forbidden, read(ownerToken, foreignVenue).status)
+            assertEquals(HttpStatusCode.Forbidden, write(ownerToken, foreignVenue, "close").status)
+            assertEquals(
+                HttpStatusCode.Forbidden,
+                write(ownerToken, foreignVenue, "items/$item/discount", """{"discountPercent":15}""").status,
+            )
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.createStatement().use { statement ->
+                    for (name in listOf("order_audit_log", "telegram_outbox")) {
+                        statement.executeQuery("SELECT COUNT(*) FROM $name").use {
+                            assertTrue(it.next())
+                            assertEquals(0, it.getInt(1), name)
+                        }
+                    }
+                    statement.executeUpdate(
+                        "INSERT INTO venue_members (venue_id, user_id, role) " +
+                            "VALUES ($foreignVenue, $foreignOwner, 'OWNER')",
+                    )
+                }
+            }
+            val restored = read(ownerToken, foreignVenue)
+            assertEquals(HttpStatusCode.OK, restored.status)
+            val final = json.decodeFromString(OrderDetailResponse.serializer(), restored.bodyAsText()).order
+            assertEquals(before.bill, final.bill)
+            assertEquals(before.status, final.status)
+        }
+
+    @Test
     fun `queue pagination returns newest first`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("orders-queue")
