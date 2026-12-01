@@ -6291,6 +6291,10 @@ hide/show, refresh and replacement; user focus movement (including subsequent bl
 Removed/disabled actions and a closed editor cannot receive restored focus; measure scroll caused
 by focus separately from normal layout/scroll anchoring when status copy changes.
 
+The three-file editor regression checks the document scroll offset at every response and the
+already-saved card's viewport position at the final response. Keep both checks because the upload
+controls can shrink above the card while the browser's scroll offset stays constant.
+
 Optional production/WebKit local gate (same synthetic API routes, no staging calls):
 
 ```bash
