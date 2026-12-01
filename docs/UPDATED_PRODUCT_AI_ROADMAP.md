@@ -2503,8 +2503,8 @@ real Telegram/staff-chat smoke, `D` = explicit product decision. The final colum
 
 | Stable ID / user-visible outcome | Status | Canonical owner; other sources | Current evidence; works → remains | User value / delay risk | Dependencies | Delivery |
 | --- | --- | --- | --- | --- | --- | --- |
-| `MENU-CONC-001` — race-safe menu item relocation | `OPEN_CONFIRMED` | MRWI; QA, Menu | updateItem reads a non-locking sourceCategoryHint, then locks sorted categories and rereads the item. A changed source safely returns null through the not-found contract. The narrower remaining defect recorded in QA is false not-found instead of retryable conflict, not a proved lost update. Preserve deterministic locks and tenant privacy. | Venue correctness / misleading not-found under relocation contention; safe retry semantics. | Existing repository transaction model. | S / NO; menu repository/conflict and concurrency tests; F+A+S; before the next item move/update lock change; P2 existing registry. |
-| `MENU-TEST-002` — stronger category rollback proof | `OPEN_CONFIRMED` | MRWI; QA, Menu | Category create/seed/compound/reorder tests exist; not every injected same-connection failure asserts all immediate pre-state. Add bounded rollback invariants. | Venue data integrity / false confidence in atomicity. | No product decision. | S / NO; repository tests/CI; F+A; now with low scope; P2 existing registry. |
+| `MENU-CONC-001` — race-safe menu item relocation | `IMPLEMENTED / LOCAL VALIDATION / CI AND STAGING PENDING` | HT-MENU-CONC-001; QA, Menu | After sorted category locks, the tenant-scoped item reread maps a changed source to the existing retryable `503 DATABASE_UNAVAILABLE`. Missing/foreign items retain not-found. PostgreSQL proves contention, single winner audit and retry with the current source. | Venue correctness and safe retry under relocation contention. | Existing repository and audit transaction. | No migration. CI and staging acceptance pending. |
+| `MENU-TEST-002` — stronger category rollback proof | `PARTIAL / CATEGORY REORDER COVERED` | MRWI; QA, Menu | Category reorder now checks row/order/timestamp and audit delta on the same connection before injected failure, plus full restoration from a separate connection. Stronger assertions for create/seed/compound remain open. | Venue data integrity / rollback proof. | No product decision. | No runtime change for this test slice. |
 | `MENU-DESCRIPTIONS-001` — item descriptions end to end | `LOCAL IMPLEMENTED / REVIEW PENDING` | `HT-MENU-DESCRIPTIONS-FEATURED-01-R1`, `HT-MENU-DESCRIPTIONS-FEATURED-FIX-01`; Menu, Product Spec | Optional normalized 500-code-point description, preserve/clear PATCH and explicit UI field intent, MENU_MANAGE authoring, safe Venue/Guest/Bot display and transactional privacy-safe audit. Existing nullable column retained. | Guest choice / Venue content. | Independent review and separately authorized staging/device smoke. | NO description migration; API/Bot/Mini Apps and Unicode/RBAC/no-op/rollback checks; see QA gate. |
 | `MENU-FEATURED-001` — venue-managed featured/top-list | `LOCAL IMPLEMENTED / REVIEW PENDING` | `HT-MENU-DESCRIPTIONS-FEATURED-01-R1`, `HT-MENU-DESCRIPTIONS-FEATURED-FIX-01`; Menu, Product Spec | Manual ordered selection of up to six existing own-venue items; version CAS + durable operation-id replay (including ABA), transactional audit, availability/category filtering, Venue editor/preview and Guest/Bot display. Separate from sales stats and paid placement. | Guest discovery / Venue merchandising. | Independent review and separately authorized staging/device smoke. | PostgreSQL V134/V135 + H2 V135/V136; backend/PG/H2/Bot/Chromium and migration checks; see QA gate. |
 | `MENU-ADVANCED-CONSTRUCTOR-001` — advanced modifiers and bulk governance | `DEFERRED_AFTER_MVP` | MRWI; Menu, QA | Flat selected option, CRUD, shift check and bounded audit families work. Remaining bundle: modifier groups/required/min-max/multi-select, bulk import, unavailable display policy, general option uniqueness, Telegram shift-check/history. | Venue setup/Guest choice / large schema and combinatorial order risk. | Explicit demand and compatibility design. | XL / YES; menu/order DB/API/Bot/Mini Apps; D+PG+F+A+S; only with concrete venue use cases; P3. |
@@ -2687,13 +2687,13 @@ Global duplicate merges (`DUPLICATE_OF_OTHER_ID`) include:
 historical validation transcripts, unpromoted idea-scoring rows and older disabled-worker proposals.
 They remain evidence/history and do not own current backlog state.
 
-Five current P2/P3 registry items are deliberately preserved as open:
+The P2/P3 registry retains these findings and their current release or follow-up status:
 
 - `ONBOARDING-H2-001`;
 - `ONBOARDING-TG-CONFIRM-001`;
 - `ONBOARDING-DECISION-RETRY-001`;
-- `MENU-CONC-001`;
-- `MENU-TEST-002`.
+- `MENU-CONC-001` (locally verified, CI and staging pending);
+- `MENU-TEST-002` (category reorder covered, create/seed/compound still open).
 
 ### 13.14 Comparative shortlist — historical selection, booking integrity now in main
 

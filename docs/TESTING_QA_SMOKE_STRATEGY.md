@@ -4023,32 +4023,24 @@ recorded). Do not close a finding from intent, a code comment or an unrelated gr
 #### MENU-CONC-001
 
 - Area: structured-menu item move/update concurrency.
-- Evidence: `VenueMenuRepository.updateItem` reads a non-locking source-category hint before it locks
-  the hinted and requested categories. A concurrent committed move can make the later authoritative
-  item category differ from that hint, and the method returns `null` through the not-found contract
-  rather than a retryable serialization/conflict outcome.
-- Risk: a valid same-venue item can be reported as absent during relocation contention, producing a
-  false user-facing not-found and discouraging a safe retry.
-- Minimal fix: after deterministic category/item locking, reread authoritative item scope and map a
-  detected relocation race to the existing retryable conflict/service contract; preserve foreign-
-  venue privacy and real not-found behavior.
-- Required trigger/release boundary: before the next item move/update concurrency change or any Menu
-  release that changes those locks/outcomes.
-- Status: `OPEN`.
+- The source category hint is non-locking. After acquiring the sorted category locks, the repository
+  rereads the item by venue and ID under a row lock. A changed source rolls the request back with
+  the existing retryable `503 DATABASE_UNAVAILABLE`. A missing or foreign item keeps not-found.
+- `VenueMenuOptionNormalizationConcurrencyPostgresTest` observes the real PostgreSQL lock edge
+  while an edit waits for a move. It covers a retained and a removed source category, exactly one
+  committed move audit, zero loser writes/audits, and a later successful retry that keeps the new
+  category. It also checks missing and foreign item/category inputs.
+- Status: `LOCAL VERIFIED / CI AND STAGING PENDING`.
 
 #### MENU-TEST-002
 
 - Area: category create/seed/compound/reorder rollback tests.
-- Evidence: current rollback coverage verifies restored final state, but category create, default
-  seed, compound update and reorder cases do not all assert the intermediate business/audit snapshot
-  from the same JDBC connection immediately before the injected failure.
-- Risk: a hook can fire before the intended writer/audit boundary and still yield a green final
-  rollback assertion, weakening proof that partially written state was actually rolled back.
-- Minimal fix: add same-connection pre-failure assertions for the expected row/order/timestamp and
-  audit delta, then throw and retain the existing post-rollback independent-connection assertions.
-- Required trigger/release boundary: with the next category writer, transaction/audit or concurrency
-  test change; no standalone runtime release is required.
-- Status: `OPEN`.
+- Category reorder is covered by `VenueMenuRepositoryTest`. Before throwing after the audit insert,
+  the test reads the new order, changed timestamps and exact audit delta on the writer connection.
+  After rollback an independent connection sees the complete original row and audit snapshots.
+- The category create, seed and compound-update cases retain their existing rollback checks.
+  Adding the equivalent same-connection pre-failure assertions to those cases remains open.
+- Status: `PARTIAL / CATEGORY REORDER COVERED`.
 
 #### BOOTSTRAP-QA-001
 

@@ -836,11 +836,48 @@ class VenueMenuRepositoryTest {
             )
             assertEquals(1, menuDeleteAudits(jdbcUrl, MENU_CATEGORIES_REORDERED_AUDIT_ACTION).size)
 
+            ds.connection.use { connection ->
+                connection.prepareStatement(
+                    "UPDATE menu_categories SET updated_at = TIMESTAMP '2000-01-01 00:00:00' WHERE venue_id = ?",
+                ).use { statement ->
+                    statement.setLong(1, venueId)
+                    assertEquals(categories.size, statement.executeUpdate())
+                }
+            }
+            val rowsBeforeFailure = categoryRows(jdbcUrl, venueId)
+            val auditsBeforeFailure = menuDeleteAudits(jdbcUrl, MENU_CATEGORIES_REORDERED_AUDIT_ACTION)
+            var observedWriteBeforeFailure = false
             val delegate = AuditLogRepository(ds, Json)
             val failingCategoryWriter =
                 TransactionalAuditLogWriter { connection, actorUserId, action, entityType, entityId, payload ->
                     delegate.appendJson(connection, actorUserId, action, entityType, entityId, payload)
                     if (action == MENU_CATEGORIES_REORDERED_AUDIT_ACTION) {
+                        assertFalse(connection.autoCommit)
+                        val rows = categoryRows(connection, venueId).sortedBy { it.sortOrder }
+                        assertEquals(oldCategoryOrder, rows.map { it.id })
+                        assertEquals(oldCategoryOrder.indices.toList(), rows.map { it.sortOrder })
+                        val previousRows = rowsBeforeFailure.associateBy { it.id }
+                        rows.forEach { row ->
+                            val previous = previousRows.getValue(row.id)
+                            assertEquals(
+                                previous,
+                                row.copy(sortOrder = previous.sortOrder, updatedAt = previous.updatedAt),
+                            )
+                            assertTrue(previous.updatedAt != row.updatedAt, "Reorder did not change the timestamp")
+                        }
+                        val audits = menuDeleteAudits(connection, MENU_CATEGORIES_REORDERED_AUDIT_ACTION)
+                        assertEquals(auditsBeforeFailure, audits.dropLast(1))
+                        assertEquals(auditsBeforeFailure.size + 1, audits.size)
+                        val payloadBeforeFailure = audits.last().payload
+                        assertEquals(
+                            menuOrderSha256(newCategoryOrder),
+                            payloadBeforeFailure.getValue("oldOrderSha256").jsonPrimitive.content,
+                        )
+                        assertEquals(
+                            menuOrderSha256(oldCategoryOrder),
+                            payloadBeforeFailure.getValue("newOrderSha256").jsonPrimitive.content,
+                        )
+                        observedWriteBeforeFailure = true
                         throw SQLException("Synthetic category reorder audit failure", "XX999")
                     }
                 }
@@ -852,8 +889,9 @@ class VenueMenuRepositoryTest {
                     MenuItemAvailabilitySource.VENUE_MINI_APP,
                 )
             }
-            assertEquals(newCategoryOrder, repository.getMenu(venueId).map { it.id })
-            assertEquals(1, menuDeleteAudits(jdbcUrl, MENU_CATEGORIES_REORDERED_AUDIT_ACTION).size)
+            assertTrue(observedWriteBeforeFailure)
+            assertEquals(rowsBeforeFailure, categoryRows(jdbcUrl, venueId))
+            assertEquals(auditsBeforeFailure, menuDeleteAudits(jdbcUrl, MENU_CATEGORIES_REORDERED_AUDIT_ACTION))
 
             val targetCategory = categories.first()
             val items =
@@ -4351,31 +4389,35 @@ class VenueMenuRepositoryTest {
         jdbcUrl: String,
         action: String,
     ): List<MenuDeleteAuditRow> =
-        DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
-            connection.prepareStatement(
-                """
-                SELECT actor_user_id, action, entity_type, entity_id, payload_json
-                FROM audit_log
-                WHERE action = ?
-                ORDER BY id
-                """.trimIndent(),
-            ).use { statement ->
-                statement.setString(1, action)
-                statement.executeQuery().use { rs ->
-                    buildList {
-                        while (rs.next()) {
-                            add(
-                                MenuDeleteAuditRow(
-                                    actorUserId = rs.getLong("actor_user_id"),
-                                    action = rs.getString("action"),
-                                    entityType = rs.getString("entity_type"),
-                                    entityId = rs.getLong("entity_id"),
-                                    payload =
-                                        Json.parseToJsonElement(rs.getString("payload_json"))
-                                            .jsonObject,
-                                ),
-                            )
-                        }
+        DriverManager.getConnection(jdbcUrl, "sa", "").use { connection -> menuDeleteAudits(connection, action) }
+
+    private fun menuDeleteAudits(
+        connection: Connection,
+        action: String,
+    ): List<MenuDeleteAuditRow> =
+        connection.prepareStatement(
+            """
+            SELECT actor_user_id, action, entity_type, entity_id, payload_json
+            FROM audit_log
+            WHERE action = ?
+            ORDER BY id
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setString(1, action)
+            statement.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) {
+                        add(
+                            MenuDeleteAuditRow(
+                                actorUserId = rs.getLong("actor_user_id"),
+                                action = rs.getString("action"),
+                                entityType = rs.getString("entity_type"),
+                                entityId = rs.getLong("entity_id"),
+                                payload =
+                                    Json.parseToJsonElement(rs.getString("payload_json"))
+                                        .jsonObject,
+                            ),
+                        )
                     }
                 }
             }
@@ -4667,20 +4709,24 @@ class VenueMenuRepositoryTest {
         jdbcUrl: String,
         venueId: Long,
     ): List<CategoryRowSnapshot> =
-        DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
-            connection.prepareStatement(
-                """
-                SELECT id, venue_id, name, sort_order, category_type, updated_at
-                FROM menu_categories
-                WHERE venue_id = ?
-                ORDER BY id
-                """.trimIndent(),
-            ).use { statement ->
-                statement.setLong(1, venueId)
-                statement.executeQuery().use { rs ->
-                    buildList {
-                        while (rs.next()) add(rs.toCategoryRowSnapshot())
-                    }
+        DriverManager.getConnection(jdbcUrl, "sa", "").use { connection -> categoryRows(connection, venueId) }
+
+    private fun categoryRows(
+        connection: Connection,
+        venueId: Long,
+    ): List<CategoryRowSnapshot> =
+        connection.prepareStatement(
+            """
+            SELECT id, venue_id, name, sort_order, category_type, updated_at
+            FROM menu_categories
+            WHERE venue_id = ?
+            ORDER BY id
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setLong(1, venueId)
+            statement.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(rs.toCategoryRowSnapshot())
                 }
             }
         }

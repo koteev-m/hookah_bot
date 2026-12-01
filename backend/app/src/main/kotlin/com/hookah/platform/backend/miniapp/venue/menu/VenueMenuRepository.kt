@@ -912,12 +912,16 @@ class VenueMenuRepository(
                                 venueId = venueId,
                                 categoryIds = categoryIdsToLock,
                             )
-                        if (lockedCategoryIds != categoryIdsToLock) {
+                        val existing = loadItemForUpdate(connection, itemId, venueId)
+                        if (existing == null) {
                             connection.commit()
                             return@use null
                         }
-                        val existing = loadItemForUpdate(connection, itemId, venueId)
-                        if (existing == null || existing.categoryId != sourceCategoryHint) {
+                        if (existing.categoryId != sourceCategoryHint) {
+                            // Retry in a new transaction with the current source instead of taking more category locks.
+                            throw SQLException("Menu item category changed concurrently with update", "40001")
+                        }
+                        if (lockedCategoryIds != categoryIdsToLock) {
                             connection.commit()
                             return@use null
                         }
