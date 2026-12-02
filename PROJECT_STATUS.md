@@ -1,5 +1,18 @@
 # Project Status
 
+## HT-AI-ROADMAP-CONSOLIDATION-001 — локальное сведение программы
+
+2026-12-02. Основной checkout `hookah_bot_ANT`, ветка
+`codex/ht-growth-favorite-menu-section-01`, HEAD `363b68c8`. База приложенного
+анализа и локальный `origin/main` — `8f798bb1`. Деревья совпадают.
+[Roadmap](docs/UPDATED_PRODUCT_AI_ROADMAP.md#5-unified-delivery-program) объединяет
+семь пакетов, [границы ИИ](docs/PRODUCT_SPEC.md#product-summary) встроены в концепцию.
+Состояние окружений и реального провайдера не проверялось. Рабочие права и политика
+напоминаний не изменились. Открыты решения по политике напоминаний и по узкому
+набору данных, лимитам и бюджету первого этапа ИИ. Согласована публикация
+документационного diff через Draft PR. Следующий шаг — отдельно согласовать первую
+продуктовую поставку. Реализация и эксплуатационные действия не входят в задачу.
+
 ## HT-VENUE-PROMOTION-OPEN-END-001 — совместимость PR #292 с main
 
 Ветка `codex/ht-venue-promotion-open-end-001` в worktree `hookah_bot_ANT_parallel`,
