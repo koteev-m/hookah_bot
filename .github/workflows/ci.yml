@@ -1111,24 +1111,39 @@ jobs:
           python3 scripts/test-v126-prospective-history.py --portable
           python3 scripts/test-v126-prospective-native.py
           python3 -B scripts/test-v126-isolated-inventory.py
-      - name: Exercise Policy B authenticated owned SSH in network-denied Linux
-        if: ${{ !cancelled() }}
-        run: |
-          # Disposable test runtime only; never saved/pushed as a release artifact.
-          context="$(mktemp -d "$RUNNER_TEMP/policy-b-runtime.XXXXXX")"
-          image="v126-policy-b-ci:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'docker image rm "$image"; rm -rf -- "$context"' EXIT
-          cat > "$context/Dockerfile" <<'EOF'
-          FROM ubuntu:24.04
-          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 openssh-server openssh-client git ca-certificates procps util-linux iproute2 && rm -rf /var/lib/apt/lists/*
-          ENTRYPOINT []
-          CMD ["/bin/bash"]
-          EOF
-          docker build --tag "$image" "$context"
-          bash scripts/test-v126-policy-b-isolated.sh "$image"
       - name: Exercise V126 canonical IDs with real Docker and Compose (isolated runner)
+        # Run before Buildx, whose docker-container builder remains until job cleanup.
         if: ${{ !cancelled() && steps.verify_tools.outcome == 'success' }}
         run: python3 scripts/v126-test-endpoint-guard.py --run "$RUNNER_TEMP/v126-container-ids-endpoints" -- python3 scripts/test-v126-container-ids.py --real-cli
+      - name: Set up Buildx for the Policy B test runtime
+        if: ${{ !cancelled() }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Select Policy B runtime cache
+        if: ${{ !cancelled() }}
+        id: policy_b_cache
+        run: echo "scope=policy-b-runtime-linux-amd64-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Build and load the Policy B test runtime
+        if: ${{ !cancelled() }}
+        id: policy_b_runtime
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: 'false'
+        with:
+          # Cache only the disposable dependency image. Test sources come from Checkout.
+          context: .github/docker/policy-b-runtime
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: v126-policy-b-ci:${{ github.run_id }}-${{ github.run_attempt }}
+          cache-from: type=gha,timeout=2m,scope=${{ steps.policy_b_cache.outputs.scope }}
+          # A logged cache export error must not prevent testing a successfully loaded image.
+          cache-to: type=gha,mode=min,timeout=2m,ignore-error=true,scope=${{ steps.policy_b_cache.outputs.scope }}
+      - name: Exercise Policy B authenticated owned SSH in network-denied Linux
+        if: ${{ !cancelled() && steps.policy_b_runtime.outcome == 'success' }}
+        run: |
+          image="v126-policy-b-ci:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker image rm "$image"' EXIT
+          bash scripts/test-v126-policy-b-isolated.sh "$image"
       - name: Compare original and repaired supervisor deadline and cancellation consumers
         if: ${{ !cancelled() && steps.verify_tools.outcome == 'success' }}
         run: |
