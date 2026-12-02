@@ -387,7 +387,7 @@ function renderGuestPromotions(promotions: GuestVenuePromotionDto[], timezone?: 
 }
 
 function renderMenuCategory(
-  category: MenuCategoryDto,
+  category: Pick<MenuCategoryDto, 'name' | 'items'>,
   itemRefs: Map<number, MenuItemRefs>,
   renderThumbnail: (item: MenuItemDto) => HTMLElement | null,
   showFavorite: boolean
@@ -879,7 +879,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   favoriteItemStatus.setAttribute('role', 'status')
   favoriteItemStatus.hidden = true
   const itemFavorites = !readOnlyPreview && venueId
-    ? createGuestMenuFavorites(backendUrl, venueId, buildApiDeps(isDebug), syncFavoriteItemControls) : null
+    ? createGuestMenuFavorites(backendUrl, venueId, buildApiDeps(isDebug), syncMenuFavorites) : null
   if (itemFavorites) refs.menuBody.before(favoriteItemStatus)
   function syncFavoriteItemControls() {
     if (!itemFavorites) return
@@ -899,7 +899,8 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   let itemDisposables: Array<() => void> = []
   let tableSnapshot = readOnlyPreview ? EMPTY_PREVIEW_TABLE_CONTEXT : getTableContext()
   let renderedOrderMenuMode: boolean | null = null
-  let selectedCategoryId: number | null = null
+  let selectedCategoryId: number | 'favorites' | null = null
+  let renderedFavoriteItems = ''
   let selectedService: 'shift-extension' | null = null
   let selectedOptionItemId: number | null = null
   let selectedOptionChoice: MenuItemOptionDto | null = null
@@ -1453,9 +1454,45 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     })
   }
 
+  const availableFavoriteItems = () => latestCategories.flatMap(category =>
+    category.items.filter(item => item.isAvailable && itemFavorites?.has(item.id)))
+
+  const favoriteSectionButton = el('button', { className: 'menu-category-button' })
+  favoriteSectionButton.type = 'button'
+  favoriteSectionButton.onclick = () => {
+    selectedCategoryId = 'favorites'
+    renderMenu(latestCategories)
+    refs.menuBody.querySelector<HTMLButtonElement>('.menu-category-back')?.focus()
+  }
+
+  function syncMenuFavorites() {
+    syncFavoriteItemControls()
+    if (renderedOrderMenuMode !== true) return
+    const items = availableFavoriteItems()
+    favoriteSectionButton.hidden = !items.length
+    favoriteSectionButton.textContent = `Избранное · ${items.length}`
+    if (selectedCategoryId !== 'favorites' || renderedFavoriteItems === items.map(item => item.id).join(',') ||
+      !refs.menuBody.querySelector('.menu-category-back')) return
+    const restoreFocus = !itemDialog.open &&
+      (document.activeElement === document.body || refs.menuBody.contains(document.activeElement))
+    renderMenu(latestCategories)
+    if (restoreFocus) {
+      const target = refs.menuBody.querySelector<HTMLElement>(items.length
+        ? '.menu-category-back' : '.menu-category-list h4')
+      if (target instanceof HTMLHeadingElement) target.tabIndex = -1
+      target?.focus()
+    }
+  }
+
   const renderMenuCategoryList = (categories: MenuCategoryDto[]) => {
     const list = el('section', { className: 'card menu-category-list' })
     list.appendChild(el('h4', { text: 'Выберите раздел меню' }))
+    if (itemFavorites) {
+      const count = availableFavoriteItems().length
+      favoriteSectionButton.hidden = !count
+      favoriteSectionButton.textContent = `Избранное · ${count}`
+      list.appendChild(favoriteSectionButton)
+    }
     categories.forEach((category) => {
       const availableCount = category.items.filter((item) => item.isAvailable).length
       const button = el('button', {
@@ -1675,9 +1712,15 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     itemPhotoDispose = null
     itemHero.replaceChildren()
     itemControls.replaceChildren()
+    if (!disposed && itemOpener) {
+      const target = itemOpener.isConnected ? itemOpener :
+        (selectedOptionItemId === null ? null : itemRefs.get(selectedOptionItemId)?.openButton) ??
+        refs.menuBody.querySelector<HTMLElement>('.menu-category-back, .menu-category-list h4')
+      if (target instanceof HTMLHeadingElement) target.tabIndex = -1
+      target?.focus({ preventScroll: true })
+    }
     selectedOptionItemId = null
     selectedOptionChoice = null
-    if (!disposed && itemOpener?.isConnected) itemOpener.focus({ preventScroll: true })
     itemOpener = null
   }
 
@@ -1765,15 +1808,17 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       refs.menuBody.appendChild(refs.extensionSlot)
       return
     }
-    const selectedCategory = selectedCategoryId
-      ? categories.find((category) => category.id === selectedCategoryId) ?? null
-      : null
+    const favoriteItems = selectedCategoryId === 'favorites' ? availableFavoriteItems() : []
+    renderedFavoriteItems = favoriteItems.map(item => item.id).join(',')
+    const selectedCategory = selectedCategoryId === 'favorites'
+      ? (favoriteItems.length ? { name: 'Избранное', items: favoriteItems } : null)
+      : categories.find(category => category.id === selectedCategoryId)
     if (!selectedCategory) {
       selectedCategoryId = null
       const featured = categories.flatMap(c => c.items).filter(i => i.isAvailable && i.featuredOrder != null)
         .sort((a, b) => a.featuredOrder! - b.featuredOrder! || a.id - b.id).slice(0, 6)
       if (featured.length) {
-        const section = renderMenuCategory({ id: -1, name: 'Рекомендуем', categoryType: 'OTHER', items: featured }, itemRefs, renderThumbnail, Boolean(itemFavorites))
+        const section = renderMenuCategory({ name: 'Рекомендуем', items: featured }, itemRefs, renderThumbnail, Boolean(itemFavorites))
         section.classList.add('menu-featured')
         refs.menuBody.appendChild(section)
         updateMenuOrderState(getCartSnapshot())
@@ -1783,13 +1828,15 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       return
     }
 
-    const backButton = el('button', { className: 'button-small button-secondary', text: '← К разделам меню' }) as HTMLButtonElement
+    const backButton = el('button', { className: 'button-small button-secondary menu-category-back', text: '← К разделам меню' })
     const backHandler = () => {
+      const fromFavorites = selectedCategoryId === 'favorites'
       selectedCategoryId = null
       selectedService = null
       selectedOptionItemId = null
       selectedOptionChoice = null
       renderMenu(categories)
+      if (fromFavorites) favoriteSectionButton.focus()
     }
     backButton.addEventListener('click', backHandler)
     itemDisposables.push(() => backButton.removeEventListener('click', backHandler))
@@ -2128,7 +2175,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
             setMessage('Позиция больше недоступна для выбора варианта. Вернитесь в корзину и удалите её или выберите другую позицию.')
           }
         }
-        if (!categories.some((category) => category.id === selectedCategoryId)) {
+        if (selectedCategoryId !== 'favorites' && !categories.some((category) => category.id === selectedCategoryId)) {
           selectedCategoryId = null
           selectedOptionItemId = null
           selectedOptionChoice = null

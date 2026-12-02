@@ -37,7 +37,10 @@ the SHA-256 and byte length. An absent or unavailable photo leaves menu ordering
 `HT-MENU-ITEM-CARD-UX-01` follows the owner's preliminary iPhone observation that the photo
 loaded on staging at reported revision `80c8ee79` (Flyway V149). The observation covered the
 previous layout. Local Chromium and WebKit checks use synthetic images for the replacement.
-Telegram WebView acceptance of the new layout and the other device checks remain separate.
+The owner reported that the new `HT-MENU-ITEM-CARD-UX-01` layout worked in Telegram WebView
+on iPhone on staging at `c7d6a339963bf37ec75a0c2e1afd00e036dca046`.
+There is no separate record of the outcome of each of the seven scenarios.
+The later `HT-GROWTH-FAVORITE-MENU-SECTION-01` section has separate local browser coverage.
 
 The verified V147 recovery remains evidence for previously admitted media. Version-aware tools
 restore V147/V148 points and record V149 photos in the same PostgreSQL snapshot as the database

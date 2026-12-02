@@ -13,11 +13,11 @@ export function createGuestMenuFavorites(
   const signal = controller.signal
   let favorites: Set<number> | null = null
   let busy = false
+  let readFailed = false
   let message = ''
   const isCurrent = () => !signal.aborted && getTelegramContext().telegramUserId === actor
 
   const refresh = async (afterMutation = false) => {
-    favorites = null
     onChange()
     const ids = new Set<number>()
     const seen = new Set<string>()
@@ -30,18 +30,22 @@ export function createGuestMenuFavorites(
         if (item.venueId === venueId) ids.add(item.itemId)
       }
       cursor = result.data.nextCursor ?? null
-      if (!cursor) { favorites = ids; break }
+      if (!cursor) {
+        favorites = ids
+        readFailed = false
+        message = afterMutation ? 'Изменение не подтверждено. Показано текущее избранное.' : ''
+        return
+      }
       if (seen.has(cursor)) break
       seen.add(cursor)
     } while (isCurrent())
-    message = favorites
-      ? (afterMutation ? 'Изменение не подтверждено. Показано текущее избранное.' : '')
-      : 'Не удалось загрузить избранное. Нажмите «Обновить».'
+    readFailed = true
+    message = 'Не удалось загрузить избранное. Нажмите «Обновить».'
   }
 
   return {
     known: () => isCurrent() && favorites !== null,
-    enabled: () => isCurrent() && favorites !== null && !busy,
+    enabled: () => isCurrent() && favorites !== null && !busy && !readFailed,
     has: (itemId: number) => isCurrent() && favorites?.has(itemId) === true,
     message: () => message,
     async load() {
@@ -53,7 +57,7 @@ export function createGuestMenuFavorites(
       if (isCurrent()) onChange()
     },
     async toggle(itemId: number) {
-      if (busy || !favorites || !isCurrent()) return
+      if (busy || readFailed || !favorites || !isCurrent()) return
       busy = true
       message = ''
       onChange()

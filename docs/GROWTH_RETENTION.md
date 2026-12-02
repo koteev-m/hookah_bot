@@ -249,6 +249,11 @@ Current implementation is **partial**:
   only the item ID. Opening it from the Mini App profile
   leaves the cart and order unchanged. Bot retains its regular quick-add action for a selected
   item without options. Order submission remains a separate action.
+- In a venue's structured guest menu, `Избранное` appears first in the category list when
+  the guest has at least one saved, currently available item from that venue. It uses the current
+  menu cards and item dialog. A confirmed change updates the section immediately. Removing the
+  last entry returns the guest to the category list. A failed read shows a retry message and keeps
+  the last confirmed selection, when available. The profile and Telegram Bot share the same saved items.
 - Temporarily unavailable items and items from unavailable venues disappear from the list.
   The same saved record becomes visible again when normal guest availability returns.
 - Telegram Bot exposes the same venue favorites from both Catalog and Profile. Back navigation is source-aware: a Catalog-opened list returns to Catalog and a Profile-opened list returns to Profile.
