@@ -1,5 +1,8 @@
 package com.hookah.platform.backend.ai
 
+import com.hookah.platform.backend.analytics.FinancialKpis
+import com.hookah.platform.backend.analytics.KpiSnapshot
+import com.hookah.platform.backend.analytics.KpiValue
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.miniapp.guest.db.VisitFeedbackRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitFeedbackVenueFilter
@@ -15,10 +18,11 @@ import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
-import com.hookah.platform.backend.telegram.db.VenueStatsRepository
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Instant
 import java.time.ZoneId
-import kotlin.math.max
+import java.time.format.DateTimeFormatter
 
 enum class AiVenueSummaryType(
     val callbackKey: String,
@@ -41,14 +45,13 @@ data class AiVenueSummaryCommand(
     val venueId: Long,
     val type: AiVenueSummaryType,
     val now: Instant = Instant.now(),
-    val venueZoneId: ZoneId = ZoneId.systemDefault(),
 )
 
 data class VenueSummaryRequest(
     val venueId: Long,
     val type: AiVenueSummaryType,
+    val actorUserId: Long,
     val now: Instant = Instant.now(),
-    val venueZoneId: ZoneId = ZoneId.systemDefault(),
 )
 
 data class VenueSummaryResult(
@@ -67,7 +70,7 @@ class VenueSummaryTool(
     private val loyaltyRepository: LoyaltyRepository,
     private val venueSettingsRepository: VenueSettingsRepository,
     private val visitFeedbackRepository: VisitFeedbackRepository,
-    private val venueStatsRepository: VenueStatsRepository,
+    private val orderSnapshot: suspend (venueId: Long, actorUserId: Long, now: Instant) -> KpiSnapshot,
     private val venueOrdersRepository: VenueOrdersRepository,
     private val staffCallRepository: StaffCallRepository,
 ) {
@@ -82,7 +85,12 @@ class VenueSummaryTool(
     private suspend fun promotionSummary(request: VenueSummaryRequest): VenueSummaryResult {
         val promotions = venuePromotionRepository.listVenuePromotionsForManagement(request.venueId, limit = 100)
         val archived = venuePromotionRepository.listArchivedPromotionsForManagement(request.venueId, limit = 100)
-        val activePromotions = promotions.count { it.status == VenuePromotionStatus.ACTIVE }
+        val activePromotions =
+            promotions.count {
+                it.status == VenuePromotionStatus.ACTIVE &&
+                    (it.startsAt == null || it.startsAt <= request.now) &&
+                    (it.endsAt == null || it.endsAt >= request.now)
+            }
         val draftPromotions = promotions.count { it.status == VenuePromotionStatus.DRAFT }
         val pausedPromotions = promotions.count { it.status == VenuePromotionStatus.PAUSED }
         val activeBannerPlacements =
@@ -113,11 +121,13 @@ class VenueSummaryTool(
                 limit = 20,
                 now = request.now,
             )
+        val bannersInPeriod = activeBannerPlacements.count { it.startsAt?.isAfter(request.now) != true }
+        val topInPeriod = activeTopPlacements.count { it.startsAt?.isAfter(request.now) != true }
         val loyaltyProgram = loyaltyRepository.listProgramsForVenue(request.venueId).firstOrNull()
         val publicReviewUrlConfigured = !venueSettingsRepository.getPublicReviewUrl(request.venueId).isNullOrBlank()
         val attention =
             buildList {
-                if (activePromotions == 0) add("Нет активных акций для гостей.")
+                if (activePromotions == 0) add("В выборке нет акций с активным статусом и текущим периодом.")
                 if (draftPromotions > 0) add("Есть черновики акций: $draftPromotions.")
                 if (pausedPromotions > 0) add("Есть приостановленные акции: $pausedPromotions.")
                 if (pendingBannerPlacements.isNotEmpty() || pendingTopPlacements.isNotEmpty()) {
@@ -132,17 +142,22 @@ class VenueSummaryTool(
             title = request.type.title,
             summaryLines =
                 listOf(
-                    "Активные акции: $activePromotions",
+                    "Активные акции по статусу и периоду: $activePromotions",
                     "Черновики: $draftPromotions",
                     "Приостановленные: $pausedPromotions",
                     "В архиве: ${archived.size}",
-                    "Активные баннерные размещения: ${activeBannerPlacements.size}",
+                    "Баннерные размещения по статусу и периоду: $bannersInPeriod",
                     "Заявки на баннерные размещения: ${pendingBannerPlacements.size}",
-                    "Топ в Акциях: ${formatTopPlacementStatus(activeTopPlacements.size, pendingTopPlacements.size)}",
+                    "Топ в Акциях: ${formatTopPlacementStatus(topInPeriod, pendingTopPlacements.size)}",
                     "Лояльность: ${loyaltyProgram?.status?.dbValue ?: "не настроена"}",
                     "Ссылка на отзывы: ${if (publicReviewUrlConfigured) "настроена" else "не настроена"}",
                 ),
-            attentionLines = attention.ifEmpty { listOf("Критичных блокеров в продвижении не найдено.") },
+            attentionLines = attention.ifEmpty { listOf("Критичных блокеров в просмотренных настройках не найдено.") },
+            sourceNotes =
+                listOf(
+                    "Выборка: до 100 текущих и 100 архивных акций, " +
+                        "до 50 баннеров и 20 топ-размещений каждого показанного статуса.",
+                ),
         )
     }
 
@@ -153,38 +168,34 @@ class VenueSummaryTool(
                 VisitFeedbackVenueFilter.ALL,
                 limit = 50,
             )
-        val lowRatings = feedback.count { (it.rating ?: 5) <= 3 }
-        val needsReply = feedback.count { it.requiresAnswer }
         val ratings = feedback.mapNotNull { it.rating }
-        val averageRating = if (ratings.isEmpty()) null else ratings.average()
-        val comments =
-            feedback
-                .mapNotNull { it.comment }
-                .mapNotNull(::sanitizeComment)
-                .take(5)
+        val lowRatings = ratings.count { it <= 3 }
+        val needsReply = feedback.count { it.requiresAnswer }
+        val averageRating =
+            ratings.takeIf { it.isNotEmpty() }?.let {
+                BigDecimal(it.sum()).divide(BigDecimal(it.size), 1, RoundingMode.HALF_UP).toPlainString()
+            }
         val attention =
             buildList {
                 if (needsReply > 0) add("Есть отзывы, на которые стоит ответить: $needsReply.")
                 if (lowRatings > 0) add("Есть низкие оценки: $lowRatings.")
                 if (feedback.isEmpty()) add("Отзывов пока нет.")
+                if (feedback.isNotEmpty() && ratings.isEmpty()) add("В выборке нет отзывов с оценкой.")
             }
         return VenueSummaryResult(
             venueId = request.venueId,
             type = request.type,
             title = request.type.title,
             summaryLines =
-                buildList {
-                    add("Последних отзывов в выборке: ${feedback.size}")
-                    add("Низкие оценки: $lowRatings")
-                    add("Требуют ответа: $needsReply")
-                    add("Средняя оценка: ${averageRating?.let { "%.1f".format(it) } ?: "нет данных"}")
-                    if (comments.isNotEmpty()) {
-                        add("Недавние комментарии:")
-                        comments.forEach { add("- $it") }
-                    }
-                },
-            attentionLines = attention.ifEmpty { listOf("Явных проблем в последних отзывах не видно.") },
-            sourceNotes = listOf("Комментарии очищены и обрезаны перед отправкой в AI context."),
+                listOf(
+                    "Последних отзывов в выборке: ${feedback.size}",
+                    "С оценкой: ${ratings.size}",
+                    "Низкие оценки: ${if (ratings.isEmpty()) "нет данных" else lowRatings}",
+                    "Требуют ответа: $needsReply",
+                    "Средняя оценка: ${averageRating ?: "нет данных"}",
+                ),
+            attentionLines = attention.ifEmpty { listOf("В выборке нет низких оценок и отзывов, требующих ответа.") },
+            sourceNotes = listOf("До 50 последних отзывов. Неоценённые отзывы не входят в среднее."),
         )
     }
 
@@ -229,63 +240,78 @@ class VenueSummaryTool(
     }
 
     private suspend fun ordersSummary(request: VenueSummaryRequest): VenueSummaryResult {
-        val periodStart =
-            request.now.atZone(
-                request.venueZoneId,
-            ).toLocalDate().atStartOfDay(request.venueZoneId).toInstant()
-        val sourceNotes = mutableListOf<String>()
-        val stats =
-            try {
-                venueStatsRepository.loadVenueStats(request.venueId, periodStart)
-            } catch (_: DatabaseUnavailableException) {
-                sourceNotes += "Статистика заказов недоступна, сводка собрана по доступным данным."
-                null
-            }
+        // The canonical snapshot authorizes the actor again in the same read transaction.
+        val snapshot = orderSnapshot(request.venueId, request.actorUserId, request.now)
+        val zone = ZoneId.of(snapshot.period.timezone)
+        val date = Instant.parse(snapshot.period.from).atZone(zone).toLocalDate()
+        val asOf = Instant.parse(snapshot.asOf).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))
         val activeOrders =
             try {
                 venueOrdersRepository.listOperationalQueueByOrder(request.venueId, limit = 50)
             } catch (_: DatabaseUnavailableException) {
-                sourceNotes += "Очередь активных заказов недоступна."
                 null
             }
         val staffCalls =
             try {
                 staffCallRepository.listActiveByVenue(request.venueId, limit = 20)
             } catch (_: DatabaseUnavailableException) {
-                sourceNotes += "Активные вызовы персонала недоступны."
                 null
             }
-        val activeOrderIds = activeOrders.orEmpty().map { it.orderId }.toSet()
-        val closedOrdersApprox = stats?.let { max(it.ordersCount - activeOrderIds.size, 0) }
         return VenueSummaryResult(
             venueId = request.venueId,
             type = request.type,
             title = request.type.title,
             summaryLines =
                 buildList {
-                    add("Заказов сегодня: ${stats?.ordersCount ?: "нет данных"}")
-                    add("Активных заказов: ${activeOrders?.let { activeOrderIds.size } ?: "нет данных"}")
-                    add("Закрытых заказов: ${closedOrdersApprox ?: "нет данных"}")
-                    add("Активных вызовов персонала: ${staffCalls?.size ?: "нет данных"}")
-                    add("Выручка сегодня: ${stats?.let { formatMoney(it.revenueMinor, it.currency) } ?: "нет данных"}")
-                    if (stats?.topItems?.isNotEmpty() == true) {
-                        add("Топ позиций:")
-                        stats.topItems.forEach { add("- ${it.itemName}: ${it.qty}") }
+                    add("Сегодня: $date, до $asOf (${zone.id})")
+                    add("Заказов создано: ${snapshot.metrics["orders.created"].display()}")
+                    add("Заказов впервые принято: ${snapshot.metrics["orders.firstAccepted"].display()}")
+                    val cancelled = snapshot.metrics["orders.cancelledSnapshot"].display()
+                    add("Созданные сегодня заказы со статусом «отменён»: $cancelled")
+                    add("Текущая очередь заказов (до 50): ${activeOrders?.size ?: "нет данных"}")
+                    add("Текущие вызовы персонала (до 20): ${staffCalls?.size ?: "нет данных"}")
+                    add("Закрытых смен с отчётом за период: ${snapshot.metrics["finance.closedReports"].display()}")
+                    addAll(financeLines("Закрытые смены", snapshot.closedShiftFinances))
+                    if (snapshot.metrics["finance.openShifts"]?.value != "0") {
+                        addAll(financeLines("Открытая смена, предварительно", snapshot.openShiftFinances))
                     }
                 },
             attentionLines =
                 buildList {
                     if (!staffCalls.isNullOrEmpty()) add("Есть активные вызовы персонала.")
-                    if (activeOrderIds.isNotEmpty()) add("Есть активные заказы в работе.")
-                    if (stats != null && stats.cancelledItemsCount > 0) {
-                        add("Есть отменённые/исключённые позиции за период: ${stats.cancelledItemsCount}.")
-                    }
-                    if (sourceNotes.isNotEmpty()) add("Часть данных недоступна, сводка неполная.")
-                }.ifEmpty { listOf("Смена выглядит спокойно: активных блокеров по заказам не найдено.") },
+                    if (!activeOrders.isNullOrEmpty()) add("Есть заказы в работе.")
+                    if (activeOrders == null || staffCalls == null) add("Часть оперативных данных недоступна.")
+                }.ifEmpty { listOf("В оперативных выборках нет активных заказов и вызовов.") },
             sourceNotes =
-                sourceNotes +
-                    "Закрытые заказы рассчитаны по доступной read model как заказы за день минус активные заказы.",
+                buildList {
+                    add("Заказы: аналитика заведения. День начинается в 00:00 по указанному часовому поясу.")
+                    add(
+                        "Учёт: отчёты смен по времени закрытия. " +
+                            "Начисление и подтверждённая оплата показываются отдельно по валютам.",
+                    )
+                    add("Открытая смена показана отдельно целиком и не входит в итог закрытых смен.")
+                    if ("VENUE_TIMEZONE_FALLBACK" in snapshot.limitations) add("Использован резервный часовой пояс.")
+                },
         )
+    }
+
+    private fun financeLines(
+        label: String,
+        rows: List<FinancialKpis>,
+    ): List<String> =
+        if (rows.isEmpty()) {
+            listOf("$label: нет данных о суммах.")
+        } else {
+            rows.map { row ->
+                "$label · ${row.currency}: начислено ${row.metrics["accrued"].display(row.currency)}, " +
+                    "оплата подтверждена ${row.metrics["operatorConfirmed"].display(row.currency)}."
+            }
+        }
+
+    private fun KpiValue?.display(currency: String? = null): String {
+        val value = this?.value ?: return if (this?.availability == "PARTIAL") "данные неполные" else "нет данных"
+        if (currency == null) return value
+        return if (currency == "RUB") value.toBigDecimal().movePointLeft(2).toPlainString() else "$value мин. ед."
     }
 
     private fun formatTopPlacementStatus(
@@ -304,21 +330,5 @@ class VenueSummaryTool(
         if (category) return "все кальяны"
         val names = targets.mapNotNull { it.menuItemName ?: it.menuItemId?.let { id -> "позиция #$id" } }
         return names.take(5).joinToString(", ") + if (names.size > 5) ", +${names.size - 5} ещё" else ""
-    }
-
-    private fun sanitizeComment(raw: String): String? =
-        raw
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-            .takeIf { it.isNotBlank() }
-            ?.take(220)
-
-    private fun formatMoney(
-        amountMinor: Long,
-        currency: String,
-    ): String {
-        val whole = amountMinor / 100
-        val formatted = "%,d".format(whole).replace(',', ' ')
-        return "$formatted ${if (currency == "RUB") "₽" else currency}"
     }
 }

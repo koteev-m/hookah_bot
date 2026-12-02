@@ -416,7 +416,6 @@ class TelegramBotRouter internal constructor(
             venueRepository = venueRepository,
             platformVenueRepository = platformVenueRepository,
             venuePromotionRepository = venuePromotionRepository,
-            venueSettingsRepository = venueSettingsRepository,
             aiAssistantService = aiAssistantService,
         )
     private val subscriptionBlockedMessage = "Заведение временно недоступно для гостей. Попробуйте позже."

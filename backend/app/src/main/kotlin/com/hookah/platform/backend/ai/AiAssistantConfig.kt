@@ -58,13 +58,15 @@ data class AiAssistantConfig(
                         config.propertyOrNull("ai.systemPromptVersion")?.getString()?.takeIf { it.isNotBlank() }
                             ?: "ai-assistant-v1a",
                 )
-            if (result.enabled && result.normalizedProvider != PROVIDER_FAKE && result.apiKey.isNullOrBlank()) {
-                logger.error("AI assistant provider '{}' requires ai.apiKey when enabled", result.normalizedProvider)
-                error("ai.apiKey must be configured when ai assistant provider is '${result.normalizedProvider}'")
-            }
-            if (result.enabled && result.normalizedProvider == PROVIDER_OPENAI && result.model.isNullOrBlank()) {
-                logger.error("AI assistant provider '{}' requires ai.model when enabled", result.normalizedProvider)
-                error("ai.model must be configured when ai assistant provider is '${result.normalizedProvider}'")
+            val providerReady =
+                result.normalizedProvider == PROVIDER_FAKE ||
+                    (
+                        result.normalizedProvider == PROVIDER_OPENAI &&
+                            !result.apiKey.isNullOrBlank() && !result.model.isNullOrBlank()
+                    )
+            if (result.enabled && !providerReady) {
+                logger.warn("AI assistant disabled because the provider configuration is invalid")
+                return result.copy(enabled = false)
             }
             return result
         }

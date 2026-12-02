@@ -9,7 +9,6 @@ import com.hookah.platform.backend.ai.AiPromotionDiagnosticsCommand
 import com.hookah.platform.backend.ai.AiVenueSummaryCommand
 import com.hookah.platform.backend.ai.AiVenueSummaryType
 import com.hookah.platform.backend.api.DatabaseUnavailableException
-import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.platform.PlatformVenueRepository
 import com.hookah.platform.backend.telegram.DialogState
 import com.hookah.platform.backend.telegram.DialogStateType
@@ -24,10 +23,8 @@ import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import com.hookah.platform.backend.telegram.db.VenueRepository
-import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import org.slf4j.LoggerFactory
 import java.time.Instant
-import java.time.ZoneId
 import java.util.Locale
 
 class AiTelegramHandler(
@@ -38,7 +35,6 @@ class AiTelegramHandler(
     private val venueRepository: VenueRepository,
     private val platformVenueRepository: PlatformVenueRepository,
     private val venuePromotionRepository: VenuePromotionRepository,
-    private val venueSettingsRepository: VenueSettingsRepository,
     private val aiAssistantService: AiAssistantService?,
 ) {
     private val logger = LoggerFactory.getLogger(AiTelegramHandler::class.java)
@@ -51,6 +47,7 @@ class AiTelegramHandler(
         from: User?,
     ): Boolean {
         val userId = from?.id ?: return false
+        if (chatId <= 0 || chatId != userId) return false
         val access = resolveSelectedVenueAiAccess(chatId, userId, promptIfMultiple = true) ?: return false
         if (access.role !in setOf(AiVenueRole.OWNER, AiVenueRole.MANAGER)) {
             enqueueMessage(chatId, "Помощник доступен менеджеру или владельцу.")
@@ -65,6 +62,7 @@ class AiTelegramHandler(
         userId: Long,
         data: String,
     ) {
+        if (chatId <= 0 || chatId != userId) return
         when {
             data.startsWith("venue_ai:") || data.startsWith("vm_ai:") -> showRoot(chatId, userId, data)
             data.startsWith("venue_ai_diag:") || data.startsWith("vm_ai_diag:") ->
@@ -91,6 +89,7 @@ class AiTelegramHandler(
         text: String,
         state: DialogState,
     ) {
+        if (chatId <= 0 || chatId != from?.id) return
         val kind =
             DraftKind.fromState(state.state)
                 ?: run {
@@ -99,13 +98,17 @@ class AiTelegramHandler(
                 }
         val venueId = state.payload["venueId"]?.toLongOrNull()
         val origin = state.payload["origin"]?.let { runCatching { AiAssistantOrigin.valueOf(it) }.getOrNull() }
-        val userId = from?.id
-        if (venueId == null || origin == null || userId == null) {
+        val userId = chatId
+        if (venueId == null || origin == null) {
             dialogStateRepository.clear(chatId)
             enqueueMessage(chatId, "Не удалось подготовить черновик. Откройте помощника ещё раз.")
             return
         }
-        val role = requireAccess(chatId, userId, venueId) ?: return
+        val role = requireAccess(chatId, userId, venueId)
+        if (role == null) {
+            dialogStateRepository.clear(chatId)
+            return
+        }
         if (!isEnabled) {
             dialogStateRepository.clear(chatId)
             enqueueMessage(chatId, "Помощник отключён в конфигурации.")
@@ -180,7 +183,7 @@ class AiTelegramHandler(
             "🤖 Помощник\n$venueName\n\n" +
                 "Помощник объясняет настройки заведения и помогает разобраться с акциями, " +
                 "отзывами, лояльностью и размещениями. " +
-                "Он не меняет настройки без подтверждения.",
+                "Помощник показывает данные и готовит черновики. Изменения вносите вручную.",
             rootActions(venueId, origin),
         )
     }
@@ -250,19 +253,6 @@ class AiTelegramHandler(
             enqueueMessage(chatId, "Помощник пока не настроен.", rootActions(parsed.venueId, parsed.origin))
             return
         }
-        val venueZoneId =
-            try {
-                venueSettingsRepository.resolvePromotionZoneId(
-                    parsed.venueId,
-                    ZoneId.of(VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE),
-                )
-            } catch (e: DatabaseUnavailableException) {
-                enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                return
-            } catch (e: InvalidInputException) {
-                enqueueMessage(chatId, e.message ?: "Часовой пояс заведения указан некорректно.")
-                return
-            }
         val answer =
             service.diagnosePromotion(
                 AiPromotionDiagnosticsCommand(
@@ -270,7 +260,6 @@ class AiTelegramHandler(
                     venueId = parsed.venueId,
                     promotionId = parsed.promotionId,
                     now = Instant.now(),
-                    venueZoneId = venueZoneId,
                 ),
             )
         enqueueMessage(chatId, answer.text, rootActions(parsed.venueId, parsed.origin))
@@ -304,7 +293,6 @@ class AiTelegramHandler(
                     venueId = parsed.venueId,
                     type = parsed.type,
                     now = Instant.now(),
-                    venueZoneId = resolveVenueZoneId(parsed.venueId),
                 ),
             )
         enqueueMessage(chatId, answer.text, rootActions(parsed.venueId, parsed.origin))
@@ -380,13 +368,14 @@ class AiTelegramHandler(
             runCatching { venueContextRepository.clearSelectedVenue(chatId, userId) }
                 .onFailure { logAiFailure("clear_selected_venue", it) }
         }
-        if (accesses.size == 1) {
-            saveSelectedVenueBestEffort(chatId, userId, accesses.single().venueId)
-            return accesses.single()
+        val managementAccesses = accesses.filter { it.role != AiVenueRole.STAFF }
+        if (managementAccesses.isEmpty()) return accesses.first()
+        if (managementAccesses.size == 1) {
+            val access = managementAccesses.single()
+            saveSelectedVenueBestEffort(chatId, userId, access.venueId)
+            return access
         }
-        if (promptIfMultiple) {
-            showVenueSelector(chatId, accesses)
-        }
+        if (promptIfMultiple) showVenueSelector(chatId, managementAccesses)
         return null
     }
 
@@ -435,13 +424,6 @@ class AiTelegramHandler(
             ?.takeIf { it.isNotBlank() }
             ?: "Заведение #$venueId"
     }
-
-    private suspend fun resolveVenueZoneId(venueId: Long): ZoneId =
-        try {
-            venueSettingsRepository.resolveZoneId(venueId, ZoneId.systemDefault())
-        } catch (_: DatabaseUnavailableException) {
-            ZoneId.systemDefault()
-        }
 
     private suspend fun enqueueMessage(
         chatId: Long,
@@ -690,8 +672,8 @@ class AiTelegramHandler(
             title = "✍️ Помочь с текстом акции",
             promptText =
                 "✍️ Помочь с текстом акции\n\n" +
-                    "Коротко опишите акцию. Например: кальян + чай по будням до 18:00.\n\n" +
-                    "Помощник подготовит только черновик: название, описание и условия. Он ничего не сохранит.",
+                    "Назовите тему акции без личных данных. Например: кальян и чай по будням.\n\n" +
+                    "Помощник подготовит название, описание и шаблон условий. Цены и сроки добавьте после проверки.",
         ),
         FEEDBACK_REPLY(
             callbackKey = "review",
@@ -700,7 +682,8 @@ class AiTelegramHandler(
             title = "💬 Черновик ответа на отзыв",
             promptText =
                 "💬 Черновик ответа на отзыв\n\n" +
-                    "Вставьте текст отзыва или комментария гостя.\n\n" +
+                    "Коротко назовите тему отзыва, например «долго ждали заказ». " +
+                    "Не вставляйте отзыв целиком, имена или контакты гостей.\n\n" +
                     "Помощник подготовит черновик ответа. Он не отправит сообщение гостю.",
         ),
         BANNER_TEXT(
@@ -710,7 +693,8 @@ class AiTelegramHandler(
             title = "🖼 Текст для баннера",
             promptText =
                 "🖼 Текст для баннера\n\n" +
-                    "Коротко опишите баннер или афишу.\n\n" +
+                    "Назовите тему баннера или афиши без личных данных. " +
+                    "Дату и условия добавьте в готовый черновик.\n\n" +
                     "Помощник подготовит только черновик текста. Изображение не создаётся и ничего не сохраняется.",
         ),
         ;

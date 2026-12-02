@@ -1,5 +1,9 @@
 package com.hookah.platform.backend.ai
 
+import com.hookah.platform.backend.analytics.FinancialKpis
+import com.hookah.platform.backend.analytics.KpiPeriod
+import com.hookah.platform.backend.analytics.KpiSnapshot
+import com.hookah.platform.backend.analytics.kpi
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.miniapp.guest.db.VisitFeedbackRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitFeedbackStatus
@@ -19,9 +23,6 @@ import com.hookah.platform.backend.telegram.db.VenuePromotionRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import com.hookah.platform.backend.telegram.db.VenuePromotionTemplateType
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
-import com.hookah.platform.backend.telegram.db.VenueStatsReport
-import com.hookah.platform.backend.telegram.db.VenueStatsRepository
-import com.hookah.platform.backend.telegram.db.VenueStatsTopItem
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
@@ -31,7 +32,6 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
 
 class AiVenueSummaryToolTest {
     private val now = Instant.parse("2026-05-21T10:00:00Z")
@@ -79,7 +79,7 @@ class AiVenueSummaryToolTest {
                 ).run(summaryRequest(AiVenueSummaryType.PROMOTION))
 
             val summary = result.summaryLines.joinToString("\n")
-            assertTrue(summary.contains("Активные акции: 1"))
+            assertTrue(summary.contains("Активные акции по статусу и периоду: 1"))
             assertTrue(summary.contains("Черновики: 1"))
             assertTrue(summary.contains("Приостановленные: 1"))
             assertTrue(summary.contains("В архиве: 1"))
@@ -88,7 +88,7 @@ class AiVenueSummaryToolTest {
         }
 
     @Test
-    fun `feedback summary sanitizes and truncates comments`() =
+    fun `feedback summary omits comments and counts only real ratings`() =
         runBlocking {
             val feedbackRepository: VisitFeedbackRepository = mockk()
             val longComment = "Очень " + "долго ".repeat(80)
@@ -113,13 +113,28 @@ class AiVenueSummaryToolTest {
                     .run(summaryRequest(AiVenueSummaryType.FEEDBACK))
 
             val summary = result.summaryLines.joinToString("\n")
-            val commentLine = result.summaryLines.first { it.startsWith("- Очень") }
             assertTrue(summary.contains("Последних отзывов в выборке: 2"))
             assertTrue(summary.contains("Низкие оценки: 1"))
             assertTrue(summary.contains("Требуют ответа: 1"))
-            assertTrue(commentLine.length <= 222)
-            assertFalse(commentLine.contains("\n"))
-            assertTrue(result.sourceNotes.any { it.contains("очищены") })
+            assertTrue(summary.contains("Средняя оценка: 3.5"))
+            assertFalse(summary.contains("Очень"))
+            assertFalse(summary.contains("Все хорошо"))
+            assertTrue(result.sourceNotes.any { it.contains("До 50") })
+        }
+
+    @Test
+    fun `unrated feedback reports unavailable ratings instead of zero`() =
+        runBlocking {
+            val feedbackRepository = mockk<VisitFeedbackRepository>()
+            coEvery { feedbackRepository.listVenueFeedback(10, VisitFeedbackVenueFilter.ALL, 50, 0) } returns
+                listOf(testFeedback(1, null, "Личные данные", false))
+
+            val result =
+                tool(
+                    visitFeedbackRepository = feedbackRepository,
+                ).run(summaryRequest(AiVenueSummaryType.FEEDBACK))
+            assertTrue(result.summaryLines.contains("Низкие оценки: нет данных"))
+            assertTrue(result.attentionLines.contains("В выборке нет отзывов с оценкой."))
         }
 
     @Test
@@ -137,77 +152,75 @@ class AiVenueSummaryToolTest {
         }
 
     @Test
-    fun `orders summary returns partial operational context`() =
+    fun `orders summary preserves canonical periods coverage and separate exact currency amounts`() =
         runBlocking {
-            val statsRepository: VenueStatsRepository = mockk()
             val ordersRepository: VenueOrdersRepository = mockk()
             val staffCallRepository: StaffCallRepository = mockk()
-            val zoneId = ZoneId.of("Europe/Moscow")
-            val periodStart = now.atZone(zoneId).toLocalDate().atStartOfDay(zoneId).toInstant()
-            coEvery { statsRepository.loadVenueStats(10L, periodStart) } returns
-                VenueStatsReport(
-                    ordersCount = 2,
-                    revenueMinor = 180_000,
-                    averageCheckMinor = 90_000,
-                    discountMinor = 0,
-                    cancelledItemsCount = 1,
-                    currency = "RUB",
-                    topItems = listOf(VenueStatsTopItem("Кальян обычный", 3)),
-                )
             coEvery { ordersRepository.listOperationalQueueByOrder(10L, 50) } returns emptyList()
-            coEvery { staffCallRepository.listActiveByVenue(10L, 20) } returns emptyList()
+            coEvery { staffCallRepository.listActiveByVenue(10L, 20) } throws DatabaseUnavailableException()
 
             val result =
                 tool(
-                    venueStatsRepository = statsRepository,
-                    venueOrdersRepository = ordersRepository,
-                    staffCallRepository = staffCallRepository,
-                ).run(summaryRequest(AiVenueSummaryType.ORDERS, venueZoneId = zoneId))
-
-            val summary = result.summaryLines.joinToString("\n")
-            assertTrue(summary.contains("Заказов сегодня: 2"))
-            assertTrue(summary.contains("Закрытых заказов: 2"))
-            assertTrue(summary.contains("Выручка сегодня:"))
-            assertTrue(summary.contains("₽"))
-            assertTrue(summary.contains("Кальян обычный: 3"))
-            assertTrue(result.attentionLines.any { it.contains("отменённые") })
-        }
-
-    @Test
-    fun `orders summary returns partial data when stats read model is unavailable`() =
-        runBlocking {
-            val statsRepository: VenueStatsRepository = mockk()
-            val ordersRepository: VenueOrdersRepository = mockk()
-            val staffCallRepository: StaffCallRepository = mockk()
-            coEvery { statsRepository.loadVenueStats(any(), any()) } throws DatabaseUnavailableException()
-            coEvery { ordersRepository.listOperationalQueueByOrder(10L, 50) } returns emptyList()
-            coEvery { staffCallRepository.listActiveByVenue(10L, 20) } returns emptyList()
-
-            val result =
-                tool(
-                    venueStatsRepository = statsRepository,
+                    orderSnapshot = { venueId, actor, asOf ->
+                        assertEquals(10L, venueId)
+                        assertEquals(200L, actor)
+                        assertEquals(now, asOf)
+                        KpiSnapshot(
+                            asOf = now.toString(),
+                            period = KpiPeriod("2026-05-20T21:00:00Z", "2026-05-21T21:00:00Z", "Europe/Moscow"),
+                            section = "orders",
+                            metrics =
+                                mapOf(
+                                    "orders.created" to kpi(2, "ORDER_CREATED_AT"),
+                                    "orders.firstAccepted" to kpi(1, "FIRST_EVER_ACCEPTED_AT", unknown = 1),
+                                    "orders.cancelledSnapshot" to kpi(0, "ORDER_CREATED_AT_CURRENT_STATE"),
+                                    "finance.closedReports" to kpi(1, "SHIFT_CLOSED_AT_FROZEN_REPORT"),
+                                ),
+                            closedShiftFinances =
+                                listOf(
+                                    FinancialKpis(
+                                        "RUB",
+                                        mapOf(
+                                            "accrued" to kpi(Long.MAX_VALUE, "FROZEN", unit = "MINOR_UNITS"),
+                                            "operatorConfirmed" to kpi(0, "FROZEN", unit = "MINOR_UNITS"),
+                                        ),
+                                    ),
+                                ),
+                            openShiftFinances =
+                                listOf(
+                                    FinancialKpis(
+                                        "IQD",
+                                        mapOf(
+                                            "accrued" to kpi(1234, "CURRENT", unit = "MINOR_UNITS"),
+                                        ),
+                                    ),
+                                ),
+                        )
+                    },
                     venueOrdersRepository = ordersRepository,
                     staffCallRepository = staffCallRepository,
                 ).run(summaryRequest(AiVenueSummaryType.ORDERS))
 
             val summary = result.summaryLines.joinToString("\n")
-            assertTrue(summary.contains("Заказов сегодня: нет данных"))
-            assertTrue(summary.contains("Активных заказов: 0"))
-            assertTrue(summary.contains("Выручка сегодня: нет данных"))
-            assertTrue(result.attentionLines.any { it.contains("сводка неполная") })
-            assertTrue(result.sourceNotes.any { it.contains("Статистика заказов недоступна") })
+            assertTrue(summary.contains("2026-05-21, до 13:00 (Europe/Moscow)"))
+            assertTrue(summary.contains("Заказов создано: 2"))
+            assertTrue(summary.contains("Заказов впервые принято: данные неполные"))
+            assertTrue(summary.contains("статусом «отменён»: 0"))
+            assertFalse(summary.contains("Закрытых заказов"))
+            assertTrue(
+                summary.contains("Закрытые смены · RUB: начислено 92233720368547758.07, оплата подтверждена 0.00"),
+            )
+            assertTrue(
+                summary.contains(
+                    "Открытая смена, предварительно · IQD: начислено 1234 мин. ед., оплата подтверждена нет данных",
+                ),
+            )
+            assertTrue(summary.contains("Текущие вызовы персонала (до 20): нет данных"))
+            assertTrue(result.attentionLines.any { it.contains("недоступна") })
         }
 
-    private fun summaryRequest(
-        type: AiVenueSummaryType,
-        venueZoneId: ZoneId = ZoneId.of("Europe/Moscow"),
-    ): VenueSummaryRequest =
-        VenueSummaryRequest(
-            venueId = 10L,
-            type = type,
-            now = now,
-            venueZoneId = venueZoneId,
-        )
+    private fun summaryRequest(type: AiVenueSummaryType): VenueSummaryRequest =
+        VenueSummaryRequest(venueId = 10L, type = type, actorUserId = 200L, now = now)
 
     private fun tool(
         promotionRepository: VenuePromotionRepository = mockk(relaxed = true),
@@ -216,7 +229,7 @@ class AiVenueSummaryToolTest {
         loyaltyRepository: LoyaltyRepository = mockk(relaxed = true),
         venueSettingsRepository: VenueSettingsRepository = mockk(relaxed = true),
         visitFeedbackRepository: VisitFeedbackRepository = mockk(relaxed = true),
-        venueStatsRepository: VenueStatsRepository = mockk(relaxed = true),
+        orderSnapshot: suspend (Long, Long, Instant) -> KpiSnapshot = { _, _, _ -> error("Unexpected order snapshot") },
         venueOrdersRepository: VenueOrdersRepository = mockk(relaxed = true),
         staffCallRepository: StaffCallRepository = mockk(relaxed = true),
     ): VenueSummaryTool =
@@ -227,7 +240,7 @@ class AiVenueSummaryToolTest {
             loyaltyRepository = loyaltyRepository,
             venueSettingsRepository = venueSettingsRepository,
             visitFeedbackRepository = visitFeedbackRepository,
-            venueStatsRepository = venueStatsRepository,
+            orderSnapshot = orderSnapshot,
             venueOrdersRepository = venueOrdersRepository,
             staffCallRepository = staffCallRepository,
         )
@@ -268,7 +281,7 @@ class AiVenueSummaryToolTest {
 
     private fun testFeedback(
         feedbackId: Long,
-        rating: Int,
+        rating: Int?,
         comment: String,
         requiresAnswer: Boolean,
     ): VisitFeedbackVenueSummary =

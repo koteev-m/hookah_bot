@@ -1,73 +1,65 @@
 package com.hookah.platform.backend.ai
 
 class AiContextAssembler {
-    fun buildPromotionDiagnosticsPrompt(result: PromotionDiagnosticsResult): String =
+    fun renderPromotionDiagnostics(result: PromotionDiagnosticsResult): String =
         buildString {
-            append(
-                "Проверь настройки акции и объясни владельцу, почему она может быть не видна " +
-                    "гостям или не применяться.\n\n",
-            )
-            append("Диагностика:\n")
-            result.summaryLines.forEach { line ->
-                if (line.isBlank()) {
-                    append('\n')
-                } else {
-                    append("- ").append(line).append('\n')
-                }
-            }
-            append("\nВероятные причины:\n")
-            result.likelyReasons.forEach { reason -> append("- ").append(reason).append('\n') }
-            append(
-                "\nПравила безопасности: только объяснение, без изменения настроек и без обещаний " +
-                    "автоматического исправления.",
-            )
+            append("🔍 Диагностика акции\n\n")
+            append("Проверка настроек. Публикация заведения, подписка и условия конкретного заказа не проверяются.\n\n")
+            append(result.summaryLines.joinToString("\n"))
+            append("\n\nЧто проверить:\n")
+            result.likelyReasons.forEach { append("• ").append(it).append('\n') }
+            append("\nДиагностика не меняет настройки акции.")
         }
+
+    fun renderVenueSummary(result: VenueSummaryResult): String =
+        buildString {
+            append(result.title).append("\n\nГлавное:\n")
+            result.summaryLines.forEach { append("• ").append(it).append('\n') }
+            append("\nТребует внимания:\n")
+            result.attentionLines.forEach { append("• ").append(it).append('\n') }
+            if (result.sourceNotes.isNotEmpty()) {
+                append("\nКак посчитано:\n")
+                result.sourceNotes.forEach { append("• ").append(it).append('\n') }
+            }
+        }.trimEnd()
 
     fun buildDraftTextPrompt(
         type: AiDraftTextType,
-        sanitizedBrief: String,
-    ): String =
-        buildString {
+        brief: String,
+    ): String {
+        // Extract fixed tags locally. No user-authored substring crosses the provider boundary.
+        val words = WORD.findAll(brief.lowercase()).map { it.value }.toSet()
+        val topics =
             when (type) {
-                AiDraftTextType.PROMOTION_TEXT -> {
-                    append("Подготовь черновик текста акции для владельца заведения.\n")
-                    append("Нужно вернуть структуру: Название, Описание, Условия.\n")
-                }
-                AiDraftTextType.FEEDBACK_REPLY -> {
-                    append("Подготовь вежливый черновик ответа на отзыв. Ничего не отправляй гостю.\n")
-                    append(
-                        "Ответ должен быть спокойным, без обещаний компенсации и без признания " +
-                            "юридической ответственности.\n",
-                    )
-                }
-                AiDraftTextType.BANNER_TEXT -> {
-                    append("Подготовь короткий черновик текста для баннера или афиши.\n")
-                    append("Нужно вернуть короткий заголовок и компактное описание.\n")
-                }
-            }
-            append("\nВвод пользователя:\n")
-            append(sanitizedBrief)
-            append(
-                "\n\nПравила безопасности: это только черновик, без сохранения в БД, без " +
-                    "изменения настроек и без выполнения действий.",
-            )
-        }
+                AiDraftTextType.FEEDBACK_REPLY -> FEEDBACK_TOPICS
+                AiDraftTextType.PROMOTION_TEXT, AiDraftTextType.BANNER_TEXT -> PROMOTION_TOPICS
+            }.filter { (_, keywords) -> keywords.any { keyword -> words.any { it.startsWith(keyword) } } }
+                .map { it.first }
+        return when (type) {
+            AiDraftTextType.PROMOTION_TEXT -> "Черновик акции: название, описание, условия."
+            AiDraftTextType.FEEDBACK_REPLY -> "Черновик вежливого ответа на отзыв."
+            AiDraftTextType.BANNER_TEXT -> "Черновик афиши: заголовок и описание."
+        } + "\nТемы: " + topics.ifEmpty { listOf("общая тема") }.joinToString(", ")
+    }
 
-    fun buildVenueSummaryPrompt(result: VenueSummaryResult): String =
-        buildString {
-            append("Подготовь короткую управленческую сводку для владельца или менеджера заведения.\n")
-            append("Раздел: ").append(result.title).append("\n\n")
-            append("Детерминированные данные:\n")
-            result.summaryLines.forEach { line -> append("- ").append(line).append('\n') }
-            append("\nЧто требует внимания:\n")
-            result.attentionLines.forEach { line -> append("- ").append(line).append('\n') }
-            if (result.sourceNotes.isNotEmpty()) {
-                append("\nОграничения данных:\n")
-                result.sourceNotes.forEach { line -> append("- ").append(line).append('\n') }
-            }
-            append(
-                "\nПравила безопасности: это read-only сводка. Не предлагай, что настройки уже " +
-                    "изменены, сообщения отправлены или суммы счёта поменялись.",
+    private companion object {
+        val WORD = Regex("""\p{L}+""")
+        val PROMOTION_TOPICS =
+            listOf(
+                "кальян" to listOf("кальян"),
+                "чай" to listOf("чай", "чаем", "чая"),
+                "специальное предложение" to listOf("скид", "акци", "предложен"),
+                "будни" to listOf("будн"),
+                "выходные" to listOf("выходн"),
+                "мероприятие" to listOf("афиш", "вечерин", "мероприят", "концерт"),
             )
-        }
+        val FEEDBACK_TOPICS =
+            listOf(
+                "ожидание" to listOf("ждал", "ждали", "ожидан", "долго", "задерж"),
+                "обслуживание" to listOf("сервис", "обслуж", "персонал"),
+                "меню" to listOf("чай", "кальян", "блюд", "напит", "меню"),
+                "атмосфера" to listOf("атмосфер", "музык", "уют", "громк"),
+                "благодарность" to listOf("спасибо", "понрав", "отлич"),
+            )
+    }
 }

@@ -39,6 +39,8 @@ class KpiRoutesTest {
                     "db.user" to "sa",
                     "db.password" to "",
                     "telegram.platformOwnerId" to "99",
+                    "ai.enabled" to "true",
+                    "ai.provider" to "openai",
                 )
             environment { this.config = config }
             application { module() }

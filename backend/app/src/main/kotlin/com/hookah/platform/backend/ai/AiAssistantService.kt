@@ -1,7 +1,16 @@
 package com.hookah.platform.backend.ai
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.api.ForbiddenException
+import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.miniapp.venue.VenueRole
+import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
+import com.hookah.platform.backend.telegram.db.VenueAccessRepository
+import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 
@@ -11,7 +20,6 @@ data class AiPromotionDiagnosticsCommand(
     val promotionId: Long,
     val ruleId: Long? = null,
     val now: Instant = Instant.now(),
-    val venueZoneId: ZoneId = ZoneId.systemDefault(),
 )
 
 enum class AiDraftTextType {
@@ -45,25 +53,19 @@ class AiAssistantService(
     private val client: AiAssistantClient,
     private val toolRegistry: AiToolRegistry,
     private val contextAssembler: AiContextAssembler,
+    private val venueAccessRepository: VenueAccessRepository,
+    private val venueSettingsRepository: VenueSettingsRepository,
     private val auditLogger: AiAuditLogger = NoopAiAuditLogger,
+    private val clock: Clock = Clock.systemUTC(),
 ) {
+    private val rateLimiter = AiRequestLimiter(config.rateLimitPerUserPerHour)
+
     val isEnabled: Boolean
         get() = config.enabled
 
-    suspend fun diagnosePromotion(command: AiPromotionDiagnosticsCommand): AiAssistantAnswer {
-        if (!config.enabled) {
-            return AiAssistantAnswer("Помощник отключён в конфигурации.")
-        }
-        val eventBase =
-            AiAuditEvent(
-                principal = command.principal,
-                venueId = command.venueId,
-                entityId = command.promotionId,
-                toolName = TOOL_PROMOTION_DIAGNOSTICS,
-                promptVersion = config.systemPromptVersion,
-                success = false,
-            )
-        return try {
+    suspend fun diagnosePromotion(command: AiPromotionDiagnosticsCommand): AiAssistantAnswer =
+        execute(command.principal, command.venueId, TOOL_PROMOTION_DIAGNOSTICS, command.promotionId) {
+            val zone = venueSettingsRepository.resolvePromotionZoneId(command.venueId, DEFAULT_ZONE)
             val diagnostics =
                 toolRegistry.runPromotionDiagnostics(
                     PromotionDiagnosticsRequest(
@@ -71,130 +73,143 @@ class AiAssistantService(
                         promotionId = command.promotionId,
                         ruleId = command.ruleId,
                         now = command.now,
-                        venueZoneId = command.venueZoneId,
+                        venueZoneId = zone,
                     ),
                 )
-            val prompt =
-                contextAssembler
-                    .buildPromotionDiagnosticsPrompt(diagnostics)
-                    .take(config.maxInputChars)
-            val response =
-                client.complete(
-                    AiAssistantCompletionRequest(
-                        systemPromptVersion = config.systemPromptVersion,
-                        toolName = TOOL_PROMOTION_DIAGNOSTICS,
-                        sanitizedPrompt = prompt,
-                        maxOutputTokens = config.maxOutputTokens,
-                    ),
-                )
-            auditLogger.log(eventBase.copy(success = true))
-            AiAssistantAnswer(response.text)
-        } catch (e: DatabaseUnavailableException) {
-            auditLogger.log(eventBase.copy(failureCode = "DATABASE_UNAVAILABLE"))
-            AiAssistantAnswer("База недоступна, попробуйте позже.")
-        } catch (e: IllegalArgumentException) {
-            auditLogger.log(eventBase.copy(failureCode = "INVALID_REQUEST"))
-            AiAssistantAnswer("Не удалось выполнить диагностику: ${e.message ?: "проверьте параметры."}")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            auditLogger.log(eventBase.copy(failureCode = "CLIENT_ERROR"))
-            AiAssistantAnswer("Не удалось выполнить диагностику, попробуйте позже.")
+            AiAssistantCompletionResponse(contextAssembler.renderPromotionDiagnostics(diagnostics))
         }
-    }
 
-    suspend fun draftText(command: AiDraftTextCommand): AiAssistantAnswer {
-        if (!config.enabled) {
-            return AiAssistantAnswer("Помощник отключён в конфигурации.")
-        }
-        val eventBase =
-            AiAuditEvent(
-                principal = command.principal,
-                venueId = command.venueId,
-                entityId = null,
-                toolName = command.type.toolName,
-                promptVersion = config.systemPromptVersion,
-                success = false,
-            )
-        return try {
-            val sanitizedBrief = command.brief.trim().take(config.maxInputChars)
-            require(sanitizedBrief.isNotBlank()) { "краткое описание пустое." }
-            val prompt =
-                contextAssembler
-                    .buildDraftTextPrompt(command.type, sanitizedBrief)
-                    .take(config.maxInputChars + DRAFT_PROMPT_OVERHEAD_CHARS)
-            val response =
-                client.complete(
-                    AiAssistantCompletionRequest(
-                        systemPromptVersion = config.systemPromptVersion,
-                        toolName = command.type.toolName,
-                        sanitizedPrompt = prompt,
-                        maxOutputTokens = config.maxOutputTokens,
-                    ),
+    suspend fun draftText(command: AiDraftTextCommand): AiAssistantAnswer =
+        execute(command.principal, command.venueId, command.type.toolName) {
+            require(command.brief.length in 1..config.maxInputChars && command.brief.isNotBlank())
+            val prompt = contextAssembler.buildDraftTextPrompt(command.type, command.brief)
+            require(prompt.length <= config.maxInputChars)
+            val request =
+                AiAssistantCompletionRequest(
+                    systemPromptVersion = config.systemPromptVersion,
+                    toolName = command.type.toolName,
+                    sanitizedPrompt = prompt,
+                    maxOutputTokens = config.maxOutputTokens,
                 )
-            auditLogger.log(eventBase.copy(success = true))
-            AiAssistantAnswer(response.text)
-        } catch (e: IllegalArgumentException) {
-            auditLogger.log(eventBase.copy(failureCode = "INVALID_REQUEST"))
-            AiAssistantAnswer("Не удалось подготовить черновик: ${e.message ?: "проверьте текст."}")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            auditLogger.log(eventBase.copy(failureCode = "CLIENT_ERROR"))
-            AiAssistantAnswer("Не удалось подготовить черновик, попробуйте позже.")
+            val response =
+                withTimeoutOrNull(config.timeoutMs) { client.complete(request) }
+                    ?: throw AiAssistantTimeoutException()
+            require(response.text.isNotBlank())
+            val label =
+                if (command.type == AiDraftTextType.FEEDBACK_REPLY) {
+                    "Черновик. Проверьте текст перед отправкой."
+                } else {
+                    "Черновик. Проверьте текст перед публикацией."
+                }
+            response.copy(text = "$label\n\n${response.text.trim()}")
         }
-    }
 
-    suspend fun summarizeVenue(command: AiVenueSummaryCommand): AiAssistantAnswer {
-        if (!config.enabled) {
-            return AiAssistantAnswer("Помощник отключён в конфигурации.")
-        }
-        val eventBase =
-            AiAuditEvent(
-                principal = command.principal,
-                venueId = command.venueId,
-                entityId = null,
-                toolName = command.type.toolName,
-                promptVersion = config.systemPromptVersion,
-                success = false,
-            )
-        return try {
+    suspend fun summarizeVenue(command: AiVenueSummaryCommand): AiAssistantAnswer =
+        execute(command.principal, command.venueId, command.type.toolName) {
             val summary =
                 toolRegistry.runVenueSummary(
                     VenueSummaryRequest(
                         venueId = command.venueId,
                         type = command.type,
+                        actorUserId = command.principal.userId,
                         now = command.now,
-                        venueZoneId = command.venueZoneId,
                     ),
                 )
-            val prompt =
-                contextAssembler
-                    .buildVenueSummaryPrompt(summary)
-                    .take(config.maxInputChars)
-            val response =
-                client.complete(
-                    AiAssistantCompletionRequest(
-                        systemPromptVersion = config.systemPromptVersion,
-                        toolName = command.type.toolName,
-                        sanitizedPrompt = prompt,
-                        maxOutputTokens = config.maxOutputTokens,
-                    ),
-                )
-            auditLogger.log(eventBase.copy(success = true))
-            AiAssistantAnswer(response.text)
-        } catch (e: DatabaseUnavailableException) {
-            auditLogger.log(eventBase.copy(failureCode = "DATABASE_UNAVAILABLE"))
-            AiAssistantAnswer("База недоступна, попробуйте позже.")
-        } catch (e: IllegalArgumentException) {
-            auditLogger.log(eventBase.copy(failureCode = "INVALID_REQUEST"))
-            AiAssistantAnswer("Не удалось подготовить сводку: ${e.message ?: "проверьте параметры."}")
+            AiAssistantCompletionResponse(contextAssembler.renderVenueSummary(summary))
+        }
+
+    private suspend fun execute(
+        principal: AiAssistantPrincipal,
+        venueId: Long,
+        toolName: String,
+        entityId: Long? = null,
+        operation: suspend () -> AiAssistantCompletionResponse,
+    ): AiAssistantAnswer {
+        if (!config.enabled) return AiAssistantAnswer("Помощник отключён в конфигурации.")
+        val role =
+            try {
+                currentRole(principal, venueId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return AiAssistantAnswer("Не удалось проверить доступ к помощнику. Попробуйте позже.")
+            } ?: return AiAssistantAnswer(ACCESS_DENIED)
+        if (!rateLimiter.tryAcquire(principal.userId, clock.instant())) {
+            return AiAssistantAnswer("Лимит запросов к помощнику исчерпан. Попробуйте позже.")
+        }
+        val event =
+            AiAuditEvent(
+                principal = principal.copy(role = role),
+                venueId = venueId,
+                entityId = entityId,
+                toolName = toolName,
+                promptVersion = config.systemPromptVersion,
+                success = false,
+            )
+        var usage: AiAssistantUsage? = null
+        return try {
+            val response = operation()
+            usage = response.usage
+            val currentRole = currentRole(principal, venueId) ?: throw ForbiddenException()
+            logSafely(
+                event.copy(principal = principal.copy(role = currentRole), success = true, usage = response.usage),
+            )
+            AiAssistantAnswer(response.text.limitForTelegram())
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            auditLogger.log(eventBase.copy(failureCode = "CLIENT_ERROR"))
-            AiAssistantAnswer("Не удалось подготовить сводку, попробуйте позже.")
+        } catch (_: ForbiddenException) {
+            logSafely(event.copy(failureCode = "ACCESS_DENIED", usage = usage))
+            AiAssistantAnswer(ACCESS_DENIED)
+        } catch (_: DatabaseUnavailableException) {
+            logSafely(event.copy(failureCode = "DATABASE_UNAVAILABLE"))
+            AiAssistantAnswer("База недоступна, попробуйте позже.")
+        } catch (_: AiAssistantTimeoutException) {
+            logSafely(event.copy(failureCode = "PROVIDER_TIMEOUT"))
+            AiAssistantAnswer("Помощник не успел ответить. Попробуйте позже.")
+        } catch (e: AiAssistantProviderException) {
+            logSafely(event.copy(failureCode = "PROVIDER_ERROR", usage = e.usage))
+            AiAssistantAnswer("Не удалось подготовить черновик, попробуйте позже.")
+        } catch (_: InvalidInputException) {
+            logSafely(event.copy(failureCode = "INVALID_REQUEST"))
+            AiAssistantAnswer("Не удалось обработать запрос. Проверьте параметры.")
+        } catch (_: IllegalArgumentException) {
+            logSafely(event.copy(failureCode = "INVALID_REQUEST"))
+            AiAssistantAnswer("Не удалось обработать запрос. Проверьте параметры и длину текста.")
+        } catch (_: Exception) {
+            logSafely(event.copy(failureCode = "ASSISTANT_ERROR", usage = usage))
+            AiAssistantAnswer("Не удалось выполнить запрос к помощнику. Попробуйте позже.")
         }
+    }
+
+    private suspend fun currentRole(
+        principal: AiAssistantPrincipal,
+        venueId: Long,
+    ): AiAssistantRole? {
+        if (principal.userId <= 0 || venueId <= 0 || principal.role !in MANAGEMENT_ROLES) {
+            return null
+        }
+        val membership = venueAccessRepository.findVenueMembership(principal.userId, venueId)
+        return when (VenueRoleMapping.fromDb(membership?.role)) {
+            VenueRole.OWNER -> AiAssistantRole.OWNER
+            VenueRole.MANAGER -> AiAssistantRole.MANAGER
+            else -> null
+        }
+    }
+
+    private suspend fun logSafely(event: AiAuditEvent) {
+        try {
+            auditLogger.log(event)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // A metadata sink failure must not cause a draft to be generated again.
+        }
+    }
+
+    private fun String.limitForTelegram(): String {
+        if (length <= MAX_ANSWER_CHARS) return this
+        val end = if (this[MAX_ANSWER_CHARS - 2].isHighSurrogate()) MAX_ANSWER_CHARS - 2 else MAX_ANSWER_CHARS - 1
+        return take(end) + "…"
     }
 
     companion object {
@@ -206,6 +221,34 @@ class AiAssistantService(
         const val TOOL_SUMMARY_FEEDBACK = "SUMMARY_FEEDBACK"
         const val TOOL_SUMMARY_LOYALTY = "SUMMARY_LOYALTY"
         const val TOOL_SUMMARY_ORDERS = "SUMMARY_ORDERS"
-        private const val DRAFT_PROMPT_OVERHEAD_CHARS = 2_000
+        private const val MAX_ANSWER_CHARS = 3_500
+        private const val ACCESS_DENIED = "Нет доступа к помощнику этого заведения."
+        private val MANAGEMENT_ROLES = setOf(AiAssistantRole.OWNER, AiAssistantRole.MANAGER)
+        private val DEFAULT_ZONE = ZoneId.of(VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE)
+    }
+}
+
+private class AiRequestLimiter(private val limit: Int) {
+    private val buckets = mutableMapOf<Long, ArrayDeque<Instant>>()
+
+    @Synchronized
+    fun tryAcquire(
+        userId: Long,
+        now: Instant,
+    ): Boolean {
+        val threshold = now.minus(Duration.ofHours(1))
+        if (userId !in buckets && buckets.size >= MAX_USERS) {
+            buckets.entries.removeIf { (_, requests) -> requests.lastOrNull()?.isAfter(threshold) != true }
+            if (buckets.size >= MAX_USERS) return false
+        }
+        val requests = buckets.getOrPut(userId) { ArrayDeque() }
+        while (requests.firstOrNull()?.isAfter(threshold) == false) requests.removeFirst()
+        if (requests.size >= limit) return false
+        requests.addLast(maxOf(now, requests.lastOrNull() ?: now))
+        return true
+    }
+
+    private companion object {
+        const val MAX_USERS = 10_000
     }
 }

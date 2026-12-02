@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
 import java.time.Clock
+import java.time.Instant
 import java.time.ZoneId
 import javax.sql.DataSource
 
@@ -17,6 +18,24 @@ internal class KpiRepository(private val dataSource: DataSource?, private val cl
         venueId: Long,
         actor: Long,
         request: KpiRequest,
+    ): KpiSnapshot = venueSnapshot(venueId, actor) { _, _ -> request }
+
+    suspend fun venueToday(
+        venueId: Long,
+        actor: Long,
+        now: Instant,
+    ): KpiSnapshot =
+        venueSnapshot(venueId, actor, now, includeFinances = true) { zone, asOf ->
+            val day = asOf.atZone(zone).toLocalDate()
+            KpiRequest(from = day.toString(), to = day.plusDays(1).toString(), section = "orders")
+        }
+
+    private suspend fun venueSnapshot(
+        venueId: Long,
+        actor: Long,
+        now: Instant? = null,
+        includeFinances: Boolean = false,
+        requestForZone: (ZoneId, Instant) -> KpiRequest,
     ): KpiSnapshot =
         snapshot { c ->
             val role =
@@ -24,13 +43,6 @@ internal class KpiRepository(private val dataSource: DataSource?, private val cl
                     VenueRoleMapping.fromDb(it.getString(1))?.name
                 }.singleOrNull()
             if (role !in setOf("OWNER", "MANAGER")) throw ForbiddenException()
-            if (request.tableId != null && c.count(
-                    "SELECT COUNT(*) FROM venue_tables WHERE id = ? AND venue_id = ?",
-                    listOf(request.tableId, venueId),
-                ) != 1L
-            ) {
-                throw InvalidInputException("ANALYTICS_INVALID_TABLE")
-            }
             val rawZone =
                 c.read("SELECT timezone FROM venue_settings WHERE venue_id = ?", listOf(venueId)) {
                     it.getString(1)
@@ -38,7 +50,16 @@ internal class KpiRepository(private val dataSource: DataSource?, private val cl
             val zone =
                 runCatching { ZoneId.of(rawZone ?: VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE) }
                     .getOrElse { ZoneId.of(VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE) }
-            val window = request.window(zone, clock.instant())
+            val asOf = now ?: clock.instant()
+            val request = requestForZone(zone, asOf)
+            if (request.tableId != null && c.count(
+                    "SELECT COUNT(*) FROM venue_tables WHERE id = ? AND venue_id = ?",
+                    listOf(request.tableId, venueId),
+                ) != 1L
+            ) {
+                throw InvalidInputException("ANALYTICS_INVALID_TABLE")
+            }
+            val window = request.window(zone, asOf)
             val collector = KpiCollector(c, window)
             collector.venueOperations(venueId, request)
             val products =
@@ -49,7 +70,7 @@ internal class KpiRepository(private val dataSource: DataSource?, private val cl
                 }
             if (request.section == "additions") collector.additions(venueId)
             val financials =
-                if (request.section in setOf("all", "finance")) {
+                if (includeFinances || request.section in setOf("all", "finance")) {
                     collector.finances(
                         venueId,
                     )

@@ -11,6 +11,7 @@ import com.hookah.platform.backend.telegram.db.VenuePromotionRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionRule
 import com.hookah.platform.backend.telegram.db.VenuePromotionRuleRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
+import com.hookah.platform.backend.telegram.db.VenuePromotionTemplateType
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import java.time.Instant
 import java.time.LocalTime
@@ -32,8 +33,8 @@ data class PromotionDiagnosticsResult(
     val promotionTitle: String?,
     val summaryLines: List<String>,
     val likelyReasons: List<String>,
-    val visibleToGuestNow: Boolean,
-    val applicableNow: Boolean,
+    val statusAndPeriodAllowVisibility: Boolean,
+    val hasScheduledRuleNow: Boolean,
 )
 
 class PromotionDiagnosticsTool(
@@ -49,14 +50,17 @@ class PromotionDiagnosticsTool(
                 promotionTitle = null,
                 summaryLines = listOf("Акция не найдена в этом заведении."),
                 likelyReasons = listOf("Акция не найдена или относится к другому заведению."),
-                visibleToGuestNow = false,
-                applicableNow = false,
+                statusAndPeriodAllowVisibility = false,
+                hasScheduledRuleNow = false,
             )
         }
 
         val rules =
             if (request.ruleId != null) {
-                listOfNotNull(ruleRepository.getRuleForManagement(request.venueId, request.ruleId))
+                listOfNotNull(
+                    ruleRepository.getRuleForManagement(request.venueId, request.ruleId)
+                        ?.takeIf { it.promotionId == request.promotionId },
+                )
             } else {
                 ruleRepository.listRulesForPromotionManagement(request.venueId, request.promotionId)
             }
@@ -83,8 +87,10 @@ class PromotionDiagnosticsTool(
                             request.venueZoneId,
                         )}",
                     )
-                    add("Видна гостю сейчас: ${if (visible) "да" else "нет"}")
-                    if (rules.isEmpty()) {
+                    add("Статус и период допускают показ: ${if (visible) "да" else "нет"}")
+                    if (promotion.templateType == VenuePromotionTemplateType.TEXT_ONLY) {
+                        add("Информационная акция без автоматического применения.")
+                    } else if (rules.isEmpty()) {
                         add("Правила: не найдены")
                     } else {
                         rules.forEachIndexed { index, rule ->
@@ -115,8 +121,10 @@ class PromotionDiagnosticsTool(
                     }
                 },
             likelyReasons = reasons,
-            visibleToGuestNow = visible,
-            applicableNow = visible && activeMatchingRules.isNotEmpty(),
+            statusAndPeriodAllowVisibility = visible,
+            hasScheduledRuleNow =
+                visible && promotion.templateType != VenuePromotionTemplateType.TEXT_ONLY &&
+                    activeMatchingRules.isNotEmpty(),
         )
     }
 
@@ -133,7 +141,7 @@ class PromotionDiagnosticsTool(
                 VenuePromotionStatus.ARCHIVED -> add("Акция в архиве, поэтому скрыта от гостей и не применяется.")
                 VenuePromotionStatus.PAUSED ->
                     add(
-                        "Акция приостановлена. Включите акцию, чтобы она стала видна гостям.",
+                        "Акция приостановлена. Проверьте её статус перед повторным включением.",
                     )
                 VenuePromotionStatus.DRAFT -> add("Акция в черновике. Она не видна гостям и не применяется.")
             }
@@ -143,9 +151,11 @@ class PromotionDiagnosticsTool(
             if (promotion.endsAt != null && promotion.endsAt < now) {
                 add("Срок акции закончился: ${formatInstant(promotion.endsAt, zoneId)}.")
             }
-            if (rules.isEmpty()) {
-                add("У акции нет активных правил настройки.")
+            if (promotion.templateType == VenuePromotionTemplateType.TEXT_ONLY) {
+                add("Информационная акция показывает описание. Скидка или подарок автоматически не применяются.")
+                return@buildList
             }
+            if (rules.isEmpty()) add("Активных правил настройки не найдено.")
             val inactiveRules = rules.filter { it.status != VenuePromotionStatus.ACTIVE }
             if (inactiveRules.isNotEmpty()) {
                 add(
