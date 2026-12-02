@@ -291,6 +291,23 @@ class ReleaseCiTest(unittest.TestCase):
         self.assertIn('contents: read', workflow.split('\njobs:\n', 1)[0])
         self.assertNotRegex(workflow, r'(?m)^\s*(?:environment|workflow_run|secrets|continue-on-error):')
 
+    def test_policy_b_cache_only_reuses_the_runtime_dependencies(self):
+        cutover = workflow_jobs()['compose-cutover']
+        exercise_name = 'Exercise Policy B authenticated owned SSH in network-denied Linux'
+        build, exercise = cutover.split(f'      - name: {exercise_name}\n', 1)
+        build = build.split('      - name: Build and load the Policy B test runtime\n', 1)[1]
+        self.assertIn('          context: .github/docker/policy-b-runtime\n', build)
+        self.assertIn('          load: true\n', build)
+        self.assertIn('          push: false\n', build)
+        self.assertIn("        if: ${{ !cancelled() && steps.policy_b_runtime.outcome == 'success' }}\n",
+                      exercise)
+        self.assertIn('bash scripts/test-v126-policy-b-isolated.sh "$image"',
+                      step_run(cutover, exercise_name).splitlines())
+        dockerfile = (ROOT.parent / '.github/docker/policy-b-runtime/Dockerfile').read_text()
+        self.assertNotRegex(dockerfile, r'(?mi)^\s*(ADD|COPY)\s')
+        isolated = (ROOT / 'test-v126-policy-b-isolated.sh').read_text()
+        self.assertIn('--network none --read-only --cap-drop ALL', isolated)
+
     def test_compose_runtime_fixtures_require_successful_tool_preflight(self):
         jobs = workflow_jobs()
         for name in COMPOSE_GROUPS:
