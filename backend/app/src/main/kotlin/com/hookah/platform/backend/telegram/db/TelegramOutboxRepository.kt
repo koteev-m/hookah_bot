@@ -2,7 +2,10 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
+import com.hookah.platform.backend.miniapp.guest.db.BOOKING_REMINDER_OUTBOX_PREFIX
+import com.hookah.platform.backend.miniapp.guest.db.reminderMatchesAnchor
 import com.hookah.platform.backend.telegram.GUEST_CHECKOUT_STAFF_METHOD
+import com.hookah.platform.backend.telegram.TelegramCallResult
 import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +38,8 @@ data class TelegramOutboxMessage(
     val staffLiveOrderId: Long? = null,
     val staffOrderRadar: Boolean = false,
     val staffOrderFallback: Boolean = false,
+    val bookingReminderId: Long? = null,
+    val reminderDispatchStarted: Boolean = false,
 )
 
 class TelegramOutboxRepository(
@@ -451,6 +456,7 @@ class TelegramOutboxRepository(
                                    o.payload_json,
                                    o.attempts,
                                    o.dedupe_key,
+                                   o.processed_at,
                                    (
                                        SELECT live.order_id
                                        FROM telegram_staff_chat_order_outbox_links live
@@ -544,6 +550,10 @@ class TelegramOutboxRepository(
                                                 dedupeKey?.startsWith(STAFF_ORDER_RADAR_DEDUPE_PREFIX) == true,
                                             staffOrderFallback =
                                                 dedupeKey?.startsWith(STAFF_ORDER_FALLBACK_DEDUPE_PREFIX) == true,
+                                            bookingReminderId =
+                                                dedupeKey?.takeIf { it.startsWith(BOOKING_REMINDER_OUTBOX_PREFIX) }
+                                                    ?.removePrefix(BOOKING_REMINDER_OUTBOX_PREFIX)?.toLongOrNull(),
+                                            reminderDispatchStarted = resultSet.getTimestamp("processed_at") != null,
                                         ),
                                     )
                                 }
@@ -664,6 +674,133 @@ class TelegramOutboxRepository(
             }
         }
 
+    // Booking writers take the parent lock before changing reminder state. Keep that fence
+    // through the bounded Telegram call and persist acknowledged success before releasing it.
+    internal suspend fun dispatchClaimedBookingReminder(
+        message: TelegramOutboxMessage,
+        now: () -> Instant,
+        send: suspend (bookingId: Long) -> TelegramCallResult,
+    ): TelegramCallResult? =
+        withContext(Dispatchers.IO) {
+            val ds = dataSource ?: throw DatabaseUnavailableException()
+            val reminderId = checkNotNull(message.bookingReminderId)
+            ds.connection.use { connection ->
+                connection.autoCommit = false
+                try {
+                    connection.prepareStatement(
+                        "SELECT id FROM bookings WHERE id = " +
+                            "(SELECT booking_id FROM booking_reminders WHERE id = ?) FOR UPDATE",
+                    ).use {
+                        it.setLong(1, reminderId)
+                        it.executeQuery().use { rows -> rows.next() }
+                    }
+                    val bookingId =
+                        if (message.method != "sendMessage") {
+                            null
+                        } else {
+                            connection.prepareStatement(
+                                """
+                                SELECT br.booking_id, br.dedupe_key, COALESCE(b.last_rescheduled_at, b.venue_confirmed_at) AS anchor_at
+                                FROM booking_reminders br JOIN bookings b ON b.id = br.booking_id
+                                WHERE br.id = ? AND br.policy_version = 'M7C' AND br.status IN ('PENDING', 'QUEUED')
+                                  AND b.user_id = ? AND b.scheduled_at > ? AND b.status IN ('CONFIRMED', 'CHANGED')
+                                FOR UPDATE
+                                """.trimIndent(),
+                            ).use {
+                                it.setLong(1, reminderId)
+                                it.setLong(2, message.chatId)
+                                it.setTimestamp(3, Timestamp.from(now()))
+                                it.executeQuery().use { rows ->
+                                    if (rows.next() &&
+                                        reminderMatchesAnchor(
+                                            rows.getString("dedupe_key"),
+                                            rows.getTimestamp("anchor_at")?.toInstant(),
+                                        )
+                                    ) {
+                                        rows.getLong("booking_id")
+                                    } else {
+                                        null
+                                    }
+                                }
+                            }
+                        }
+                    if (bookingId != null && !markBookingReminderDispatchStarted(ds, message, now())) return@use null
+                    val active =
+                        connection.prepareStatement(
+                            "SELECT id FROM telegram_outbox WHERE id = ? AND chat_id = ? " +
+                                "AND status = 'SENDING' AND attempts = ? FOR UPDATE",
+                        ).use {
+                            it.setLong(1, message.id)
+                            it.setLong(2, message.chatId)
+                            it.setInt(3, message.attempts)
+                            it.executeQuery().use { rows -> rows.next() }
+                        }
+                    if (!active) return@use null
+                    val result = if (bookingId != null) send(bookingId) else null
+                    if (bookingId == null || result is TelegramCallResult.Success) {
+                        val accepted = result is TelegramCallResult.Success
+                        val processed = Timestamp.from(now())
+                        connection.prepareStatement(
+                            "UPDATE telegram_outbox SET status = ?, processed_at = ?, " +
+                                "last_error = ?, next_attempt_at = NULL WHERE id = ?",
+                        ).use {
+                            it.setString(1, if (accepted) "SENT" else "FAILED")
+                            it.setTimestamp(2, processed)
+                            it.setString(3, if (accepted) null else "BOOKING_REMINDER_STALE")
+                            it.setLong(4, message.id)
+                            it.executeUpdate()
+                        }
+                        if (accepted) {
+                            connection.prepareStatement(
+                                "UPDATE booking_reminders SET status = 'SENT', sent_at = ?, " +
+                                    "updated_at = ? WHERE id = ?",
+                            ).use {
+                                it.setTimestamp(1, processed)
+                                it.setTimestamp(2, processed)
+                                it.setLong(3, reminderId)
+                                it.executeUpdate()
+                            }
+                        }
+                        connection.commit()
+                    } else if (result == TelegramCallResult.TrafficDenied ||
+                        result is TelegramCallResult.Failure &&
+                        (
+                            result.errorCode != null ||
+                                result.origin == TelegramCallResult.Failure.Origin.LOCAL_ENVELOPE_VALIDATION
+                        )
+                    ) {
+                        // A definitive negative outcome permits a replacement for a changed schedule.
+                        connection.prepareStatement("UPDATE telegram_outbox SET processed_at = NULL WHERE id = ?").use {
+                            it.setLong(1, message.id)
+                            it.executeUpdate()
+                        }
+                        connection.commit()
+                    }
+                    result
+                } finally {
+                    connection.rollback()
+                }
+            }
+        }
+
+    // Commit the start marker independently while the parent lock is held.
+    private fun markBookingReminderDispatchStarted(
+        ds: DataSource,
+        message: TelegramOutboxMessage,
+        now: Instant,
+    ): Boolean =
+        ds.connection.use { connection ->
+            connection.prepareStatement(
+                "UPDATE telegram_outbox SET processed_at = ? " +
+                    "WHERE id = ? AND status = 'SENDING' AND attempts = ? AND processed_at IS NULL",
+            ).use {
+                it.setTimestamp(1, Timestamp.from(now))
+                it.setLong(2, message.id)
+                it.setInt(3, message.attempts)
+                it.executeUpdate() == 1
+            }
+        }
+
     suspend fun releaseUnsent(message: TelegramOutboxMessage) {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         withContext(Dispatchers.IO) {
@@ -699,6 +836,7 @@ class TelegramOutboxRepository(
         lastError: String?,
         processedAt: Instant?,
         nextAttemptAt: Instant?,
+        expectedAttempts: Int? = null,
     ) {
         updateStatus(
             id = id,
@@ -706,6 +844,7 @@ class TelegramOutboxRepository(
             processedAt = processedAt,
             lastError = lastError,
             nextAttemptAt = nextAttemptAt,
+            expectedAttempts = expectedAttempts,
         )
     }
 
@@ -967,6 +1106,7 @@ class TelegramOutboxRepository(
         processedAt: Instant?,
         lastError: String?,
         nextAttemptAt: Instant?,
+        expectedAttempts: Int? = null,
     ) {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         withContext(Dispatchers.IO) {
@@ -976,7 +1116,7 @@ class TelegramOutboxRepository(
                         """
                         UPDATE telegram_outbox
                         SET status = ?, processed_at = ?, last_error = ?, next_attempt_at = ?
-                        WHERE id = ? AND status = 'SENDING'
+                        WHERE id = ? AND status = 'SENDING'${if (expectedAttempts == null) "" else " AND attempts = ?"}
                         """.trimIndent()
                     connection.prepareStatement(sql).use { statement ->
                         statement.setString(1, status.name)
@@ -996,6 +1136,7 @@ class TelegramOutboxRepository(
                             statement.setNull(4, java.sql.Types.TIMESTAMP)
                         }
                         statement.setLong(5, id)
+                        expectedAttempts?.let { statement.setInt(6, it) }
                         statement.executeUpdate()
                     }
                 }

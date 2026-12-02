@@ -3673,14 +3673,17 @@ object TelegramKeyboards {
                 ),
         )
 
-    fun inlineBookingReminderCancelConfirm(bookingId: Long): InlineKeyboardMarkup =
+    fun inlineBookingReminderCancelConfirm(
+        bookingId: Long,
+        reminderId: Long,
+    ): InlineKeyboardMarkup =
         InlineKeyboardMarkup(
             inlineKeyboard =
                 listOf(
                     listOf(
                         InlineKeyboardButton(
                             text = "✅ Да, отменить",
-                            callbackData = "br_cancel_yes:$bookingId",
+                            callbackData = "br_cancel_yes:$bookingId:$reminderId",
                         ),
                     ),
                     listOf(
@@ -3694,7 +3697,7 @@ object TelegramKeyboards {
 
     fun inlineBookingReminderActions(
         bookingId: Long,
-        reminderId: Long? = null,
+        reminderId: Long,
     ): InlineKeyboardMarkup =
         InlineKeyboardMarkup(
             inlineKeyboard =
@@ -3702,39 +3705,37 @@ object TelegramKeyboards {
                     listOf(
                         InlineKeyboardButton(
                             text = "✅ Да, буду",
-                            callbackData =
-                                if (reminderId == null) {
-                                    "br_ok:$bookingId"
-                                } else {
-                                    "br_ok:$bookingId:$reminderId"
-                                },
+                            callbackData = "br_ok:$bookingId:$reminderId",
                         ),
                     ),
                     listOf(
                         InlineKeyboardButton(
                             text = "🔄 Перенести",
-                            callbackData = "br_reschedule:$bookingId",
+                            callbackData = "br_reschedule:$bookingId:$reminderId",
                         ),
                         InlineKeyboardButton(
                             text = "❌ Отменить",
-                            callbackData = "br_cancel:$bookingId",
+                            callbackData = "br_cancel:$bookingId:$reminderId",
                         ),
                     ),
                 ),
         )
 
-    fun inlineBookingReminderConfirmedActions(bookingId: Long): InlineKeyboardMarkup =
+    fun inlineBookingReminderConfirmedActions(
+        bookingId: Long,
+        reminderId: Long,
+    ): InlineKeyboardMarkup =
         InlineKeyboardMarkup(
             inlineKeyboard =
                 listOf(
                     listOf(
                         InlineKeyboardButton(
                             text = "🔄 Перенести",
-                            callbackData = "br_reschedule:$bookingId",
+                            callbackData = "br_reschedule:$bookingId:$reminderId",
                         ),
                         InlineKeyboardButton(
                             text = "❌ Отменить",
-                            callbackData = "br_cancel:$bookingId",
+                            callbackData = "br_cancel:$bookingId:$reminderId",
                         ),
                     ),
                 ),

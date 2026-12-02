@@ -386,6 +386,18 @@ class SeatingReviewFixPostgresTest {
                         fixClock(firstTime).instant().toString(),
                         repo.state(venue, STAFF).bookings.single().scheduledAt,
                     )
+                    val bookings = GuestBookingRepository(ds)
+                    val anchor = assertNotNull(bookings.findByVenue(b.id, venue)?.lastRescheduledAt)
+                    val revision = repo.state(venue, STAFF).bookings.single().revision
+                    val sameStart =
+                        first.copy(
+                            requestId = cmd("ASSIGN_BOOKING").requestId,
+                            revision = revision,
+                            partySize = 2,
+                        )
+                    operate(ds, sameStart)
+                    assertEquals(anchor, bookings.findByVenue(b.id, venue)?.lastRescheduledAt)
+                    assertEquals(before[1] + 1, sideEffectCounts(ds)[1])
                     println(
                         "FIX02_FINAL R4 firstTime=$firstTime booking=${fullRow(
                             ds,

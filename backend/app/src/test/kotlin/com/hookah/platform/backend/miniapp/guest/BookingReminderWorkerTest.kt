@@ -1,13 +1,20 @@
 package com.hookah.platform.backend.miniapp.guest
 
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
+import com.hookah.platform.backend.miniapp.guest.db.GuestAttendanceConfirmationStatus
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.telegram.InlineKeyboardMarkup
+import com.hookah.platform.backend.telegram.TelegramApiClient
+import com.hookah.platform.backend.telegram.TelegramCallResult
+import com.hookah.platform.backend.telegram.TelegramOutboxConfig
 import com.hookah.platform.backend.telegram.TelegramOutboxEnqueueOutcome
 import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
+import com.hookah.platform.backend.telegram.TelegramOutboxWorker
+import com.hookah.platform.backend.telegram.TelegramRateLimiter
 import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
 import com.hookah.platform.backend.telegram.db.TelegramOutboxRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
+import com.hookah.platform.backend.test.PostgresTestEnv
 import io.ktor.server.config.MapApplicationConfig
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -20,8 +27,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.flywaydb.core.Flyway
 import org.h2.jdbcx.JdbcDataSource
+import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.Statement
+import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -31,6 +40,7 @@ import java.time.ZoneId
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class BookingReminderWorkerTest {
     private val unrestrictedScope = TelegramTrafficPolicy.unrestricted().outboundClaimScope
@@ -94,8 +104,12 @@ class BookingReminderWorkerTest {
                             markup.inlineKeyboard.flatten().any {
                                 it.callbackData?.startsWith("br_ok:${booking.id}:") == true
                             } &&
-                            markup.inlineKeyboard.flatten().any { it.callbackData == "br_cancel:${booking.id}" } &&
-                            markup.inlineKeyboard.flatten().any { it.callbackData == "br_reschedule:${booking.id}" } &&
+                            markup.inlineKeyboard.flatten().any {
+                                it.callbackData?.startsWith("br_cancel:${booking.id}:") == true
+                            } &&
+                            markup.inlineKeyboard.flatten().any {
+                                it.callbackData?.startsWith("br_reschedule:${booking.id}:") == true
+                            } &&
                             markup.inlineKeyboard.flatten().none { it.callbackData == "br_msg:${booking.id}" }
                     },
                     null,
@@ -255,6 +269,178 @@ class BookingReminderWorkerTest {
             assertEquals("FAILED", reminderStatus(jdbcUrl, booking.id))
         }
 
+    @Test
+    fun `postgres dispatch fences stale reminders and preserves acceptance and response history`() =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val fixture = ds.connection.use(::seedVenueAndUser)
+                val bookings = GuestBookingRepository(ds)
+                val policy = TelegramTrafficPolicy.unrestricted()
+                val outbox = TelegramOutboxRepository(ds, policy)
+                val json = Json { ignoreUnknownKeys = true }
+                val enqueuer = TelegramOutboxEnqueuer(outbox, json, policy)
+                val client = mockk<TelegramApiClient>()
+                val zone = ZoneId.of("Europe/Moscow")
+                val start = Instant.parse("2030-05-10T17:00:00Z")
+                var now = start.minus(Duration.ofHours(3))
+                val scope = CoroutineScope(Dispatchers.Unconfined)
+                val scheduler =
+                    BookingReminderWorker(
+                        bookings,
+                        enqueuer,
+                        policy.outboundClaimScope,
+                        VenueSettingsRepository(ds),
+                        Duration.ofSeconds(60),
+                        100,
+                        scope,
+                        { now },
+                    )
+                val sender =
+                    TelegramOutboxWorker(
+                        outbox,
+                        { client },
+                        json,
+                        TelegramRateLimiter { },
+                        TelegramOutboxConfig(),
+                        scope,
+                        { now },
+                    )
+
+                suspend fun createQueued(): Long {
+                    val booking = bookings.create(fixture.venueId, fixture.userId, start, 2, null, zone)
+                    bookings.updateByVenue(booking.id, fixture.venueId, BookingStatus.CONFIRMED)
+                    bookings.scheduleRemindersForBooking(booking.id, start.minus(Duration.ofDays(2)), zone)
+                    assertEquals(1, scheduler.runOnce().queuedCount)
+                    return booking.id
+                }
+
+                suspend fun states(id: Long) =
+                    bookings.listReminderHistory(fixture.venueId, listOf(id)).getValue(id).map { it.status }
+
+                val canceled = createQueued()
+                assertEquals(listOf("QUEUED"), states(canceled))
+                bookings.cancelByGuest(canceled, fixture.venueId, fixture.userId)
+                sender.processOnce()
+                assertEquals(listOf("CANCELED"), states(canceled))
+
+                val bookingId = createQueued()
+                val oldReminder =
+                    ds.connection.use { connection ->
+                        connection.createStatement().use { statement ->
+                            statement.executeQuery("SELECT MAX(id) FROM booking_reminders").use { rs ->
+                                check(rs.next())
+                                rs.getLong(1)
+                            }
+                        }
+                    }
+                val changed = start.plus(Duration.ofHours(1))
+                bookings.updateByVenue(bookingId, fixture.venueId, BookingStatus.CHANGED, scheduledAt = changed)
+                assertNull(
+                    bookings.cancelByGuest(
+                        bookingId,
+                        fixture.venueId,
+                        fixture.userId,
+                        expectedReminderId = oldReminder,
+                    ),
+                )
+                assertNull(
+                    bookings.updateByGuest(
+                        bookingId,
+                        fixture.venueId,
+                        fixture.userId,
+                        start,
+                        2,
+                        null,
+                        expectedReminderId = oldReminder,
+                    ),
+                )
+                sender.processOnce()
+                coVerify(exactly = 0) { client.dispatchOutbox(any(), any(), any()) }
+                bookings.scheduleRemindersForBooking(bookingId, changed.minus(Duration.ofDays(2)), zone)
+                assertEquals(1, scheduler.runOnce().queuedCount)
+                val currentReminder =
+                    ds.connection.use { connection ->
+                        connection.createStatement().use { statement ->
+                            statement.executeQuery("SELECT MAX(id) FROM booking_reminders").use { rs ->
+                                check(rs.next())
+                                rs.getLong(1)
+                            }
+                        }
+                    }
+                ds.connection.use { connection ->
+                    connection.prepareStatement("UPDATE booking_reminders SET status = 'PENDING' WHERE id = ?").use {
+                        it.setLong(1, currentReminder)
+                        it.executeUpdate()
+                    }
+                }
+                assertEquals(0, bookings.scheduleRemindersForBooking(bookingId, now, zone).pendingCount)
+                assertEquals(listOf("QUEUED", "CANCELED"), states(bookingId))
+                coEvery { client.dispatchOutbox(fixture.userId, "sendMessage", any()) } returns
+                    TelegramCallResult.Success(null)
+                sender.processOnce()
+                sender.processOnce()
+                assertEquals(listOf("ACCEPTED", "CANCELED"), states(bookingId))
+                assertEquals(emptyMap(), bookings.listReminderHistory(fixture.venueId + 1, listOf(bookingId)))
+                assertEquals(
+                    GuestAttendanceConfirmationStatus.STALE,
+                    bookings.confirmGuestAttendanceFromReminder(bookingId, fixture.userId, oldReminder, now).status,
+                )
+                assertEquals(
+                    GuestAttendanceConfirmationStatus.APPLIED,
+                    bookings.confirmGuestAttendanceFromReminder(bookingId, fixture.userId, currentReminder, now).status,
+                )
+                assertEquals(
+                    GuestAttendanceConfirmationStatus.ALREADY_CONFIRMED,
+                    bookings.confirmGuestAttendanceFromReminder(bookingId, fixture.userId, currentReminder, now).status,
+                )
+                var auditCount = 0
+                ds.connection.use { connection ->
+                    connection.createStatement().use { statement ->
+                        val query = "SELECT COUNT(*) FROM audit_log WHERE action = 'BOOKING_ATTENDANCE_CONFIRMED'"
+                        statement.executeQuery(query).use { rs ->
+                            check(rs.next())
+                            auditCount = rs.getInt(1)
+                        }
+                    }
+                }
+                assertEquals(1, auditCount)
+
+                val interrupted = createQueued()
+                val claim = outbox.claimBatch(1, now, Duration.ofSeconds(1)).single()
+                ds.connection.use { connection ->
+                    connection.prepareStatement("UPDATE telegram_outbox SET processed_at = ? WHERE id = ?").use {
+                        it.setTimestamp(1, Timestamp.from(now))
+                        it.setLong(2, claim.id)
+                        it.executeUpdate()
+                    }
+                }
+                now = now.plusSeconds(2)
+                sender.processOnce()
+                coVerify(exactly = 1) {
+                    client.dispatchOutbox(
+                        fixture.userId,
+                        "sendMessage",
+                        match {
+                            it.toString().contains("br_cancel:$bookingId:$currentReminder")
+                        },
+                    )
+                }
+                coVerify(exactly = 1) { client.dispatchOutbox(any(), any(), any()) }
+                assertEquals(listOf("UNKNOWN"), states(interrupted))
+                bookings.updateByVenue(interrupted, fixture.venueId, BookingStatus.CHANGED, scheduledAt = changed)
+                assertEquals(0, bookings.scheduleRemindersForBooking(interrupted, now, zone).pendingCount)
+
+                val retry = createQueued()
+                coEvery { client.dispatchOutbox(fixture.userId, "sendMessage", any()) } returns
+                    TelegramCallResult.Failure(429, "Too many requests", 10)
+                sender.processOnce()
+                assertEquals(listOf("RETRYING"), states(retry))
+                bookings.updateByVenue(retry, fixture.venueId, BookingStatus.CHANGED, scheduledAt = changed)
+                assertEquals(1, bookings.scheduleRemindersForBooking(retry, now, zone).pendingCount)
+                assertEquals(listOf("PENDING", "CANCELED"), states(retry))
+            }
+        }
+
     private fun migratedJdbcUrl(prefix: String): String {
         val jdbcUrl =
             "jdbc:h2:mem:$prefix-${UUID.randomUUID()};MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;" +
@@ -275,33 +461,35 @@ class BookingReminderWorkerTest {
         }
 
     private fun seedVenueAndUser(jdbcUrl: String): BookingFixture =
-        DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
-            val venueId =
-                connection.prepareStatement(
-                    """
-                    INSERT INTO venues (name, city, address, status)
-                    VALUES ('Booking Venue', 'City', 'Address', 'PUBLISHED')
-                    """.trimIndent(),
-                    Statement.RETURN_GENERATED_KEYS,
-                ).use { statement ->
-                    statement.executeUpdate()
-                    statement.generatedKeys.use { keys ->
-                        keys.next()
-                        keys.getLong(1)
-                    }
-                }
-            val userId = 424242L
+        DriverManager.getConnection(jdbcUrl, "sa", "").use(::seedVenueAndUser)
+
+    private fun seedVenueAndUser(connection: Connection): BookingFixture {
+        val venueId =
             connection.prepareStatement(
                 """
-                INSERT INTO users (telegram_user_id, username, first_name, updated_at)
-                VALUES (?, 'guest', 'Guest', CURRENT_TIMESTAMP)
+                INSERT INTO venues (name, city, address, status)
+                VALUES ('Booking Venue', 'City', 'Address', 'PUBLISHED')
                 """.trimIndent(),
+                Statement.RETURN_GENERATED_KEYS,
             ).use { statement ->
-                statement.setLong(1, userId)
                 statement.executeUpdate()
+                statement.generatedKeys.use { keys ->
+                    keys.next()
+                    keys.getLong(1)
+                }
             }
-            BookingFixture(venueId = venueId, userId = userId)
+        val userId = 424242L
+        connection.prepareStatement(
+            """
+            INSERT INTO users (telegram_user_id, username, first_name, updated_at)
+            VALUES (?, 'guest', 'Guest', CURRENT_TIMESTAMP)
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setLong(1, userId)
+            statement.executeUpdate()
         }
+        return BookingFixture(venueId = venueId, userId = userId)
+    }
 
     private fun insertUser(
         jdbcUrl: String,

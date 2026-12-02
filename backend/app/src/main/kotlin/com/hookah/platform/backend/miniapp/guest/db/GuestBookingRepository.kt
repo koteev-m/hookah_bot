@@ -2,6 +2,7 @@ package com.hookah.platform.backend.miniapp.guest.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.booking.defaultBookingDisplayZoneId
+import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.seating.SeatingRepository
 import com.hookah.platform.backend.miniapp.venue.seating.agreedInterval
 import com.hookah.platform.backend.miniapp.venue.seating.authorizeSeating
@@ -14,6 +15,8 @@ import com.hookah.platform.backend.miniapp.venue.seating.serviceWindow
 import com.hookah.platform.backend.telegram.TelegramOutboundClaimScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.Statement
@@ -113,6 +116,24 @@ enum class BookingReminderStatus {
     FAILED,
 }
 
+internal const val BOOKING_REMINDER_OUTBOX_PREFIX = "booking-reminder:"
+
+internal fun reminderMatchesAnchor(
+    key: String,
+    anchor: Instant?,
+): Boolean {
+    val parts = key.split(':')
+    return anchor != null && parts.getOrNull(5)?.toLongOrNull() == anchor.epochSecond &&
+        (parts.size == 6 || parts.getOrNull(6)?.toIntOrNull() == anchor.nano)
+}
+
+data class BookingReminderHistory(
+    val status: String,
+    val scheduledFor: Instant,
+    val processedAt: Instant?,
+    val current: Boolean,
+)
+
 enum class GuestAttendanceConfirmationStatus {
     APPLIED,
     ALREADY_CONFIRMED,
@@ -161,6 +182,81 @@ class GuestBookingRepository(
     private val visitRepository: VisitRepository? = null,
     private val checkpoint: (String, java.sql.Connection) -> Unit = { _, _ -> },
 ) {
+    suspend fun listReminderHistory(
+        venueId: Long,
+        bookingIds: List<Long>,
+    ): Map<Long, List<BookingReminderHistory>> {
+        if (bookingIds.isEmpty()) return emptyMap()
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        try {
+            return withContext(Dispatchers.IO) {
+                ds.connection.use { connection ->
+                    val placeholders = bookingIds.joinToString(",") { "?" }
+                    connection.prepareStatement(
+                        """
+                        SELECT br.booking_id, br.dedupe_key, br.scheduled_for, br.sent_at, br.updated_at,
+                               br.status AS reminder_status, o.status AS outbox_status, o.processed_at,
+                               o.last_error AS outbox_error,
+                               COALESCE(b.last_rescheduled_at, b.venue_confirmed_at) AS anchor_at
+                        FROM booking_reminders br
+                        JOIN bookings b ON b.id = br.booking_id
+                        LEFT JOIN telegram_outbox o ON o.dedupe_key = CONCAT('$BOOKING_REMINDER_OUTBOX_PREFIX', br.id)
+                        WHERE b.venue_id = ? AND br.policy_version = '$REMINDER_POLICY_M7C'
+                          AND br.booking_id IN ($placeholders)
+                        ORDER BY br.id DESC
+                        """.trimIndent(),
+                    ).use { statement ->
+                        statement.setLong(1, venueId)
+                        bookingIds.forEachIndexed { index, bookingId -> statement.setLong(index + 2, bookingId) }
+                        statement.executeQuery().use { rs ->
+                            buildList {
+                                while (rs.next()) {
+                                    val status = rs.getString("reminder_status")
+                                    val outbox = rs.getString("outbox_status")
+                                    val error = rs.getString("outbox_error")
+                                    val started = rs.getTimestamp("processed_at")
+                                    val pendingOutbox = outbox == "NEW" || outbox == "SENDING"
+                                    val state =
+                                        when {
+                                            status == "SENT" || outbox == "SENT" -> "ACCEPTED"
+                                            error == "BOOKING_REMINDER_STALE" -> "CANCELED"
+                                            error == "BOOKING_REMINDER_DELIVERY_UNKNOWN" -> "UNKNOWN"
+                                            pendingOutbox && started != null -> "UNKNOWN"
+                                            status == "CANCELED" -> "CANCELED"
+                                            outbox == "FAILED" -> "DELIVERY_FAILED"
+                                            outbox == "NEW" && error != null -> "RETRYING"
+                                            pendingOutbox -> "QUEUED"
+                                            status == "QUEUED" -> "UNKNOWN"
+                                            status == "FAILED" -> "ENQUEUE_FAILED"
+                                            else -> status
+                                        }
+                                    val processed =
+                                        rs.getTimestamp("sent_at") ?: started
+                                            ?: rs.getTimestamp("updated_at").takeIf { state != "PENDING" }
+                                    add(
+                                        rs.getLong("booking_id") to
+                                            BookingReminderHistory(
+                                                status = state,
+                                                scheduledFor = rs.getTimestamp("scheduled_for").toInstant(),
+                                                processedAt = processed?.toInstant(),
+                                                current =
+                                                    reminderMatchesAnchor(
+                                                        rs.getString("dedupe_key"),
+                                                        rs.getTimestamp("anchor_at")?.toInstant(),
+                                                    ) && status != "CANCELED" && state != "CANCELED",
+                                            ),
+                                    )
+                                }
+                            }.groupBy({ it.first }, { it.second })
+                        }
+                    }
+                }
+            }
+        } catch (_: SQLException) {
+            throw DatabaseUnavailableException()
+        }
+    }
+
     suspend fun getHoldMinutes(venueId: Long): Int {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
@@ -341,6 +437,7 @@ class GuestBookingRepository(
         comment: String?,
         venueZoneId: ZoneId = defaultBookingDisplayZoneId(),
         serviceDate: LocalDate? = null,
+        expectedReminderId: Long? = null,
     ): BookingRecord? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
@@ -355,6 +452,11 @@ class GuestBookingRepository(
                     }
                     val current = loadById(connection, bookingId) ?: return@bookingTransaction null
                     if (current.venueId != venueId || current.userId != userId || current.status !in ACTIVE_STATUSES) {
+                        return@bookingTransaction null
+                    }
+                    if (expectedReminderId != null &&
+                        findM7cReminderAnchorEpochSecond(connection, expectedReminderId, bookingId, userId) == null
+                    ) {
                         return@bookingTransaction null
                     }
                     val agreedEnd = validateSeatingBookingChange(connection, current, scheduledAt, partySize)
@@ -501,7 +603,8 @@ class GuestBookingRepository(
         bookingId: Long,
         venueId: Long,
         userId: Long,
-    ): BookingRecord? = updateStatus(bookingId, venueId, userId, BookingStatus.CANCELED)
+        expectedReminderId: Long? = null,
+    ): BookingRecord? = updateStatus(bookingId, venueId, userId, BookingStatus.CANCELED, expectedReminderId)
 
     suspend fun updateByVenue(
         bookingId: Long,
@@ -644,7 +747,8 @@ class GuestBookingRepository(
                     if (updated <= 0) {
                         return@bookingTransaction null
                     }
-                    if (effectiveStatus !in ACTIVE_STATUSES) {
+                    val changedTime = scheduledAt != null && scheduledAt != current.scheduledAt
+                    if (effectiveStatus !in ACTIVE_STATUSES || changedTime) {
                         cancelPendingReminders(connection, bookingId)
                     }
                     loadById(connection, bookingId)
@@ -820,6 +924,7 @@ class GuestBookingRepository(
         now: Instant,
         venueZoneId: ZoneId,
     ): BookingReminderScheduleResult {
+        connection.rows("SELECT id FROM bookings WHERE id = ? FOR UPDATE", bookingId) { it.getLong(1) }
         val booking =
             loadById(
                 connection,
@@ -831,9 +936,10 @@ class GuestBookingRepository(
             val canceledCount = cancelUnsentM7cReminders(connection, bookingId)
             return BookingReminderScheduleResult(0, 0, canceledCount)
         }
-        if (hasQueuedOrSentM7cReminder(connection, booking.id)) {
-            val canceledCount = cancelUnsentM7cReminders(connection, bookingId)
-            return BookingReminderScheduleResult(0, 0, canceledCount)
+        val anchor = booking.lastRescheduledAt ?: booking.venueConfirmedAt
+        cancelStaleQueuedReminders(connection, booking.id, anchor)
+        if (hasQueuedOrSentM7cReminder(connection, booking.id, anchor)) {
+            return BookingReminderScheduleResult(0, 0, 0)
         }
         val plan = buildReminderPlan(booking, now, venueZoneId)
         val keepDedupeKey =
@@ -1010,20 +1116,24 @@ class GuestBookingRepository(
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
             return withContext(Dispatchers.IO) {
-                ds.connection.use { connection ->
+                attendanceTransaction(ds) { connection ->
+                    lockAttendanceBooking(connection, bookingId, userId)
                     val expectedScheduleVersion =
                         findM7cReminderAnchorEpochSecond(
                             connection = connection,
                             reminderId = reminderId,
                             bookingId = bookingId,
                             userId = userId,
-                        ) ?: return@use GuestAttendanceConfirmationResult(GuestAttendanceConfirmationStatus.STALE)
+                        ) ?: return@attendanceTransaction GuestAttendanceConfirmationResult(
+                            GuestAttendanceConfirmationStatus.STALE,
+                        )
                     confirmGuestAttendanceInConnection(
                         connection = connection,
                         bookingId = bookingId,
                         userId = userId,
                         now = now,
                         expectedScheduleVersionEpochSeconds = expectedScheduleVersion,
+                        reminderId = reminderId,
                     )
                 }
             }
@@ -1038,6 +1148,7 @@ class GuestBookingRepository(
         userId: Long,
         now: Instant,
         expectedScheduleVersionEpochSeconds: Long?,
+        reminderId: Long? = null,
     ): GuestAttendanceConfirmationResult {
         val schedulePredicate =
             if (expectedScheduleVersionEpochSeconds == null) {
@@ -1077,7 +1188,20 @@ class GuestBookingRepository(
                 statement.executeUpdate()
             }
         if (updated > 0) {
-            val booking = loadById(connection, bookingId)
+            val booking = checkNotNull(loadById(connection, bookingId))
+            AuditLogRepository(dataSource).appendJson(
+                connection,
+                userId,
+                "BOOKING_ATTENDANCE_CONFIRMED",
+                "BOOKING",
+                bookingId,
+                buildJsonObject {
+                    put("venueId", booking.venueId)
+                    put("scheduledAt", booking.scheduledAt.toString())
+                    put("confirmedAt", now.toString())
+                    reminderId?.let { put("reminderId", it) }
+                },
+            )
             return GuestAttendanceConfirmationResult(
                 status = GuestAttendanceConfirmationStatus.APPLIED,
                 booking = booking,
@@ -1136,7 +1260,7 @@ class GuestBookingRepository(
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
             return withContext(Dispatchers.IO) {
-                ds.connection.use { connection ->
+                attendanceTransaction(ds) { connection ->
                     confirmGuestAttendanceInConnection(
                         connection = connection,
                         bookingId = bookingId,
@@ -1144,6 +1268,51 @@ class GuestBookingRepository(
                         now = now,
                         expectedScheduleVersionEpochSeconds = expectedScheduleVersionEpochSeconds,
                     )
+                }
+            }
+        } catch (_: SQLException) {
+            throw DatabaseUnavailableException()
+        }
+    }
+
+    private fun <T> attendanceTransaction(
+        ds: DataSource,
+        action: (java.sql.Connection) -> T,
+    ): T =
+        ds.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                action(connection).also { connection.commit() }
+            } catch (e: Exception) {
+                connection.rollback()
+                throw e
+            }
+        }
+
+    private fun lockAttendanceBooking(
+        connection: java.sql.Connection,
+        bookingId: Long,
+        userId: Long,
+    ) {
+        connection.rows("SELECT id FROM bookings WHERE id = ? AND user_id = ? FOR UPDATE", bookingId, userId) {
+            it.getLong(1)
+        }
+    }
+
+    suspend fun findActiveByReminder(
+        bookingId: Long,
+        userId: Long,
+        reminderId: Long,
+    ): BookingRecord? {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        try {
+            return withContext(Dispatchers.IO) {
+                attendanceTransaction(ds) { connection ->
+                    lockAttendanceBooking(connection, bookingId, userId)
+                    if (findM7cReminderAnchorEpochSecond(connection, reminderId, bookingId, userId) == null) {
+                        return@attendanceTransaction null
+                    }
+                    loadById(connection, bookingId)?.takeIf { it.status in REMINDER_ELIGIBLE_STATUSES }
                 }
             }
         } catch (_: SQLException) {
@@ -1392,11 +1561,19 @@ class GuestBookingRepository(
         venueId: Long,
         userId: Long,
         nextStatus: BookingStatus,
+        expectedReminderId: Long? = null,
     ): BookingRecord? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
             return withContext(Dispatchers.IO) {
                 bookingTransaction(ds, venueId) { connection ->
+                    if (expectedReminderId != null) {
+                        lockAttendanceBooking(connection, bookingId, userId)
+                        val anchor = findM7cReminderAnchorEpochSecond(connection, expectedReminderId, bookingId, userId)
+                        if (anchor == null) {
+                            return@bookingTransaction null
+                        }
+                    }
                     val updated =
                         connection.prepareStatement(
                             """
@@ -1765,23 +1942,64 @@ class GuestBookingRepository(
     private fun hasQueuedOrSentM7cReminder(
         connection: java.sql.Connection,
         bookingId: Long,
+        anchor: Instant?,
     ): Boolean =
         connection.prepareStatement(
             """
-            SELECT 1
-            FROM booking_reminders
-            WHERE booking_id = ?
-              AND policy_version = ?
-              AND status IN (?, ?)
-            LIMIT 1
+            SELECT br.dedupe_key, br.status AS reminder_status, o.status AS outbox_status,
+                   o.processed_at, o.last_error
+            FROM booking_reminders br
+            LEFT JOIN telegram_outbox o ON o.dedupe_key = CONCAT('$BOOKING_REMINDER_OUTBOX_PREFIX', br.id)
+            WHERE br.booking_id = ?
+              AND br.policy_version = ?
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, bookingId)
             statement.setString(2, REMINDER_POLICY_M7C)
-            statement.setString(3, BookingReminderStatus.QUEUED.name)
-            statement.setString(4, BookingReminderStatus.SENT.name)
-            statement.executeQuery().use { rs -> rs.next() }
+            statement.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val status = rs.getString("reminder_status")
+                    val outbox = rs.getString("outbox_status")
+                    val ambiguous = rs.getString("last_error") == "BOOKING_REMINDER_DELIVERY_UNKNOWN"
+                    if (status == "SENT" || outbox == "SENT" || ambiguous ||
+                        (outbox in setOf("NEW", "SENDING") && rs.getTimestamp("processed_at") != null) ||
+                        (
+                            status in setOf("PENDING", "QUEUED") && outbox in setOf("NEW", "SENDING") &&
+                                reminderMatchesAnchor(rs.getString("dedupe_key"), anchor)
+                        )
+                    ) {
+                        return@use true
+                    }
+                }
+                false
+            }
         }
+
+    private fun cancelStaleQueuedReminders(
+        connection: java.sql.Connection,
+        bookingId: Long,
+        anchor: Instant?,
+    ) {
+        val staleIds =
+            connection.rows(
+                """
+                SELECT br.id, br.dedupe_key FROM booking_reminders br
+                LEFT JOIN telegram_outbox o ON o.dedupe_key = CONCAT('$BOOKING_REMINDER_OUTBOX_PREFIX', br.id)
+                WHERE br.booking_id = ? AND br.policy_version = '$REMINDER_POLICY_M7C' AND br.status IN ('PENDING', 'QUEUED')
+                  AND (o.status IS NULL OR o.status IN ('NEW', 'SENDING'))
+                """.trimIndent(),
+                bookingId,
+            ) { it.getLong("id") to it.getString("dedupe_key") }
+                .filterNot { reminderMatchesAnchor(it.second, anchor) }
+        connection.prepareStatement(
+            "UPDATE booking_reminders SET status = 'CANCELED', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        ).use {
+            for ((id, _) in staleIds) {
+                it.setLong(1, id)
+                it.executeUpdate()
+            }
+        }
+    }
 
     private fun cancelUnsentM7cReminders(
         connection: java.sql.Connection,
@@ -1915,7 +2133,13 @@ class GuestBookingRepository(
                 updated_at = CURRENT_TIMESTAMP
             WHERE booking_id IN ($placeholders)
               AND (
-                  (policy_version = '$REMINDER_POLICY_M7C' AND status IN ('PENDING', 'FAILED', 'SKIPPED'))
+                  (policy_version = '$REMINDER_POLICY_M7C' AND (
+                    status IN ('PENDING', 'SKIPPED') OR (status = 'QUEUED' AND NOT EXISTS (
+                      SELECT 1 FROM telegram_outbox o
+                      WHERE o.dedupe_key = CONCAT('$BOOKING_REMINDER_OUTBOX_PREFIX', booking_reminders.id)
+                        AND o.status IN ('SENT', 'FAILED')
+                    ))
+                  ))
                   OR (policy_version = 'LEGACY' AND status = 'PENDING')
               )
             """.trimIndent(),
@@ -1941,6 +2165,8 @@ class GuestBookingRepository(
             anchorAt?.let {
                 append(':')
                 append(it.epochSecond)
+                append(':')
+                append(it.nano)
             }
         }
 
@@ -1952,13 +2178,14 @@ class GuestBookingRepository(
     ): Long? =
         connection.prepareStatement(
             """
-            SELECT br.dedupe_key
+            SELECT br.dedupe_key, COALESCE(b.last_rescheduled_at, b.venue_confirmed_at) AS anchor_at
             FROM booking_reminders br
             JOIN bookings b ON b.id = br.booking_id
             WHERE br.id = ?
               AND br.booking_id = ?
               AND b.user_id = ?
               AND br.policy_version = ?
+              AND br.status IN ('QUEUED', 'SENT')
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, reminderId)
@@ -1967,7 +2194,9 @@ class GuestBookingRepository(
             statement.setString(4, REMINDER_POLICY_M7C)
             statement.executeQuery().use { rs ->
                 if (rs.next()) {
-                    parseReminderAnchorEpochSecond(rs.getString("dedupe_key"))
+                    val key = rs.getString("dedupe_key")
+                    val anchor = rs.getTimestamp("anchor_at")?.toInstant()
+                    if (reminderMatchesAnchor(key, anchor)) parseReminderAnchorEpochSecond(key) else null
                 } else {
                     null
                 }

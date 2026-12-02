@@ -2015,25 +2015,25 @@ class TelegramKeyboardsTest {
         assertEquals("✅ Да, буду", buttons[0].text)
         assertEquals("br_ok:77:900", buttons[0].callbackData)
         assertEquals("🔄 Перенести", buttons[1].text)
-        assertEquals("br_reschedule:77", buttons[1].callbackData)
+        assertEquals("br_reschedule:77:900", buttons[1].callbackData)
         assertEquals("❌ Отменить", buttons[2].text)
-        assertEquals("br_cancel:77", buttons[2].callbackData)
+        assertEquals("br_cancel:77:900", buttons[2].callbackData)
     }
 
     @Test
     fun `confirmed booking reminder actions omit attendance callback`() {
-        val buttons = TelegramKeyboards.inlineBookingReminderConfirmedActions(77L).inlineKeyboard.flatten()
+        val buttons = TelegramKeyboards.inlineBookingReminderConfirmedActions(77L, 900L).inlineKeyboard.flatten()
 
         assertEquals(listOf("🔄 Перенести", "❌ Отменить"), buttons.map { it.text })
-        assertEquals(listOf("br_reschedule:77", "br_cancel:77"), buttons.map { it.callbackData })
+        assertEquals(listOf("br_reschedule:77:900", "br_cancel:77:900"), buttons.map { it.callbackData })
     }
 
     @Test
     fun `inline booking reminder cancel confirm renders confirm and back`() {
-        val buttons = TelegramKeyboards.inlineBookingReminderCancelConfirm(77L).inlineKeyboard.flatten()
+        val buttons = TelegramKeyboards.inlineBookingReminderCancelConfirm(77L, 900L).inlineKeyboard.flatten()
 
         assertEquals("✅ Да, отменить", buttons[0].text)
-        assertEquals("br_cancel_yes:77", buttons[0].callbackData)
+        assertEquals("br_cancel_yes:77:900", buttons[0].callbackData)
         assertEquals("↩️ Назад", buttons[1].text)
         assertEquals("br_back:77", buttons[1].callbackData)
     }

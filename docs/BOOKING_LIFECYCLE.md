@@ -336,7 +336,41 @@ Target reminder:
 Current vs target:
 - Current roadmap says M7c reminder code/tests and one controlled Telegram staging smoke passed, but runtime remains disabled by default and requires explicit opt-in.
 - Outbox enqueue means `QUEUED`, not Telegram-delivered.
-- Broader rollout, management UI and long-term reminder analytics are partial/future.
+- Broader rollout, owner enablement controls and long-term reminder analytics are partial/future.
+
+### Booking reminder operational history
+
+The Venue booking queue, under the existing `BOOKING_VIEW` permission, shows the
+reminder for the current schedule and a collapsible history of prior schedules.
+Timestamps use the venue display timezone. The guest's «Да, буду» response is
+shown separately and never changes the venue-controlled booking status. A
+successful response writes one scoped `BOOKING_ATTENDANCE_CONFIRMED` audit event
+with booking, venue, schedule and confirmation time, plus the reminder ID when
+the response came from a reminder. Replays leave the original response and audit
+intact. After a transfer the current response is reset; the audit preserves the
+previous response.
+
+- Scheduled, queued, retrying, accepted by Telegram, canceled, skipped, preparation
+  error, delivery error and unknown outcome are distinct. Accepted means a successful
+  Telegram API response. It does not prove that the guest has read the message.
+  The Venue API omits transport error details, message content and provider payloads.
+- Cancellation and rescheduling invalidate unsent reminders. A queued envelope is
+  checked again under the booking lock just before sending. If nothing was accepted,
+  a new eligible schedule can receive a replacement. A confirmed or indeterminate
+  send consumes the one-reminder allowance; automatic retries do not resend an
+  indeterminate Telegram attempt. Known retryable Telegram responses retain the
+  outbox backoff. The original delivery record remains available for diagnosis.
+- Reminder actions bind to their reminder. The final cancel or transfer write validates
+  that reminder again under the booking lock. Older unversioned action buttons send
+  the guest to «Мои брони» for the current booking.
+- The M7c local quiet window still applies to calculated send targets. This does not
+  guarantee when a delayed outbox retry will be accepted. Review retry-window policy
+  before operational admission. Stop old outbox workers before starting workers with
+  the new dispatch fence, so both versions cannot process the same rows. Confirm the
+  worker has capacity for its lock connection and the short independent marker write.
+- The existing rollout gate stays in force. Owner per-venue opt-in, who approves
+  activation, and operational monitoring ownership require a product decision.
+  Automatic no-show and expiry semantics remain separate and unchanged.
 
 ## Booking Chat
 

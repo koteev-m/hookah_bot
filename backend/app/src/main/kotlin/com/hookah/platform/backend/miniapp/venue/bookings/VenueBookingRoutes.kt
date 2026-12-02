@@ -7,6 +7,7 @@ import com.hookah.platform.backend.booking.defaultBookingDisplayZoneId
 import com.hookah.platform.backend.booking.formatBookingDisplayLabel
 import com.hookah.platform.backend.booking.resolveBookingDisplayZoneId
 import com.hookah.platform.backend.miniapp.guest.db.BookingRecord
+import com.hookah.platform.backend.miniapp.guest.db.BookingReminderHistory
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
@@ -104,6 +105,14 @@ private data class VenueBookingListResponse(
 )
 
 @Serializable
+private data class VenueBookingReminderDto(
+    val status: String,
+    val scheduledForDisplay: String,
+    val processedAtDisplay: String?,
+    val current: Boolean,
+)
+
+@Serializable
 private data class VenueBookingDto(
     val bookingId: Long,
     val displayNumber: Int? = null,
@@ -124,6 +133,7 @@ private data class VenueBookingDto(
     val comment: String? = null,
     val guestDisplayName: String? = null,
     val lastGuestConfirmationAt: String? = null,
+    val reminderHistory: List<VenueBookingReminderDto> = emptyList(),
 )
 
 fun Route.venueBookingRoutes(
@@ -171,13 +181,14 @@ fun Route.venueBookingRoutes(
                 throw ForbiddenException()
             }
             val bookings = guestBookingRepository.listActiveByVenue(venueId = venueId)
+            val reminders = guestBookingRepository.listReminderHistory(venueId, bookings.map { it.id })
             val zoneId = venueSettingsRepository.resolveZoneId(venueId, defaultBookingDisplayZoneId())
             val holdMinutes = guestBookingRepository.getHoldMinutes(venueId)
             call.respond(
                 VenueBookingListResponse(
                     items =
                         bookings.map { booking ->
-                            booking.toVenueBookingDto(zoneId = zoneId, holdMinutes = holdMinutes)
+                            booking.toVenueBookingDto(zoneId, holdMinutes, reminders[booking.id].orEmpty())
                         },
                 ),
             )
@@ -454,6 +465,7 @@ private suspend fun io.ktor.server.application.ApplicationCall.performVenueStatu
 private fun BookingRecord.toVenueBookingDto(
     zoneId: ZoneId,
     holdMinutes: Int,
+    reminderHistory: List<BookingReminderHistory>,
 ): VenueBookingDto {
     val localDateTime = scheduledAt.atZone(zoneId).toLocalDateTime()
     val effectiveDeadlineAt = arrivalDeadlineAt ?: scheduledAt.plus(Duration.ofMinutes(holdMinutes.toLong()))
@@ -475,6 +487,15 @@ private fun BookingRecord.toVenueBookingDto(
         comment = comment,
         guestDisplayName = guestDisplayName,
         lastGuestConfirmationAt = lastGuestConfirmationAt?.let { formatBookingNotificationTime(it, zoneId) },
+        reminderHistory =
+            reminderHistory.map {
+                VenueBookingReminderDto(
+                    it.status,
+                    formatBookingNotificationTime(it.scheduledFor, zoneId),
+                    it.processedAt?.let { at -> formatBookingNotificationTime(at, zoneId) },
+                    it.current,
+                )
+            },
     )
 }
 

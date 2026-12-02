@@ -116,6 +116,18 @@ function buildDom(root: HTMLDivElement): VenueBookingsRefs {
   return { status, refreshButton, list }
 }
 
+const reminderStatusLabels: Record<string, string> = {
+  PENDING: 'Запланировано',
+  QUEUED: 'В очереди на отправку',
+  RETRYING: 'Ожидает повторной отправки',
+  ACCEPTED: 'Принято Telegram',
+  CANCELED: 'Отменено',
+  SKIPPED: 'Пропущено по расписанию',
+  ENQUEUE_FAILED: 'Ошибка подготовки отправки',
+  DELIVERY_FAILED: 'Ошибка отправки',
+  UNKNOWN: 'Результат отправки неизвестен'
+}
+
 function canConfirm(booking: VenueBookingDto) {
   return booking.status === 'pending' || booking.status === 'changed'
 }
@@ -384,6 +396,23 @@ function renderBookings(
           text: `Гость подтвердил визит: ${guestConfirmationAt}`
         })
       )
+    }
+    if (booking.reminderHistory?.length) {
+      if (!guestConfirmationAt && (booking.status === 'confirmed' || booking.status === 'changed')) {
+        row.appendChild(el('p', { className: 'venue-order-sub', text: 'Гость пока не подтвердил визит.' }))
+      }
+      const history = el('details', { className: 'venue-order-sub' })
+      const current = booking.reminderHistory.find(event => event.current)
+      const summary = current ? reminderStatusLabels[current.status] ?? 'Статус неизвестен' : 'Нет для текущего времени'
+      history.appendChild(el('summary', { text: `Напоминание: ${summary}` }))
+      const events = el('ul')
+      for (const event of booking.reminderHistory) {
+        const at = event.processedAtDisplay ?? event.scheduledForDisplay
+        const label = reminderStatusLabels[event.status] ?? 'Статус неизвестен'
+        events.appendChild(el('li', { text: `${label} · ${at}${event.current ? '' : ' · прежнее напоминание'}` }))
+      }
+      history.appendChild(events)
+      row.appendChild(history)
     }
     if (reconciliation.status === 'READY_WITH_THREAD') {
       row.appendChild(el('p', { className: 'venue-order-sub', text: 'Есть переписка с гостем.' }))
