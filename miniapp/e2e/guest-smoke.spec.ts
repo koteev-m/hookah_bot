@@ -30629,6 +30629,30 @@ test('menu content deleting a pinned item explains removal and clears the saved 
   expect(api.getDeleteItemRequests()).toEqual([310])
 })
 
+test('venue favorites section adds a selected option only after explicit confirmation in an active visit', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const categories = buildDefaultGuestMenu()
+  const item = categories[0].items[0]
+  item.options = [{ id: 901, name: 'Манго', priceDeltaMinor: 5000, isAvailable: true }]
+  await mockGuestApi(page, { menuCategories: categories })
+  await page.route('**/api/guest/favorites/items?*', route => route.fulfill(jsonResponse({
+    items: [{ itemId: item.id, venueId: 1 }], nextCursor: null
+  })))
+  await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await page.getByRole('button', { name: 'Избранное · 1', exact: true }).click()
+  await page.getByRole('button', { name: 'Выбрать', exact: true }).click()
+  const details = page.getByRole('dialog', { name: item.name })
+  await details.getByRole('button', { name: /Манго/ }).click()
+  const cart = page.getByRole('button', { name: 'Корзина (1)', exact: true })
+  await expect(cart).toHaveCount(0)
+  await details.getByRole('button', { name: 'Добавить в корзину', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Избранное', exact: true })).toBeVisible()
+  await cart.click()
+  const lines = page.locator('.cart-item')
+  await expect(lines).toHaveCount(1)
+  await expect(lines).toContainText('Вариант: Манго')
+})
+
 test('menu P2-3 featured controls remain functional after category back', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   const categories = buildDefaultGuestMenu()

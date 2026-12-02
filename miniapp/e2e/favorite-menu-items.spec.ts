@@ -17,11 +17,18 @@ const portraitDescription =
   'Чёрный листовой чай с дольками лимона. Подаём в большом чайнике. ' +
   'Можно выбрать добавку и попросить заварить чай покрепче.'
 
-async function setup(page: Page, options: { saved?: boolean; paginate?: boolean; loseWrite?: boolean; gallery?: boolean } = {}) {
+async function setup(page: Page, options: {
+  saved?: boolean; paginate?: boolean; loseWrite?: boolean; gallery?: boolean; actor?: number; foreignVenue?: boolean
+} = {}) {
+  const userId = options.actor ?? actor
+  const initData = new URLSearchParams(telegramLaunchInitData)
+  initData.set('user', JSON.stringify({ id: userId, first_name: 'Fixture' }))
+  const token = userId === actor ? 'favorite-test-session' : 'other-favorite-session'
   const favorites = new Map<number, GuestFavoriteItemDto>(options.saved ? [[favorite.itemId, favorite]] : [])
   if (options.paginate) favorites.set(otherFavorite.itemId, otherFavorite)
   let targetAvailable = true
   let shouldLoseWrite = options.loseWrite
+  let failRead = false
   const reads: Array<{ venueId: string | null; cursor: string | null }> = []
   const writes: Array<{ method: string; path: string }> = []
   const commerceWrites: string[] = []
@@ -43,7 +50,7 @@ async function setup(page: Page, options: { saved?: boolean; paginate?: boolean;
         }
       } }
     })
-  }, { initData: telegramLaunchInitData, actor })
+  }, { initData: initData.toString(), actor: userId })
   await page.route('https://**/*', route => route.abort())
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
@@ -51,7 +58,7 @@ async function setup(page: Page, options: { saved?: boolean; paginate?: boolean;
     const method = request.method()
     const { pathname } = url
     if (pathname === '/api/auth/telegram') {
-      return route.fulfill({ json: { token: 'favorite-test-session', user: { telegramUserId: actor }, expiresAtEpochSeconds: 4_102_444_800 } })
+      return route.fulfill({ json: { token, user: { telegramUserId: userId }, expiresAtEpochSeconds: 4_102_444_800 } })
     }
     if (pathname === '/api/guest/table/restore') return route.fulfill({ json: { visitProtocol: 1, context: null } })
     if (pathname === '/api/guest/venue/101') {
@@ -81,10 +88,13 @@ async function setup(page: Page, options: { saved?: boolean; paginate?: boolean;
       return route.fulfill({ body: image, contentType: 'image/png' })
     }
     if (pathname === '/api/guest/favorites/items') {
+      if (request.headers().authorization !== `Bearer ${token}`) return route.fulfill({ status: 401 })
       const venueId = url.searchParams.get('venueId')
       const cursor = url.searchParams.get('cursor')
       reads.push({ venueId, cursor })
+      if (failRead) return route.fulfill({ status: 503, json: { error: { code: 'DATABASE_UNAVAILABLE' } } })
       const visible = [...favorites.values()].filter(item => item.itemId !== favorite.itemId || targetAvailable)
+      if (options.foreignVenue && venueId) visible.push({ ...otherFavorite, venueId: 202 })
       const items = options.paginate ? visible.filter(item => item.itemId === (cursor ? favorite.itemId : otherFavorite.itemId)) : visible
       return route.fulfill({ json: { items, nextCursor: options.paginate && !cursor ? opaqueCursor : null } })
     }
@@ -108,8 +118,153 @@ async function setup(page: Page, options: { saved?: boolean; paginate?: boolean;
     return route.fulfill({ json: { items: [], sections: [] } })
   })
 
-  return { reads, writes, commerceWrites, photoReads, opaqueCursor, setAvailable: (value: boolean) => { targetAvailable = value } }
+  return {
+    reads, writes, commerceWrites, photoReads, opaqueCursor,
+    setAvailable: (value: boolean) => { targetAvailable = value },
+    setReadFailure: (value: boolean) => { failRead = value }
+  }
 }
+
+test('venue favorites section follows confirmed changes and returns from the last removal', async ({ page }, testInfo) => {
+  const api = await setup(page, { gallery: true, foreignVenue: true })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(menu)
+  const categories = page.locator('.menu-category-list')
+  const section = categories.getByRole('button', { name: 'Избранное · 1', exact: true })
+  const tea = categories.getByRole('button', { name: /^Чай ·/ })
+  await expect(section).toHaveCount(0)
+  await tea.click()
+  const heart = page.getByTestId('favorite-menu-item-301')
+  await heart.click()
+  await expect(heart).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: '← К разделам меню' }).click()
+  await expect(categories.getByRole('button').first()).toHaveAccessibleName('Избранное · 1')
+  await page.screenshot({ path: testInfo.outputPath('menu-with-favorites.png'), scale: 'css' })
+  await section.click()
+  await expect(page.getByRole('heading', { name: 'Избранное', exact: true })).toBeVisible()
+  await expect(page.locator('.menu-item')).toHaveCount(1)
+  await expect(page.getByTestId('favorite-menu-item-302')).toHaveCount(0)
+  await expect(page.locator('.menu-item-photo-thumbnail img')).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('open-menu-favorites.png'), scale: 'css' })
+  const opener = page.getByRole('button', { name: 'Открыть позицию «Чай с лимоном»' })
+  await opener.click()
+  const details = page.getByRole('dialog', { name: 'Чай с лимоном' })
+  await details.getByRole('button', { name: /Лимон ·/ }).click()
+  await expect(details).toContainText('Опция: Лимон')
+  await expect(details.getByRole('button', { name: 'Добавить в корзину' })).toHaveCount(0)
+  await page.evaluate(() => (window as any).pressTelegramBack())
+  await expect(opener).toBeFocused()
+  await expect(details).toBeHidden()
+  await heart.press('Enter')
+  await expect(categories.getByRole('heading')).toBeFocused()
+  await expect(categories.getByRole('button', { name: /Избранное/ })).toHaveCount(0)
+  await tea.click()
+  await expect(heart).toHaveAttribute('aria-pressed', 'false')
+  expect(api.writes.map(write => write.method)).toEqual(['POST', 'DELETE'])
+  expect(api.commerceWrites).toEqual([])
+})
+
+test('venue favorites distinguish failed reads, stop-list and a different guest', async ({ page, context }) => {
+  const api = await setup(page, { saved: true })
+  api.setReadFailure(true)
+  await page.goto(menu)
+  const section = page.getByRole('button', { name: 'Избранное · 1', exact: true })
+  const refresh = page.getByRole('button', { name: 'Обновить', exact: true })
+  const error = page.getByText('Не удалось загрузить избранное. Нажмите «Обновить».')
+  await expect(error).toBeVisible()
+  await expect(section).toHaveCount(0)
+  api.setReadFailure(false)
+  await refresh.click()
+  await expect(section).toBeVisible()
+  await section.click()
+  api.setReadFailure(true)
+  await refresh.click()
+  await expect(error).toBeVisible()
+  await expect(page.getByTestId('favorite-menu-item-301')).toBeDisabled()
+  await expect(page.getByRole('heading', { name: 'Избранное', exact: true })).toBeVisible()
+  api.setReadFailure(false)
+  api.setAvailable(false)
+  await refresh.click()
+  await expect(page.getByRole('heading', { name: 'Выберите раздел меню' })).toBeVisible()
+  await expect(section).toHaveCount(0)
+  api.setAvailable(true)
+  await refresh.click()
+  await expect(section).toBeVisible()
+  expect(api.writes).toEqual([])
+
+  const otherGuest = await context.newPage()
+  const otherApi = await setup(otherGuest, { actor: actor + 1, foreignVenue: true })
+  await otherGuest.goto(menu)
+  await otherGuest.getByRole('button', { name: /^Чай ·/ }).click()
+  await expect(otherGuest.getByTestId('favorite-menu-item-301')).toHaveAttribute('aria-pressed', 'false')
+  await otherGuest.getByRole('button', { name: '← К разделам меню' }).click()
+  await expect(otherGuest.locator('.menu-category-list').getByRole('button', { name: /Избранное/ })).toHaveCount(0)
+  expect(otherApi.reads).toContainEqual({ venueId: '101', cursor: null })
+  await expect(section).toBeVisible()
+})
+
+test('venue favorites restore focus when the last removal completes behind item details', async ({ page }) => {
+  await setup(page, { saved: true })
+  let confirmRemoval!: () => void
+  const responseGate = new Promise<void>(resolve => { confirmRemoval = resolve })
+  await page.route('**/api/guest/favorites/items/301', async route => {
+    await responseGate
+    await route.fallback()
+  })
+  await page.goto(menu)
+  const section = page.getByRole('button', { name: 'Избранное · 1', exact: true })
+  await section.click()
+  const removal = page.waitForRequest(request => request.method() === 'DELETE' && request.url().endsWith('/favorites/items/301'))
+  await page.getByTestId('favorite-menu-item-301').click()
+  await removal
+  await page.getByRole('button', { name: 'Открыть позицию «Чай с лимоном»' }).click()
+  const details = page.getByRole('dialog', { name: 'Чай с лимоном' })
+  await expect(details).toBeVisible()
+  confirmRemoval()
+  await expect(page.locator('.menu-category-list h4')).toHaveText('Выберите раздел меню')
+  await expect(details).toBeVisible()
+  await details.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Выберите раздел меню' })).toBeFocused()
+  await expect(section).toHaveCount(0)
+})
+
+test('venue favorites discard a pending response from the previous venue', async ({ page }) => {
+  await setup(page, { saved: true })
+  let releaseOldRead!: () => void
+  const responseGate = new Promise<void>(resolve => { releaseOldRead = resolve })
+  let completeOldRead!: () => void
+  const oldReadComplete = new Promise<void>(resolve => { completeOldRead = resolve })
+  const isOldVenueRead = (url: URL) =>
+    url.pathname === '/api/guest/favorites/items' && url.searchParams.get('venueId') === '101'
+  await page.route(isOldVenueRead, async route => {
+    await responseGate
+    try {
+      await route.fulfill({ json: { items: [favorite], nextCursor: null } })
+    } finally {
+      completeOldRead()
+    }
+  })
+  await page.route('**/api/guest/venue/202', route => route.fulfill({
+    json: { venue: { id: 202, name: 'Второе заведение', city: 'Казань', isFavorite: false } }
+  }))
+  await page.route('**/api/guest/venue/202/menu', route => route.fulfill({
+    json: { categories: [{ id: 301, name: 'Второе меню', items: [{
+      id: 9001, name: 'Другой чай', priceMinor: 18000, currency: 'RUB', isAvailable: true
+    }] }] }
+  }))
+  const oldRead = page.waitForRequest(request => isOldVenueRead(new URL(request.url())))
+  await page.goto(menu)
+  await oldRead
+  await page.evaluate(() => { location.hash = '#/venue/202?browseMenu=1' })
+  await page.getByRole('button', { name: /^Второе меню ·/ }).click()
+  const otherHeart = page.getByTestId('favorite-menu-item-9001')
+  await expect(otherHeart).toBeEnabled()
+  releaseOldRead()
+  await oldReadComplete
+  await expect(otherHeart).toHaveAttribute('aria-pressed', 'false')
+  await page.getByRole('button', { name: '← К разделам меню' }).click()
+  await expect(page.locator('.menu-category-list').getByRole('button', { name: /Избранное/ })).toHaveCount(0)
+})
 
 test('menu favorite reconciles a lost response and details return to the favorites profile', async ({ page }) => {
   const api = await setup(page, { loseWrite: true })
