@@ -93,7 +93,7 @@ implementation epic. No pilot smoke is performed by this documentation task.
 
 Актуальный post-fix snapshot:
 
-- Guest catalog до QR не показывает заказное `🍽 Меню`; структурированное меню доступно только после QR/table context.
+- Guest catalog и карточки ведут к публичному меню в разрешённых сценариях. Просмотр структурированного меню без QR остаётся read-only; для заказа нужен действующий контекст стола.
 - Guest table context cleanup is CLOSED / staging smoke passed: real Telegram Mini App QR opens the correct venue/table context, while route/copy address/booking actions are hidden in table context and remain available on the pre-visit venue card.
 - Guest table session exit is CLOSED / staging smoke passed: `🚪 Завершить визит` exits only the current Telegram user context through `guest_table_session_exits`; shared `table_sessions` rows remain physical-table/session scoped and are still expired by TTL cleanup.
 - `ℹ️ Информация` и `📖 Фото-меню` разделены от `🍽 Заказного меню` в Telegram bot и Mini App.
@@ -105,14 +105,14 @@ implementation epic. No pilot smoke is performed by this documentation task.
   owner-confirmed iPhone Telegram acceptance on 2026-11-01. See the bounded
   [acceptance record](TESTING_QA_SMOKE_STRATEGY.md#recorded-pdf-staging-acceptance--2026-11-01).
   Broader media/storage and production admission remain open. Structured menu-item
-  photos/descriptions/thumbnails and option/flavor media remain separately **MISSING / FUTURE**.
+  photos, descriptions and thumbnails already have merged implementations. Option/flavor media remains future. Production admission and device evidence stay scoped in §13 and the media contract.
 - Venue Owner/Manager/Staff входят в Venue Mini App через inline `web_app` button, чтобы Telegram WebView передавал `initData`.
 - STAFF может закрывать счёт/заказ и управлять операционным stop-list по позициям/вкусам, но не может управлять скидками, исключениями, структурой/контентом меню, столами, персоналом или настройками.
 - STAFF booking policy разделён: STAFF видит брони и отмечает `Гость пришёл` / `Не пришёл` only for confirmed bookings, а confirm/cancel/change/message/settings остаются MANAGER/OWNER.
 - Venue Mini App booking card opens a persisted booking conversation thread: venue messages, Guest Bot replies and Guest Mini App replies share one source of truth; staff chat remains a notification mirror. M4A staging smoke passed after UX polish. The current review-ready slice is **BOOKING CONVERSATION UX / DISTINCT LABELS, INBOX AND UNREAD DISCOVERABILITY / MVP IMPLEMENTED / LOCAL VALIDATION PASSED / REVIEW REQUIRED BEFORE COMMIT**. It renames the Venue inbox to `Переписки`, keeps `BOOKING_THREAD` plus `VENUE_CHAT` separate from `Поддержка`, adds authoritative booking labels and uses the actor/thread `last_read_message_id` cursor as sole unread authority; `last_read_at` is metadata only. Independent review, green Actions, PostgreSQL V126/H2 V127 rollout and a fresh staging smoke are still required; the earlier integrity release is historical and remains separately review-required, not done.
 - Guest Communication UX / Support Tickets MVP is CLOSED after smoke: canonical model is `BOOKING_CHAT`, `VENUE_CHAT`, `SUPPORT_TICKET`, `STAFF_CALL` in `docs/COMMUNICATION_MODEL.md`; Guest nav is `Чаты` / `Помощь`; catalog and venue detail `Задать вопрос` opens/reuses `VENUE_CHAT`; booking `Открыть переписку` remains `BOOKING_CHAT`; Support tickets are separated through `SUPPORT_TICKET`; Platform sees support tickets but not ordinary venue chats; Staff sees neither support tickets nor ordinary venue chats; table context keeps `Вызвать персонал` as the live operational flow; support/venue chat creation and replies do not post to staff-chat and guest create/reply routes are rate-limited.
 - Platform cockpit docs are current in `docs/PLATFORM_COCKPIT.md`: Platform Mode is the cockpit for venues, onboarding, lifecycle, owner/access, billing/subscriptions/invoices, Support Center and analytics/audit. Manual billing, support-ticket MVP and the bounded onboarding/ownership cockpit are release-closed; placements/analytics, real acquiring/Stars, recurring payments and advanced support remain future/partial.
-- Growth/retention docs are current in `docs/GROWTH_RETENTION.md`: Guest History, Post-Visit Feedback, venue-only Favorites, Simple Promotions, Happy Hours and the listed promotion audit/UX slices are closed. Repeat Phase 1 is locally validated with deferred manual smoke; Gift still needs review/CI/staging closure. Favorite-item backend/API/Telegram, Nth Hookah loyalty and manual placement foundations exist, so they are not blank future features; their Mini App/product/release outcomes are cataloged in Section 13. Persistent templates, consent/campaigns, advanced recommendations, promo codes, referrals, paid-ad productization and broader analytics remain open/deferred.
+- Growth/retention docs are current in `docs/GROWTH_RETENTION.md`: Guest History, Post-Visit Feedback, venue-only Favorites, Simple Promotions, Happy Hours and the listed promotion audit/UX slices are closed. Repeat Phase 1 is locally validated with deferred manual smoke; Gift still needs review/CI/staging closure. Favorite-item backend/API/Telegram, Nth Hookah loyalty and manual placement foundations exist, so they are not blank future features; the merged favorite-item Mini App flows and separate loyalty/placement admission outcomes are cataloged in Section 13. Persistent templates, consent/campaigns, advanced recommendations, promo codes, referrals, paid-ad productization and broader analytics remain open/deferred.
 - Staff profiles, Today Shift, optional Staff Schedule and future staff tips are canonical in
   `docs/STAFF_PROFILES_SHIFTS_TIPS.md`:
   `STAFF OPERATIONS SLICE A / MANAGER PARITY + SHIFT TIME DEFAULTS / DONE / MVP /
@@ -240,7 +240,7 @@ Launch focus:
 - webhook/outbox/staff notification monitoring;
 - fallback/error paths;
 - pilot venue runbook.
-- growth/retention remains `SPEC UPDATED / PARTIAL-FUTURE` overall in `docs/GROWTH_RETENTION.md`; History, Feedback, venue Favorites, Simple Promotions and Happy Hours are closed, Repeat has deferred manual smoke, and Gift remains release-open. Favorite-item and Nth Hookah loyalty foundations exist but their broader Mini App/product/release outcomes are not done.
+- growth/retention remains `SPEC UPDATED / PARTIAL-FUTURE` overall in `docs/GROWTH_RETENTION.md`; History, Feedback, venue Favorites, Simple Promotions and Happy Hours are closed, Repeat has deferred manual smoke, and Gift remains release-open. Favorite items are in main across Bot, menu and profile; the venue Favorites section still has device acceptance open. Nth Hookah productization is tracked separately.
 
 ### Guest Flow
 
@@ -270,7 +270,7 @@ Done:
 
 Remaining P1/P2:
 
-- remaining guest growth/retention from `docs/GROWTH_RETENTION.md`: Repeat Phase 1 has deferred manual smoke; Gift awaits review/CI/staging; favorite-item Mini App/options, loyalty productization audit, recommendations, persistent templates, consent and campaigns remain. Venue favorites, History, Feedback, Simple Promotions and Happy Hours stay in regression;
+- remaining guest growth/retention from `docs/GROWTH_RETENTION.md`: Repeat Phase 1 has deferred manual smoke; Gift awaits review/CI/staging; saved option combinations, loyalty productization audit, recommendations, persistent templates, consent and campaigns remain. Venue favorites, History, Feedback, Simple Promotions and Happy Hours stay in regression;
 - richer profile/promotions/loyalty polish in Mini App only after the underlying product/accounting rules are implemented and smoked;
 - richer active order display with totals/promo/loyalty parity where needed;
 - booking create/confirm/change/cancel smoke passed for current staging MVP; keep it in regression smoke after future booking changes.
@@ -490,7 +490,7 @@ Milestones:
 | --- | --- | --- | --- | --- |
 | P1 ACTIVE | Bot-to-Mini-App Parity Program | Bot selected-venue hub already has sections `Работа смены`, `Настройка заведения`, `Статистика`, `Продвижение`, `Предпросмотр для гостя`; Venue Mini App has M1 IA shell, M2 read-only `Статистика`, M3 booking queue/lifecycle, M4A booking conversation threads, M4B/M4C inbox lifecycle, M5 staff-call lifecycle plus ACK/DONE audit hardening, M6 staff-chat diagnostics/unlink and M7a booking hold settings closed. Guest Mini App M7b `Мои брони` is implemented with code/test/e2e evidence and staging visual parity for Bot `/my` label/time/deadline; real two-account Telegram isolation remains unverified. M7c adaptive reminders passed a controlled real Telegram staging smoke and is still disabled by default for rollout. M8a/M8b-Free structured public profile/card settings is CLOSED after provider-free staging smoke; Yandex adapters remain disabled and optional. M9b schedule parity plus M9b.1/M9b.2/M9b.3 improvements are CLOSED / staging smoke passed. Simple Venue Promotions Phase 1 and Executable Promotions Phase 2 / Happy Hours Percent are DONE / STAGING-SMOKE-PASSED; Gift parity is `GIFT_WITH_ITEM BOT/MINIAPP PARITY / MVP IMPLEMENTED / LOCAL VALIDATION PASSED / REVIEW REQUIRED BEFORE COMMIT` and awaits independent review, CI and staging. Platform Owner Invite / ADMIN Semantics Hardening, Platform Venue OWNER Revocation, H2/PostgreSQL active-order + personal-tab uniqueness fidelity, Mini App mutation / operational verification closure pack and Guest Communication UX / Support Tickets MVP are CLOSED / validated. Unified Guest Preview Phase 2.1 is **DONE / MVP / STAGING-SMOKE-PASSED** under one `Предпросмотр для гостя` entry and one backend-selected `PUBLISHED_PUBLIC` / `PRIVATE_DRAFT` endpoint. Full map is in `docs/audit/VENUE_BOT_TO_MINIAPP_PARITY_PROGRAM.md`. | Bot and Mini App are two clients over one backend; required core surfaces must be aligned or documented as intentional exceptions. Mini App should show only backend-backed functionality. Functional correctness stays ahead of broad visual redesign while core blocks are still being closed. | Keep M7b two-account isolation, M7c reminder flow, M8b public card/location settings, M9b schedule validation, owner invite, owner revoke, H2 uniqueness fidelity, Mini App mutation/fallback payload, staff-call ACK/DONE actor audit evidence, communication split/support-ticket routing, promotion cross-surface parity and unified preview RBAC/privacy/dirty-state/stale-state behavior in regression. Keep structured venue-initiated reschedule proposals, media-section authoring and advanced support automation/diagnostics as separate future work. |
 | PARTIAL / PDF INLINE UX STAGING-SMOKE-PASSED | Venue/Public Card Media Management | OWNER/MANAGER direct Mini App JPEG/PNG/PDF picker, sequential upload results, replace/delete and attachment/section visibility are implemented on selected staging R2. Guest/Published Preview use guarded public delivery; Draft uses authenticated scoped delivery. PDF Inline UX has bounded owner-confirmed iPhone acceptance on release `099a5b7a9ab3d8e9a03b352daf548b5858d056ec`; legacy Bot media remains supported. | One existing registry, safe validation/lifecycle and no raw refs. | Preserve regression; do not infer separate PASS for error/download, provider failure, OOM, physical deletion or restore. See Media and QA acceptance records. |
-| STAGING R2 IMPLEMENTED / BROADER OPERATIONS OPEN | Venue Mini App Media Upload & Management Foundation | Existing private staging R2 is selected and enabled; information-media upload/API/storage lifecycle and isolated PDF worker are implemented and deployed. Structured menu-item photo/description/thumbnail and option/flavor media remain future; staff photos have a separate partial acceptance contract. | `docs/MEDIA_STORAGE_UPLOAD.md`: preserve the shared information-media registry and legacy Telegram compatibility; keep source-safe delivery and separate surface boundaries. | Production admission, remaining R2 permission/operating policy, backup/restore, physical cleanup and unreported live/device cases need their own evidence. No new provider decision blocks this staging slice. |
+| STAGING R2 IMPLEMENTED / BROADER OPERATIONS OPEN | Venue Mini App Media Upload & Management Foundation | Existing private staging R2 is selected and enabled; information-media upload/API/storage lifecycle and isolated PDF worker are implemented and deployed. Structured menu-item photo/description/thumbnail are in main under the separate menu media contract. Option/flavor media is future; staff photos have a separate partial acceptance contract. | `docs/MEDIA_STORAGE_UPLOAD.md`: preserve the shared information-media registry and legacy Telegram compatibility; keep source-safe delivery and separate surface boundaries. | Production admission, remaining R2 permission/operating policy, backup/restore, physical cleanup and unreported live/device cases need their own evidence. No new provider decision blocks this staging slice. |
 | P1 CLOSED | Staff-chat main order vs doporders clarity | Product spec already models `order_batches` with statuses; Venue Mini App can show batches, and live staff-chat now separates the main order and doporders/add-batches in one message. Staging smoke passed: one live message, venue-local time without `UTC`, separate blocks and clear batch statuses/actions. | One live staff-chat message stays canonical, visually separates the main order and each doporder/add-batch, shows batch status, and applies action buttons to the correct operational context. | Keep in regression smoke. Preserve `OrderBillSnapshot` as money source. |
 | P1 LOCAL REVIEW / iPHONE SMOKE OPEN | Guest table session persistence/restore | REVIEW-11 serializes paid extensions across all bills at the table, scopes dev reset to the venue’s retired sessions and covers quick orders and reorders with recipient-bound staff notifications. Staff-recorded seatings use the agreed floor end. Earlier fixes preserve refused submission keys, tab access and table-linked support. Control review and device acceptance are pending. The saved visit is verified exactly. Discovery prefers a confirmed Bot visit and requires an unambiguous table. A server-issued participation generation scopes each new local draft and guards delayed exits. Local checks cover passive TTL, two venues, closed orders, retry and lost committed responses. | A returning guest can resume the same active visit and device cart after closing Telegram. | Control review of `HT-GUEST-VISIT-RESTORE-REVIEW-FIX-11`, followed by [iPhone acceptance](DEFERRED_MANUAL_SMOKE_BACKLOG.md#guest-visit-cold-restart-manual-001) on an authorized build. |
 | P1 CLOSED | Guest Table Context UX Cleanup / Feature-gated Extension Module | Real Telegram Mini App staging smoke confirmed active QR table context, no prominent route/copy address/booking actions in table context, preserved pre-visit venue-card address/route/copy/booking actions, and extension visibility tied to active order/bill availability. | Guests in table context see orderable actions only; `Продление работы заведения` appears only when the current active order/state makes it actionable and disappears after bill/order close. | Keep pre-QR vs table-context action separation and extension gating in regression. Do not expose extension as a menu/cart/order-batch item. |
@@ -536,37 +536,7 @@ Post-M9b.3 checkpoint: M9a Deployment SSH Reliability Hardening is CLOSED / stag
 
 ### Internal AI Assistant Core
 
-Status: `DONE / HARDEN`.
-
-Done:
-
-- `AiAssistantService`;
-- `AiAssistantClient`;
-- `FakeAiAssistantClient`;
-- OpenAI provider behind feature flag;
-- `AiToolRegistry`;
-- `AiContextAssembler`;
-- `AiAuditLogger`;
-- `AiTelegramHandler`;
-- OWNER/MANAGER `🤖 Помощник`;
-- marketing contextual assistant entry;
-- promotion diagnostics;
-- draft promotion text;
-- draft review reply;
-- draft banner text;
-- read-only summaries for promotion, feedback, loyalty and orders;
-- audit metadata;
-- STAFF denied;
-- no write actions.
-
-Hardening still needed:
-
-- rate limits enforced and tested end-to-end;
-- timeout/error UX for real provider;
-- provider fallback behavior;
-- audit review/export for operations;
-- no-mutation regression tests for every AI tool;
-- diagnostics expansion: loyalty, placements/top, Mini App access/initData, onboarding.
+The existing Owner/Manager assistant and its readiness gaps are recorded in [§8](#8-ai-roadmap-integrated-with-product-roadmap) and `AI-CORE-HARDENING-001`. Package F sets the order of future work.
 
 ## 4. Launch Rule
 
@@ -590,197 +560,21 @@ Not required for first launch:
 - Bot-to-Bot agents;
 - autonomous AI write actions.
 
-## 5. Unified Phase Order
+## 5. Unified Delivery Program
 
-### Phase 1 — Launch Stabilization For Bot + Mini App Core
+Пакеты A–G группируют оставшуюся работу по приёмочному результату. [Реестр §13](#13-master-remaining-work-inventory) сохраняет исходные ID, статусы, историю и доказательства. Пакет допускает несколько поставок с отдельными проверками и выпуском, если различаются права, финансовые контракты, миграции или эксплуатационные риски. В каждой поставке вместе проверяются нужные серверные операции, Bot/Mini App, ошибки и разрешения. Группировка не меняет приоритеты реестра, не разрешает реализацию и не делает все P1 условиями любого пилота. Подтверждённые сценарии остаются регрессиями, а дефекты денег, доступа или потери данных по результатам пилота имеют приоритет.
 
-Goal: finish pilot readiness without new product scope.
+| Пакет | Результат и действующие записи | Зависимости и открытые решения | Критерий приёмки |
+| --- | --- | --- | --- |
+| **A. Надёжные выпуски и пилот** | Воспроизводимый выпуск и проверяемый пилот. `QA-PILOT-READINESS-001`, `QA-RBAC-DIRECT-DENIAL-001`, `QA-TG-FALLBACK-SMOKE-001`, `QA-STAFF-CHAT-PILOT-001`, `OPS-PRODUCTION-RUNBOOK-001`, `OPS-BACKUP-RESTORE-001`, `OPS-OBSERVABILITY-001`. Кандидат `HT-CI-POLICY-B-APT-STABILITY-001` касается конкретного сетевого сбоя apt, прошедшего при повторе без правок. [Job Policy B](https://github.com/koteev-m/hookah_bot/actions/runs/46671251463/job/142726758036) | Точный артефакт, действующие gates и runbook, проверенные роли и выбор площадки. Объём пилота, допуск production и работа над APT требуют отдельного решения. Один сбой не объясняет прежние ошибки compose-cutover. | Обязательные gates не ослаблены. По согласованному релизу есть доказательства Guest QR → корзина → заказ → персонал → счёт, Venue/Platform, отказов доступа, оповещений, восстановления и наблюдаемости в согласованных средах. Ранее подтверждённые проверки переиспользуются в границах их доказательств. |
+| **B. Бронирование и обслуживание визита** | Первая поставка после согласования политики связывает напоминание, ответ гостя, рабочий статус и историю доставки. `BOOKING-REMINDER-ROLLOUT-001`, `BOOKING-NO-SHOW-AUTOMATION-001`, `BOOKING-AUDIT-EVENTS-001`, `BOOKING-QUEUE-POLISH-001`, `QA-BOOKING-ISOLATION-001`, `STAFF-CALL-OPS-POLISH-001`, `ORDER-SESSION-CLOSE-POLICY-001`, `ORDER-TAB-LIFECYCLE-001`. Остальные Booking/Venue/Order записи остаются в §13. | [Lifecycle](BOOKING_LIFECYCLE.md), существующий worker и delivery controls. Открыты право включения, аудит и мониторинг. Owner per-venue opt-in с операционной видимостью для Manager — предложение. Автоматические `EXPIRED`/`NO_SHOW`, предзаказ и исключительное завершение с долгом требуют отдельных решений. Физическое освобождение стола отделено от расчёта и закрытия счёта. | Разрешённое напоминание идемпотентно, соблюдает quiet hours, ответ и доставка диагностируются. Повтор, чужой пользователь или заведение не меняют состояние. Действующие ручные статусы, долг и история оплаченных счетов сохраняются. |
+| **C. Коммерческий цикл заведения** | Исправление неоплаченного счёта и восстановление доступности по правильной причине. Затем воронка заявки, подключения и оплаты. `BILLING-INVOICE-VOID-REISSUE-001`, `BILLING-SUSPENSION-PROVENANCE-001`, `BILLING-VENUE-AVAILABILITY-UX-001`, `PLATFORM-GTM-PIPELINE-001`, `PLATFORM-LIFECYCLE-NORMALIZATION-001`, `PLATFORM-OWNER-TRANSFER-001`. | [Platform Cockpit](PLATFORM_COCKPIT.md), действующие подписки, аудит и причина блокировки. Финансовые исключения, provider/Stars/recurring, тарифы и правила передачи владельца открыты. Провайдер нужен соответствующему онлайн-оплатному сценарию, ручная коррекция имеет отдельный контракт. | Корректируется только допустимый неоплаченный счёт, оплаченная история неизменна. Погашение долга не снимает ручную блокировку. Состояния и следующие действия видимы надлежащим ролям; действует неблокирующее правило `PAST_DUE`. |
+| **D. Продвижение и удержание** | Детерминированная совместимость стимулов, явные предпочтения уведомлений и работающая отписка. `GROWTH-PROMO-COMPAT-001`, `GROWTH-NOTIFICATION-CONSENT-001`, `GROWTH-FAVORITE-MENU-001`, `REPEAT-MANUAL-001`, `PLATFORM-PLACEMENTS-PARITY-001`; дальнейшие `GROWTH-CAMPAIGNS-001`, `GROWTH-PROMO-CODE-001`, лояльность, рекомендации, рефералы и платные размещения по §13. | [Growth](GROWTH_RETENTION.md), канонический расчёт и изоляция данных. Открыты приоритеты скидок/подарков, области consent, правила персонализации и коммерческие условия. Транзакционные напоминания, маркетинг, персонализация и передача данных ИИ имеют разные основания. | Пограничные скидки и подарки воспроизводимы в серверном расчёте. Проверены согласие, отказ, отписка и отсутствие отправки без полномочий. Карточки, избранное и ручные размещения сохраняют подтверждённое поведение. |
+| **E. Данные и инциденты** | Достоверные события и отчёты, безопасный просмотр аудита и видимые обращения, требующие реакции. `ANALYTICS-EVENT-COVERAGE-001`, `ANALYTICS-PLATFORM-DASHBOARD-001`, `VENUE-STATS-ADVANCED-001`, `PLATFORM-AUDIT-VIEWER-001`, `SUPPORT-AUTOMATION-001`, `SUPPORT-ADVANCED-001`, `PLATFORM-HEALTH-001`, `NOTIFY-DELIVERY-HISTORY-001`. | [Analytics](ANALYTICS_EVENTS.md), канонические доменные факты и [коммуникации](COMMUNICATION_MODEL.md). Открыты охват событий, период хранения и уровни доступа к аудиту, SLA и эскалация. Новые события добавляются с конкретными сценариями, просмотр аудита отделён от изменения его обязательности. | Для выбранного случая сверены источник, период, полнота и цифры; безопасно доступны автор, причина и статус. Денежные данные, переписки, приватные поля и уведомления остаются в своих контурах. |
+| **F. Практически полезный ИИ** | Проверенная помощь существующего Owner/Manager, затем публичный поиск в основном Bot/Mini App. `AI-CORE-HARDENING-001`, `AI-OWNER-ONBOARDING-001` для будущих черновиков, `AI-GUEST-CONCIERGE-001`; подтверждаемые действия рассматриваются отдельно по `AI-AUTONOMOUS-WRITES-001`. | Проверенные read models, действующие роли, публичная готовность каталога и безопасные переходы. Открыты набор инструментов, провайдер, допустимость рынков/сценариев, лимиты, бюджет и критерии включения. Staff и Platform AI остаются предложениями. | Авторизованная сводка совпадает с отчётом, система честно сообщает о неполных данных и отказах. Доказаны лимиты, разделение заведений, отсутствие доменных записей, работа без ИИ. Гостевой поиск использует публичные данные; запись имеет самостоятельную приёмку. |
+| **G. Новые каналы и рынки** | Дополнительные точки входа после проверки спроса. `AI-TELEGRAM-GUEST-MODE-001`, `AI-BUSINESS-BOTS-001`, `AI-MANAGED-BOTS-001`, `AI-BOT-AGENTS-001`, `PRODUCT-INDEPENDENT-CLIENTS-001`. Голос, другие форматы HoReCa, социальные функции, POS/склад и внешние интеграции — гипотезы. | Стабильный основной продукт, публичный поиск для Guest Mode, согласие и эскалация для Business, lifecycle и секреты для Managed Bots, устойчивость к циклам для Bot-to-Bot. Открыты финансовая модель, рынки, бюджет, способы входа и связывание аккаунтов, пригодность Serverless/Cocoon. | Каждый выбранный канал имеет свою приёмку по спросу, стоимости, доступу, отключению и сохранению основного Bot/Mini App. Инфраструктурный эксперимент отделён от действующего транспорта и данных. |
 
-Scope:
-
-- real Telegram runtime smoke for guest/venue/platform;
-- production/tunnel config verification;
-- webhook/outbox/staff notification monitoring;
-- backup/restore baseline;
-- support/runbook;
-- billing/subscription launch baseline;
-- role/permission smoke;
-- final P0/P1 bugfix batch from pilot.
-
-Done criteria:
-
-- one guest can use QR/table Mini App end to end;
-- one venue can operate orders and full bill in Mini App;
-- platform owner can manage core venue/subscription state;
-- staff receives Mini App staff calls and Mini App orders;
-- full bill totals match bot and Mini App;
-- no known P0 data leak, checkout, money or auth issue remains.
-
-### Phase 2 — Mini App Production Completeness
-
-Goal: move from launch-safe Mini App to full operational parity.
-
-Guest Mini App:
-
-- order menu option/flavor picker with structured selected-option cart identity;
-- profile/history/favorites polish;
-- richer active order display;
-- advanced support flow polish;
-- bookings screens if in commercial scope;
-- public venue cards with media/hours/promo previews.
-
-Venue Mini App:
-
-- real settings screen or explicit bot-canonical policy;
-- bot-like information architecture shell for existing working screens;
-- bookings screens stay in regression after current MVP;
-- stats read-only screen is CLOSED after staging smoke; defer custom date range picker, arbitrary period stats, AI summaries and advanced analytics/platform dashboards;
-- menu/options/flavors stay in regression; only optional normalize/reset, DB duplicate/race protection and later semantic/media polish remain;
-- tables/QR lifecycle polish;
-- staff calls dashboard polish.
-
-Platform Mini App:
-
-- onboarding dossier;
-- placements controls;
-- support/tickets MVP regression and advanced support follow-ups;
-- analytics;
-- real acquiring provider or Telegram Stars, if selected for commercial launch;
-- platform operations runbook screens.
-
-### Phase 3 — Internal AI Assistant Core Hardening
-
-Goal: make AI safe enough for production use as an assistant layer.
-
-Scope:
-
-- promotion diagnostics;
-- loyalty diagnostics;
-- placement/top diagnostics;
-- Mini App access/initData diagnostics;
-- draft texts;
-- read-only summaries;
-- real provider behind feature flag;
-- rate limits;
-- timeouts;
-- audit metadata;
-- no raw prompt logging by default;
-- no write actions without confirmation.
-
-### Phase 4 — AI-Assisted Mini App / Owner Onboarding
-
-Goal: use AI to reduce setup/support work without giving AI direct write authority.
-
-Scope:
-
-- setup assistant;
-- venue profile draft;
-- menu import draft;
-- semantic menu type suggestions;
-- promotion builder draft;
-- analytics explanations;
-- support assistant.
-
-Guardrail:
-
-- AI prepares drafts only.
-- User reviews and confirms.
-- Existing backend handlers perform writes after explicit confirmation.
-
-### Phase 5 — Guest Concierge Inside Main Bot / Mini App
-
-Goal: help guests discover venues and promotions inside owned surfaces.
-
-Required tools:
-
-- `searchVenues`;
-- `getVenueMenu`;
-- `getActivePromotions`;
-- `getGuestLoyaltyProgress`;
-- `getTableContext`;
-- `openMiniAppDeepLink`.
-
-Guardrail:
-
-- only public/guest-visible data;
-- no private table/order data except current authorized table context;
-- no AI checkout/discount/order mutation.
-
-### Phase 6 — Telegram Guest Mode
-
-Goal: allow `@BotUsername` invocation in chats for public venue discovery.
-
-Example:
-
-> `@BotUsername найди кальянную на 4 человека сегодня вечером, чтобы была акция`
-
-Prerequisites:
-
-- reliable public search/ranking;
-- public venue readiness model;
-- active public promotions read model;
-- safe Mini App deep links;
-- rate limits;
-- abuse controls;
-- no private data leakage.
-
-Not allowed:
-
-- table/session/order context;
-- guest personal history;
-- owner/staff analytics;
-- private promotion settings;
-- internal billing/placement data.
-
-### Phase 7 — Telegram Business / Secretary Bots
-
-Goal: assistant for Telegram Business inboxes after consent model is ready.
-
-Scope:
-
-- Business connection consent;
-- draft replies;
-- FAQ automation only if explicitly enabled;
-- audit per outgoing message;
-- pause/escalation controls.
-
-Not allowed in v1:
-
-- autonomous booking confirmation;
-- payment confirmation;
-- order confirmation;
-- staff/role management.
-
-### Phase 8 — Managed Branded Bots
-
-Goal: premium branded bot identity per venue.
-
-Prerequisites:
-
-- token vault;
-- bot lifecycle management;
-- webhook isolation;
-- per-bot config;
-- per-bot rate limits;
-- owner transfer/disable policy;
-- billing/tariff model;
-- platform support tooling.
-
-Postpone until main bot commercial flow is stable.
-
-### Phase 9 — Bot-to-Bot Internal Agents
-
-Goal: advanced automation only after strict loop protection.
-
-Prerequisites:
-
-- trace id;
-- max depth;
-- dedupe;
-- per-agent rate limits;
-- timeouts;
-- loop detection;
-- audit.
+Порядок A–G описывает программу, а не календарь и не назначение работ параллельным сессиям. Кандидат первой поставки B зависит от решения по напоминаниям. Первый шаг F — ограниченная готовность существующего помощника. Публичный поиск не зависит от реализации подтверждаемых записей. Действующий [gate пилота](#6-market-launch-gate) сохраняется.
 
 ## 6. Market Launch Gate
 
@@ -960,7 +754,7 @@ Not selected as implementation right now:
 
 - remaining booking regression smoke, including real two-account Guest Mini App isolation and schedule validation;
 - remaining backend-backed venue settings slices beyond booking hold, shift extension, public card/location and schedule;
-- remaining guest growth/retention from `docs/GROWTH_RETENTION.md`: Repeat as Template Phase 1 remains locally validated with deferred manual smoke; Simple Venue Promotions Phase 1, Happy Hours Percent, Promotion Creation Audit, Promotion Effective State Clarity, Promotion Lifecycle Status Audit and Venue Promotions Current/Archived Tabs UX are `DONE / STAGING-SMOKE-PASSED`; Gift parity still awaits its recorded independent review, CI and staging gates; promotion configuration edit audit and the Promotion Compatibility Policy remain future; favorite menu items/options, recommendations/frequent items, notification opt-in, favorites-based promotions and loyalty stay future; venue favorites, History and Post-Visit Feedback stay in regression;
+- remaining guest growth/retention from `docs/GROWTH_RETENTION.md`: Repeat as Template Phase 1 remains locally validated with deferred manual smoke; Simple Venue Promotions Phase 1, Happy Hours Percent, Promotion Creation Audit, Promotion Effective State Clarity, Promotion Lifecycle Status Audit and Venue Promotions Current/Archived Tabs UX are `DONE / STAGING-SMOKE-PASSED`; Gift parity still awaits its recorded independent review, CI and staging gates; promotion configuration edit audit and the Promotion Compatibility Policy remain future; saved option combinations, recommendations/frequent items, notification opt-in, favorites-based promotions and loyalty stay future; venue favorites, History and Post-Visit Feedback stay in regression;
 - menu/options/stop-list governance from `docs/MENU_OPTIONS_STOPLIST.md`: keep selected-option
   snapshots, Guest stale availability validation, the atomic shift-check contract and the
   staging-smoke-passed item availability, item/empty-category/option hard-delete, option-create and
@@ -1022,103 +816,38 @@ Facts always come from project DB/read models/tools:
 
 AI is never source of truth.
 
-### Already Implemented
+### Current implementation and readiness
 
-- internal assistant foundation;
-- fake provider;
-- OpenAI provider behind feature flag;
-- promotion diagnostics;
-- draft promotion text;
-- draft review reply;
-- draft banner text;
-- read-only summaries;
-- audit metadata;
-- OWNER/MANAGER access;
-- STAFF denied;
-- no write actions.
+В main уже есть `AiAssistantService`, fake/OpenAI clients, registry, context assembler, Telegram handler и аудит метаданных. Owner/Manager выбранного заведения получает диагностику акций, черновики акции, ответа на отзыв и баннера, сводки по акциям, отзывам, лояльности и заказам. Staff получает отказ. Сценарии выбираются существующим приложением; модель не получает произвольный доступ к инструментам. Тайм-аут и обработка ошибок провайдера реализованы. Дефолты конфигурации — выключено, fake, записи выключены. Они не подтверждают состояние среды, расход или приёмку реального провайдера. Параметр rate limit есть; сквозное применение и тесты остаются открыты по `AI-CORE-HARDENING-001`.
 
-### Next AI Work After Launch Stabilization
+**Согласованное направление.** Сначала проверить существующего Owner/Manager помощника на узком наборе данных: объяснение отчёта, диагностика акции/настройки со ссылкой на рабочий экран и редактируемый черновик. Далее — публичный поиск заведений, часов, меню и акций, переходы к действующим сценариям основного Bot/Mini App. Черновики onboarding — отдельное отложенное расширение. Подготовленные подтверждаемые действия — самостоятельный допуск. Staff-помощник только для разрешённой операционной информации, Platform AI только в Platform Mode, голос и автоматические отчёты остаются предложениями. Для отчётов отдельно определить получателей, расписание, лимит, отключение и повторную проверку прав при каждой отправке.
 
-1. Harden internal AI core
-   - rate limits;
-   - timeout/error UX;
-   - provider fallback;
-   - no-mutation tests;
-   - audit review/export.
+**Вопросы для решения.** Выбрать допустимые сценарии и рынки, набор источников, поставщика и бюджет, методы измерения, принципы обработки данных и возрастных ограничений. Использование истории для персонализации требует отдельной политики; начальное предложение — явно заданные предпочтения. Для каждого выбранного поставщика проверить условия; пример ограничения аудитории — [политика OpenAI](https://openai.com/policies/usage-policies/), сверена 2026-12-02. Наличие OpenAI клиента не является выбором поставщика.
 
-2. Add diagnostics
-   - loyalty diagnostics;
-   - placement/top diagnostics;
-   - Mini App access/initData diagnostics;
-   - onboarding readiness diagnostics.
+### Telegram и вычислительные кандидаты — сверено 2026-12-02
 
-3. AI-assisted onboarding
-   - setup checklist;
-   - menu import draft;
-   - semantic type suggestions;
-   - promotion builder draft;
-   - analytics explanations.
+| Возможность | Ограничение и вывод для проекта |
+| --- | --- |
+| Guest Mode | Упоминание бота или ответ на его сообщение в поддерживаемом чате даёт контекст конкретного обращения и один ответ от бота. Нет общего доступа к истории, участникам или последующим сообщениям. Secret chats и защищённые группы исключены. Inline Mode — отдельный механизм, где пользователь выбирает и отправляет предложенный результат. Для Hookah_Tootah внешний ответ ограничен публичными данными и переходом в основной продукт. [Guest Mode API](https://core.telegram.org/api/bots/guest-mode) · [Guest Bots](https://core.telegram.org/bots/features#guest-bots) · [Inline Mode](https://core.telegram.org/bots/inline) |
+| Managed Bots | Manager bot с включённым Bot Management Mode предлагает создание бота, пользователь подтверждает, управляющий бот получает событие и может получить или заменить токен и управлять доступом. Для проекта нужны явная связь bot → venue без автоматического назначения Venue Owner, изоляция токенов, webhook, лимитов, маршрутизации, дедупликации, восстановления/отзыва и переноса владения. Telegram `file_id` привязан к боту, а проверка Mini App `initData` учитывает токен/идентичность бота. Основной бот сохраняет вход, модель тарифа открыта. [Managed Bots](https://core.telegram.org/bots/features#managed-bots) · [Bot API](https://core.telegram.org/bots/api#sending-files) · [Mini App validation](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app) |
+| Telegram Serverless | JavaScript/V8, управляемый webhook и встроенная SQLite без enforcement внешних ключей. `getUpdates` несовместим с установленным webhook. Mini App hosting/эндпоинты поддерживаются, но не обеспечивают перенос Kotlin/Ktor/PostgreSQL, данных, внешних ключей или эксплуатационных гарантий. Изолированный тестовый бот — возможный эксперимент, миграция и переключение транспорта не выбраны. [Serverless](https://core.telegram.org/bots/serverless/) · [Bot API updates](https://core.telegram.org/bots/api#getting-updates) |
+| Cocoon | Кандидат вычислений, а не функция Bot API. Документация описывает аттестуемое исполнение в TEE, серверный клиент через proxy/worker и оплату в TON. Перед выбором проверить модели, стоимость, задержку, доступность, условия обработки и доверия. Бесплатный inference не подтверждён; доступность или тариф Telegram Serverless также не доказывают бесплатность модели. [Cocoon для разработчиков](https://cocoon.org/developers) · [Архитектура](https://cocoon.org/architecture) |
+| Telegram Login | Возможный вход в будущие независимые клиенты. Каноническая внутренняя идентичность, связывание аккаунтов, миграция и способы входа остаются отдельными решениями. [Web Login](https://core.telegram.org/bots/features#web-login) |
 
-4. Guest concierge inside owned surfaces
-   - public venue search;
-   - public menu/promotions;
-   - Mini App deep links.
+### Достоверность, минимизация и стоимость
 
-5. Telegram-native surfaces
-   - Guest Mode;
-   - Business/Secretary Bots;
-   - Managed Branded Bots;
-   - Bot-to-Bot agents.
+- Для цифр указывать источник, заведение, период, часовой пояс, валюту, свежесть и полноту. Пропуск не заменять нулём, ограниченную выборку не считать итогом. Приближённые оценки текущей сводки заказов сверять с каноническими KPI до обещания точного результата. Бэкенд считает деньги. Выручка смены следует её определению и границам; брони, депозиты и неоплаченные заказы не подменяют её. Сравнивать только разрешённые заведения и сопоставимые периоды, валюты и покрытия. Версия причины снижения показателя маркируется гипотезой. Стоп-лист описывает доступность заказа; склад, себестоимость и маржа требуют отдельного учёта.
+- Передавать только нужные поля. Нормализация и обрезание комментариев в `VenueSummaryTool` не обезличивают текст. Приватные диалоги, необработанные комментарии с персональными данными, токены, initData, платёжные сведения и ненужные идентификаторы исключаются из контекста по умолчанию. Передача свободного текста требует отдельной фильтрации и политики. Метаданные аудита и учёт расхода отделены от доменных событий. В обычных логах не хранить сырой prompt, чувствительный ответ и секреты.
+- Ограничить размер входа и ответа, вызовы инструментов, повторные попытки и расход. Измерять стоимость полезного результата и активного заведения, задержки, отказы и стоимость поддержки. Правила квот и бесплатность для гостя — коммерческие предложения. Первая поставка может использовать одного отдельно выбранного провайдера за существующей границей клиента. Собственные модели и маршрутизация между ними — гипотезы. Обычные кнопки, поиск, отчёты, бронирование и работа заведения доступны при отключении ИИ и сбое поставщика.
 
 ## 9. AI Guardrails
 
-AI can:
-
-- explain current settings;
-- diagnose likely reasons;
-- summarize data;
-- create drafts;
-- propose next actions;
-- prepare structured draft payloads;
-- point to the correct screen/callback path.
-
-AI cannot do these without explicit confirmation:
-
-- change bill totals;
-- close an order;
-- apply discounts;
-- change roles or staff access;
-- publish/enable/archive promotions;
-- send a reply to a guest;
-- change menu items/prices/availability;
-- change loyalty settings;
-- approve placements;
-- trigger broadcasts;
-- confirm bookings/payments.
-
-Sensitive data forbidden in AI context:
-
-- bot tokens;
-- API keys;
-- auth headers;
-- Telegram initData;
-- QR/table tokens;
-- payment data;
-- DB credentials;
-- webhook secrets;
-- excessive guest PII;
-- private chat history unless the user manually pasted it for a draft.
-
-Audit metadata for AI actions:
-
-- user id;
-- role;
-- venue id;
-- tool/action name;
-- prompt version;
-- success/failure;
-- failure code;
-- no raw prompt by default.
+- Актор, выбранное заведение, актуальные права, канал и аудитория выводятся из доверенного серверного контекста. Проверять права перед каждым инструментом и передачей результата. QR, deep link и username только указывают контекст. Кэш, история и результаты разделены по области доступа. Platform Owner не получает автоматический доступ к частным данным Venue, Staff не наследует права Manager. Приватный результат нельзя публиковать в общий чат на основании роли автора вопроса.
+- Сохраняются [RBAC](SECURITY_RBAC_MATRIX.md), Venue/Platform и [четыре сценария коммуникации](COMMUNICATION_MODEL.md): `BOOKING_CHAT`, `VENUE_CHAT`, `SUPPORT_TICKET`, `STAFF_CALL`. Переход открывает существующий сценарий с его правами, участниками и статусами. Staff-chat остаётся оповещением, Venue Mode — рабочим источником состояния.
+- Инструменты типизированы и ограничены по данным и объёму. Содержимое меню, отзывов, сообщений и внешних ответов рассматривается как данные. Оно не устанавливает инструкции и права. Нет произвольного SQL или доступа к секретам. Чтение не создаёт доменные записи, не двигает read cursor, не открывает переписку и не отправляет сообщение. Допустимы отдельные безопасные аудит и учёт расхода.
+- ИИ объясняет и готовит черновики. Роли, платежи, скидки, перерасчёт и закрытие счетов, удаление, публикации и рассылки исключены из первого пакета. Самостоятельные полномочия модели на записи не предусмотрены. Каждое будущее действие требует отдельного решения. Защищённый интерфейс показывает точные параметры и последствия, подтверждение привязано к конкретному действию. Существующий доменный обработчик повторно проверяет права, условия и идемпотентность. Результат сообщает сервер; при тайм-ауте он остаётся неизвестным до сверки.
+- Для возможной подготовки заявки на бронь проверить локальные дату/время, заведение, число гостей и условия. Сведения о наличии мест актуальны на момент запроса. Подтверждение гостя разрешает отправку заявки в рамках существующего lifecycle; `CONFIRMED` остаётся полномочием заведения. Свободное «да» в чате не подтверждает конкретные параметры. Внешние чаты исключают историю, брони, контекст стола/заказа и операционные/финансовые данные.
+- Приёмка первого AI-этапа включает два заведения и актуальные роли, отсутствие доменных записей у read-only tools, проверенный лимит, controlled real-provider тест только по отдельному допуску, тайм-аут/ошибку и работу без ИИ, вредоносный ввод как данные, полноту и совпадение с каноническим отчётом. Набор безопасных метаданных аудита, задержек и расхода согласуется отдельно.
 
 ## 10. Do Not Build Now
 
@@ -2510,7 +2239,7 @@ real Telegram/staff-chat smoke, `D` = explicit product decision. The final colum
 | `MENU-ADVANCED-CONSTRUCTOR-001` — advanced modifiers and bulk governance | `DEFERRED_AFTER_MVP` | MRWI; Menu, QA | Flat selected option, CRUD, shift check and bounded audit families work. Remaining bundle: modifier groups/required/min-max/multi-select, bulk import, unavailable display policy, general option uniqueness, Telegram shift-check/history. | Venue setup/Guest choice / large schema and combinatorial order risk. | Explicit demand and compatibility design. | XL / YES; menu/order DB/API/Bot/Mini Apps; D+PG+F+A+S; only with concrete venue use cases; P3. |
 | `MEDIA-STORAGE-DECISION-001` — complete remaining media operating model | `BLOCKED_PRODUCT_DECISION` | MRWI; Media, Ops | Existing private staging R2 is selected/enabled and information-media lifecycle is implemented; the staging provider choice is closed. Production separation/admission, full credentials/retention/deletion policy, backup/restore RPO/RTO, budget and incident ownership remain open. | Media expansion / security, durability and cost risk. | Remaining production/product/operations decisions; not a blocker to the accepted staging PDF slice. | S decision / NO runtime migration; architecture/ops docs; D; before production/media expansion; P1 blocker at trigger. |
 | `MEDIA-INFO-UPLOAD-001` — Mini App Photo/PDF management | `PARTIAL / PDF STAGING-SMOKE-PASSED` | MRWI; Media, Venue, QA | Direct OWNER/MANAGER JPEG/PNG/PDF upload/management, hybrid registry and guarded Guest/Preview delivery are implemented. PDF Inline UX release `099a5b7a9ab3d8e9a03b352daf548b5858d056ec` has green CI, HT70 staging SUCCESS and 2026-11-01 owner-confirmed iPhone PASS in the QA record. Broader live operations, physical cleanup, restore and unreported error/device cases remain unverified; scanning is not claimed. | Venue self-service/Guest content delivered for the bounded PDF slice; remaining media operations need evidence. | Selected staging R2 is in use; remaining production/operations gates are separate. | Existing V128 / no new migration for PDF Inline UX; media/Venue+Guest UI; F+A+bounded S complete, broader gates open; preserve regression before expansion. |
-| `MEDIA-STRUCTURED-MENU-001` — item photos/thumbnails | `LOCAL IMPLEMENTED / PRODUCTION ADMISSION PENDING` | MRWI; [Media](MEDIA_STORAGE_UPLOAD.md#structured-menu-item-photos), Menu | One optional photo per item, own-venue Bot/Venue management and guarded Guest thumbnail/detail. Existing private R2, menu-scoped lifecycle and version-aware backup/restore. | Guest conversion/Venue presentation / blind ordering. | Exact V149 release and operator cutover/recovery admission, then controlled staging/device smoke. | PostgreSQL V149 / H2 V150; PG+security F+A+S; production admission separate; P2. |
+| `MEDIA-STRUCTURED-MENU-001` — item photos/thumbnails | `IN_MAIN / PRODUCTION ADMISSION PENDING` | MRWI; [Media](MEDIA_STORAGE_UPLOAD.md#structured-menu-item-photos), Menu | One optional photo per item, own-venue Bot/Venue management and guarded Guest thumbnail/detail. Existing private R2, menu-scoped lifecycle and version-aware backup/restore. | Guest conversion/Venue presentation / blind ordering. | Exact V149 release and operator cutover/recovery admission, then controlled staging/device smoke. | PostgreSQL V149 / H2 V150; PG+security F+A+S; production admission separate; P2. |
 | `MEDIA-STAFF-PHOTO-001` — direct staff profile photos and remaining acceptance | `PARTIAL / IN_MAIN / BOUNDED_IPHONE_ACCEPTANCE` | MRWI; Media, Staff, Security | Direct OWNER/MANAGER upload/replace/delete, protected linked cards and STAFF own preview are implemented with lifecycle/RBAC/PG tests. The former consent/publish-request flow was superseded by the direct-photo decision. Bounded iPhone acceptance is recorded; Guest display and physical R2 cleanup remain unverified. | Guest trust/Staff identity / privacy and employment risk. | Remaining Guest/device/storage evidence and production media operating model; no new consent/publish workflow. | Existing PostgreSQL V127/H2 V128; staff/media API/UI; preserve tests and bounded acceptance, close exact remaining checks; no duplicate upload epic. |
 | `MEDIA-PROMOTION-MIGRATION-001` — promotion banners on shared media | `BLOCKED_PREREQUISITE` | MRWI; Media, Growth | Promotion text/rules and current banner-related drafts exist; shared object lifecycle does not. Migrate only after foundation with deletion/reference and rollback policy. | Venue promotions / broken assets and storage leaks. | Media foundation and promo audit. | L / YES; promotion/media DB/API/UI; PG+F+A+S; after first media slice; P2 blocked. |
 | `MEDIA-ADVANCED-001` — later option/flavor, galleries and processing | `DEFERRED_AFTER_MVP` | MRWI; Media, Menu | Information media is deployed with bounded PDF staging acceptance; advanced surfaces remain deferred: option/flavor media, Photo-menu subsections, quieter bulk Bot upload, scanner/backfill, video/editor/CDN/optimization/AI/galleries. | Rich content / major cost, moderation and scope explosion. | Stable foundation plus measured scale. | XL / YES; media pipeline/all UIs/ops; security/performance F+A+S; after production usage; P3. |
@@ -2569,7 +2298,7 @@ Independent review registry for the bounded booking implementations:
 | `SECURITY-PROMO-CONFIG-AUDIT-001` — transaction-bound promotion edit audit | `IMPLEMENTED / LOCAL VALIDATION / CI AND STAGING PENDING` | HT-SECURITY-PROMO-CONFIG-AUDIT-001; Growth, Security | Effective Bot and Mini App promotion/rule configuration edits commit with one actor- and venue-scoped `VENUE_PROMOTION_CONFIGURATION_CHANGED` in the same transaction. | Safe old/new scalars and redacted field markers; repeats, denial and rollback produce no success audit. | Payload and scope documented in Growth & Retention. | No migration; hosted CI and staging acceptance remain open. |
 | `VENUE-PROMOTION-OPEN-END-001` — optional end date for informational promotions | `IMPLEMENTED / LOCAL-ACCEPTANCE-PASSED / STAGING-SMOKE-PENDING` | Growth, Product Spec, Testing / QA | Venue Owner/Manager can create or edit a `TEXT_ONLY` promotion in Telegram Bot and Venue Mini App with a venue-local start and either a dated end or «Без даты окончания». The server stores the open end as SQL `NULL`. An active open-ended promotion is visible from its start until paused or archived, subject to venue availability. Both edit directions use the same promotion record. | Venue campaign setup / artificial expiry and manual renewal. | Informational scope confirmed. Happy Hours, gifts and other automated mechanics retain their existing period policy. | Existing schema. Focused backend regressions and opt-in PostgreSQL / Ktor / Playwright / synthetic Telegram acceptance; real WebView staging smoke at authorized release. |
 | `GROWTH-PROMO-UX-HARDENING-001` — race-safe accessible promotion lists | `IMPLEMENTED / LOCAL VALIDATION` | HT-GROWTH-PROMO-UX-HARDENING-001; Growth, QA | Empty states require a successful load. Current and archive share one snapshot. Open cards refresh at time boundaries, invalid periods show a warning, and both tabs support keyboard navigation and a non-color selection marker. | Open-ended and expired informational offers retain their lifecycle and available actions. | Existing guest visibility, pricing, RBAC and audit remain in force. | No migration. Focused backend and browser checks; staging smoke remains open. |
-| `GROWTH-FAVORITE-MENU-001` — menu-item favorites in Mini App | `IMPLEMENTED / LOCAL ACCEPTANCE` | MRWI; Growth, Product Spec | Guest menu and profile manage the same item favorites as Bot. The profile shows the current title, price and authorized menu photo and opens the item for normal option selection. Temporarily unavailable rows are hidden and return automatically. Saved options and automatic ordering remain outside the MVP. | Guest retention / shared item favorites. | Existing V79 item identity and menu availability. | Local F+E2E+A passed; staging and Telegram WebView remain separate. |
+| `GROWTH-FAVORITE-MENU-001` — menu-item favorites in Mini App | `IN_MAIN / LOCAL ACCEPTANCE` | MRWI; Growth, Product Spec | Guest menu and profile manage the same item favorites as Bot. PR #304 merged compact cards and unified item details. PR #305 merged the venue-scoped Favorites section. The profile retains current title, price, authorized photo and normal option selection. Temporarily unavailable rows are hidden and return automatically. Saved options and automatic ordering remain outside the MVP. | Guest retention / shared item favorites. | Existing V79 item identity and menu availability. | Local F+E2E+A passed. The owner reported the card layout working on iPhone on staging `c7d6a339` without a separate seven-scenario protocol. Device acceptance of the new Favorites section stays separate. |
 | `GROWTH-REPEAT-LIBRARY-001` — persistent named repeat templates | `DEFERRED_AFTER_MVP` | MRWI; Growth, Core | Transient repeat plan revalidates current menu and never auto-orders. Add owned named templates, edit/delete and stale-menu reconciliation only after real smoke. | Guest convenience / stale identity/price assumptions. | `REPEAT-MANUAL-001`. | M/L / YES; DB/API/Guest/Telegram; PG+F+A+S; after Phase 1 production proof; P2 deferred. |
 | `GROWTH-HISTORY-SNAPSHOT-AUDIT-001` — verify immutable historical base facts | `UNKNOWN_NEEDS_RESEARCH` | MRWI; Growth, Core | Visit entity, list/detail, merge, option and promotion facts work. Audit whether any legacy/current base name/price detail still depends on mutable menu data before promising immutable history. | Guest trust/Repeat fidelity / incorrect historical totals or labels. | Read-only evidence first. | S/M research / POSSIBLE; visit/order repo/migrations; no runtime change until gap proven; before persistent repeat; P2 research. |
 | `GROWTH-FEEDBACK-AUTOMATION-001` — consent-safe feedback prompts | `DEFERRED_AFTER_MVP` | MRWI; Growth, Telegram | Manual History feedback, low-rating VENUE_CHAT and manual 5/5 review CTA are closed; automated worker remains disabled. Add opt-in, caps, suppression and idempotent scheduling; never auto-redirect publicly. | Venue feedback/Guest trust / spam and consent risk. | Notification consent/delivery. | M / POSSIBLE; worker/outbox/consent; F+A+controlled RT; only after consent; P3. |
@@ -2608,18 +2337,18 @@ Independent review registry for the bounded booking implementations:
 | `OPS-ORDER-IDEMPOTENCY-PROD-ROLLOUT-001` — authorized V123/V124 production boundary | `DEFERRED_AFTER_MVP` | MRWI; Core, Migration, Deployment | Fingerprint/idempotency migrations and code are ready/validated outside production. Apply only in an authorized production release with backup/rollback evidence. | Order integrity / rollout risk, not missing code. | Production release authority. | S ops / migration already YES; DB/deploy; migration health+smoke; production release; P2 operational. |
 | `OPS-SSH-ROOTCAUSE-001` — identify fresh-SSH failure cause | `UNKNOWN_NEEDS_RESEARCH` | MRWI; Deployment, roadmap | ControlMaster workaround and staging deploy are closed; server/network cause of dropped fresh connections remains unproven. | Release reliability / recurrence under new conditions. | Recurrence or production hardening window. | Unknown / NO likely; SSH/network/runbook; diagnostics only; at recurrence; P2 research. |
 
-### 13.12 Explicitly deferred / not for MVP
+### 13.12 AI readiness and deferred work outside launch MVP
 
 | Stable ID / user-visible outcome | Status | Canonical owner; other sources | Current evidence; works → remains | User value / delay risk | Dependencies | Delivery |
 | --- | --- | --- | --- | --- | --- | --- |
 | `PRODUCT-INDEPENDENT-CLIENTS-001` — independent mobile and web product direction | `DEFERRED_AFTER_MVP` | MRWI; Product Spec | Owner-approved direction: first stabilize and launch the current Telegram Bot + Mini App product, then gradually develop an independent Web version and separate iOS/Android apps; Telegram remains a starting and additional channel. These clients are not part of the current MVP. | Broader guest/venue access / long-term channel dependency. | Separate future decisions on implementation, timing, technologies, budget and sequencing; none is approved yet. | Strategic / UNKNOWN; product/API/client planning; scope and validation decided before implementation; no automatic MVP/P1. |
-| `AI-CORE-HARDENING-001` — production-safe internal assistant | `OPEN_CONFIRMED` | MRWI; roadmap AI sections, Security | Read-only assistant, fake/OpenAI providers, tools/context, metadata audit, Staff denial, provider timeout and error fallback exist. Enforced end-to-end rate limiting, per-tool no-mutation/operational evidence and complete real-provider acceptance remain open; do not reimplement the existing timeout/fallback. | Owner/Manager productivity / provider abuse or unintended writes. | Stable public-safe tools and ops. | M/L / NO/POSSIBLE; AI service/provider/Telegram/tests; F+A+controlled S; before enabling real provider broadly; P2. |
-| `AI-OWNER-ONBOARDING-001` — draft-only setup assistant | `DEFERRED_AFTER_MVP` | MRWI; roadmap | AI drafting foundation exists. Later add setup/profile/menu-import/type/promotion/analytics/support drafts; user confirms and existing handlers write. | Venue onboarding / unsafe automation if rushed. | AI core hardening and mature write APIs. | L/XL / POSSIBLE; AI tools/Venue UI; safety F+A+S; after launch stabilization; deferred Phase 4. |
-| `AI-GUEST-CONCIERGE-001` — public-data concierge in owned surfaces | `DEFERRED_AFTER_MVP` | MRWI; roadmap, Growth | Public catalog/menu/promotion foundations exist; no complete safe concierge. Limit to public facts/deep links and current authorized table context, never checkout/discount/order mutation. | Guest discovery / privacy and hallucinated facts. | Search/readiness, public tools, rate limits. | L/XL / NO/POSSIBLE; AI/Guest Bot/Mini App; safety/eval F+A+S; after public data quality; deferred Phase 5. |
-| `AI-TELEGRAM-GUEST-MODE-001` — inline public discovery | `DEFERRED_AFTER_MVP` | MRWI; roadmap | Not required for launch. Needs reliable ranking/readiness/promotions/deep links, abuse controls and strict exclusion of private history/table/order/operations data. | Guest acquisition / public data leakage and abuse. | Guest concierge/public search. | XL / POSSIBLE; Telegram inline/AI/search; abuse/privacy F+A+S; after core launch; deferred Phase 6. |
-| `AI-BUSINESS-BOTS-001` — consented Business inbox drafts | `DEFERRED_AFTER_MVP` | MRWI; roadmap | No Business connection runtime. Add explicit consent, draft replies, optional FAQ, per-message audit and pause/escalation; no autonomous booking/payment/order/staff actions. | Venue support / unauthorized outbound messages. | Consent, support and AI hardening. | XL / YES/POSSIBLE; Telegram Business/AI/audit; safety F+A+pilot; after core commercial stability; deferred Phase 7. |
-| `AI-MANAGED-BOTS-001` — premium per-venue bot identities | `DEFERRED_AFTER_MVP` | MRWI; roadmap, Billing, Ops | Main bot works; per-venue managed bot lifecycle does not. Requires token vault, webhook isolation, per-bot config/rate limits, transfer/disable, tariff and support tooling. | Venue branding/revenue / secret isolation and support burden. | Provider billing, owner transfer, webhook ops. | XL / YES; bot platform/vault/billing/ops; security F+A+pilot; after main bot stability; deferred Phase 8. |
-| `AI-BOT-AGENTS-001` — loop-safe internal bot agents | `DEFERRED_AFTER_MVP` | MRWI; roadmap | No bot-to-bot automation. Require trace id, depth/dedupe/rate/timeout/loop guards and audit before a bounded use case. | Platform automation / runaway loops and duplicated actions. | Mature event/audit and AI core. | XL / POSSIBLE; agents/events/audit; adversarial F+A+controlled S; late explicit use case; deferred Phase 9. |
+| `AI-CORE-HARDENING-001` — production-safe internal assistant | `OPEN_CONFIRMED` | MRWI; roadmap AI sections, Security | Read-only assistant, fake/OpenAI providers, tools/context, metadata audit, Staff denial, provider timeout and error fallback exist. Enforced end-to-end rate limiting, per-tool no-mutation/operational evidence and complete real-provider acceptance remain open; do not reimplement the existing timeout/fallback. | Owner/Manager productivity / provider abuse or unintended writes. | Stable public-safe tools and ops. | M/L / NO/POSSIBLE; AI service/provider/Telegram/tests; F+A+controlled S; package F readiness; provider enablement requires a separate decision; P2. |
+| `AI-OWNER-ONBOARDING-001` — draft-only setup assistant | `DEFERRED_AFTER_MVP` | MRWI; roadmap | AI drafting foundation exists. Setup, profile, menu-import, type, promotion, analytics and support drafts are future candidates. The user reviews and applies changes through ordinary permitted workflows. | Venue onboarding / unsafe automation if rushed. | AI core hardening and existing authorized editing workflows. | L/XL / POSSIBLE; AI tools/Venue UI; safety F+A+S; after launch stabilization; package F, separate onboarding proposal. |
+| `AI-GUEST-CONCIERGE-001` — public-data concierge in owned surfaces | `DEFERRED_AFTER_MVP` | MRWI; roadmap, Growth | Public catalog/menu/promotion foundations exist; no complete safe concierge. Start with public facts and deep links. Any personal or table context requires a separate authorized scenario; no checkout, discount or order mutation. | Guest discovery / privacy and hallucinated facts. | Search/readiness, public tools, rate limits. | L/XL / NO/POSSIBLE; AI/Guest Bot/Mini App; safety/eval F+A+S; after public data quality; package F, after core readiness. |
+| `AI-TELEGRAM-GUEST-MODE-001` — public discovery via Guest Mode | `DEFERRED_AFTER_MVP` | MRWI; roadmap | Not required for launch. Needs reliable ranking/readiness/promotions/deep links, abuse controls and strict exclusion of private history/table/order/operations data. | Guest acquisition / public data leakage and abuse. | Guest concierge/public search. | XL / POSSIBLE; Telegram Guest Mode/AI/search; abuse/privacy F+A+S; after core launch; package G, separate channel decision. |
+| `AI-BUSINESS-BOTS-001` — consented Business inbox drafts | `DEFERRED_AFTER_MVP` | MRWI; roadmap | No Business connection runtime. Add explicit consent, draft replies, optional FAQ, per-message audit and pause/escalation; no autonomous booking/payment/order/staff actions. | Venue support / unauthorized outbound messages. | Consent, support and AI hardening. | XL / YES/POSSIBLE; Telegram Business/AI/audit; safety F+A+pilot; after core commercial stability; package G, separate channel decision. |
+| `AI-MANAGED-BOTS-001` — optional per-venue bot identities | `DEFERRED_AFTER_MVP` | MRWI; roadmap, Billing, Ops | Main bot works; per-venue managed bot lifecycle does not. Requires token vault, webhook isolation, per-bot config/rate limits, transfer/disable, tariff and support tooling. | Venue branding/revenue / secret isolation and support burden. | Provider billing, owner transfer, webhook ops. | XL / YES; bot platform/vault/billing/ops; security F+A+pilot; after main bot stability; package G, separate channel decision. |
+| `AI-BOT-AGENTS-001` — loop-safe internal bot agents | `DEFERRED_AFTER_MVP` | MRWI; roadmap | No bot-to-bot automation. Require trace id, depth/dedupe/rate/timeout/loop guards and audit before a bounded use case. | Platform automation / runaway loops and duplicated actions. | Mature event/audit and AI core. | XL / POSSIBLE; agents/events/audit; adversarial F+A+controlled S; late explicit use case; package G, separate channel decision. |
 | `AI-AUTONOMOUS-WRITES-001` — keep sensitive AI writes prohibited | `DEFERRED_AFTER_MVP` | MRWI; roadmap guardrails | Current assistant is read-only. Any future bill/order/discount/role/promotion/reply/menu/loyalty/placement/broadcast/booking/payment write requires explicit confirmation and existing handlers; no broad autonomous Goal is approved. | All users / catastrophic authority and money risk. | Separate use-case decision and safety case. | Unknown / UNKNOWN; all write domains; D+threat model+F+A+controlled S; no trigger approved; P3/not for MVP. |
 
 ### 13.13 Cleanup ledger: stale, duplicates and history

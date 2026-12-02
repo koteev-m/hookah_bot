@@ -70,6 +70,11 @@ Card; staging and Telegram acceptance for this change remain pending (`VENUE-OWN
 Owner-approved strategic direction: stabilize and launch the current Telegram Bot + Mini App product first, then gradually develop an independent Web version and separate iOS/Android apps. Telegram remains the starting and an additional channel.
 This does not expand the current MVP; implementation, timing, technologies, budget and sequencing require separate decisions. The deferred work is tracked as `PRODUCT-INDEPENDENT-CLIENTS-001` in [the master roadmap](UPDATED_PRODUCT_AI_ROADMAP.md).
 
+Assistant layer source of truth:
+- The [existing assistant and its readiness gates](UPDATED_PRODUCT_AI_ROADMAP.md#8-ai-roadmap-integrated-with-product-roadmap) cover the current Owner/Manager tools for same-venue diagnostics, read-only summaries and drafts. Server-side RBAC, venue isolation and audience checks apply to every tool and response. Staff is denied today. Venue Mode and Platform Mode retain their existing permissions. The four communication scenarios keep their own participants, state and notification policy.
+- The approved direction is readiness of the existing assistant, then public guest discovery inside the main Bot/Mini App. Guest Mode, Staff and other channels require separate decisions. Future confirmed actions use existing domain handlers with fresh authorization and explicit confirmation of the exact parameters. The model has no authority to write, publish or perform financial operations. Normal workflows remain available with AI off.
+- The [seven delivery packages](UPDATED_PRODUCT_AI_ROADMAP.md#5-unified-delivery-program) connect these gates to the existing product inventory. The roadmap distinguishes implemented behavior, future proposals, technology candidates and open decisions. No package expands the MVP by itself.
+
 Order/session/tab source of truth:
 - Canonical `TABLE_SESSION`, `ACTIVE_TABLE_ORDER`, `ORDER_BATCH`, `TAB`, bill/request/close and visit-history foundation model is `docs/ORDER_SESSION_TAB_CORE.md`.
 - Current runtime docs say the old active-order-by-physical-table risk is closed; future work must keep current-vs-target gaps explicit.
