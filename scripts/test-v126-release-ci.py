@@ -308,6 +308,16 @@ class ReleaseCiTest(unittest.TestCase):
         isolated = (ROOT / 'test-v126-policy-b-isolated.sh').read_text()
         self.assertIn('--network none --read-only --cap-drop ALL', isolated)
 
+    def test_empty_daemon_check_runs_before_policy_b_buildx(self):
+        cutover = workflow_jobs()['compose-cutover']
+        real_cli = '      - name: Exercise V126 canonical IDs with real Docker and Compose (isolated runner)\n'
+        buildx = '      - name: Set up Buildx for the Policy B test runtime\n'
+        self.assertEqual(cutover.count(real_cli), 1)
+        self.assertLess(cutover.index(real_cli), cutover.index(buildx))
+        step = cutover.split(real_cli, 1)[1].split('      - name:', 1)[0]
+        self.assertIn("if: ${{ !cancelled() && steps.verify_tools.outcome == 'success' }}", step)
+        self.assertIn('scripts/test-v126-container-ids.py --real-cli', step)
+
     def test_compose_runtime_fixtures_require_successful_tool_preflight(self):
         jobs = workflow_jobs()
         for name in COMPOSE_GROUPS:

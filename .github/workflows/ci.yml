@@ -1111,6 +1111,10 @@ jobs:
           python3 scripts/test-v126-prospective-history.py --portable
           python3 scripts/test-v126-prospective-native.py
           python3 -B scripts/test-v126-isolated-inventory.py
+      - name: Exercise V126 canonical IDs with real Docker and Compose (isolated runner)
+        # Run before Buildx, whose docker-container builder remains until job cleanup.
+        if: ${{ !cancelled() && steps.verify_tools.outcome == 'success' }}
+        run: python3 scripts/v126-test-endpoint-guard.py --run "$RUNNER_TEMP/v126-container-ids-endpoints" -- python3 scripts/test-v126-container-ids.py --real-cli
       - name: Set up Buildx for the Policy B test runtime
         if: ${{ !cancelled() }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -1140,9 +1144,6 @@ jobs:
           image="v126-policy-b-ci:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           trap 'docker image rm "$image"' EXIT
           bash scripts/test-v126-policy-b-isolated.sh "$image"
-      - name: Exercise V126 canonical IDs with real Docker and Compose (isolated runner)
-        if: ${{ !cancelled() && steps.verify_tools.outcome == 'success' }}
-        run: python3 scripts/v126-test-endpoint-guard.py --run "$RUNNER_TEMP/v126-container-ids-endpoints" -- python3 scripts/test-v126-container-ids.py --real-cli
       - name: Compare original and repaired supervisor deadline and cancellation consumers
         if: ${{ !cancelled() && steps.verify_tools.outcome == 'success' }}
         run: |
