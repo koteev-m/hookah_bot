@@ -750,9 +750,21 @@ time proposals. Require the waiter to block on the venue before taking context/o
 actual separate PostgreSQL PIDs and final rows. Extend-after-MOVE tests retain snapshots and exact
 preparation/future-booking boundaries. HTTP checks real guest outbox recipients and stale SEAT 409;
 browser tests cover both manual and guest SEAT drafts after revision conflict.
-CI explicitly requires all 24 hall spec titles plus the fifteen backend module classes; existing
+CI explicitly requires the hall specs and the fifteen backend module classes; existing
 minimum/skip/flaky/failed-attempt gates are retained. A browser mock is not an executed real
 Telegram or live R2 test.
+
+The settings UX follow-up uses `halls-seating.spec.ts` and `halls-settings-ux.spec.ts` in
+Chromium and mobile WebKit. Check inline visibility on long lists, discard/cancel, same-hall
+geometry preservation and no implicit placement, empty/error/retry states, native file chooser
+activation, replacement confirmation, scheme enablement with guest choice off, tap and drag,
+form conflicts and role/venue denial. Compare the list, add form, table form, empty scheme and
+placement editor on both themes using a built Mini App and synthetic image/API fixtures.
+For iPhone Telegram acceptance, use an authorized test venue. As Owner or Manager, choose a
+JPEG/PNG from Photos or Files, enable the scheme, place an existing table, drag it, save and reopen
+the editor. Verify the original QR, booking and seating identities and check Staff denial. Record
+the exact build and device result separately from simulated WebKit.
+
 
 The FIX-02 final evidence must be one full backend run and one full Playwright run after the last
 source/test changes, plus compile/lint/build and local release contracts. Earlier targeted passes

@@ -1300,7 +1300,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         navigate(canAccessRoute('settings') ? `#/settings${currentRoute.previewSection ? `/${currentRoute.previewSection}` : ''}` : '#/more')
         return
       }
-      if (currentRole !== null && currentRoute.name === 'settings' && currentRoute.settingsSection) {
+      if (currentRoute.name === 'hall-settings' || currentRole !== null && currentRoute.name === 'settings' && currentRoute.settingsSection) {
         navigate(canAccessRoute('settings') ? '#/settings' : '#/more')
         return
       }
@@ -1335,7 +1335,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (owner && previousRoute.name !== route.name && (['dashboard', 'more', 'settings'].includes(previousRoute.name))) {
       ownerSectionOrigin = previousRoute.name === 'settings' && previousRoute.settingsSection ? `settings/${previousRoute.settingsSection}` : previousRoute.name
     }
-    const settingsActive = currentRole !== 'STAFF' && ['settings', 'menu', 'tables', 'staff', 'chat', 'promotions', 'guest-preview'].includes(route.name) && !(route.name === 'menu' && ownerSectionOrigin === 'dashboard')
+    const settingsActive = currentRole !== 'STAFF' && ['settings', 'hall-settings', 'menu', 'tables', 'staff', 'chat', 'promotions', 'guest-preview'].includes(route.name) && !(route.name === 'menu' && ownerSectionOrigin === 'dashboard')
     if (owner && settingsActive) refs.navButtons.settings.setAttribute('aria-current', 'page')
     if (owner && settingsActive) refs.navButtons.settings.dataset.active = 'true'
     const homeActive = ['dashboard', 'bookings', 'calls', 'messages', 'extensions', 'shifts'].includes(route.name) || (route.name === 'menu' && !settingsActive)
@@ -1384,7 +1384,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     currentDispose = renderRouteContent(route)
     updateDraftNotice()
     setConversationUnreadCount(conversationUnreadCount)
-    if (owner && !['dashboard', 'orders', 'order', 'more', 'ownership', 'guest-preview'].includes(route.name) && (route.name !== 'settings' || route.settingsSection)) {
+    if (owner && !['dashboard', 'orders', 'order', 'more', 'ownership', 'guest-preview', 'hall-settings'].includes(route.name) && (route.name !== 'settings' || route.settingsSection)) {
       const back = el('button', { className: 'button-secondary', text: route.name === 'settings' && route.settingsSection && canAccessRoute('settings') ? '← Настройки' : '← Назад' })
       back.addEventListener('click', () => router.back())
       refs.content.prepend(back)
