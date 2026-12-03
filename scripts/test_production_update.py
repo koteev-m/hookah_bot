@@ -420,6 +420,11 @@ class BoundariesTest(Fixture):
         self.replace(u, "unit_properties", side_effect=properties)
         self.replace(Path, "read_bytes", return_value=b"same unit")
         u.schedule(True)
+        with self.assertRaisesRegex(u.Refused, "timer did not stop"):
+            u.schedule(False, expect_stopped=True)
+        timer["ActiveState"] = "inactive"
+        u.schedule(False, expect_stopped=True)
+        timer["ActiveState"] = "active"
         for values, key, value in ((service, "ExecStartPre", "other"), (timer, "TimersMonotonic", "other"),
                                    (timer, "TimersCalendar", "changed"), (service, "ActiveState", "activating"),
                                    (service, "Result", "exit-code"), (timer, "NextElapseUSecRealtime", "n/a")):

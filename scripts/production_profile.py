@@ -132,6 +132,17 @@ PARTICIPATION_SOURCE = {
     "image": "ghcr.io/koteev-m/hookah_bot/backend@sha256:842c7d4d0d7ab0af9ae162146c2da7083b748c0520491d098db949bded3c696f",
 }
 
+CUMULATIVE_SOURCE = {
+    "revision": "a4f3081eea93eb7b8655973209eb41debda4da1b",
+    "image": "ghcr.io/koteev-m/hookah_bot/backend@sha256:24463f9611481d88ed02020d8aaee933a4ebe9ff71f601a61055d203848f724c",
+}
+CUMULATIVE_TARGET = {
+    "revision": "b29c5f40aedd6c02ecb01372bb7598f9254808e3",
+    "image": "ghcr.io/koteev-m/hookah_bot/backend@sha256:28c71d731afa8cd1db02639fa5b022ef80b9aec67c092d9c722b190fe212cb3b",
+}
+CUMULATIVE_RUN = 47101782295
+CUMULATIVE_ATTEMPT = 2
+
 
 def source_manifest(*, historical=False, restore_schema=None):
     files = ROOT / "backend/app/src/main/resources/db/migration/postgresql"
@@ -294,7 +305,8 @@ def verify_images(values, release, measurements=None, allocations=(), *, schema=
                     PRODUCTION_BUCKET.encode() in package.read(
                         "com/hookah/platform/backend/miniapp/venue/staff/StaffPhotoStorageKt.class"),
                     "image lacks the production R2 or PDF worker contract")
-    require(manifest(jar) == source_manifest(historical=schema == 143), "packaged migration manifest differs")
+    require(manifest(jar) == source_manifest(
+        historical=schema == 143, restore_schema=schema if schema > 147 else None), "packaged migration manifest differs")
 
 
 def check_history(raw, allowed=(143,)):
@@ -335,7 +347,10 @@ def confirm_transition(previous, desired, *, offline=False):
     old, new = json.loads(previous.read_bytes()), json.loads(desired)
     compare_update(previous, desired)
     versions = plan_schema(old), plan_schema(new)
-    if offline:
+    if offline and versions == (147, 149):
+        require(release_identity(old) == CUMULATIVE_SOURCE and release_identity(new) == CUMULATIVE_TARGET,
+                "offline V147 to V149 requires the exact approved releases")
+    elif offline:
         require(versions == (143, 147) and release_identity(old) == PARTICIPATION_SOURCE,
                 "offline cutover requires the approved V143 predecessor and V147 target")
     else:
@@ -503,7 +518,10 @@ def pg_query(cid, user, sql):
 
 def plan_schema(document):
     version = document.get("x-hookah-schema", 142)
-    require(type(version) is int and version in (142, 143, 147), "unapproved plan schema")
+    require(type(version) is int and (version in (142, 143, 147) or
+            (version == 149 and document.get("x-hookah-transition") ==
+             {"from": CUMULATIVE_SOURCE, "to": CUMULATIVE_TARGET} and "services" in document
+             and release_identity(document) == CUMULATIVE_TARGET)), "unapproved plan schema")
     return version
 
 
@@ -529,11 +547,11 @@ def database_identity(plan, transition_from=None):
     allowed = [plan_schema(json.loads(plan.read_bytes()))]
     if transition_from is not None:
         predecessor = plan_schema(json.loads(transition_from.read_bytes()))
-        if (predecessor, allowed[0]) == (143, 147):
+        if (predecessor, allowed[0]) in ((143, 147), (147, 149)):
             # Observe an interrupted Flyway run only for the exact admitted maintenance pair.
             # A single-plan check (including open, rollback and backup) still requires its final version.
             confirm_transition(transition_from, plan.read_bytes(), offline=True)
-            allowed = range(143, 148)
+            allowed = range(predecessor, allowed[0] + 1)
         else:
             allowed.append(predecessor)
     check_history(pg_query(identity["container"], "hookah_app", (PROFILE / "history.sql").read_text()), allowed)
@@ -671,7 +689,12 @@ def execute(args):
         if args.action == "admit":
             plan = json.loads(document)
             schema = getattr(args, "schema", 147)
-            require(schema in (143, 147), "unapproved admission schema")
+            if schema == 149:
+                require(args.previous and getattr(args, "offline", False)
+                        and release == dict(CUMULATIVE_TARGET, ci_run=CUMULATIVE_RUN)
+                        and args.attempt == CUMULATIVE_ATTEMPT, "unapproved V149 admission")
+            else:
+                require(schema in (143, 147), "unapproved admission schema")
             plan["x-hookah-schema"] = schema
             document = json.dumps(plan).encode()
             if args.previous:

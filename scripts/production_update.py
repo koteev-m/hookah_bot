@@ -109,7 +109,15 @@ def flags(args):
     require(re.fullmatch(SHA, args.approved_sha) and re.fullmatch(SHA, args.compatible_from)
             and args.approved_sha != args.compatible_from and re.fullmatch(r"sha256:[a-f0-9]{64}", args.digest)
             and args.run > 0 and args.attempt > 0, "exact approved staging candidate and compatible predecessor required")
-    return dict(revision=args.approved_sha, image="ghcr.io/koteev-m/hookah_bot/backend@" + args.digest, ci_run=args.run)
+    release = dict(revision=args.approved_sha, image="ghcr.io/koteev-m/hookah_bot/backend@" + args.digest, ci_run=args.run)
+    if getattr(args, "cumulative_cutover", False):
+        require(release == dict(profile.CUMULATIVE_TARGET, ci_run=profile.CUMULATIVE_RUN)
+                and args.attempt == profile.CUMULATIVE_ATTEMPT
+                and args.compatible_from == profile.CUMULATIVE_SOURCE["revision"]
+                and re.fullmatch(SHA, args.operator_sha or ""), "exact V147 to V149 release and operator SHA required")
+    else:
+        require(not getattr(args, "operator_sha", None), "operator SHA is only applicable to V149 maintenance")
+    return release
 
 
 def unit_properties(unit, *keys):
@@ -133,7 +141,7 @@ def require_empty_unit_arrays(unit, shown, names):
             f"cannot confirm empty loaded properties on {unit}: {', '.join(missing)}")
 
 
-def schedule(expect_active, *, allow_catchup=False):
+def schedule(expect_active, *, allow_catchup=False, expect_stopped=False):
     for unit in (TIMER, SERVICE):
         props = unit_properties(unit, "FragmentPath", "DropInPaths", "NeedDaemonReload")
         path = Path("/etc/systemd/system") / unit
@@ -160,6 +168,8 @@ def schedule(expect_active, *, allow_catchup=False):
             "loaded backup schedule/service differs; inspect NeedDaemonReload before release")
     require(service["ActiveState"] in (("inactive", "activating", "active") if allow_catchup else ("inactive",))
             and service["Result"] == "success", "backup busy or unresolved backup error")
+    if expect_stopped:
+        require(timer["ActiveState"] == "inactive", "backup timer did not stop")
     if expect_active:
         catching_up = allow_catchup and service["ActiveState"] in ("activating", "active")
         require(timer["ActiveState"] == "active" and (timer["NextElapseUSecRealtime"] not in ("", "n/a") or catching_up),
@@ -210,7 +220,7 @@ def switch_backup(old, final):
 def ask(kind, **fields):
     # stdout is also used by the existing operators; prefix only our structured replies.
     print("HT-UPDATE " + json.dumps(dict(kind=kind, **fields)), flush=True)
-    require(select.select([sys.stdin], [], [], 7200 if kind in ("backup", "cold-restore") else 180)[0], "Mac operator response timed out")
+    require(select.select([sys.stdin], [], [], 7200 if kind in ("backup", "cold-restore", "target-restore") else 180)[0], "Mac operator response timed out")
     line = sys.stdin.buffer.readline(6 * 1024**2)
     require(line.endswith(b"\n"), "Mac operator disconnected")
     response = json.loads(line)
@@ -278,6 +288,9 @@ def closed_smoke(plan):
 
 
 class Update:
+    maintenance = None
+    target_schema = 147
+
     def __init__(self, args, release):
         self.args = args
         self.release = release
@@ -285,9 +298,11 @@ class Update:
         self.journal = OPERATOR / "ordinary-update.json"
         self.new = OPERATOR / ("plan-" + release["revision"] + ".json")
         self.key = dict(candidate=release, attempt=args.attempt, predecessor=args.compatible_from)
-        self.offline = getattr(args, "participation_cutover", False)
+        self.offline = self.maintenance is not None or getattr(args, "participation_cutover", False)
         if self.offline:
-            self.key["maintenance"] = "participation-143-147"
+            self.key["maintenance"] = self.maintenance or "participation-143-147"
+        if getattr(args, "cumulative_cutover", False):
+            self.key["operator_sha"] = args.operator_sha
         self.record = private_json(self.journal) if self.journal.exists() else {}
         # Only restart_backups grants a catch-up snapshot. Never carry the grant into a later phase.
         self.record.pop("backup_plan", None)
@@ -316,7 +331,7 @@ class Update:
                 f.flush()
                 profile.execute(SimpleNamespace(action="admit", runtime=OPERATOR / "runtime.env", candidate=Path(f.name),
                     output=self.new, previous=self.old, bind_directory=existing_binds(self.old),
-                    offline=self.offline, archive=archive, attempt=self.args.attempt, image_sizes=None,
+                    offline=self.offline, schema=self.target_schema, archive=archive, attempt=self.args.attempt, image_sizes=None,
                     evidence=None, evidence_sha256=None))
         else:
             profile.verify_published(self.release, archive=archive, expected_attempt=self.args.attempt)
@@ -455,18 +470,25 @@ class Update:
 class ParticipationCutover(Update):
     """One pinned predecessor, one migration start, separate acceptance of the actual JVM."""
 
+    maintenance = "participation-143-147"
+    source_schema = 143
+    source_release = profile.PARTICIPATION_SOURCE
+    pristine_sql = ("SELECT NOT EXISTS (SELECT FROM guest_visit_generations) "
+                    "AND NOT EXISTS (SELECT FROM bot_prepared_checkouts) "
+                    "AND NOT EXISTS (SELECT FROM shift_extension_request_keys)")
+
     def prepare(self):
         old_doc = json.loads(self.old.read_bytes())
-        require(profile.release_identity(old_doc) == profile.PARTICIPATION_SOURCE and
-                profile.plan_schema(old_doc) == 143 and "pdf-worker" in old_doc["services"], "wrong media predecessor")
+        require(profile.release_identity(old_doc) == self.source_release and
+                profile.plan_schema(old_doc) == self.source_schema and "pdf-worker" in old_doc["services"], "wrong media predecessor")
         require(self.config["BACKUP_TOOL"] == profile.PROFILE / "backup_points.py",
-                "qualify and enroll this backup producer on V143 first")
+                f"qualify and enroll this backup producer on V{self.source_schema} first")
         values = profile.runtime(OPERATOR / "runtime.env")
-        profile.verify_images(values, profile.PARTICIPATION_SOURCE, schema=143)
+        profile.verify_images(values, self.source_release, schema=self.source_schema)
         if self.new.exists():
-            profile.verify_images(values, self.release)
+            profile.verify_images(values, self.release, schema=self.target_schema)
         check = json.loads(self.old.read_bytes())["x-hookah-release-evidence"]["candidate"]
-        require(all(check.get(k) == v for k, v in profile.PARTICIPATION_SOURCE.items()), "source receipt mismatch")
+        require(all(check.get(k) == v for k, v in self.source_release.items()), "source receipt mismatch")
         super().prepare()
 
     def old_writers(self):
@@ -500,10 +522,10 @@ class ParticipationCutover(Update):
         require(profile.pg_query(cid, "postgres", sql) == "t", "database still has other clients or prepared transactions")
         return cid
 
-    def inventory(self, cid):
+    def inventory(self, cid, *, schema=None):
         checksum = hashlib.sha256()
         cmd = ["docker", "exec", "-i", cid, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
-               "-U", "postgres", "-d", "hookah_prod"]
+               "-v", f"cutover_from={schema or self.source_schema}", "-U", "postgres", "-d", "hookah_prod"]
         with (profile.PROFILE / "participation-inventory.sql").open("rb") as sql:
             with subprocess.Popen(cmd, stdin=sql, stdout=subprocess.PIPE, **profile.host.lock_args()) as reader:
                 for chunk in iter(lambda: reader.stdout.read(65536), b""):
@@ -514,7 +536,7 @@ class ParticipationCutover(Update):
     def fence(self):
         schedule(False)
         subprocess.run(["systemctl", "stop", TIMER], check=True)
-        schedule(False)
+        schedule(False, expect_stopped=True)
         native("close", self.old)
         ids = self.record["writers"]
         require(traffic.stopped_backend(self.old, self.new) == ids[0] and
@@ -527,33 +549,38 @@ class ParticipationCutover(Update):
         self.record["inventory"] = self.inventory(self.quiet())
         self.phase("cold-backup")
 
-    def point(self):
-        name = self.record["point"]
+    def point(self, field="point"):
+        name = self.record[field]
         require(points.NAME.fullmatch(name), "invalid cold point name")
         return self.config["BACKUP_SPOOL"] / "participation" / name
 
-    def backup(self):
-        cid = self.quiet()
-        point = self.point()
+    def qualify_point(self, plan, cid, point, schema, *, online):
         point.parent.mkdir(mode=0o750, exist_ok=True)
         points.private_directory(point.parent)
-        require(point.parent.stat().st_gid == self.config["BACKUP_SPOOL"].stat().st_gid, "cold spool group differs")
+        require(point.parent.stat().st_gid == self.config["BACKUP_SPOOL"].stat().st_gid, "maintenance spool group differs")
         point.parent.chmod(0o2750)
         if not point.exists():
             with tempfile.TemporaryDirectory(dir=point.parent) as tmp:
                 partial = Path(tmp) / "point"
-                media_backup.backup_locked(self.old, partial, self.config["AGE_RECIPIENT_FILE"].read_text().strip(), False)
+                recipient = self.config["AGE_RECIPIENT_FILE"].read_text().strip()
+                media_backup.backup_locked(plan, partial, recipient, False, online=online)
                 points.verified(partial)
                 points.publish(partial, point, shared=True)
         pin = points.verified(point)
         source = profile.pg_query(cid, "postgres", "SELECT system_identifier, oid, timeline_id FROM pg_control_system(), "
                                   "pg_database, pg_control_checkpoint() WHERE datname=current_database()")
-        expected = dict(point=point.name, pin=pin, source=source, schema="143",
-                        postgres=json.loads(self.old.read_bytes())["services"]["postgres"]["image"],
+        expected = dict(point=point.name, pin=pin, source=source, schema=str(schema),
+                        postgres=json.loads(plan.read_bytes())["services"]["postgres"]["image"],
                         tools=media_backup.recovery_tools(ROOT), result="PASS")
-        require(ask("cold-restore", point=point.name, pin=pin) == expected, "off-site cold restore did not match")
+        request = "target-restore" if online else "cold-restore"
+        require(ask(request, point=point.name, pin=pin) == expected, "off-site maintenance restore did not match")
+        return expected
+
+    def backup(self):
+        cid = self.quiet()
+        restored = self.qualify_point(self.old, cid, self.point(), self.source_schema, online=False)
         require(self.inventory(self.quiet()) == self.record["inventory"], "source changed during backup")
-        self.record["restore"] = expected
+        self.record["restore"] = restored
         self.phase("replacement")
 
     def replace(self):
@@ -591,10 +618,12 @@ class ParticipationCutover(Update):
         closed_smoke(self.new)
         bound = profile.verified_database(self.new)
         require(self.inventory(bound) == self.record["inventory"], "pre-cutover data or Flyway records changed")
-        require(profile.pg_query(bound, "postgres", "SELECT NOT EXISTS (SELECT FROM guest_visit_generations) "
-                "AND NOT EXISTS (SELECT FROM bot_prepared_checkouts) AND NOT EXISTS (SELECT FROM shift_extension_request_keys)") == "t",
-                "unexpected participation writes before acceptance")
+        require(profile.pg_query(bound, "postgres", self.pristine_sql) == "t",
+                "unexpected writes in new schema before acceptance")
         self.phase("acceptance")
+
+    def qualify_target(self, instance):
+        pass
 
     def arm_backups(self):
         self.backup_settings()
@@ -608,7 +637,7 @@ class ParticipationCutover(Update):
     def backup_settings(self):
         config = settings()
         require(config["BACKUP_TOOL"] == profile.PROFILE / "backup_points.py",
-                "restore the enrolled V147 backup producer before continuing")
+                f"restore the enrolled V{self.target_schema} backup producer before continuing")
         return config
 
     def scheduled(self):
@@ -621,7 +650,7 @@ class ParticipationCutover(Update):
                 self.scheduled()
                 return
             except (Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
-                print(f"V147 backup schedule needs repair: {exc}", file=sys.stderr, flush=True)
+                print(f"V{self.target_schema} backup schedule needs repair: {exc}", file=sys.stderr, flush=True)
         self.arm_backups()
         self.scheduled()
 
@@ -642,6 +671,8 @@ class ParticipationCutover(Update):
             self.closed()
             require(not self.args.accept_jvm,
                     "ingress is closed; inspect without --accept-jvm and obtain a fresh manual acceptance")
+            self.record.pop("target_restore", None)
+            self.record.pop("target_point", None)
             self.phase("acceptance")
         if self.record["phase"] == "acceptance":
             self.closed()
@@ -656,18 +687,19 @@ class ParticipationCutover(Update):
             closed_smoke(self.new)
             profile.verified_database(self.new)
             instance = traffic.await_readiness(self.release["revision"], traffic.image_assets(self.new))
+            require(self.args.accept_jvm in (None, instance), "acceptance belongs to another JVM")
+            self.qualify_target(instance)
             if not self.args.accept_jvm:
                 print("Closed technical acceptance. Manually review this JVM:", instance, flush=True)
                 return "acceptance"
-            require(self.args.accept_jvm == instance, "acceptance belongs to another JVM")
-            self.record["accepted_jvm"] = instance
             cid = self.record["target_id"]
             require(traffic.state(self.old, self.new, cid) == "NEW running", "accepted target changed")
             try:
                 self.arm_backups()
             except (Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
-                raise Refused(f"V147 backup not ready; ingress remains closed. Repair the schedule and retry: {exc}") from exc
+                raise Refused(f"V{self.target_schema} backup not ready; ingress remains closed. Repair the schedule and retry: {exc}") from exc
             # Persist the timer's permission across a process stop on either side of the public ticket.
+            self.record["accepted_jvm"] = instance
             self.record["backup_plan"] = str(self.new)
             self.phase("opening")
             subprocess.run(["docker", "update", "--restart=unless-stopped", cid], check=True, **profile.host.lock_args())
@@ -682,9 +714,9 @@ class ParticipationCutover(Update):
                 try:
                     native("close", self.new)
                 except (Refused, OSError, ValueError, subprocess.SubprocessError) as close_error:
-                    raise Refused(f"V147 backup unavailable ({exc}); emergency close unverified ({close_error}). "
+                    raise Refused(f"V{self.target_schema} backup unavailable ({exc}); emergency close unverified ({close_error}). "
                                   "Close production and verify HTTPS 503 immediately.") from close_error
-                raise Refused(f"V147 backup unavailable; ingress and writers closed. Repair the schedule, "
+                raise Refused(f"V{self.target_schema} backup unavailable; ingress and writers closed. Repair the schedule, "
                               f"then repeat closed acceptance: {exc}") from exc
             self.record.pop("backup_plan", None)
             self.phase("done")
@@ -693,6 +725,52 @@ class ParticipationCutover(Update):
         check_open(self.new, accepted_instance=self.record["accepted_jvm"])
         self.scheduled()
         return "done"
+
+class CumulativeCutover(ParticipationCutover):
+    maintenance = "cumulative-147-149"
+    source_schema = 147
+    target_schema = 149
+    source_release = profile.CUMULATIVE_SOURCE
+    pristine_sql = ("SELECT NOT EXISTS (SELECT FROM venues WHERE location_region IS NOT NULL) "
+                    "AND NOT EXISTS (SELECT FROM menu_item_photos) "
+                    "AND NOT EXISTS (SELECT FROM menu_item_photo_cleanup)")
+
+    def qualify_target(self, instance):
+        if self.args.accept_jvm:
+            require(self.record.get("restore_jvm") == instance and self.record.get("target_restore"),
+                    "qualify V149 in a closed run before accepting this JVM")
+        self.closed()
+        cid = profile.verified_database(self.new)
+        before_open = "accepted_jvm" not in self.record
+        if before_open:
+            require(self.inventory(cid) == self.record["inventory"] and
+                    profile.pg_query(cid, "postgres", self.pristine_sql) == "t", "migration data changed before acceptance")
+
+        inventory = self.inventory(cid, schema=self.target_schema)
+        if self.record.get("restore_jvm") != instance or "target_point" not in self.record:
+            name = points.datetime.now(points.timezone.utc).strftime(points.STAMP)
+            self.record["target_point"] = name
+            require(name != self.record["point"] and not os.path.lexists(self.point("target_point")),
+                    "V149 point conflicts with an existing maintenance point")
+            self.record["restore_jvm"] = instance
+            self.record["target_inventory"] = inventory
+            self.record.pop("target_restore", None)
+            self.phase("acceptance")
+        require(self.record.get("target_inventory") == inventory, "data changed since the V149 point was reserved")
+        point = self.point("target_point")
+        restored = self.record.get("target_restore")
+        if restored is None:
+            restored = self.qualify_point(self.new, cid, point, self.target_schema, online=True)
+        else:
+            require(points.verified(point, restored["pin"]) == restored["pin"] and
+                    restored["tools"] == media_backup.recovery_tools(ROOT), "V149 qualification no longer matches")
+        self.closed()
+        require(traffic.await_readiness(self.release["revision"], traffic.image_assets(self.new), instance) == instance
+                and profile.verified_database(self.new) == cid, "V149 backend or database changed during qualification")
+        require(self.inventory(cid, schema=self.target_schema) == inventory, "data changed during V149 qualification")
+        self.record["target_restore"] = restored
+        self.phase("acceptance")
+
 
 def verify_backup(plan, config):
     points.status(config["BACKUP_SPOOL"], points.datetime.now(points.timezone.utc))
@@ -719,14 +797,15 @@ def verify_backup(plan, config):
 def run_locked_update(args):
     require(not os.path.lexists(profile.GATE.with_name("recovery-hold")), "production recovery in progress")
     intent = profile.GATE.with_name(".install-intent")
-    if not args.participation_cutover:
+    cumulative = getattr(args, "cumulative_cutover", False)
+    if not args.participation_cutover and not cumulative:
         require(not os.path.lexists(intent), "installation in progress")
         return Update(args, flags(args)).run()
     if os.path.lexists(intent):
         receipt = private_json(intent)
         require(receipt.get("mode") == "install-successor" and receipt.get("registered") is True,
                 "installation in progress")
-    operation = ParticipationCutover(args, flags(args))
+    operation = (CumulativeCutover if cumulative else ParticipationCutover)(args, flags(args))
     phase = operation.record.get("phase")
     target_started = phase in ("migration", "acceptance", "opening", "done")
     plan = operation.new if target_started else operation.old
@@ -744,8 +823,9 @@ def server(args):
             and re.fullmatch(SHA, ROOT.name) and hashlib.sha256(Path("/etc/machine-id").read_bytes()).hexdigest()
             == args.machine and not any(k.startswith(("DOCKER_", "COMPOSE_")) for k in os.environ if k != "DOCKER_HOST")
             and os.environ.get("DOCKER_HOST") == "unix:///var/run/docker.sock", "wrong production operator target")
-    if args.participation_cutover:
-        require(ROOT.name == args.approved_sha, "wrong participation operator release")
+    if args.cumulative_cutover or args.participation_cutover:
+        require(ROOT.name == (args.operator_sha if args.cumulative_cutover else args.approved_sha),
+                "wrong maintenance operator release")
     require(args.operator_digest == operator_digest(), "STOP_PROJECT_CONTEXT_CONTAMINATION: operator checkout differs")
     with profile.host.operator_lock():
         result = run_locked_update(args)
@@ -776,9 +856,13 @@ def handle_request(message, config, args, port, release):
                                       cwd=ROOT, timeout=60, stderr=subprocess.DEVNULL)
         profile.check_archive(raw, artifact, release)
         return base64.b64encode(raw).decode()
-    if message["kind"] == "cold-restore":
+    if message["kind"] in ("cold-restore", "target-restore"):
+        cumulative = getattr(args, "cumulative_cutover", False)
+        target = message["kind"] == "target-restore"
+        require(cumulative or (args.participation_cutover and not target), "unexpected maintenance restore")
+        schema = "149" if target else ("147" if cumulative else "143")
         name, pin = message["point"], message["pin"]
-        require(args.participation_cutover and points.NAME.fullmatch(name) and re.fullmatch(r"[0-9a-f]{64}", pin),
+        require(points.NAME.fullmatch(name) and re.fullmatch(r"[0-9a-f]{64}", pin),
                 "unexpected maintenance point")
         disk = points.external_disk(config["toshiba_uuid"])
         directory = points.VOLUME / "Hookah-Production-Participation"
@@ -789,7 +873,7 @@ def handle_request(message, config, args, port, release):
             require(directory.stat().st_dev == os.stat(disk["DeviceNode"]).st_rdev, "external mount changed")
             points.pull_point(points.SOURCE + "participation/", directory, state, name)
             proof = points.external_point(directory, state, name)
-            require(proof["pin"] == pin and proof["schema"] == "143", "cold copy differs from source")
+            require(proof["pin"] == pin and proof["schema"] == schema, "cold copy differs from source")
             result = json.loads(subprocess.check_output([sys.executable, profile.PROFILE / "restore-scheduled.py",
                                 directory / name, pin, proof["postgres"]], timeout=7000))
             require(result == dict(proof, tools=media_backup.recovery_tools(ROOT), result="PASS") and
@@ -810,7 +894,18 @@ def handle_request(message, config, args, port, release):
 
 def mac(args, release):
     project_identity(args.task_id)
-    if getattr(args, "participation_cutover", False):
+    cumulative = getattr(args, "cumulative_cutover", False)
+    maintenance = cumulative or getattr(args, "participation_cutover", False)
+    operator_sha = args.operator_sha if cumulative else args.approved_sha
+    if cumulative:
+        require(output("git", "--no-optional-locks", "rev-parse", "HEAD") == operator_sha,
+                "run maintenance from the exact approved operator checkout")
+        subprocess.run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", args.approved_sha, operator_sha],
+                       check=True)
+        require(not output("git", "--no-optional-locks", "status", "--porcelain", "--",
+                           "scripts", "deploy", "backend/app/src/main/resources/db/migration/postgresql",
+                           ":(exclude)scripts/dev"), "operator tools differ from their approved Git revision")
+    elif maintenance:
         require(args.compatible_from == profile.PARTICIPATION_SOURCE["revision"] and
                 output("git", "--no-optional-locks", "rev-parse", "HEAD") == args.approved_sha,
                 "run maintenance from the exact approved production release")
@@ -841,9 +936,12 @@ def mac(args, release):
               "--approved-sha", args.approved_sha,
               "--compatible-from", args.compatible_from, "--digest", args.digest, "--run", str(args.run),
               "--attempt", str(args.attempt), "--task-id", args.task_id]
-    if getattr(args, "participation_cutover", False):
-        require(Path(checkout).name == args.approved_sha, "install the exact maintenance operator checkout")
-        remote.append("--participation-cutover")
+    if maintenance:
+        require(Path(checkout).name == operator_sha, "install the exact maintenance operator checkout")
+        if cumulative:
+            remote.extend(["--cumulative-cutover", "--operator-sha", operator_sha])
+        else:
+            remote.append("--participation-cutover")
         if args.accept_jvm:
             remote.extend(["--accept-jvm", args.accept_jvm])
     # No GH_TOKEN, ssh-agent forwarding, remote installation or shell-interpolated secrets.
@@ -872,7 +970,7 @@ def mac(args, release):
             pass
         proc.stdout.close()
         rc = proc.wait()
-    if getattr(args, "participation_cutover", False) and (rc, result) == (0, "acceptance"):
+    if maintenance and (rc, result) == (0, "acceptance"):
         return 0
     if (rc, result) in ((0, "done"), (2, "rolled-back")):
         expected = args.approved_sha if result == "done" else args.compatible_from
@@ -901,7 +999,10 @@ def main():
     parser.add_argument("--run", type=int, required=True)
     parser.add_argument("--attempt", type=int, required=True)
     parser.add_argument("--digest", required=True)
-    parser.add_argument("--participation-cutover", action="store_true", help="offline V143 to V147, stop for acceptance")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--participation-cutover", action="store_true", help="offline V143 to V147, stop for acceptance")
+    modes.add_argument("--cumulative-cutover", action="store_true", help="offline V147 to V149, stop for acceptance")
+    parser.add_argument("--operator-sha", help="exact independently approved tooling revision for V149 maintenance")
     parser.add_argument("--accept-jvm", help="explicitly open this manually reviewed maintenance JVM")
     parser.add_argument("--config", type=Path, default=Path.home()/".config/hookah-tootah/private/production/update.json")
     parser.add_argument("--server", action="store_true", help=argparse.SUPPRESS)

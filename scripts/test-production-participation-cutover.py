@@ -23,7 +23,9 @@ from test_participation_cutover import SEED
 import restore_test
 
 PG = "postgres@sha256:223efeb196329b55b3b9a13db144956411dbc18e727e59f681c3e0aede6475cf"
-TARGET = os.environ.get("HT_REHEARSAL_IMAGE", "ht-production-reliability:rehearsal")
+CUMULATIVE = os.environ.get("HT_REHEARSAL_CUMULATIVE") == "1"
+TARGET = (profile.CUMULATIVE_TARGET["image"] if CUMULATIVE
+          else os.environ.get("HT_REHEARSAL_IMAGE", "ht-production-reliability:rehearsal"))
 MEDIA_KEY = "venue-info/12345678-0000-0000-0000-000000000001.jpg"
 FIXTURE = """
 INSERT INTO venue_subscriptions(venue_id,status) VALUES(17001,'ACTIVE')
@@ -63,18 +65,30 @@ class CutoverRehearsal(unittest.TestCase):
         gate_dir.mkdir()
         gate = gate_dir / "open"
         old, new = root / "old.json", root / "new.json"
-        source = profile.PARTICIPATION_SOURCE
+        controller = release.CumulativeCutover if CUMULATIVE else release.ParticipationCutover
+        source = controller.source_release
+        source_schema, target_schema = controller.source_schema, controller.target_schema
+        snapshot = SNAPSHOT.replace("to_jsonb(v)", "to_jsonb(v)-'location_region'") if CUMULATIVE else SNAPSHOT
         if TARGET == "ht-production-reliability:rehearsal":
             target_ref = docker("image", "inspect", TARGET, "--format", "{{index .RepoDigests 0}}")
             revision = secrets.token_hex(20)  # The uncommitted build has no published revision.
         else:
             self.assertRegex(TARGET, "^" + profile.IMAGE_RE + "$")
             target_ref = TARGET
-            revision = os.environ["HT_REHEARSAL_REVISION"]
+            revision = profile.CUMULATIVE_TARGET["revision"] if CUMULATIVE else os.environ["HT_REHEARSAL_REVISION"]
             self.assertTrue(re.fullmatch("[0-9a-f]{40}", revision))
             label = '{{index .Config.Labels "org.opencontainers.image.revision"}}'
             self.assertEqual(docker("image", "inspect", "--platform", "linux/amd64", "--format", label, TARGET), revision)
         target = dict(revision=revision, image=target_ref)
+        if CUMULATIVE:
+            self.assertEqual(target, profile.CUMULATIVE_TARGET)
+            for candidate, schema in ((source, source_schema), (target, target_schema)):
+                self.assertEqual(docker("image", "inspect", "--platform", "linux/amd64", "--format", label,
+                                        candidate["image"]), candidate["revision"])
+                jar = subprocess.check_output(["docker", "run", "--rm", "--network", "none", "--platform",
+                                               "linux/amd64", "--pull", "never", "--entrypoint", "cat",
+                                               candidate["image"], "/app/app/lib/app-0.1.0.jar"])
+                self.assertEqual(profile.manifest(jar), profile.source_manifest(restore_schema=schema if schema > 147 else None))
         values = {key: secrets.token_hex(32) for key in profile.SECRET_KEYS}
         values.update(POSTGRES_IMAGE=PG, TELEGRAM_BOT_ENABLED="false", TELEGRAM_BOT_TOKEN="",
                       PLATFORM_OWNER_TELEGRAM_ID="", TELEGRAM_MAIN_MINI_APP_CONFIGURED="false",
@@ -82,10 +96,12 @@ class CutoverRehearsal(unittest.TestCase):
                       STAFF_PHOTOS_R2_ENDPOINT="https://" + "0"*32 + ".eu.r2.cloudflarestorage.com",
                       STAFF_PHOTOS_R2_REGION="auto", STAFF_PHOTOS_R2_JURISDICTION="eu",
                       STAFF_PHOTOS_R2_ACCESS_KEY="0"*32, STAFF_PHOTOS_R2_SECRET_KEY="1"*64)
-        for path, candidate, version in ((old, source, 143), (new, target, 147)):
+        for path, candidate, version in ((old, source, source_schema), (new, target, target_schema)):
             doc = json.loads(profile.render(values, candidate))
             doc.update(name=project)
             doc["x-hookah-schema"] = version
+            if path == new:
+                doc["x-hookah-transition"] = {"from": source, "to": target}
             for key, item in doc["networks"].items():
                 item.update(name=project + "_" + key, internal=True)
             for key, item in doc["volumes"].items():
@@ -157,10 +173,18 @@ class CutoverRehearsal(unittest.TestCase):
         cid = service("postgres")
         def sql(query):
             return profile.pg_query(cid, "postgres", query)
+        def checked_container(plan, *, database_only=False):
+            self.assertTrue(database_only)
+            self.assertEqual(service("postgres"), cid)
+            installed = info(cid)
+            self.assertTrue(installed["State"]["Running"])
+            self.assertEqual(installed["Config"]["Image"], PG)
+            return cid
+
         def bound(plan, *args, transition_from=None):
             self.assertEqual(service("postgres"), cid)
             history = sql((profile.PROFILE / "history.sql").read_text())
-            profile.check_history(history, range(143, 148) if transition_from else [profile.plan_schema(json.loads(plan.read_text()))])
+            profile.check_history(history, range(source_schema, target_schema + 1) if transition_from else [profile.plan_schema(json.loads(plan.read_text()))])
             return cid
         bound(old)
         data = MEDIA_KEY.encode()
@@ -171,7 +195,7 @@ class CutoverRehearsal(unittest.TestCase):
             "','OBJECT_STORAGE','" + MEDIA_KEY + "','READY'," + str(len(data)) + ",'" + key_hash + "')")
         sql("INSERT INTO venue_info_media_cleanup(object_key,public_id,actor_id,venue_id,section_id) "
             f"VALUES('{MEDIA_KEY}','{Path(MEDIA_KEY).stem}',17001,17001,17001)")
-        before = sql(SNAPSHOT)
+        before = sql(snapshot)
         self.assertNotIn(None, json.loads(before))
         identity = root / "fixture-key"
         subprocess.run(["age-keygen", "-o", identity], check=True, stderr=subprocess.DEVNULL)
@@ -180,13 +204,13 @@ class CutoverRehearsal(unittest.TestCase):
         spool = root / "spool"
         spool.mkdir()
         def restore(point, schema):
-            offsite = root / ("offsite-" + str(schema))
+            offsite = root / ("offsite-" + uuid.uuid4().hex)
             shutil.copytree(point, offsite)
             pin = release.points.verified(offsite)
             attempt = uuid.uuid4().hex
             name = "ht-restore-" + attempt
             assertions = root / "assertions.sql"
-            assertions.write_text("DO $$BEGIN IF (" + SNAPSHOT + ") IS DISTINCT FROM $json$" + before +
+            assertions.write_text("DO $$BEGIN IF (" + snapshot + ") IS DISTINCT FROM $json$" + before +
                                   "$json$::jsonb THEN RAISE EXCEPTION 'fixture drift'; END IF; END$$;")
             try:
                 counts = restore_test.restore(offsite, identity, PG, assertions, attempt)
@@ -203,6 +227,12 @@ class CutoverRehearsal(unittest.TestCase):
                         tools=release.media_backup.recovery_tools(profile.ROOT), result="PASS",
                         source=restore_test.coordinate(point)[0])
 
+        binding = root / "postgres-binding.json"
+        if CUMULATIVE:
+            stack.enter_context(patch.object(profile, "verify_running", checked_container))
+            stack.enter_context(patch.object(profile, "PRODUCTION_PROJECT", project))
+            binding.write_text(json.dumps(dict(profile.cluster_identity(old), recipient=recipient.read_text().strip())))
+            bound = profile.verified_database
         for module, attr, value in (
             (profile, "GATE", gate), (profile, "PRODUCTION_PROJECT", project),
             (profile, "verified_database", bound), (profile.host, "GATE", gate),
@@ -230,7 +260,8 @@ class CutoverRehearsal(unittest.TestCase):
             compose(plan, "stop", "backend")
         stack.enter_context(patch.object(release, "native", close))
         stack.enter_context(patch.object(release, "schedule"))
-        op = release.ParticipationCutover.__new__(release.ParticipationCutover)
+        op = controller.__new__(controller)
+        op.release = target
         op.old, op.new, op.journal = old, new, root / "journal"
         op.config = {"BACKUP_SPOOL": spool, "AGE_RECIPIENT_FILE": recipient}
         op.record = {"point": release.points.datetime.now(release.points.timezone.utc).strftime(release.points.STAMP),
@@ -254,11 +285,11 @@ class CutoverRehearsal(unittest.TestCase):
         bound(old)
         self.assertEqual(op.record["phase"], "cold-backup")
         def resume():
-            resumed = release.ParticipationCutover.__new__(release.ParticipationCutover)
+            resumed = controller.__new__(controller)
             resumed.__dict__.update(op.__dict__, record=json.loads(op.journal.read_text()))
             return resumed
         op = resume()
-        with patch.object(release, "ask", side_effect=lambda *a, **k:restore(op.point(), 143)):
+        with patch.object(release, "ask", side_effect=lambda *a, **k:restore(op.point(), source_schema)):
             op.backup()
         op = resume()
         op.replace()
@@ -276,22 +307,76 @@ class CutoverRehearsal(unittest.TestCase):
         op = resume()
         op.migrate()
         self.assertEqual(op.record["phase"], "acceptance")
-        self.assertEqual(sql(SNAPSHOT), before)
+        self.assertEqual(sql(snapshot), before)
         self.assertEqual(sql("SELECT jsonb_agg(to_jsonb(f) ORDER BY installed_rank) FROM flyway_schema_history f"), db_state)
         self.assertEqual(sql("SELECT count(*) FROM shift_extension_request_keys"), "0")
+        if CUMULATIVE:
+            original_binding = binding.read_text()
+            try:
+                binding.write_text(json.dumps(dict(json.loads(original_binding), cluster_and_db="100|100")))
+                with self.assertRaisesRegex(profile.Refused, "differs from installation binding"):
+                    bound(new)
+            finally:
+                binding.write_text(original_binding)
         print(f"Cold fence to closed acceptance with injected failures: {time.monotonic() - started:.1f}s", flush=True)
-        # Model the owner's explicit approval on this isolated instance. Exercise the
-        # real production JVM tickets and the scheduled V147 backup producer.
-        self.assertFalse(gate.exists())
-        target_ticket = revision + " " + ready(new)
-        gate.with_name("activate").write_text(target_ticket)
-        gate.write_text(target_ticket)
+        if CUMULATIVE:
+            instance = ready(new)
+            stack.enter_context(patch.object(traffic, "image_assets", return_value=None))
+            stack.enter_context(patch.object(traffic, "await_readiness", side_effect=lambda *args: ready(new)))
+            op.args = SimpleNamespace(accept_jvm=None)
+            op.plans = lambda: profile.confirm_transition(old, new.read_bytes(), offline=True)
+            op.arm_backups = Mock()
+            op.scheduled = Mock()
+            stack.enter_context(patch.object(release, "check_open", side_effect=lambda *a, **k:
+                                            self.assertEqual(get("/miniapp/", public=True)[0], 200)))
+
+            def open_fixture(args):
+                self.assertEqual(args.action, "open")
+                self.assertEqual(args.expected_instance, ready(new))
+                record = json.loads(op.journal.read_text())
+                self.assertEqual(record["backup_plan"], str(new))
+                self.assertEqual(record["target_restore"]["schema"], str(target_schema))
+                ticket = revision + " " + args.expected_instance
+                gate.with_name("activate").write_text(ticket)
+                gate.write_text(ticket)
+
+            stack.enter_context(patch.object(traffic, "dispatch_locked", open_fixture))
+            with patch.object(release, "ask", return_value={"result": "FAIL"}), self.assertRaises(profile.Refused):
+                op.run()
+            self.assertFalse(gate.exists())
+            self.assertNotIn("target_restore", json.loads(op.journal.read_text()))
+            op.arm_backups.assert_not_called()
+            op = resume()
+            op.args.accept_jvm = instance
+            with self.assertRaisesRegex(profile.Refused, "qualify V149 in a closed run"):
+                op.run()
+            self.assertFalse(gate.exists())
+            op.args.accept_jvm = None
+            with patch.object(release, "ask", side_effect=lambda *a, **k:restore(op.point("target_point"), target_schema)):
+                self.assertEqual(op.run(), "acceptance")
+            self.assertFalse(gate.exists())
+            op.args.accept_jvm = str(uuid.uuid4())
+            with self.assertRaisesRegex(profile.Refused, "acceptance belongs to another JVM"):
+                op.run()
+            self.assertFalse(gate.exists())
+            op.arm_backups.assert_not_called()
+            op.args.accept_jvm = instance
+            self.assertEqual(op.run(), "done")
+            op.arm_backups.assert_called_once()
+            op.scheduled.assert_called_once()
+            print("V149 point restored with closed ingress; only the reviewed JVM may open", flush=True)
+        else:
+            # Model the owner's approval on this isolated instance with production JVM tickets.
+            self.assertFalse(gate.exists())
+            ticket = revision + " " + ready(new)
+            gate.with_name("activate").write_text(ticket)
+            gate.write_text(ticket)
         self.assertEqual(get("/miniapp/", public=True)[0], 200)
         self.assertEqual(get("/api/guest/catalog", public=True)[0], 401)
         with patch.object(profile.host, "operator_lock", contextlib.nullcontext):
             release.points.create(new, recipient, spool, root / "qualified.sha256")
         point = spool / release.points.newest(spool)
-        restore(point, 147)
+        restore(point, target_schema)
         self.assertEqual(info(service("pdf-worker"))["State"]["Health"]["Status"], "healthy")
 
 
