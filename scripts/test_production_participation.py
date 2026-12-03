@@ -120,6 +120,50 @@ class CutoverPolicy(unittest.TestCase):
             with self.assertRaises(profile.Refused):
                 profile.confirm_transition(old, raw, offline=True)
 
+    def test_v149_requires_the_pinned_release_and_rejects_ordinary_update(self):
+        source, target = profile.CUMULATIVE_SOURCE, profile.CUMULATIVE_TARGET
+
+        def plan(schema, release_identity):
+            return {"services": {"backend": {"image": release_identity["image"],
+                                            "environment": {"APP_VERSION": release_identity["revision"]}}},
+                    "x-hookah-schema": schema}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            old.write_text(json.dumps(plan(147, source)))
+            target_plan = plan(149, target)
+            target_plan["x-hookah-transition"] = {"from": source, "to": target}
+            new.write_text(json.dumps(target_plan))
+            profile.confirm_transition(old, new.read_bytes(), offline=True)
+            for previous, desired in ((old, new), (new, old)):
+                with self.assertRaises(profile.Refused):
+                    profile.confirm_transition(previous, desired.read_bytes())
+            rows = [dict(row, success=True) for row in profile.history_for(profile.source_manifest(restore_schema=149))]
+            with patch.object(profile, "cluster_identity", return_value={"container": "fixture"}), \
+                    patch.object(profile, "pg_query") as query:
+                for schema in (147, 148, 149):
+                    query.return_value = json.dumps(rows[:schema])
+                    self.assertEqual(profile.database_identity(new, old)["container"], "fixture")
+                    if schema < 149:
+                        with self.assertRaises(profile.Refused):
+                            profile.database_identity(new)
+                rows[147]["checksum"] += 1
+                query.return_value = json.dumps(rows)
+                with self.assertRaises(profile.Refused):
+                    profile.database_identity(new, old)
+            target_plan["services"]["backend"]["image"] = source["image"]
+            with self.assertRaises(profile.Refused):
+                profile.confirm_transition(old, json.dumps(target_plan).encode(), offline=True)
+
+        args = SimpleNamespace(cumulative_cutover=True, operator_sha="e" * 40,
+                               approved_sha=target["revision"], compatible_from=source["revision"],
+                               digest=target["image"].split("@")[1], run=profile.CUMULATIVE_RUN,
+                               attempt=profile.CUMULATIVE_ATTEMPT)
+        release.flags(args)
+        for difference in ({"attempt": 1}, {"run": 1}, {"operator_sha": None}):
+            with self.assertRaises(profile.Refused):
+                release.flags(SimpleNamespace(**{**vars(args), **difference}))
+
     def test_admit_pins_the_schema_checked_in_the_packaged_image(self):
         with contextlib.ExitStack() as stack, tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "plan"
