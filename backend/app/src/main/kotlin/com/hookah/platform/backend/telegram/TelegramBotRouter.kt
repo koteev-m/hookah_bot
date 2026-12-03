@@ -809,6 +809,7 @@ class TelegramBotRouter internal constructor(
         val bookingId: Long,
         val venueId: Long,
         val userId: Long,
+        val reminderId: Long? = null,
     )
 
     private data class BotBookingScreenKey(
@@ -4203,6 +4204,7 @@ class TelegramBotRouter internal constructor(
                         comment = draft.comment,
                         venueZoneId = venueZoneId,
                         serviceDate = draft.date,
+                        expectedReminderId = editContext.reminderId,
                     )
                 } catch (e: com.hookah.platform.backend.api.SeatingConflictException) {
                     botBookingPendingConfirmations[chatId] = draft
@@ -6884,6 +6886,7 @@ class TelegramBotRouter internal constructor(
                     booking = booking,
                     scheduleVersionEpochSeconds = result.scheduleVersionEpochSeconds,
                     venueZoneId = venueZoneId,
+                    reminderId = reminderId,
                 )
                 answerBookingCallbackOrMessage(
                     chatId = chatId,
@@ -6900,6 +6903,7 @@ class TelegramBotRouter internal constructor(
                         booking = booking,
                         scheduleVersionEpochSeconds = result.scheduleVersionEpochSeconds,
                         venueZoneId = resolveVenueZoneId(booking.venueId),
+                        reminderId = reminderId,
                     )
                 }
                 answerBookingCallbackOrMessage(
@@ -6955,6 +6959,7 @@ class TelegramBotRouter internal constructor(
         booking: com.hookah.platform.backend.miniapp.guest.db.BookingRecord,
         scheduleVersionEpochSeconds: Long?,
         venueZoneId: ZoneId,
+        reminderId: Long,
     ) {
         if (sourceMessageId == null) return
         val displayBooking = withEffectiveBookingDeadline(booking)
@@ -6963,7 +6968,7 @@ class TelegramBotRouter internal constructor(
             chatId = chatId,
             messageId = sourceMessageId,
             text = buildBookingReminderAttendanceConfirmedText(displayBooking, venueName, venueZoneId),
-            replyMarkup = TelegramKeyboards.inlineBookingReminderConfirmedActions(displayBooking.id),
+            replyMarkup = TelegramKeyboards.inlineBookingReminderConfirmedActions(displayBooking.id, reminderId),
             dedupeKey =
                 "booking-reminder-confirm-edit:${displayBooking.id}:" +
                     "${scheduleVersionEpochSeconds ?: "current"}:$sourceMessageId",
@@ -7009,7 +7014,7 @@ class TelegramBotRouter internal constructor(
         callbackQueryId: String?,
         data: String,
     ) {
-        val booking =
+        val (booking, reminderId) =
             loadActiveGuestBookingFromReminder(
                 chatId = chatId,
                 callbackQueryId = callbackQueryId,
@@ -7023,6 +7028,7 @@ class TelegramBotRouter internal constructor(
                 bookingId = booking.id,
                 venueId = booking.venueId,
                 userId = user.id,
+                reminderId = reminderId,
             )
         renderBotVenueBookingDatePicker(
             chatId = chatId,
@@ -7047,9 +7053,10 @@ class TelegramBotRouter internal constructor(
         callbackQueryId: String?,
         data: String,
     ) {
-        val booking = loadActiveGuestBookingFromReminder(chatId, callbackQueryId, user.id, data, "br_cancel:") ?: return
+        val (booking, reminderId) =
+            loadActiveGuestBookingFromReminder(chatId, callbackQueryId, user.id, data, "br_cancel:") ?: return
         val text = "Отменить ${formatBookingDisplayLabelWithTime(booking)}?"
-        val replyMarkup = TelegramKeyboards.inlineBookingReminderCancelConfirm(booking.id)
+        val replyMarkup = TelegramKeyboards.inlineBookingReminderCancelConfirm(booking.id, reminderId)
         if (sourceMessageId != null) {
             enqueueEditMessage(chatId, sourceMessageId, text, replyMarkup)
         } else {
@@ -7069,7 +7076,7 @@ class TelegramBotRouter internal constructor(
         callbackQueryId: String?,
         data: String,
     ) {
-        val booking =
+        val (booking, reminderId) =
             loadActiveGuestBookingFromReminder(
                 chatId,
                 callbackQueryId,
@@ -7083,6 +7090,7 @@ class TelegramBotRouter internal constructor(
                     bookingId = booking.id,
                     venueId = booking.venueId,
                     userId = user.id,
+                    expectedReminderId = reminderId,
                 )
             } catch (e: DatabaseUnavailableException) {
                 answerBookingCallbackOrMessage(
@@ -7136,7 +7144,7 @@ class TelegramBotRouter internal constructor(
         callbackQueryId: String?,
         data: String,
     ) {
-        val booking = loadActiveGuestBookingFromReminder(chatId, callbackQueryId, user.id, data, "br_msg:") ?: return
+        val (booking) = loadActiveGuestBookingFromReminder(chatId, callbackQueryId, user.id, data, "br_msg:") ?: return
         dialogStateRepository.set(
             chatId,
             DialogState(
@@ -7712,21 +7720,21 @@ class TelegramBotRouter internal constructor(
         userId: Long,
         data: String,
         prefix: String,
-    ): com.hookah.platform.backend.miniapp.guest.db.BookingRecord? {
-        val bookingId =
-            parseBookingReminderBookingId(data, prefix) ?: run {
+    ): Pair<com.hookah.platform.backend.miniapp.guest.db.BookingRecord, Long>? {
+        val (bookingId, reminderId) =
+            parseVersionedBookingReminderTarget(data, prefix) ?: run {
                 answerBookingCallbackOrMessage(
                     chatId = chatId,
                     callbackQueryId = callbackQueryId,
-                    text = "Не удалось открыть бронь",
-                    fallbackMessage = "Не удалось открыть бронь. Попробуйте ещё раз.",
+                    text = "Откройте актуальную бронь",
+                    fallbackMessage = "Это напоминание устарело. Откройте актуальную бронь в разделе «Мои брони».",
                     showAlert = true,
                 )
                 return null
             }
         val booking =
             try {
-                guestBookingRepository.findActiveByGuest(bookingId = bookingId, userId = userId)
+                guestBookingRepository.findActiveByReminder(bookingId, userId, reminderId)
             } catch (e: DatabaseUnavailableException) {
                 answerBookingCallbackOrMessage(
                     chatId = chatId,
@@ -7746,7 +7754,7 @@ class TelegramBotRouter internal constructor(
                 showAlert = true,
             )
         }
-        return booking
+        return booking?.let { it to reminderId }
     }
 
     private suspend fun notifyStaffChatAboutGuestReminderConfirmation(
@@ -27935,12 +27943,14 @@ class TelegramBotRouter internal constructor(
         return Triple(bookingId, venueId, scheduleVersion)
     }
 
-    private fun parseBookingReminderBookingId(
+    private fun parseVersionedBookingReminderTarget(
         data: String,
         prefix: String,
-    ): Long? {
+    ): Pair<Long, Long>? {
         if (!data.startsWith(prefix)) return null
-        return data.removePrefix(prefix).toLongOrNull()
+        val parts = data.removePrefix(prefix).split(':')
+        if (parts.size != 2) return null
+        return (parts[0].toLongOrNull() ?: return null) to (parts[1].toLongOrNull() ?: return null)
     }
 
     private fun parseStaffVenueBookingData(

@@ -644,6 +644,14 @@ export type VenueBookingDto = {
   comment?: string | null
   guestDisplayName?: string | null
   lastGuestConfirmationAt?: string | null
+  reminderHistory?: VenueBookingReminderDto[]
+}
+
+export interface VenueBookingReminderDto {
+  status: string
+  scheduledForDisplay: string
+  processedAtDisplay: string | null
+  current: boolean
 }
 
 export type VenueBookingListResponse = {

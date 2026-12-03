@@ -2,6 +2,7 @@ package com.hookah.platform.backend.miniapp.guest
 
 import com.hookah.platform.backend.booking.defaultBookingDisplayZoneId
 import com.hookah.platform.backend.booking.formatBookingDisplayLabel
+import com.hookah.platform.backend.miniapp.guest.db.BOOKING_REMINDER_OUTBOX_PREFIX
 import com.hookah.platform.backend.miniapp.guest.db.BookingReminderDelivery
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.telegram.TelegramKeyboards
@@ -77,7 +78,7 @@ class BookingReminderWorker(
                                 bookingId = reminder.bookingId,
                                 reminderId = reminder.reminderId,
                             ),
-                        dedupeKey = reminderOutboxDedupeKey(reminder.reminderId),
+                        dedupeKey = "$BOOKING_REMINDER_OUTBOX_PREFIX${reminder.reminderId}",
                     )
                 ) {
                     TelegramOutboxEnqueueOutcome.ENQUEUED -> {
@@ -89,8 +90,8 @@ class BookingReminderWorker(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                if (repository.markReminderFailed(reminder.reminderId, e.message)) {
+            } catch (_: Exception) {
+                if (repository.markReminderFailed(reminder.reminderId, "BOOKING_REMINDER_ENQUEUE_FAILED")) {
                     failed++
                 }
             }
@@ -123,8 +124,6 @@ class BookingReminderWorker(
             deadlineText?.let { append("\nДержим стол до ").append(it).append('.') }
         }
     }
-
-    private fun reminderOutboxDedupeKey(reminderId: Long): String = "booking-reminder:$reminderId"
 
     private companion object {
         val timeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")

@@ -627,7 +627,7 @@ class GuestBookingRepositoryTest {
         }
 
     @Test
-    fun `M7c reschedule replaces unsent reminder but not already queued reminder`() =
+    fun `M7c reschedule replaces reminders not accepted by Telegram`() =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("booking-reminders-m7c-reschedule")
             val fixture = seedVenueAndUser(jdbcUrl)
@@ -689,8 +689,9 @@ class GuestBookingRepositoryTest {
             )
 
             val afterQueuedReschedule = listReminders(jdbcUrl, booking.id)
-            assertEquals(1, afterQueuedReschedule.count { it.status == BookingReminderStatus.QUEUED })
-            assertEquals(0, afterQueuedReschedule.count { it.status == BookingReminderStatus.PENDING })
+            assertEquals(2, afterQueuedReschedule.count { it.status == BookingReminderStatus.CANCELED })
+            assertEquals(0, afterQueuedReschedule.count { it.status == BookingReminderStatus.QUEUED })
+            assertEquals(1, afterQueuedReschedule.count { it.status == BookingReminderStatus.PENDING })
         }
 
     @Test

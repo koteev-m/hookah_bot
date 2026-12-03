@@ -20414,8 +20414,8 @@ class TelegramBotRouterTableTokenTest {
                     match { markup ->
                         markup is InlineKeyboardMarkup &&
                             markup.inlineKeyboard.flatten().none { it.text == "✅ Да, буду" } &&
-                            markup.inlineKeyboard.flatten().any { it.callbackData == "br_reschedule:77" } &&
-                            markup.inlineKeyboard.flatten().any { it.callbackData == "br_cancel:77" }
+                            markup.inlineKeyboard.flatten().any { it.callbackData == "br_reschedule:77:900" } &&
+                            markup.inlineKeyboard.flatten().any { it.callbackData == "br_cancel:77:900" }
                     },
                     any(),
                 )
@@ -20456,8 +20456,10 @@ class TelegramBotRouterTableTokenTest {
                     displayNumber = 7,
                     displayDate = LocalDate.parse("2026-04-03"),
                 )
-            coEvery { guestBookingRepository.findActiveByGuest(bookingId = 77L, userId = 555L) } returns booking
-            coEvery { guestBookingRepository.cancelByGuest(bookingId = 77L, venueId = 10L, userId = 555L) } returns
+            coEvery { guestBookingRepository.findActiveByReminder(77L, 555L, 900L) } returns booking
+            coEvery {
+                guestBookingRepository.cancelByGuest(77L, 10L, 555L, expectedReminderId = 900L)
+            } returns
                 booking.copy(status = BookingStatus.CANCELED)
 
             router.process(
@@ -20468,12 +20470,14 @@ class TelegramBotRouterTableTokenTest {
                             id = "cb-br-cancel-yes",
                             from = User(id = 555L),
                             message = Message(messageId = 20_002_43, chat = Chat(id = 555, type = "private")),
-                            data = "br_cancel_yes:77",
+                            data = "br_cancel_yes:77:900",
                         ),
                 ),
             )
 
-            coVerify { guestBookingRepository.cancelByGuest(bookingId = 77L, venueId = 10L, userId = 555L) }
+            coVerify {
+                guestBookingRepository.cancelByGuest(77L, 10L, 555L, expectedReminderId = 900L)
+            }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
                     555L,
@@ -20486,7 +20490,7 @@ class TelegramBotRouterTableTokenTest {
     @Test
     fun `booking reminder reschedule callback enters existing guest edit flow`() =
         runBlocking {
-            coEvery { guestBookingRepository.findActiveByGuest(bookingId = 77L, userId = 555L) } returns
+            coEvery { guestBookingRepository.findActiveByReminder(77L, 555L, 900L) } returns
                 BookingRecord(
                     id = 77L,
                     venueId = 10L,
@@ -20515,7 +20519,7 @@ class TelegramBotRouterTableTokenTest {
                             id = "cb-br-reschedule",
                             from = User(id = 555L),
                             message = Message(messageId = 20_002_44, chat = Chat(id = 555, type = "private")),
-                            data = "br_reschedule:77",
+                            data = "br_reschedule:77:900",
                         ),
                 ),
             )

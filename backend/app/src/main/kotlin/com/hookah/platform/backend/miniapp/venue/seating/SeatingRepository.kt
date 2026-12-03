@@ -684,7 +684,7 @@ class SeatingRepository(
             """
             UPDATE bookings SET table_id = ?, party_size = ?, scheduled_at = ?, agreed_end_at = ?, duration_minutes = ?,
             buffer_minutes = ?, display_date = ?, display_number = ?, arrival_deadline_at = ?, status = ?,
-            last_rescheduled_at = ?, last_guest_confirmation_at = CASE WHEN ? THEN NULL ELSE
+            last_rescheduled_at = COALESCE(?, last_rescheduled_at), last_guest_confirmation_at = CASE WHEN ? THEN NULL ELSE
             last_guest_confirmation_at END, seating_revision = seating_revision + 1, updated_at =
             CURRENT_TIMESTAMP WHERE id = ? AND venue_id = ?
             """.trimIndent(),

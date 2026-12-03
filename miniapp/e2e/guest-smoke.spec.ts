@@ -609,6 +609,12 @@ type VenueBookingFixture = {
   comment?: string | null
   guestDisplayName?: string | null
   lastGuestConfirmationAt?: string | null
+  reminderHistory?: Array<{
+    status: string
+    scheduledForDisplay: string
+    processedAtDisplay: string | null
+    current: boolean
+  }>
 }
 
 type GuestBookingFixture = VenueBookingFixture & {
@@ -17653,7 +17659,7 @@ test('venue manager configures booking hold settings', async ({ page }) => {
   expect(api.getBookingSettings()).toMatchObject({ holdMinutes: 45 })
 })
 
-test('venue booking queue shows guest attendance confirmation only when present', async ({ page }) => {
+test('venue booking queue separates guest attendance from reminder delivery history', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   await mockVenueBookingsApi(page, {
     role: 'MANAGER',
@@ -17662,7 +17668,11 @@ test('venue booking queue shows guest attendance confirmation only when present'
         bookingId: 701,
         displayNumber: 12,
         status: 'confirmed',
-        lastGuestConfirmationAt: '10.01.2030, 21:05'
+        lastGuestConfirmationAt: '10.01.2030, 21:05',
+        reminderHistory: [{
+          status: 'ACCEPTED', scheduledForDisplay: '10.01.2030, 21:00',
+          processedAtDisplay: '10.01.2030, 21:01', current: true
+        }]
       }),
       buildVenueBooking({
         bookingId: 702,
@@ -17676,7 +17686,11 @@ test('venue booking queue shows guest attendance confirmation only when present'
         arrivalDeadlineAt: '2030-01-11T17:45:00Z',
         arrivalDeadlineAtDisplay: '11.01.2030, 20:45',
         comment: 'без отметки',
-        lastGuestConfirmationAt: null
+        lastGuestConfirmationAt: null,
+        reminderHistory: [
+          { status: 'QUEUED', scheduledForDisplay: '11.01.2030, 16:00', processedAtDisplay: null, current: true },
+          { status: 'CANCELED', scheduledForDisplay: '10.01.2030, 19:00', processedAtDisplay: null, current: false }
+        ]
       }),
       buildVenueBooking({
         bookingId: 703,
@@ -17690,7 +17704,11 @@ test('venue booking queue shows guest attendance confirmation only when present'
         arrivalDeadlineAt: '2030-01-12T17:45:00Z',
         arrivalDeadlineAtDisplay: '12.01.2030, 20:45',
         comment: 'ожидает',
-        lastGuestConfirmationAt: null
+        lastGuestConfirmationAt: null,
+        reminderHistory: [{
+          status: 'DELIVERY_FAILED', scheduledForDisplay: '12.01.2030, 16:00',
+          processedAtDisplay: '12.01.2030, 16:01', current: true
+        }]
       })
     ]
   })
@@ -17701,17 +17719,24 @@ test('venue booking queue shows guest attendance confirmation only when present'
   const confirmedCard = page.locator('.venue-booking-card').filter({ hasText: 'Бронь №12' })
   await expect(confirmedCard).toContainText('подтверждена')
   await expect(confirmedCard).toContainText('Гость подтвердил визит: 10.01.2030, 21:05')
+  await expect(confirmedCard.getByText('Напоминание: Принято Telegram', { exact: true })).toBeVisible()
   await expect(confirmedCard.getByRole('button', { name: 'Гость пришёл' })).toBeVisible()
   await expect(confirmedCard.getByRole('button', { name: 'Не пришёл' })).toBeVisible()
 
   const changedCard = page.locator('.venue-booking-card').filter({ hasText: 'Бронь №13' })
   await expect(changedCard).toContainText('перенесена')
   await expect(changedCard).not.toContainText('Гость подтвердил визит')
+  await expect(changedCard).toContainText('Гость пока не подтвердил визит.')
+  await changedCard.getByText('Напоминание: В очереди на отправку', { exact: true }).click()
+  await expect(changedCard.getByText('Отменено · 10.01.2030, 19:00 · прежнее напоминание')).toBeVisible()
+  await expect(changedCard.getByText(/Принято Telegram/)).toHaveCount(0)
   await expect(changedCard.getByRole('button', { name: 'Гость пришёл' })).toHaveCount(0)
   await expect(changedCard.getByRole('button', { name: 'Не пришёл' })).toHaveCount(0)
 
   const pendingCard = page.locator('.venue-booking-card').filter({ hasText: 'Бронь №14' })
   await expect(pendingCard).toContainText('ожидает')
+  await pendingCard.getByText('Напоминание: Ошибка отправки', { exact: true }).click()
+  await expect(pendingCard.getByText('Ошибка отправки · 12.01.2030, 16:01', { exact: true })).toBeVisible()
   await expect(pendingCard.getByRole('button', { name: 'Гость пришёл' })).toHaveCount(0)
   await expect(pendingCard.getByRole('button', { name: 'Не пришёл' })).toHaveCount(0)
 })

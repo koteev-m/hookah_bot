@@ -91,7 +91,11 @@ class TelegramOutboxWorker(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                scheduleRetry(message, "Telegram outbox processing exception", null)
+                if (message.bookingReminderId != null) {
+                    markFailed(message, "BOOKING_REMINDER_DELIVERY_UNKNOWN")
+                } else {
+                    scheduleRetry(message, "Telegram outbox processing exception", null)
+                }
             }
         }
     }
@@ -108,6 +112,10 @@ class TelegramOutboxWorker(
     }
 
     private suspend fun processMessage(message: TelegramOutboxMessage) {
+        if (message.bookingReminderId != null && message.reminderDispatchStarted) {
+            markFailed(message, "BOOKING_REMINDER_DELIVERY_UNKNOWN")
+            return
+        }
         val payload =
             runCatching { json.decodeFromString<JsonElement>(message.payloadJson) }
                 .getOrElse {
@@ -151,6 +159,29 @@ class TelegramOutboxWorker(
                     venueInfoDispatch?.invoke(message, payload, apiClient) ?: TelegramCallResult.TrafficDenied
                 } else if (message.method == GUEST_MENU_PHOTO_METHOD) {
                     guestMenuPhotoDispatch?.invoke(message, payload, apiClient) ?: TelegramCallResult.TrafficDenied
+                } else if (message.bookingReminderId != null) {
+                    repository.dispatchClaimedBookingReminder(message, nowProvider) { bookingId ->
+                        try {
+                            val keyboard =
+                                TelegramKeyboards.inlineBookingReminderActions(bookingId, message.bookingReminderId)
+                            val updatedPayload =
+                                if (payload is JsonObject) {
+                                    val markup = json.encodeToJsonElement(InlineKeyboardMarkup.serializer(), keyboard)
+                                    JsonObject(payload + ("reply_markup" to markup))
+                                } else {
+                                    payload
+                                }
+                            if (canDispatch()) {
+                                apiClient.dispatchOutbox(message.chatId, message.method, updatedPayload)
+                            } else {
+                                TelegramCallResult.TrafficDenied
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            TelegramCallResult.Failure(null, null, null)
+                        }
+                    } ?: return
                 } else if (message.chatId < 0 && message.method in setOf("sendMessage", "editMessageText")) {
                     repository.dispatchClaimedStaffMessage(message) { canonicalMessageId ->
                         val cardPayload =
@@ -174,12 +205,21 @@ class TelegramOutboxWorker(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                scheduleRetry(message, "Telegram API dispatch exception", null)
+                if (message.bookingReminderId != null) {
+                    markFailed(message, "BOOKING_REMINDER_DELIVERY_UNKNOWN")
+                } else {
+                    scheduleRetry(message, "Telegram API dispatch exception", null)
+                }
                 return
             }
 
         when (result) {
-            is TelegramCallResult.Success -> markSent(dispatchedMessage, result)
+            is TelegramCallResult.Success ->
+                if (message.bookingReminderId != null) {
+                    metrics?.incrementOutboundSendSuccess()
+                } else {
+                    markSent(dispatchedMessage, result)
+                }
             is TelegramCallResult.Failure ->
                 if (result.origin == TelegramCallResult.Failure.Origin.LOCAL_ENVELOPE_VALIDATION) {
                     rejectLocalValidation(message, LocalValidationFailure.INVALID_ENVELOPE)
@@ -207,6 +247,10 @@ class TelegramOutboxWorker(
         message: TelegramOutboxMessage,
         result: TelegramCallResult.Failure,
     ) {
+        if (message.bookingReminderId != null && result.errorCode == null) {
+            markFailed(message, "BOOKING_REMINDER_DELIVERY_UNKNOWN")
+            return
+        }
         if (message.method == "answerCallbackQuery") {
             markFailed(message, telegramFailureReason(result))
             return
@@ -333,6 +377,7 @@ class TelegramOutboxWorker(
                 lastError = safeReason,
                 processedAt = nowProvider(),
                 nextAttemptAt = null,
+                expectedAttempts = message.attempts.takeIf { message.bookingReminderId != null },
             )
         } catch (e: CancellationException) {
             throw e
@@ -374,6 +419,7 @@ class TelegramOutboxWorker(
                 lastError = safeReason,
                 processedAt = null,
                 nextAttemptAt = nextAttemptAt,
+                expectedAttempts = message.attempts.takeIf { message.bookingReminderId != null },
             )
         } catch (e: CancellationException) {
             throw e
