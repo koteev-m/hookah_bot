@@ -1571,6 +1571,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     publicCardSaving = busy
     if (busy) {
       refs.publicCardForm.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>('input, textarea, button').forEach((input) => {
+        if (brandingSlot.contains(input)) return
         publicCardInputState.set(input, input.disabled)
         input.disabled = true
       })

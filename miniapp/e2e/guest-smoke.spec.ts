@@ -2926,6 +2926,34 @@ async function mockGuestApi(
   }
 }
 
+async function mockDisabledVenueBranding(page: Page) {
+  await page.route('**/api/venue/*/branding', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback()
+      return
+    }
+    await route.fulfill(jsonResponse({ branding: null }))
+  })
+}
+
+function venueSettingsStatus(page: Page) {
+  return page.locator('.venue-settings > section > p.status[aria-live="polite"]')
+}
+
+function publicCardForm(page: Page) {
+  return page.locator('.venue-settings > .card').filter({
+    has: page.getByRole('heading', { name: 'Публичная карточка', exact: true })
+  }).locator(':scope > .venue-form-grid')
+}
+
+async function expectUnloadedPublicCard(form: Locator) {
+  const controls = form.locator(':is(input, textarea, button):not(.venue-brand-editor *)')
+  await expect(controls).toHaveCount(9)
+  for (const control of await controls.all()) {
+    await expect(control).toBeDisabled()
+  }
+}
+
 async function mockVenueShiftExtensionApi(
   page: Page,
   options: {
@@ -2972,6 +3000,7 @@ async function mockVenueShiftExtensionApi(
   let orderServiceCharges: ServiceCharge[] = []
   const rejectedReasons: string[] = []
 
+  await mockDisabledVenueBranding(page)
   await page.route('**/api/auth/telegram', async (route) => {
     await route.fulfill(jsonResponse({ ...await fixtureAuthSession(page, route), token: 'e2e-session-token' }))
   })
@@ -3648,6 +3677,7 @@ async function mockVenueGuestPreviewApi(
     }
   })
 
+  await mockDisabledVenueBranding(page)
   await page.route('**/api/auth/telegram', async (route) => {
     await route.fulfill(jsonResponse({ ...await fixtureAuthSession(page, route), token: 'e2e-session-token' }))
   })
@@ -17352,8 +17382,13 @@ test('venue owner configures public review link settings', async ({ page }) => {
 
   await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toBeVisible()
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
+  const [brandingResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/venue/1/branding' && response.request().method() === 'GET'),
+    page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
+  ])
+  expect(brandingResponse.ok()).toBe(true)
   const reviewCard = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Ссылка для отзывов' }) })
+  await expect(page.locator('.venue-brand-editor')).toBeHidden()
   await expect(reviewCard).toContainText('Эту кнопку покажем гостю только после оценки 5/5')
   await expect(reviewCard).toContainText('Где взять ссылку: откройте карточку заведения в Яндекс.Картах')
   await expect(reviewCard).toContainText('Не обещайте скидки или бонусы за отзыв')
@@ -17362,17 +17397,17 @@ test('venue owner configures public review link settings', async ({ page }) => {
 
   await reviewCard.getByPlaceholder('https://yandex.ru/maps/.../reviews').fill('http://unsafe.example/reviews')
   await reviewCard.getByRole('button', { name: 'Сохранить' }).click()
-  await expect(page.locator('p.status')).toContainText('Ссылка должна начинаться с https://')
+  await expect(venueSettingsStatus(page)).toContainText('Ссылка должна начинаться с https://')
   expect(api.getUpdatePublicReviewUrlCalls()).toBe(0)
 
   await reviewCard.getByPlaceholder('https://yandex.ru/maps/.../reviews').fill('https://yandex.ru/maps/org/mix/reviews')
   await reviewCard.getByRole('button', { name: 'Сохранить' }).click()
-  await expect(page.locator('p.status')).toHaveText('Ссылка для отзывов сохранена.')
+  await expect(venueSettingsStatus(page)).toHaveText('Ссылка для отзывов сохранена.')
   await expect(reviewCard).toContainText('Текущая ссылка: https://yandex.ru/maps/org/mix/reviews')
   expect(api.getPublicReviewUrl()).toBe('https://yandex.ru/maps/org/mix/reviews')
 
   await reviewCard.getByRole('button', { name: 'Очистить' }).click()
-  await expect(page.locator('p.status')).toHaveText('Ссылка для отзывов очищена.')
+  await expect(venueSettingsStatus(page)).toHaveText('Ссылка для отзывов очищена.')
   await expect(reviewCard.getByText('Ссылка пока не задана.')).toBeVisible()
   expect(api.getPublicReviewUrl()).toBeNull()
 })
@@ -17404,11 +17439,19 @@ test('venue public card failed save preserves manual location draft', async ({ p
   })
 
   let releaseCard!: () => void
+  let releaseSave!: () => void
   const cardPending = new Promise<void>((resolve) => { releaseCard = resolve })
+  const savePending = new Promise<void>((resolve) => { releaseSave = resolve })
   const updates: unknown[] = []
+  await page.route('**/api/venue/1/branding', (route) => route.request().method() === 'GET'
+    ? route.fulfill(jsonResponse({ branding: { revision: 1, accent: 'warm' } }))
+    : route.fallback())
   await page.route('**/api/venue/1/public-card', async (route) => {
     if (route.request().method() === 'GET') await cardPending
-    else if (route.request().method() === 'PUT') updates.push(route.request().postDataJSON())
+    else if (route.request().method() === 'PUT') {
+      updates.push(route.request().postDataJSON())
+      await savePending
+    }
     await route.fallback()
   })
 
@@ -17416,12 +17459,11 @@ test('venue public card failed save preserves manual location draft', async ({ p
   await openVenueSection(page, 'Настройки')
   await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
 
-  const publicCard = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Публичная карточка' }) })
+  const publicCard = publicCardForm(page)
+  const editor = page.locator('.venue-brand-editor')
   // Hold the first GET: no editable draft may be overwritten by the server snapshot.
-  await expect(publicCard.locator('.venue-form-grid').first().locator('input, textarea, button')).toHaveCount(9)
-  for (const input of await publicCard.locator('.venue-form-grid').first().locator('input, textarea, button').all()) {
-    await expect(input).toBeDisabled()
-  }
+  await expectUnloadedPublicCard(publicCard)
+  await expect(editor.getByRole('heading', { name: 'Оформление заведения' })).toBeVisible()
   expect(api.getUpdatePublicCardSettingsCalls()).toBe(0)
   releaseCard()
   await expect(publicCard.getByPlaceholder('Город, регион при необходимости')).toHaveValue('Москва')
@@ -17430,18 +17472,25 @@ test('venue public card failed save preserves manual location draft', async ({ p
   await publicCard.getByPlaceholder('Улица, дом').fill('Баумана, 7')
   await publicCard.getByRole('button', { name: 'Ввести адрес вручную' }).click()
   await expect(publicCard.getByText('Маршрут будет построен по указанному адресу.')).toBeVisible()
-  await publicCard.getByRole('button', { name: 'Сохранить' }).click()
+  await publicCard.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(publicCard.locator('.venue-card-save-status')).toHaveText('Сохраняем карточку…')
+  await expect(publicCard.getByPlaceholder('Улица, дом')).toBeDisabled()
+  await expect(editor.getByRole('button', { name: 'Хвойный', exact: true })).toBeEnabled()
+  await editor.getByRole('button', { name: 'Хвойный', exact: true }).click()
+  releaseSave()
 
-  await expect(page.locator('.venue-card-save-status')).toContainText('Не удалось сохранить публичную карточку.')
+  await expect(publicCard.locator('.venue-card-save-status')).toContainText('Не удалось сохранить публичную карточку.')
+  await expect(editor.getByRole('button', { name: 'Сохранить оформление', exact: true })).toBeEnabled()
+  await expect(editor.locator('.venue-brand-preview')).toHaveAttribute('data-venue-branding', 'pine')
   await expect(publicCard.getByPlaceholder('Город, регион при необходимости')).toHaveValue('Иннополис')
   await expect(publicCard.getByPlaceholder('Улица, дом')).toHaveValue('Баумана, 7')
-  await expect(publicCard.getByRole('button', { name: 'Сохранить' })).toBeEnabled()
+  await expect(publicCard.getByRole('button', { name: 'Сохранить', exact: true })).toBeEnabled()
   expect(updates).toEqual([expect.objectContaining({ city: 'Иннополис', address: 'Баумана, 7', countryCode: 'RU' })])
   expect(api.getPublicCardSettings().city).toBe('Москва')
 
-  await publicCard.getByRole('button', { name: 'Сохранить' }).click()
+  await publicCard.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(publicCard.getByRole('button', { name: '✓ Сохранено' })).toBeDisabled()
-  await expect(page.locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
+  await expect(publicCard.locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
   expect(updates).toEqual([updates[0], updates[0]])
   expect(api.getPublicCardSettings()).toMatchObject({ city: 'Иннополис', address: 'Баумана, 7' })
 })
@@ -17449,6 +17498,15 @@ test('venue public card failed save preserves manual location draft', async ({ p
 test('venue public card initial read failure keeps unloaded fields disabled', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   const api = await mockVenueShiftExtensionApi(page, { role: 'MANAGER', permissions: ['BOOKING_MANAGE'] })
+  let brandingReads = 0
+  await page.route('**/api/venue/1/branding', async (route) => {
+    if (route.request().method() !== 'GET') { await route.fallback(); return }
+    if (++brandingReads === 1) {
+      await route.fulfill(jsonResponse({ error: { code: 'INTERNAL_ERROR', message: 'Unavailable' } }, 503))
+      return
+    }
+    await route.fulfill(jsonResponse({ branding: { revision: 0, accent: 'neutral' } }))
+  })
   await page.route('**/api/venue/1/public-card', async (route) => {
     if (route.request().method() !== 'GET') { await route.fallback(); return }
     await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({
@@ -17456,12 +17514,18 @@ test('venue public card initial read failure keeps unloaded fields disabled', as
     }) })
   })
   await page.goto('?mode=venue#/settings/card')
-  await expect(page.locator('p.status')).toContainText('Публичная карточка недоступна.')
-  const publicCard = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Публичная карточка' }) })
-  await expect(publicCard.locator('.venue-form-grid').first().locator('input, textarea, button')).toHaveCount(9)
-  for (const input of await publicCard.locator('.venue-form-grid').first().locator('input, textarea, button').all()) {
-    await expect(input).toBeDisabled()
-  }
+  await expect(venueSettingsStatus(page)).toContainText('Публичная карточка недоступна.')
+  const publicCard = publicCardForm(page)
+  await expectUnloadedPublicCard(publicCard)
+  const editor = page.locator('.venue-brand-editor')
+  await expect(editor.getByRole('status')).toHaveText('Не удалось загрузить оформление. Нажмите «Обновить данные», чтобы повторить.')
+  await expect(editor.getByRole('button', { name: 'Сохранить оформление', exact: true })).toBeHidden()
+  await editor.getByRole('button', { name: 'Обновить данные', exact: true }).click()
+  await expect(editor.getByRole('button', { name: 'Сохранить оформление', exact: true })).toBeVisible()
+  await expect(editor.getByRole('button', { name: 'Сохранить оформление', exact: true })).toBeDisabled()
+  await expect(editor.getByRole('button', { name: 'Хвойный', exact: true })).toBeEnabled()
+  await expectUnloadedPublicCard(publicCard)
+  expect(brandingReads).toBe(2)
   expect(api.getUpdatePublicCardSettingsCalls()).toBe(0)
 })
 
@@ -24000,7 +24064,7 @@ test('owner UX02 unsaved card blocks navigation, history and venue switch until 
   await expect(description).toHaveValue('')
   await description.fill('Несохранённое первое')
   await page.getByRole('button', { name: 'Главная', exact: true }).click()
-  await expect(page.locator('p.status')).toContainText('Есть несохранённые изменения.')
+  await expect(venueSettingsStatus(page)).toContainText('Есть несохранённые изменения.')
   await expect(page).toHaveURL(/#\/settings\/card$/)
   await clickTelegramBackButton(page)
   await expect(description).toHaveValue('Несохранённое первое')
@@ -24011,8 +24075,8 @@ test('owner UX02 unsaved card blocks navigation, history and venue switch until 
   await expect(page.locator('.venue-select')).toHaveValue('1')
   await expect(page).toHaveURL(/venueId=1/)
   await expect(description).toHaveValue('Несохранённое первое')
-  await page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Публичная карточка', exact: true }) }).getByRole('button', { name: 'Сохранить', exact: true }).click()
-  await expect(page.locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
+  await publicCardForm(page).getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(publicCardForm(page).locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
   expect(api.getPublicCardSettings().cardDescription).toBe('Несохранённое первое')
   await page.locator('.venue-select').selectOption('2')
   await expect(description).toHaveValue('Описание второго')
@@ -24043,13 +24107,13 @@ test('owner UX02 cancelled browser Back preserves subsequent Back and Forward hi
     await page.evaluate(() => history.back())
     await expect(page).toHaveURL(/#\/settings\/card$/)
     await expect(description).toHaveValue('История без потерь')
-    await expect(page.locator('p.status')).toContainText('Есть несохранённые изменения.')
+    await expect(venueSettingsStatus(page)).toContainText('Есть несохранённые изменения.')
   }
   await page.getByRole('button', { name: 'Главная', exact: true }).click()
   await expect(description).toHaveValue('История без потерь')
   expect(writes).toHaveLength(0)
-  await page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Публичная карточка', exact: true }) }).getByRole('button', { name: 'Сохранить', exact: true }).click()
-  await expect(page.locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
+  await publicCardForm(page).getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(publicCardForm(page).locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
   expect(api.getPublicCardSettings().cardDescription).toBe('История без потерь')
   expect(writes).toHaveLength(1)
   for (let cycle = 0; cycle < 2; cycle++) {
@@ -24291,12 +24355,13 @@ test('owner UX02 saved preview returns to the exact settings subsection', async 
   await installTelegramWebApp(page, 123456789)
   const api = await mockVenueGuestPreviewApi(page, { role: 'OWNER' })
   await page.goto('?mode=venue#/settings/card')
-  await page.getByPlaceholder(/авторские чаши/).fill('Изменённая карточка')
-  await page.getByRole('button', { name: 'Предпросмотр для гостя', exact: true }).click()
-  await expect(page.locator('p.status')).toHaveText(unsavedPreviewMessage)
-  await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
-  await expect(page.locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
-  await page.getByRole('button', { name: 'Предпросмотр для гостя', exact: true }).click()
+  const card = publicCardForm(page)
+  await card.getByPlaceholder(/авторские чаши/).fill('Изменённая карточка')
+  await card.getByRole('button', { name: 'Предпросмотр для гостя', exact: true }).click()
+  await expect(venueSettingsStatus(page)).toHaveText(unsavedPreviewMessage)
+  await card.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(card.locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
+  await card.getByRole('button', { name: 'Предпросмотр для гостя', exact: true }).click()
   await expect(page).toHaveURL(/#\/guest-preview\?from=settings&section=card$/)
   await expect(page.locator('.screen-root')).toContainText('Изменённая карточка')
   await expect(page.getByRole('button', { name: '← Назад', exact: true })).toHaveCount(0)
@@ -24507,7 +24572,7 @@ for (const fallback of [false, true]) {
   })
 }
 
-test('owner UX02 compat Navigation API cancels native unknown-entry rapid Back without altering keys', async ({ page }, testInfo) => {
+test('owner UX02 compat Navigation API cancels native unknown-entry rapid Back without altering keys', async ({ page, browserName }, testInfo) => {
   await installTelegramWebApp(page, 123456789)
   await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
   await page.addInitScript(() => {
@@ -24526,10 +24591,18 @@ test('owner UX02 compat Navigation API cancels native unknown-entry rapid Back w
   await description.fill('Отмена до смены URL')
   const entries = await page.evaluate(() => (window as any).navigation.entries().map((entry: any) => ({ key: entry.key, url: entry.url })))
   const currentKey = await page.evaluate(() => (window as any).navigation.currentEntry.key)
-  await page.evaluate(() => { history.back(); history.back() })
-  await expect(page.locator('p.status')).toContainText('Есть несохранённые изменения.')
+  if (browserName === 'webkit') {
+    // WebKit coalesces two traversals queued in the same task.
+    await page.evaluate(() => history.back())
+    await expect.poll(() => page.evaluate(() => (window as any).navigateEvidence.filter((event: any) => event.type === 'traverse').length)).toBe(1)
+    await page.evaluate(() => history.back())
+  } else {
+    await page.evaluate(() => { history.back(); history.back() })
+  }
+  await expect(venueSettingsStatus(page)).toContainText('Есть несохранённые изменения.')
   await expect(description).toHaveValue('Отмена до смены URL')
   await expect(page).toHaveURL(/#\/settings\/card$/)
+  await expect.poll(() => page.evaluate(() => (window as any).navigateEvidence.filter((event: any) => event.type === 'traverse').length)).toBe(2)
   const evidence = await page.evaluate(() => ({
     events: (window as any).navigateEvidence,
     key: (window as any).navigation.currentEntry.key,
@@ -35748,6 +35821,20 @@ test('venue branding local candidate preserves the saved guest projection across
   await editor.getByRole('slider').fill('81')
   await expect(editor.locator('.venue-brand-preview')).toHaveAttribute('data-venue-branding', 'pine')
   await expect(editor.locator('.venue-brand-preview')).toHaveAttribute('data-branding-theme', 'dark')
+  await publicCardForm(page).getByRole('button', { name: 'Предпросмотр для гостя', exact: true }).click()
+  await expect(venueSettingsStatus(page)).toHaveText(unsavedPreviewMessage)
+  await expect(page).toHaveURL(/#\/settings\/card$/)
+  const leave = page.waitForEvent('dialog')
+  await Promise.all([
+    leave.then(dialog => {
+      expect(dialog.message()).toContain('Несохранённые изменения этой формы будут удалены')
+      return dialog.dismiss()
+    }),
+    page.getByRole('button', { name: 'Главная', exact: true }).click()
+  ])
+  await expect(page).toHaveURL(/#\/settings\/card$/)
+  await expect(artwork).toHaveAttribute('data-venue-branding', 'pine')
+  expect(branding.accent).toBe('warm')
   if (process.env.BRANDING_SCREENSHOTS) {
     await editor.screenshot({ path: `${process.env.BRANDING_SCREENSHOTS}/editor-dark.png`, scale: 'css' })
   }
