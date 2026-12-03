@@ -38,8 +38,8 @@ class PromotionDiagnosticsToolTest {
 
             val result = tool.run(testRequest())
 
-            assertFalse(result.visibleToGuestNow)
-            assertFalse(result.applicableNow)
+            assertFalse(result.statusAndPeriodAllowVisibility)
+            assertFalse(result.hasScheduledRuleNow)
             assertTrue(result.likelyReasons.any { it.contains("архиве") })
             assertTrue(result.summaryLines.any { it.contains("Статус акции: в архиве") })
         }
@@ -67,8 +67,8 @@ class PromotionDiagnosticsToolTest {
                     ),
                 )
 
-            assertTrue(result.visibleToGuestNow)
-            assertFalse(result.applicableNow)
+            assertTrue(result.statusAndPeriodAllowVisibility)
+            assertFalse(result.hasScheduledRuleNow)
             assertTrue(result.likelyReasons.any { it.contains("Расписание активных правил") })
             assertTrue(result.summaryLines.any { it.contains("Расписание активно сейчас: нет") })
         }
@@ -83,28 +83,41 @@ class PromotionDiagnosticsToolTest {
 
             val result = tool.run(testRequest())
 
-            assertFalse(result.visibleToGuestNow)
-            assertFalse(result.applicableNow)
+            assertFalse(result.statusAndPeriodAllowVisibility)
+            assertFalse(result.hasScheduledRuleNow)
             assertTrue(result.likelyReasons.any { it.contains("приостановлена") })
             assertTrue(result.likelyReasons.any { it.contains("не в статусе ACTIVE") })
         }
 
     @Test
-    fun `fake ai client returns deterministic explanation`() =
+    fun `informational promotion is diagnosed locally without suggesting automatic rules`() =
         runBlocking {
-            val response =
-                FakeAiAssistantClient().complete(
-                    AiAssistantCompletionRequest(
-                        systemPromptVersion = "ai-assistant-v1a",
-                        toolName = "promotion_diagnostics",
-                        sanitizedPrompt = "Акция в архиве.",
-                        maxOutputTokens = 100,
-                    ),
-                )
+            coEvery { promotionRepository.getPromotionForManagement(10L, 501L) } returns
+                testPromotion(VenuePromotionStatus.ACTIVE).copy(templateType = VenuePromotionTemplateType.TEXT_ONLY)
+            coEvery { ruleRepository.listRulesForPromotionManagement(10L, 501L) } returns emptyList()
 
-            assertTrue(response.text.contains("🤖 Диагностика акции"))
-            assertTrue(response.text.contains("Акция в архиве."))
-            assertTrue(response.text.contains("Я ничего не изменил"))
+            val result = tool.run(testRequest())
+            val text = AiContextAssembler().renderPromotionDiagnostics(result)
+
+            assertTrue(result.statusAndPeriodAllowVisibility)
+            assertFalse(result.hasScheduledRuleNow)
+            assertTrue(text.contains("Диагностика акции"))
+            assertTrue(text.contains("автоматически не применяются"))
+            assertTrue(text.contains("подписка и условия конкретного заказа не проверяются"))
+            assertFalse(text.contains("активных правил настройки"))
+        }
+
+    @Test
+    fun `diagnostics rejects a rule from a different promotion in the same venue`() =
+        runBlocking {
+            coEvery { promotionRepository.getPromotionForManagement(10, 501) } returns
+                testPromotion(VenuePromotionStatus.ACTIVE)
+            coEvery { ruleRepository.getRuleForManagement(10, 777) } returns
+                testRule(VenuePromotionStatus.ACTIVE).copy(promotionId = 999)
+
+            val result = tool.run(testRequest().copy(ruleId = 777))
+            assertFalse(result.hasScheduledRuleNow)
+            assertTrue(result.summaryLines.contains("Правила: не найдены"))
         }
 
     @Test

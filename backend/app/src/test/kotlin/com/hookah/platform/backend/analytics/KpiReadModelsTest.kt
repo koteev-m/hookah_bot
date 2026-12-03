@@ -149,6 +149,24 @@ internal abstract class KpiReadModelsContract(private val postgres: Boolean) {
     protected val request = KpiRequest("2026-11-01", "2026-11-11")
 
     @Test
+    fun `assistant current day uses DST boundaries canonical facts and venue role`() =
+        fixture { f ->
+            val asOf = Instant.parse("2026-11-01T12:00:00Z")
+            f.exec("UPDATE venue_settings SET timezone = 'America/New_York' WHERE venue_id = ${f.venue}")
+            f.exec(
+                "UPDATE orders SET created_at = TIMESTAMP WITH TIME ZONE '2026-11-01 04:00:00+00' " +
+                    "WHERE id = ${f.order}",
+            )
+            val report = runBlocking { f.repo.venueToday(f.venue, 7, asOf) }
+            assertEquals("2026-11-01T04:00:00Z", report.period.from)
+            assertEquals("2026-11-02T05:00:00Z", report.period.to)
+            assertEquals("1", report.metrics.getValue("orders.created").value)
+            assertEquals("0", report.metrics.getValue("finance.closedReports").value)
+            assertTrue(report.closedShiftFinances.isEmpty())
+            assertFailsWith<ForbiddenException> { runBlocking { f.repo.venueToday(f.venue, 8, asOf) } }
+        }
+
+    @Test
     fun `UTC microsecond precision survives duration aggregation on both databases`() =
         fixture { f ->
             val call = f.call("COME")

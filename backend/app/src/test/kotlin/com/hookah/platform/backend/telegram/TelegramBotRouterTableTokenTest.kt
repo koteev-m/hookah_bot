@@ -22111,7 +22111,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-venue-ai-root",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_0, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_0, chat = Chat(id = 200, type = "private")),
                             data = "venue_ai:10",
                         ),
                 ),
@@ -22119,12 +22119,12 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match {
                         it.contains("🤖 Помощник") &&
                             it.contains("Mix") &&
                             it.contains("настройки заведения") &&
-                            it.contains("не меняет настройки без подтверждения")
+                            it.contains("Изменения вносите вручную")
                     },
                     match { markup ->
                         val buttons = (markup as? InlineKeyboardMarkup)?.inlineKeyboard?.flatten().orEmpty()
@@ -22183,7 +22183,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-marketing-ai-root",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_1, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_1, chat = Chat(id = 200, type = "private")),
                             data = "vm_ai:10",
                         ),
                 ),
@@ -22191,12 +22191,12 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match {
                         it.contains("🤖 Помощник") &&
                             it.contains("Mix") &&
                             it.contains("настройки заведения") &&
-                            it.contains("не меняет настройки без подтверждения")
+                            it.contains("Изменения вносите вручную")
                     },
                     match { markup ->
                         val buttons = (markup as? InlineKeyboardMarkup)?.inlineKeyboard?.flatten().orEmpty()
@@ -22246,6 +22246,8 @@ class TelegramBotRouterTableTokenTest {
         runBlocking {
             coEvery { venueAccessRepository.listVenueMemberships(200L) } returns
                 listOf(VenueAccessRepository.VenueMembership(venueId = 10L, role = "MANAGER"))
+            coEvery { venueAccessRepository.findVenueMembership(200L, 10L) } returns
+                VenueAccessRepository.VenueMembership(venueId = 10L, role = "MANAGER")
             coEvery { venueRepository.findVenueById(10L) } returns VenueShort(10L, "Mix", null)
 
             router.process(
@@ -22254,7 +22256,7 @@ class TelegramBotRouterTableTokenTest {
                     message =
                         Message(
                             messageId = 20_004_10_1_1,
-                            chat = Chat(id = 100, type = "private"),
+                            chat = Chat(id = 200, type = "private"),
                             fromUser = User(id = 200),
                             text = "🤖 Помощник",
                         ),
@@ -22263,11 +22265,11 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match {
                         it.contains("🤖 Помощник") &&
                             it.contains("Mix") &&
-                            it.contains("не меняет настройки без подтверждения")
+                            it.contains("Изменения вносите вручную")
                     },
                     match { markup ->
                         val buttons = (markup as? InlineKeyboardMarkup)?.inlineKeyboard?.flatten().orEmpty()
@@ -22283,6 +22285,32 @@ class TelegramBotRouterTableTokenTest {
         }
 
     @Test
+    fun `ai summary is unavailable in group chat even to owner`() =
+        runBlocking {
+            coEvery { venueAccessRepository.findVenueMembership(200L, 10L) } returns
+                VenueAccessRepository.VenueMembership(10L, "OWNER")
+
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_004_10_7_9,
+                    callbackQuery =
+                        CallbackQuery(
+                            id = "cb-ai-summary-group",
+                            from = User(id = 200),
+                            message =
+                                Message(
+                                    messageId = 20_004_10_7_9,
+                                    chat = Chat(id = -100200, type = "supergroup"),
+                                ),
+                            data = "vm_ai_sum:orders:10",
+                        ),
+                ),
+            )
+
+            coVerify(exactly = 0) { aiAssistantService.summarizeVenue(any()) }
+        }
+
+    @Test
     fun `owner can run ai promotion summary`() =
         runBlocking {
             coEvery { venueAccessRepository.findVenueMembership(200L, 10L) } returns
@@ -22295,7 +22323,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-ai-summary-promotion",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_7_0, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_7_0, chat = Chat(id = 200, type = "private")),
                             data = "vm_ai_sum:promotion:10",
                         ),
                 ),
@@ -22313,7 +22341,7 @@ class TelegramBotRouterTableTokenTest {
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match { it.contains("🤖 Сводка") && it.contains("Тестовая сводка") },
                     match { markup ->
                         val buttons = (markup as? InlineKeyboardMarkup)?.inlineKeyboard?.flatten().orEmpty()
@@ -22343,7 +22371,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-ai-summary-staff",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_7_1, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_7_1, chat = Chat(id = 200, type = "private")),
                             data = "vm_ai_sum:orders:10",
                         ),
                 ),
@@ -22351,7 +22379,7 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     "Помощник доступен менеджеру или владельцу.",
                     any(),
                 )
@@ -22371,7 +22399,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-ai-summary-cross-venue",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_7_2, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_7_2, chat = Chat(id = 200, type = "private")),
                             data = "venue_ai_sum:feedback:10",
                         ),
                 ),
@@ -22379,7 +22407,7 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     "Нет доступа к заведению.",
                     any(),
                 )
@@ -22400,7 +22428,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-ai-promotion-draft",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_1_2, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_1_2, chat = Chat(id = 200, type = "private")),
                             data = "venue_ai_draft:promotion:10",
                         ),
                 ),
@@ -22408,7 +22436,7 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 dialogStateRepository.set(
-                    100,
+                    200,
                     match {
                         it.state == DialogStateType.AI_WAIT_PROMOTION_TEXT_BRIEF &&
                             it.payload["venueId"] == "10" &&
@@ -22418,17 +22446,19 @@ class TelegramBotRouterTableTokenTest {
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match {
                         it.contains("✍️ Помочь с текстом акции") &&
-                            it.contains("Коротко опишите акцию") &&
-                            it.contains("ничего не сохранит")
+                            it.contains("Назовите тему акции без личных данных") &&
+                            it.contains("Цены и сроки добавьте после проверки") &&
+                            it.contains("ничего не сохранит в настройках акции") &&
+                            it.contains("не опубликует черновик")
                     },
                     any(),
                 )
             }
 
-            coEvery { dialogStateRepository.get(100) } returns
+            coEvery { dialogStateRepository.get(200) } returns
                 DialogState(
                     DialogStateType.AI_WAIT_PROMOTION_TEXT_BRIEF,
                     mapOf("venueId" to "10", "origin" to "GENERAL"),
@@ -22440,7 +22470,7 @@ class TelegramBotRouterTableTokenTest {
                     message =
                         Message(
                             messageId = 20_004_10_1_3,
-                            chat = Chat(id = 100, type = "private"),
+                            chat = Chat(id = 200, type = "private"),
                             fromUser = User(id = 200),
                             text = "кальян + чай по будням до 18:00",
                         ),
@@ -22460,7 +22490,7 @@ class TelegramBotRouterTableTokenTest {
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match {
                         it.contains("✍️ Помочь с текстом акции") &&
                             it.contains("Черновик. Проверьте текст перед публикацией") &&
@@ -22469,7 +22499,7 @@ class TelegramBotRouterTableTokenTest {
                     any(),
                 )
             }
-            coVerify { dialogStateRepository.clear(100) }
+            coVerify { dialogStateRepository.clear(200) }
         }
 
     @Test
@@ -22487,7 +22517,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-ai-review-draft",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_1_4, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_1_4, chat = Chat(id = 200, type = "private")),
                             data = "vm_ai_draft:review:10",
                         ),
                 ),
@@ -22495,16 +22525,16 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match {
                         it.contains("💬 Черновик ответа на отзыв") &&
-                            it.contains("Вставьте текст отзыва") &&
+                            it.contains("Коротко назовите тему отзыва") &&
                             it.contains("не отправит сообщение гостю")
                     },
                     any(),
                 )
             }
-            coEvery { dialogStateRepository.get(100) } returns
+            coEvery { dialogStateRepository.get(200) } returns
                 DialogState(
                     DialogStateType.AI_WAIT_REVIEW_REPLY_BRIEF,
                     mapOf("venueId" to "10", "origin" to "MARKETING"),
@@ -22516,7 +22546,7 @@ class TelegramBotRouterTableTokenTest {
                     message =
                         Message(
                             messageId = 20_004_10_1_5,
-                            chat = Chat(id = 100, type = "private"),
+                            chat = Chat(id = 200, type = "private"),
                             fromUser = User(id = 200),
                             text = "Долго ждали заказ",
                         ),
@@ -22534,7 +22564,7 @@ class TelegramBotRouterTableTokenTest {
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match {
                         it.contains("💬 Черновик ответа на отзыв") &&
                             it.contains("Черновик. Проверьте текст перед отправкой") &&
@@ -22553,7 +22583,7 @@ class TelegramBotRouterTableTokenTest {
                 VenueAccessRepository.VenueMembership(venueId = 10L, role = "OWNER")
             coEvery { aiAssistantService.draftText(any()) } returns
                 AiAssistantAnswer("Черновик. Проверьте текст перед публикацией.\n\nЗаголовок: Афиша недели")
-            coEvery { dialogStateRepository.get(100) } returns
+            coEvery { dialogStateRepository.get(200) } returns
                 DialogState(
                     DialogStateType.AI_WAIT_BANNER_TEXT_BRIEF,
                     mapOf("venueId" to "10", "origin" to "GENERAL"),
@@ -22565,7 +22595,7 @@ class TelegramBotRouterTableTokenTest {
                     message =
                         Message(
                             messageId = 20_004_10_1_6,
-                            chat = Chat(id = 100, type = "private"),
+                            chat = Chat(id = 200, type = "private"),
                             fromUser = User(id = 200),
                             text = "вечер джаза в пятницу",
                         ),
@@ -22582,7 +22612,7 @@ class TelegramBotRouterTableTokenTest {
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match {
                         it.contains("🖼 Текст для баннера") &&
                             it.contains("Черновик. Проверьте текст перед публикацией") &&
@@ -22616,7 +22646,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-marketing-ai-diagnostics",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_2, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_2, chat = Chat(id = 200, type = "private")),
                             data = "vm_ai_diag:10",
                         ),
                 ),
@@ -22624,7 +22654,7 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match {
                         it.contains("🔍 Почему акция не применяется?") &&
                             it.contains("Выберите акцию для диагностики")
@@ -22654,7 +22684,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-marketing-ai-run",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_3, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_3, chat = Chat(id = 200, type = "private")),
                             data = "vm_ai_diag_p:10:501",
                         ),
                 ),
@@ -22672,7 +22702,7 @@ class TelegramBotRouterTableTokenTest {
             }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     match { it.contains("🤖 Диагностика акции") && it.contains("Тестовый ответ") },
                     match { markup ->
                         val buttons = (markup as? InlineKeyboardMarkup)?.inlineKeyboard?.flatten().orEmpty()
@@ -22698,7 +22728,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-marketing-ai-staff",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_4, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_4, chat = Chat(id = 200, type = "private")),
                             data = "vm_ai:10",
                         ),
                 ),
@@ -22706,7 +22736,7 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     "Помощник доступен менеджеру или владельцу.",
                     any(),
                 )
@@ -22727,7 +22757,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-marketing-ai-run-staff",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_5, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_5, chat = Chat(id = 200, type = "private")),
                             data = "vm_ai_diag_p:10:501",
                         ),
                 ),
@@ -22735,7 +22765,7 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     "Помощник доступен менеджеру или владельцу.",
                     any(),
                 )
@@ -22756,7 +22786,7 @@ class TelegramBotRouterTableTokenTest {
                         CallbackQuery(
                             id = "cb-marketing-ai-draft-staff",
                             from = User(id = 200),
-                            message = Message(messageId = 20_004_10_6, chat = Chat(id = 100, type = "private")),
+                            message = Message(messageId = 20_004_10_6, chat = Chat(id = 200, type = "private")),
                             data = "vm_ai_draft:banner:10",
                         ),
                 ),
@@ -22764,7 +22794,7 @@ class TelegramBotRouterTableTokenTest {
 
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
-                    100,
+                    200,
                     "Помощник доступен менеджеру или владельцу.",
                     any(),
                 )

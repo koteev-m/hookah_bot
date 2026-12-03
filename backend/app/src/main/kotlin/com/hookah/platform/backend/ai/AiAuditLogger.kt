@@ -26,6 +26,7 @@ data class AiAuditEvent(
     val promptVersion: String,
     val success: Boolean,
     val failureCode: String? = null,
+    val usage: AiAssistantUsage? = null,
 )
 
 interface AiAuditLogger {
@@ -54,6 +55,9 @@ class AuditLogAiAuditLogger(
                         put("promptVersion", event.promptVersion)
                         put("success", event.success)
                         event.failureCode?.let { put("failureCode", it) }
+                        event.usage?.inputTokens?.let { put("inputTokens", it) }
+                        event.usage?.outputTokens?.let { put("outputTokens", it) }
+                        event.usage?.totalTokens?.let { put("totalTokens", it) }
                     },
             )
         } catch (_: DatabaseUnavailableException) {

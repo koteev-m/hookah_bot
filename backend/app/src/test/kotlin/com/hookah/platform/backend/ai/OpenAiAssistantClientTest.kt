@@ -1,8 +1,13 @@
 package com.hookah.platform.backend.ai
 
+import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.java.Java
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
 import io.ktor.server.config.MapApplicationConfig
+import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -60,28 +65,23 @@ class OpenAiAssistantClientTest {
     }
 
     @Test
-    fun `openai provider requires api key when enabled`() {
-        assertFailsWith<IllegalStateException> {
-            AiAssistantConfig.from(
-                MapApplicationConfig(
-                    "ai.enabled" to "true",
-                    "ai.provider" to "openai",
-                    "ai.model" to "test-model",
-                ),
-            )
-        }
-    }
-
-    @Test
-    fun `openai provider requires model when enabled`() {
-        assertFailsWith<IllegalStateException> {
-            AiAssistantConfig.from(
-                MapApplicationConfig(
-                    "ai.enabled" to "true",
-                    "ai.provider" to "openai",
-                    "ai.apiKey" to "test-key",
-                ),
-            )
+    fun `invalid provider parameters disable only the assistant`() {
+        for ((provider, key, model) in listOf(
+            Triple("openai", "", "test-model"),
+            Triple("openai", "test-key", ""),
+            Triple("unknown", "test-key", "test-model"),
+        )) {
+            val config =
+                AiAssistantConfig.from(
+                    MapApplicationConfig(
+                        "ai.enabled" to "true",
+                        "ai.provider" to provider,
+                        "ai.apiKey" to key,
+                        "ai.model" to model,
+                    ),
+                )
+            assertFalse(config.enabled)
+            HttpClient(Java).use { assertIs<FakeAiAssistantClient>(createAiAssistantClient(config, it, json)) }
         }
     }
 
@@ -116,9 +116,47 @@ class OpenAiAssistantClientTest {
             assertEquals("test-model", payload["model"]?.jsonPrimitive?.contentOrNull)
             assertEquals("Сводка без секретов", payload["input"]?.jsonPrimitive?.contentOrNull)
             assertEquals(321, payload["max_output_tokens"]?.jsonPrimitive?.int)
+            assertEquals("false", payload["store"]?.jsonPrimitive?.contentOrNull)
+            assertEquals(AiAssistantUsage(15, 20, 35), response.usage)
             assertTrue(payload["instructions"]?.jsonPrimitive?.contentOrNull?.contains("только финальным") == true)
             assertFalse(payload.containsKey("tools"))
             assertFalse(payload.containsKey("stream"))
+        }
+
+    @Test
+    fun `incomplete draft preserves usage without delivering partial text`() =
+        runBlocking {
+            val transport = RecordingTransport(status = "incomplete")
+            val client = OpenAiAssistantClient("test-key", "test-model", 5_000, transport = transport)
+            val failure =
+                assertFailsWith<AiAssistantProviderException> {
+                    client.complete(AiAssistantCompletionRequest("version", "draft", "themes", 100))
+                }
+            assertEquals(AiAssistantUsage(15, 20, 35), failure.usage)
+            assertFalse(failure.message.orEmpty().contains("Готовая сводка"))
+        }
+
+    @Test
+    fun `transport bounds successful bodies and never returns HTTP error body`() =
+        runBlocking {
+            for ((status, body, message) in listOf(
+                Triple(HttpStatusCode.OK, "x".repeat(256 * 1024 + 1), "size limit"),
+                Triple(HttpStatusCode.BadGateway, "sensitive upstream response", "HTTP 502"),
+            )) {
+                HttpClient(MockEngine { respond(body, status) }).use { httpClient ->
+                    val failure =
+                        assertFailsWith<AiAssistantProviderException> {
+                            KtorOpenAiResponsesTransport(httpClient, json).postResponses(
+                                "https://api.openai.test/v1/responses",
+                                "test-key",
+                                JsonObject(emptyMap()),
+                                5_000,
+                            )
+                        }
+                    assertTrue(failure.message.orEmpty().contains(message))
+                    assertFalse(failure.message.orEmpty().contains("sensitive upstream response"))
+                }
+            }
         }
 
     @Test
@@ -143,6 +181,12 @@ class OpenAiAssistantClientTest {
                     client = client,
                     toolRegistry = mockk(relaxed = true),
                     contextAssembler = AiContextAssembler(),
+                    venueAccessRepository =
+                        mockk {
+                            coEvery { findVenueMembership(200, 10) } returns
+                                VenueAccessRepository.VenueMembership(10, "OWNER")
+                        },
+                    venueSettingsRepository = mockk(),
                 )
 
             val answer =
@@ -158,7 +202,7 @@ class OpenAiAssistantClientTest {
             assertEquals("Не удалось подготовить черновик, попробуйте позже.", answer.text)
         }
 
-    private class RecordingTransport : OpenAiResponsesTransport {
+    private class RecordingTransport(private val status: String = "completed") : OpenAiResponsesTransport {
         lateinit var endpoint: String
         lateinit var apiKey: String
         lateinit var payload: JsonObject
@@ -175,7 +219,16 @@ class OpenAiAssistantClientTest {
             this.payload = payload
             this.timeoutMs = timeoutMs
             return buildJsonObject {
+                put("status", status)
                 put("output_text", "Готовая сводка.")
+                put(
+                    "usage",
+                    buildJsonObject {
+                        put("input_tokens", 15)
+                        put("output_tokens", 20)
+                        put("total_tokens", 35)
+                    },
+                )
             }
         }
     }

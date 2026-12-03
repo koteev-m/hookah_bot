@@ -636,6 +636,8 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             subscriptionRepository = subscriptionRepository,
             tableSessionRepository = tableSessionRepository,
         )
+    val kpiRepository = KpiRepository(dataSource)
+    val venueAccessRepository = VenueAccessRepository(dataSource)
     val aiAssistantService =
         AiAssistantService(
             config = aiAssistantConfig,
@@ -655,12 +657,14 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                             loyaltyRepository = loyaltyRepository,
                             venueSettingsRepository = venueSettingsRepository,
                             visitFeedbackRepository = visitFeedbackRepository,
-                            venueStatsRepository = venueStatsRepository,
+                            orderSnapshot = kpiRepository::venueToday,
                             venueOrdersRepository = venueOrdersRepository,
                             staffCallRepository = staffCallRepository,
                         ),
                 ),
             contextAssembler = AiContextAssembler(),
+            venueAccessRepository = venueAccessRepository,
+            venueSettingsRepository = venueSettingsRepository,
             auditLogger = AuditLogAiAuditLogger(auditLogRepository),
         )
     val platformVenueRepository = PlatformVenueRepository(dataSource)
@@ -774,7 +778,6 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             pepper = telegramConfig.staffChatLinkSecretPepper,
             ttlSeconds = telegramConfig.staffChatLinkTtlSeconds,
         )
-    val venueAccessRepository = VenueAccessRepository(dataSource)
     val telegramVenueContextRepository = TelegramVenueContextRepository(dataSource)
     val venueStaffRepository = VenueStaffRepository(dataSource, auditLogRepository)
     val venueStaffProfileRepository = VenueStaffProfileRepository(dataSource, json)
@@ -1773,7 +1776,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     auditLogRepository = auditLogRepository,
                 )
                 accountingRoutes(AccountingRepository(dataSource))
-                kpiRoutes(KpiRepository(dataSource), platformConfig)
+                kpiRoutes(kpiRepository, platformConfig)
                 venueStatsRoutes(
                     venueAccessRepository = venueAccessRepository,
                     venueStatsRepository = venueStatsRepository,
