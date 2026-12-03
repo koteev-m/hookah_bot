@@ -195,6 +195,52 @@ class SeatingHttpContractTest {
                 assertEquals(HttpStatusCode.NotFound, client.get(guestPath) { bearerAuth(token(1003)) }.status)
                 val ready = seatingJson.decodeFromJsonElement(HallState.serializer(), read())
                 send(cmd("RULES").copy(revision = ready.rules.revision, rules = ready.rules.copy(usePlan = false)))
+                val manager = 1004L
+                ds.connection.use { c ->
+                    c.write("INSERT INTO users(telegram_user_id) VALUES (?)", manager)
+                    c.write("INSERT INTO venue_members(venue_id,user_id,role) VALUES (?,?,'MANAGER')", venue, manager)
+                }
+                val (foreignVenue, foreignTables) = seedSeating(ds)
+                val originalTable = ready.tables.single { it.id == tables[0] }
+                val activeToken =
+                    ds.connection.use { c ->
+                        c.rows(
+                            "SELECT token FROM table_tokens WHERE table_id = ? AND is_active = TRUE",
+                            originalTable.id,
+                        ) { it.getString(1) }.single()
+                    }
+                val edit =
+                    cmd("TABLE").copy(
+                        id = originalTable.id,
+                        revision = originalTable.revision,
+                        number = originalTable.number,
+                        capacity = 6,
+                        hallId = hall,
+                        active = true,
+                        layout = originalTable.layout,
+                    )
+                send(edit, STAFF, HttpStatusCode.Forbidden)
+                send(edit.copy(id = foreignTables[0]), manager, HttpStatusCode.NotFound)
+                assertEquals(
+                    HttpStatusCode.Forbidden,
+                    client.get("/api/venue/$foreignVenue/hall") { bearerAuth(token(manager)) }.status,
+                )
+                val edited = send(edit, manager)
+                assertEquals(edited, send(edit, manager))
+                val reloaded = seatingJson.decodeFromJsonElement(HallState.serializer(), read())
+                val editedTable = reloaded.tables.single { it.id == originalTable.id }
+                assertEquals(originalTable.layout, editedTable.layout)
+                assertEquals(6, editedTable.capacity)
+                assertEquals(ready.bookings, reloaded.bookings)
+                ds.connection.use { c ->
+                    assertEquals(
+                        activeToken,
+                        c.rows(
+                            "SELECT token FROM table_tokens WHERE table_id = ? AND is_active = TRUE",
+                            originalTable.id,
+                        ) { it.getString(1) }.single(),
+                    )
+                }
                 assertEquals(
                     HttpStatusCode.NotFound,
                     client.get("/api/guest/venues/$venue/hall/$hall/plans/${image.id}") {

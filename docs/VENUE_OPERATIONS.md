@@ -247,8 +247,10 @@ active sessions/orders must be resolved before deactivation or incompatible capa
 Navigation and permissions:
 
 - «Настройки → Залы и столы»: OWNER/MANAGER create/rename halls, distribute existing tables,
-  edit capacity, activate/deactivate, upload plans, edit geometry; the existing Tables/QR screen
-  creates new physical tables and keeps its QR operations.
+  edit capacity and activation in their respective list cards. All changes are explicit. Editing
+  the number, capacity or activation preserves the existing marker when the hall is unchanged.
+  Changing the hall clears its old image position with confirmation. Use «Схема» to upload a plan
+  and place existing tables. The existing Tables/QR screen creates physical tables and manages QR.
 - «Настройки → Бронирование / Правила посадки»: scheme, guest table choice, duration and buffer.
 - «Зал»: STAFF/MANAGER/OWNER operate with «Схема / Список», current seating, upcoming bookings,
   manual reservations and seating/extension/movement/release actions. The list remains reachable
@@ -256,7 +258,10 @@ Navigation and permissions:
 - «Бронирования → Добавить бронь» opens the same manual booking form as a table card. Manual
   and guest bookings use the existing queue/calendar and lifecycle, plus assigned-table/end labels.
 
-The two switches default OFF for existing venues:
+The two switches default OFF for existing venues. From «Схема», adding a JPEG or PNG up to 10 MiB
+uses the existing validated private upload. «Включить схему» enables the same venue setting as
+«Правила посадки» and leaves guest table choice off. The list stays available without a hall or
+image. A failed image read offers a retry before geometry controls become available.
 
 > Использовать схему зала — Разместите столы на изображении и управляйте посадкой.
 > Без схемы работа со столами доступна списком.
@@ -271,8 +276,10 @@ closes a visit or releases a table. Ordinary requests have no promise of a speci
 
 Geometry is normalized to the actual image rectangle: center x/y, width/height in image fractions,
 rotation in degrees, RECTANGLE/ELLIPSE. Each hall retains its own aspect ratio; zoom changes only
-the viewport. Pointer dragging and labelled numeric controls are both available; marker labels
-show table number and textual state. A separate minimum 44px hit area does not resize the saved
+the viewport. Choose an existing table and tap the image to place it. Drag to move it, choose
+rectangle, circle or oval and adjust the size. The expandable fine controls offer placement in
+the center, directional buttons and rotation. Only explicit save writes geometry. Marker
+accessibility labels include the table number and textual state. A separate minimum 44px hit area does not resize the saved
 shape at narrow viewport widths. Saving uses the table/hall revision. Replacing the image
 requires preview and explicit confirmation, resets that hall's geometry and disables guest choice
 until setup is checked again. Failed uploads/commands retain the last committed image and layout.

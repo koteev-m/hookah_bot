@@ -2,11 +2,11 @@ import { expect, test, type Page } from '@playwright/test'
 import wire from './fixtures/seating-http.json' with { type: 'json' }
 import type { HallState, SeatingCommand } from '../src/shared/api/seating'
 
-test.use({ viewport: { width: 390, height: 844 } })
+test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 const initial = () => structuredClone(wire.empty) as HallState
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64')
 async function mount(page: Page, mode = 'work', role = 'OWNER', venue = 1, navigate = true, user = 1001) {
-  await page.route('**/miniapp/hall-test', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: '<html><head><meta charset="utf-8"><link rel="stylesheet" href="/miniapp/src/style.css"><link rel="stylesheet" href="/miniapp/src/theme.css"></head><body><div id="test-root"></div></body></html>' }))
+  await page.route('**/miniapp/hall-test', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: '<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/miniapp/src/style.css"><link rel="stylesheet" href="/miniapp/src/theme.css"></head><body><div id="test-root"></div></body></html>' }))
   if (navigate) await page.goto('hall-test')
   await page.evaluate(async ({ mode, role, venue, user }) => {
     sessionStorage.setItem(`hookah_session_token:${location.host}:user:unknown`, JSON.stringify({ token: 'synthetic', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600 }))
@@ -32,8 +32,10 @@ async function api(page: Page, state: HallState, mutate?: (cmd: SeatingCommand) 
 test('real wire defaults show unknown values and separate future reserve from occupied state', async ({ page }) => {
   const state = structuredClone(wire.booked) as HallState
   state.tables[0].capacity = null
+  state.tables[2].state = 'PREPARING'; state.tables[2].reason = 'Стол освобождён. Подготовка до 20:10.'
   await api(page, state); await mount(page)
   await expect(page.getByText('Мест: неизвестно · Свободен сейчас')).toBeVisible()
+  await expect(page.getByText('Мест: 4 · Подготовка стола')).toBeVisible()
   await expect(page.getByText('Создана сотрудником', { exact: false })).toBeVisible()
   await expect(page.getByText('+70000000000', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Добавить бронь', exact: true })).toBeVisible()
@@ -57,27 +59,74 @@ test('manual booking keeps input and uses one key after lost response and reload
   expect(sent[0]).toMatchObject({ action: 'MANUAL_BOOKING', tableId: 2, name: 'Телефонный гость', phone: '+70000000000', localStart: '2030-01-07T20:00' })
 })
 
-test('table editor restores draft after reload and saves geometry without changing identity', async ({ page }) => {
+test('table basics preserve saved geometry and leave an unplaced table unplaced', async ({ page }) => {
   const state = initial(); state.halls = [{ id: 1, name: 'Главный', active: true, revision: 0, planId: 'synthetic', planWidth: 800, planHeight: 400 }]
-  const commands = await api(page, state, cmd => { if (cmd.action === 'TABLE') { const t = state.tables.find(t => t.id === cmd.id)!; t.layout = cmd.layout!; t.hallId = cmd.hallId!; t.capacity = cmd.capacity!; t.revision++ } })
-  await mount(page, 'settings'); await page.getByRole('button', { name: 'Редактировать стол' }).first().click()
-  await page.getByLabel('Зал', { exact: true }).selectOption('1')
-  await page.getByLabel('Форма', { exact: true }).selectOption('ELLIPSE')
-  await page.getByLabel('Положение X (0–1)').fill('0.3')
-  await page.getByLabel('Положение Y (0–1)').fill('0.4')
-  await page.getByLabel('Поворот, градусы').fill('45')
+  const layout = { x: .3, y: .4, width: .15, height: .2, rotation: 45, shape: 'ELLIPSE' } as const
+  Object.assign(state.tables[0], { hallId: 1, layout })
+  const commands = await api(page, state, cmd => {
+    if (cmd.action !== 'TABLE') return
+    const t = state.tables.find(t => t.id === cmd.id)!
+    Object.assign(t, { layout: cmd.layout, hallId: cmd.hallId, capacity: cmd.capacity, revision: t.revision + 1 })
+  })
   await mount(page, 'settings')
-  await expect(page.getByLabel('Поворот, градусы')).toHaveValue('45')
-  await page.getByRole('button', { name: 'Сохранить стол' }).click()
-  await expect.poll(() => commands.length).toBe(1)
-  expect(commands[0]).toMatchObject({ action: 'TABLE', id: 1, hallId: 1, layout: { x: .3, y: .4, rotation: 45, shape: 'ELLIPSE' } })
-  await page.getByRole('button', { name: 'Схема', exact: true }).click()
-  const marker = page.locator('.hall-marker').first()
-  expect(await marker.evaluate(e => (e as HTMLElement).style.left)).toBe('30%')
-  await page.getByLabel('Масштаб схемы').fill('2')
-  await page.getByRole('button', { name: 'Вписать схему' }).click()
-  expect(commands).toHaveLength(1)
-  await expect(marker).toBeVisible()
+  const row = page.locator('[data-table-id="1"]')
+  await row.getByRole('button', { name: 'Редактировать стол' }).click()
+  await expect(row.getByLabel('Вместимость')).toBeVisible()
+  await row.getByLabel('Вместимость').fill('5')
+  await mount(page, 'settings')
+  await expect(row.getByLabel('Вместимость')).toHaveValue('5')
+  await expect(page.getByLabel('Поворот, градусы')).toHaveCount(0)
+  await row.getByRole('button', { name: 'Сохранить стол' }).click()
+  await expect(row.getByText('Сохранено.')).toBeVisible()
+  expect(commands[0]).toMatchObject({ action: 'TABLE', id: 1, hallId: 1, capacity: 5, layout })
+
+  const unplaced = page.locator('[data-table-id="2"]')
+  await unplaced.getByRole('button', { name: 'Редактировать стол' }).click()
+  await unplaced.getByLabel('Зал', { exact: true }).selectOption('1')
+  await unplaced.getByRole('button', { name: 'Сохранить стол' }).click()
+  await expect(unplaced.getByText('Сохранено.')).toBeVisible()
+  expect(commands[1]).toMatchObject({ action: 'TABLE', id: 2, hallId: 1, layout: null })
+})
+
+test('manager manages inline cards in a long list and must acknowledge discarding a draft', async ({ page }) => {
+  const state = initial()
+  state.halls = [{ id: 1, name: 'Главный', active: true, revision: 0, planId: null, planWidth: null, planHeight: null }]
+  state.tables = Array.from({ length: 40 }, (_, i) => ({ ...state.tables[0], id: i + 1, number: i + 101, hallId: 1 }))
+  const commands = await api(page, state, cmd => {
+    if (cmd.action === 'HALL') {
+      const hall = state.halls.find(h => h.id === cmd.id)
+      if (hall) Object.assign(hall, { name: cmd.name, revision: hall.revision + 1 })
+      else state.halls.push({ id: 10, name: cmd.name!, active: true, revision: 0, planId: null, planWidth: null, planHeight: null })
+    }
+  })
+  await mount(page, 'settings', 'MANAGER')
+  await page.getByRole('button', { name: '+ Добавить зал', exact: true }).click()
+  const create = page.getByText('Новый зал', { exact: true }).locator('..')
+  await expect(create.getByLabel('Название зала')).toBeInViewport()
+  await expect(create.getByRole('button', { name: 'Сохранить зал' })).toBeDisabled()
+  await create.getByLabel('Название зала').fill('VIP-зал')
+  await create.getByRole('button', { name: 'Сохранить зал' }).click()
+  await expect(page.getByRole('heading', { name: 'VIP-зал' })).toBeVisible()
+  const hall = page.locator('[data-hall-id="1"]')
+  await hall.getByRole('button', { name: 'Редактировать зал: Главный' }).click()
+  await hall.getByLabel('Название зала').fill('Основной зал')
+  await hall.getByRole('button', { name: 'Сохранить зал' }).click()
+  await expect(hall.getByRole('heading', { name: 'Основной зал' })).toBeVisible()
+  expect(commands.map(cmd => [cmd.id, cmd.name])).toEqual([[undefined, 'VIP-зал'], [1, 'Основной зал']])
+
+  const last = page.locator('[data-table-id="40"]')
+  const previous = page.locator('[data-table-id="39"]')
+  await last.getByRole('button', { name: 'Редактировать стол' }).click()
+  await expect(last.getByLabel('Номер стола')).toBeInViewport()
+  await last.getByLabel('Вместимость').fill('7')
+  page.once('dialog', dialog => dialog.dismiss())
+  await previous.getByRole('button', { name: 'Редактировать стол' }).click()
+  await expect(last.getByLabel('Вместимость')).toHaveValue('7')
+  await expect(previous.getByLabel('Вместимость')).toHaveCount(0)
+  await last.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await expect(last.getByRole('button', { name: 'Редактировать стол' })).toBeFocused()
+  await expect(last.getByLabel('Вместимость')).toHaveCount(0)
+  expect(commands).toHaveLength(2)
 })
 
 test('rule guidance false zero and staff boundary', async ({ page }) => {
@@ -96,10 +145,17 @@ test('rule guidance false zero and staff boundary', async ({ page }) => {
 
 test('upload previews before explicit confirmation and preserves old plan on upload failure', async ({ page }) => {
   const state = initial(); state.halls = [{ id: 1, name: 'Главный', active: true, revision: 3, planId: 'old', planWidth: 600, planHeight: 300 }]
+  state.rules.usePlan = true
+  state.tables[0].hallId = 1
   const commands = await api(page, state)
   let attempts = 0
-  await page.route('**/api/venue/1/hall/1/plans', async r => { attempts++; if (attempts === 1) await r.fulfill({ status: 503, json: { error: { message: 'Хранилище недоступно' } } }); else await r.fulfill({ json: { id: 'new', width: 600, height: 300 } }) })
-  await mount(page, 'settings'); await page.getByRole('button', { name: 'Загрузить или заменить план' }).click()
+  const keys: Array<string | undefined> = []
+  await page.route('**/api/venue/1/hall/1/plans', async r => { attempts++; keys.push(r.request().headers()['idempotency-key']); if (attempts === 1) await r.fulfill({ status: 503, json: { error: { message: 'Хранилище недоступно' } } }); else await r.fulfill({ json: { id: 'new', width: 600, height: 300 } }) })
+  await mount(page, 'settings')
+  await page.getByRole('button', { name: 'Схема', exact: true }).click()
+  await expect(page.getByLabel('Стол для размещения')).toBeVisible()
+  await page.getByRole('button', { name: 'Заменить', exact: true }).click()
+  await expect(page.getByLabel('Стол для размещения')).toHaveCount(0)
   await page.getByLabel('Изображение плана').setInputFiles({ name: 'plan.png', mimeType: 'image/png', buffer: image })
   await expect(page.getByAltText('Предпросмотр новой схемы')).toBeVisible()
   await page.getByRole('button', { name: 'Загрузить выбранный план' }).click()
@@ -108,6 +164,10 @@ test('upload previews before explicit confirmation and preserves old plan on upl
   await expect(page.getByRole('button', { name: 'Подтвердить новую схему и разместить столы заново' })).toBeVisible(); expect(commands).toHaveLength(0)
   await page.getByRole('button', { name: 'Подтвердить новую схему и разместить столы заново' }).click()
   await expect.poll(() => commands.length).toBe(1); expect(commands[0]).toMatchObject({ action: 'PLAN', revision: 3, planId: 'new', confirmPlanReplacement: true })
+  await expect(page.getByLabel('Стол для размещения')).toBeVisible()
+  await expect(page.getByText('Сохранено.', { exact: true })).toBeVisible()
+  expect(keys[0]).toBeTruthy()
+  expect(keys[1]).toBe(keys[0])
 })
 
 for (const theme of ['light', 'dark'] as const) test(`mobile ${theme} table operation conflict retains agreed end and release guidance`, async ({ page }) => {
@@ -203,25 +263,78 @@ test('late response from disposed venue cannot restore another venues content', 
   await expect(page.getByRole('heading', { name: /Стол №999/ })).toHaveCount(0)
 })
 
-test('dragged marker uses actual image coordinates at mobile zoom and survives explicit save', async ({ page }, testInfo) => {
-  const state = initial(); state.halls = [{ id: 1, name: 'Длинный зал', active: true, revision: 0, planId: 'synthetic', planWidth: 800, planHeight: 400 }]
+test('touch placement, shapes, zoomed drag and reopening use actual image coordinates and physical identity', async ({ page, browserName }) => {
+  const state = initial()
+  state.rules.usePlan = true
+  state.halls = [{ id: 1, name: 'Длинный зал', active: true, revision: 0, planId: 'synthetic', planWidth: 800, planHeight: 400 }]
   Object.assign(state.tables[0], { hallId: 1, layout: { x: .25, y: .5, width: .12, height: .2, rotation: 0, shape: 'RECTANGLE' } })
-  const commands = await api(page, state); await mount(page, 'settings')
+  Object.assign(state.tables[1], { hallId: 1 })
+  const commands = await api(page, state, cmd => {
+    const t = state.tables.find(t => t.id === cmd.id)!
+    Object.assign(t, { layout: cmd.layout, revision: t.revision + 1 })
+  })
+  await mount(page, 'settings')
   await page.getByRole('button', { name: 'Схема', exact: true }).click()
-  const canvas = page.locator('.hall-plan-canvas'); const marker = page.locator('.hall-marker').first()
-  const rect = (await canvas.boundingBox())!; const hit = (await marker.boundingBox())!
-  expect(hit.width / rect.width).toBeCloseTo(.12, 2)
-  expect(hit.height / rect.height).toBeCloseTo(.2, 2)
+  const canvas = page.locator('.hall-plan-canvas')
+  const marker = page.getByRole('button', { name: /^Стол №1,/ })
+  await expect(marker).toBeVisible()
+  const before = (await canvas.boundingBox())!, hit = (await marker.boundingBox())!
+  expect(hit.width / before.width).toBeCloseTo(.12, 2)
+  expect(hit.height / before.height).toBeCloseTo(.2, 2)
   const touch = await marker.evaluate(e => ({ width: parseFloat(getComputedStyle(e, '::before').width), height: parseFloat(getComputedStyle(e, '::before').height) }))
   expect(touch.width).toBeGreaterThanOrEqual(44); expect(touch.height).toBeGreaterThanOrEqual(44)
-  await page.mouse.move(hit.x + hit.width / 2, hit.y + hit.height / 2); await page.mouse.down()
-  await page.mouse.move(rect.x + rect.width * .65, rect.y + rect.height * .6, { steps: 8 }); await page.mouse.up()
-  await expect.poll(async () => Number(await page.getByLabel('Положение X (0–1)').inputValue())).toBeCloseTo(.65, 1)
-  await page.getByRole('button', { name: 'Сохранить стол' }).click(); await expect.poll(() => commands.length).toBe(1)
-  expect(commands[0].layout!.x).toBeCloseTo(.65, 1); expect(commands[0].layout!.y).toBeCloseTo(.6, 1)
-  await page.screenshot({ path: testInfo.outputPath('mobile-hall-editor.png'), fullPage: true })
-})
 
+  const list = page.getByLabel('Стол для размещения')
+  await list.selectOption('2')
+  await expect(list.locator('option:checked')).toHaveText('Стол 3 · Не размещён')
+  expect(commands).toHaveLength(0)
+  await canvas.tap({ position: { x: before.width * .72, y: before.height * .68 } })
+  const newMarker = page.getByRole('button', { name: /^Стол №3,/ })
+  await expect(newMarker).toBeVisible()
+  await page.getByRole('button', { name: /Круг$/ }).click()
+  const circle = (await newMarker.boundingBox())!
+  expect(circle.height).toBeCloseTo(circle.width, 0)
+  await page.getByRole('button', { name: /Овал$/ }).click()
+  const oval = (await newMarker.boundingBox())!
+  expect(oval.width).toBeGreaterThan(oval.height)
+  await page.getByRole('button', { name: 'Увеличить стол' }).click()
+  await page.getByText('Поворот и точная настройка').click()
+  await page.getByLabel('Поворот, градусы').fill('30')
+  await page.getByRole('button', { name: 'Сдвинуть влево' }).click()
+  await page.getByRole('button', { name: 'Сохранить расположение' }).click()
+  await expect.poll(() => commands.length).toBe(1)
+  expect(commands[0]).toMatchObject({ id: 2, number: 3, hallId: 1, layout: { shape: 'ELLIPSE', rotation: 30 } })
+  expect(commands[0].layout!.x).toBeCloseTo(.70, 2)
+
+  await page.getByRole('button', { name: 'Развернуть схему' }).click()
+  await page.getByLabel('Масштаб схемы').fill('1.3')
+  const rect = (await canvas.boundingBox())!, start = (await newMarker.boundingBox())!
+  const fromX = start.x + start.width / 2, fromY = start.y + start.height / 2
+  const toX = rect.x + rect.width * .55, toY = rect.y + rect.height * .48
+  if (browserName === 'chromium') {
+    const session = await page.context().newCDPSession(page)
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: fromX, y: fromY }] })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: toX, y: toY }] })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await session.detach()
+  } else {
+    await page.mouse.move(fromX, fromY); await page.mouse.down()
+    await page.mouse.move(toX, toY, { steps: 8 }); await page.mouse.up()
+  }
+  await page.getByRole('button', { name: 'Свернуть схему' }).click()
+  await expect.poll(() => newMarker.evaluate(e => parseFloat((e as HTMLElement).style.left))).toBeCloseTo(55, 0)
+  // Restore the edited draft across reload before committing it.
+  await mount(page, 'settings')
+  await expect.poll(() => newMarker.evaluate(e => parseFloat((e as HTMLElement).style.top))).toBeCloseTo(48, 0)
+  await page.getByRole('button', { name: 'Сохранить расположение' }).click()
+  await expect.poll(() => commands.length).toBe(2)
+  expect(commands[1].layout!.x).toBeCloseTo(.55, 2); expect(commands[1].layout!.y).toBeCloseTo(.48, 2)
+  await page.setViewportSize({ width: 360, height: 760 })
+  await page.getByRole('button', { name: 'Список', exact: true }).click()
+  await page.getByRole('button', { name: 'Схема', exact: true }).click()
+  await expect.poll(() => newMarker.evaluate(e => parseFloat((e as HTMLElement).style.left))).toBeCloseTo(55, 0)
+  await expect(page.locator('.hall-marker')).toHaveCount(2)
+})
 
 test('walk in draft stays separate from booking with the same numeric id after reload', async ({ page }) => {
   const state = structuredClone(wire.booked) as HallState
@@ -364,23 +477,71 @@ test('manual conflict keeps name phone comment and scoped draft across return an
   expect(sent[1].requestId).not.toBe(sent[0].requestId)
 })
 
-test('refresh rebases table form only after acknowledged server change and preparation has text state', async ({ page }) => {
-  const state = initial(); state.tables[0].state = 'PREPARING'; state.tables[0].reason = 'Стол освобождён. Подготовка до 20:10.'
+test('inline table conflict preserves the draft and resubmits only against an acknowledged fresh revision', async ({ page }) => {
+  const state = initial()
+  state.halls = [{ id: 1, name: 'Главный', active: true, revision: 0, planId: null, planWidth: null, planHeight: null }]
   const commands = await api(page, state)
-  await mount(page, 'settings'); await expect(page.getByText('Мест: 4 · Подготовка стола')).toBeVisible()
-  await page.getByRole('button', { name: 'Редактировать стол' }).first().click()
-  await page.getByLabel('Номер стола', { exact: true }).fill('7')
-  state.tables[0].revision++; state.tables[0].capacity = 8
-  await page.getByRole('button', { name: 'Обновить доступность' }).click()
-  await expect(page.getByRole('button', { name: 'Проверил изменения, продолжить' })).toBeVisible()
-  await expect(page.getByLabel('Номер стола', { exact: true })).toHaveValue('7')
-  await expect(page.getByLabel('Вместимость (пусто — неизвестна)')).toHaveValue('8')
-  await expect(page.getByRole('button', { name: 'Сохранить стол' })).toBeDisabled()
+  const originalRevision = state.tables[0].revision
+  await page.route('**/api/venue/1/hall/commands', r => {
+    if (r.request().postDataJSON().revision !== originalRevision) return r.fallback()
+    state.tables[0].revision++; state.tables[0].capacity = 8; state.halls[0].active = false
+    return r.fulfill({ status: 409, json: { error: { message: 'Стол изменился.' } } })
+  })
+  await mount(page, 'settings')
+  const first = page.locator('[data-table-id="1"]')
+  await first.getByRole('button', { name: 'Редактировать стол' }).click()
+  await first.getByLabel('Номер стола', { exact: true }).fill('7')
+  await first.getByLabel('Зал', { exact: true }).selectOption('1')
+  await first.getByRole('button', { name: 'Сохранить стол' }).click()
+  await expect(first.getByRole('button', { name: 'Проверил изменения, продолжить' })).toBeVisible()
+  await expect(first.getByLabel('Номер стола', { exact: true })).toHaveValue('7')
+  await expect(first.getByLabel('Вместимость', { exact: true })).toHaveValue('8')
+  await expect(first.getByRole('button', { name: 'Сохранить стол' })).toBeDisabled()
   expect(commands).toHaveLength(0)
-  await page.getByRole('button', { name: 'Проверил изменения, продолжить' }).click()
-  await page.getByRole('button', { name: 'Сохранить стол' }).click()
+  await first.getByRole('button', { name: 'Проверил изменения, продолжить' }).click()
+  await expect(first.getByLabel('Зал', { exact: true }).locator('option:checked')).toHaveText('Зал недоступен — выберите другой')
+  await expect(first.getByRole('button', { name: 'Сохранить стол' })).toBeDisabled()
+  await first.getByLabel('Зал', { exact: true }).selectOption('')
+  await first.getByRole('button', { name: 'Сохранить стол' }).click()
   await expect.poll(() => commands.length).toBe(1)
-  expect(commands[0]).toMatchObject({ revision: state.tables[0].revision, number: 7, capacity: 8 })
+  expect(commands[0]).toMatchObject({ revision: originalRevision + 1, number: 7, capacity: 8, hallId: null })
+})
+
+test('hall settings recovers unknown writes and a failed read without issuing a fresh command', async ({ page }) => {
+  const state = initial()
+  const sent: SeatingCommand[] = []
+  let reads = 0
+  await page.route('**/api/venue/1/hall', r => {
+    reads++
+    if (reads === 2) return r.fulfill({ status: 503, json: { error: { message: 'Список временно недоступен.' } } })
+    return r.fulfill({ json: state })
+  })
+  await page.route('**/api/venue/1/hall/commands', r => {
+    sent.push(r.request().postDataJSON())
+    if (sent.length === 1) return r.abort()
+    state.halls = [{ id: 10, name: 'VIP-зал', active: true, revision: 0, planId: null, planWidth: null, planHeight: null }]
+    return r.fulfill({ json: { id: 10, revision: 0 } })
+  })
+  await mount(page, 'settings')
+  await page.getByRole('button', { name: '+ Добавить зал' }).click()
+  await page.getByLabel('Название зала').fill('VIP-зал')
+  await page.getByRole('button', { name: 'Сохранить зал' }).click()
+  const retryWrite = page.getByRole('button', { name: 'Проверить результат повтором' })
+  await expect(retryWrite).toBeVisible()
+  await page.getByRole('button', { name: 'Схема', exact: true }).click()
+  await expect(retryWrite).toBeVisible()
+  await retryWrite.click()
+  await expect(page.getByText('Список временно недоступен.', { exact: false })).toBeVisible()
+  await page.getByRole('button', { name: 'Редактировать стол' }).first().click()
+  await expect(page.getByLabel('Номер стола')).toHaveCount(0)
+  await expect(page.getByLabel('Название зала')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'VIP-зал' })).toBeInViewport()
+  await expect(page.getByText('Сохранено.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Повторить', exact: true })).toHaveCount(0)
+  expect(reads).toBe(3)
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toEqual(sent[0])
 })
 
 test('late conflict refresh cannot restore disposed account and revoked refresh clears conflict draft', async ({ page }) => {

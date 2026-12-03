@@ -1,4 +1,4 @@
-import { hallRead, hallCommand, seatingDeps, tableStateLabel, venueDate, type HallState, type HallTable, type SeatingCommand, type TableBooking, type Layout } from '../shared/api/seating'
+import { hallRead, hallCommand, seatingDeps, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableBooking, type Layout } from '../shared/api/seating'
 import { requestApi } from '../shared/api/request'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { append, el } from '../shared/ui/dom'
@@ -25,23 +25,52 @@ export function renderVenueHall(options: Options) {
   let loadVersion = 0
   let planDispose = () => undefined as void
   let view: 'list' | 'plan' = 'list'
+  let hallId: number | undefined
+  let layoutTableId: number | undefined
+  let savedForm: { form?: string; selected?: number } | undefined
+  let settingsNeedsReload = false
+  let revalidateSettings = () => {}
   const controller = new AbortController()
   const status = el('p', { className: 'status' }); status.setAttribute('role', 'status')
   const conflictNotice = el('section', { className: 'hall-conflict' })
   conflictNotice.setAttribute('aria-live', 'polite')
   const content = el('div')
   const form = el('section', { className: 'card hall-editor' })
-  const header = el('section', { className: 'card' })
+  const header = el('section', { className: mode === 'settings' ? 'hall-settings-heading' : 'card' })
   const title = mode === 'settings' ? 'Залы и столы' : mode === 'rules' ? 'Бронирование / Правила посадки' : mode === 'bookings' ? 'Посадка и ручные брони' : 'Зал'
-  append(header, el('h2', { text: title }), status)
+  if (mode === 'settings') {
+    content.classList.add('hall-settings')
+    form.className = 'hall-editor hall-inline'
+    const back = el('a', { text: '‹', className: 'hall-icon hall-back' })
+    back.href = '#/settings'
+    back.setAttribute('aria-label', 'Назад к настройкам заведения')
+    const heading = el('div')
+    append(heading, el('div', { text: 'Настройки заведения' }), el('h2', { text: title }))
+    append(header, back, heading)
+    append(root, header, status, conflictNotice, content)
+  } else {
+    append(header, el('h2', { text: title }), status)
+    append(root, header, content, form)
+  }
   const refresh = button('Обновить доступность', () => void load())
-  append(header, refresh, conflictNotice)
-  if (mode === 'settings') { const qr = el('a', { text: 'Создать столы и действия с QR' }); qr.href = '#/tables'; header.append(qr) }
-  append(root, header, content, form)
+  if (mode !== 'settings') header.append(refresh)
+  if (mode !== 'settings') header.append(conflictNotice)
+
+  if (mode === 'settings' && !manages) {
+    status.textContent = 'Настройка доступна владельцу и управляющему.'
+    return () => undefined
+  }
+  if (mode === 'settings') status.textContent = 'Загружаем залы и столы…'
+  if (draft.form === 'plan' || draft.form === 'layout' || draft.form === 'scheme') {
+    view = 'plan'
+    hallId = draft.form === 'layout' ? Number(draft.values.hallId) : draft.selected
+    layoutTableId = draft.form === 'layout' ? draft.selected : undefined
+  }
 
   function revokeAccess() {
     revoked = true; ++loadVersion; state = null; draft = { values: {} }
     if (key) sessionStorage.removeItem(key)
+    if (mode === 'settings') header.after(status, conflictNotice)
     planDispose(); content.replaceChildren(); form.replaceChildren(); conflictNotice.replaceChildren()
   }
   function persist() { if (key && !revoked) { try { sessionStorage.setItem(key, JSON.stringify(draft)) } catch { /* Keep memory draft. */ } } }
@@ -70,17 +99,19 @@ export function renderVenueHall(options: Options) {
       draft.conflict ??= 'Данные на сервере изменились. Ваш ввод сохранён.'
     }
     draft.revision = revision; persist()
-    if (filePreviewUrl) { URL.revokeObjectURL(filePreviewUrl); filePreviewUrl = null }
     form.replaceChildren(); return true
   }
-  function saveButton(text: string, get: () => Omit<SeatingCommand, 'requestId'>) {
-    const save = button(text, () => void send({ ...get(), requestId: crypto.randomUUID() }))
+  function saveButton(text: string, get: () => Omit<SeatingCommand, 'requestId'> | null) {
+    const save = button(text, () => {
+      const command = get()
+      if (command) void send({ ...command, requestId: crypto.randomUUID() })
+    })
     save.disabled = Boolean(draft.conflict)
     form.append(save)
   }
   function fieldLock(locked: boolean) { form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,select,textarea,button').forEach(x => { x.disabled = locked }) }
   async function send(command: SeatingCommand) {
-    if (busy || disposed || revoked || draft.conflict) return
+    if (busy || disposed || revoked || draft.conflict || settingsNeedsReload) return
     ++loadVersion
     busy = true; refresh.disabled = true; draft.attempt ??= command; persist(); fieldLock(true); status.textContent = 'Сохраняем…'
     const result = await hallCommand(backendUrl, venueId, draft.attempt)
@@ -97,12 +128,19 @@ export function renderVenueHall(options: Options) {
           draft.conflict = result.error.message ?? 'Данные на сервере изменились.'
           persist(); await load(); return
         }
-        fieldLock(false)
+        fieldLock(false); revalidateSettings()
       }
       persist(); return
     }
+    savedForm = { form: draft.form, selected: draft.selected }
+    const top = form.parentElement?.getBoundingClientRect().top
+    if (mode === 'settings') header.after(status, conflictNotice)
     draft = { values: {} }; persist(); form.replaceChildren(); status.textContent = 'Сохранено.'
+    settingsNeedsReload = mode === 'settings'
     await load()
+    if (!settingsNeedsReload && mode === 'settings' && top !== undefined && form.isConnected && form.parentElement) {
+      window.scrollBy(0, form.parentElement.getBoundingClientRect().top - top)
+    }
   }
   async function load() {
     if (busy || disposed || revoked) return
@@ -113,9 +151,14 @@ export function renderVenueHall(options: Options) {
       status.textContent = result.error.message ?? 'Не удалось обновить. Черновик сохранён.'
       if (result.error.status === 401 || result.error.status === 403) { revokeAccess() }
       else if (draft.conflict) { fieldLock(true); showConflict(false) }
+      if (mode === 'settings' && !revoked) {
+        status.append(' ', button('Повторить', () => void load()))
+      }
       return
     }
     state = result.data
+    settingsNeedsReload = false
+    if (mode === 'settings' && !draft.conflict && !draft.attempt) status.textContent = savedForm ? 'Сохранено.' : ''
     if (draft.form === 'plan') {
       const revision = state.halls.find(h => h.id === draft.selected)?.revision
       if (draft.revision !== undefined && String(revision) !== draft.revision) {
@@ -134,7 +177,9 @@ export function renderVenueHall(options: Options) {
     fieldLock(true)
     conflictNotice.append(el('p', { text: 'Данные на сервере могли измениться. Ваш ввод сохранён; повторная отправка требует проверки.' }))
     if (!loaded || !state) {
-      conflictNotice.append(el('p', { text: 'Не удалось получить актуальную версию. Обновите доступность перед повтором.' })); return
+      conflictNotice.append(el('p', { text: 'Не удалось получить актуальную версию. Обновите доступность перед повтором.' }))
+      if (mode === 'settings') conflictNotice.append(settingsButton('Повторить', () => void load()))
+      return
     }
     const booking = state.bookings.find(b => b.id === draft.selected)
     const table = state.tables.find(t => t.id === draft.selected)
@@ -142,40 +187,30 @@ export function renderVenueHall(options: Options) {
       if (!booking) { conflictNotice.append(el('p', { text: 'Бронь завершена или больше недоступна. Черновик сохранён, отправка запрещена.' })); return }
       const number = state.tables.find(t => t.id === booking.tableId)?.number
       conflictNotice.append(el('p', { text: `Сейчас на сервере: ${venueDate(booking.scheduledAt, state.timezone)} — ${venueDate(booking.agreedEndAt, state.timezone)}, стол ${number ?? 'не назначен'}, гостей: ${booking.partySize ?? 'неизвестно'}.` }))
-    } else if (draft.form === 'table' && table) {
+    } else if ((draft.form === 'table' || draft.form === 'layout') && table) {
       conflictNotice.append(el('p', { text: `Сейчас на сервере: стол №${table.number}, мест: ${table.capacity ?? 'неизвестно'}.` }))
     }
     conflictNotice.append(button('Проверил изменения, продолжить', () => {
-      delete draft.conflict; persist(); conflictNotice.replaceChildren(); fieldLock(false)
+      delete draft.conflict; persist(); conflictNotice.replaceChildren(); fieldLock(false); revalidateSettings()
       status.textContent = 'Проверьте сохранённый ввод и отправьте новую попытку. Автоматического сохранения не было.'
     }))
   }
   function render() {
     if (!state) return
     planDispose(); content.replaceChildren()
+    if (mode === 'settings') { renderSettings(state); return }
     content.append(el('p', { text: `Время заведения: ${state.timezone}. Будущая бронь не означает занятость сейчас.` }))
     if (mode === 'rules') { if (manages && !form.childElementCount) rulesForm(); return }
-    if (mode === 'settings') {
-      if (!manages) { status.textContent = 'Настройка доступна владельцу и управляющему.'; return }
-      content.append(button('Добавить зал', () => hallForm()))
-      for (const hall of state.halls) {
-        const card = el('section', { className: 'card' }); append(card, el('h3', { text: `${hall.name}${hall.active ? '' : ' · отключён'}` }), button('Настроить зал', () => hallForm(hall.id)), button('Загрузить или заменить план', () => planForm(hall.id))); content.append(card)
-      }
-    } else {
-      content.append(button('Добавить бронь', () => bookingForm()))
-      if (state.unresolvedBookings) content.append(el('p', { text: `Без назначенного стола: ${state.unresolvedBookings}. Перед включением выбора стола назначьте места действующим броням.` }))
-    }
+    content.append(button('Добавить бронь', () => bookingForm()))
+    if (state.unresolvedBookings) content.append(el('p', { text: `Без назначенного стола: ${state.unresolvedBookings}. Перед включением выбора стола назначьте места действующим броням.` }))
     const switches = el('div', { className: 'button-row' }); append(switches, button('Список', () => { view = 'list'; render() }))
-    if (state.rules.usePlan || mode === 'settings') switches.append(button('Схема', () => { view = 'plan'; render() }))
+    if (state.rules.usePlan) switches.append(button('Схема', () => { view = 'plan'; render() }))
     content.append(switches)
-    if (view === 'plan' && (state.rules.usePlan || mode === 'settings')) {
+    if (view === 'plan' && state.rules.usePlan) {
       const disposers: Array<() => void> = []
       for (const hall of state.halls.filter(h => h.active && h.planId)) {
         const panel = el('section', { className: 'card' }); panel.append(el('h3', { text: hall.name })); content.append(panel)
-        disposers.push(renderHallPlan(panel, { base: backendUrl, venue: venueId, hall, tables: state.tables, edit: mode === 'settings', onSelect: table => mode === 'settings' ? tableForm(table) : tableCard(table), onMove: (table, layout) => {
-          if (draft.form !== 'table' || draft.selected !== table.id) return
-          for (const [k, v] of Object.entries(layout)) { draft.values[k] = String(v); const field = form.querySelector<HTMLInputElement>(`[name="${k}"]`); if (field) field.value = String(v) } persist()
-        } }))
+        disposers.push(renderHallPlan(panel, { base: backendUrl, venue: venueId, hall, tables: state.tables, onSelect: tableCard }))
       }
       planDispose = () => disposers.forEach(d => d())
     }
@@ -186,9 +221,9 @@ export function renderVenueHall(options: Options) {
       if (table.reason) row.append(el('p', { text: table.reason }))
       if (table.seating) row.append(el('p', { text: `Посадка: ${venueDate(table.seating.startedAt, state.timezone)}. До: ${venueDate(table.seating.agreedEndAt, state.timezone)}` }))
       if (table.nextBooking) row.append(el('p', { text: `Ближайшая бронь: ${venueDate(table.nextBooking.scheduledAt, state.timezone)} — ${venueDate(table.nextBooking.agreedEndAt, state.timezone)}` }))
-      row.append(button(mode === 'settings' ? 'Редактировать стол' : 'Действия со столом', () => mode === 'settings' ? tableForm(table) : tableCard(table))); content.append(row)
+      row.append(button('Действия со столом', () => tableCard(table))); content.append(row)
     }
-    if (mode !== 'settings') for (const booking of state.bookings.filter(b => b.status !== 'SEATED')) {
+    for (const booking of state.bookings.filter(b => b.status !== 'SEATED')) {
       const row = el('section', { className: 'card' }); append(row, el('h3', { text: `Бронь #${booking.id} · ${booking.source === 'STAFF' ? 'Создана сотрудником' : 'Гостевая заявка'}` }), el('p', { text: `${booking.guestName ?? 'Гость'} · ${booking.partySize ?? '—'} гостей · ${booking.status}` }), el('p', { text: `${venueDate(booking.scheduledAt, state.timezone)} — ${venueDate(booking.agreedEndAt, state.timezone)}` }))
       if (booking.phone) row.append(el('p', { text: booking.phone }))
       if (booking.comment) row.append(el('p', { text: booking.comment }))
@@ -198,28 +233,471 @@ export function renderVenueHall(options: Options) {
     }
     if (draft.form && !form.childElementCount && !draft.attempt) restoreForm()
   }
+  function resetSettingsDraft(confirmDiscard = true) {
+    if (busy || settingsNeedsReload || draft.attempt || draft.values.uploadRequestId) {
+      if (!status.textContent) status.textContent = 'Сначала проверьте результат предыдущего действия.'
+      return false
+    }
+    if (confirmDiscard && draft.form && Object.keys(draft.values).length && !window.confirm('Отменить несохранённые изменения?')) return false
+    if (filePreviewUrl) { URL.revokeObjectURL(filePreviewUrl); filePreviewUrl = null }
+    draft = { values: {} }; savedForm = undefined
+    form.replaceChildren(); status.replaceChildren(); conflictNotice.replaceChildren(); persist()
+    return true
+  }
+
+  function showSettings(viewName: typeof view, nextHallId?: number) {
+    if (!resetSettingsDraft()) return
+    view = viewName
+    if (nextHallId !== undefined && nextHallId !== hallId) {
+      hallId = nextHallId
+      layoutTableId = undefined
+    }
+    render()
+  }
+
+  function openSettingsForm(name: string, id?: number) {
+    if (!resetSettingsDraft()) return
+    draft = { form: name, selected: id, values: {} }
+    persist(); render()
+    form.querySelector<HTMLElement>('input:not([type=file]), select, button')?.focus({ preventScroll: true })
+    if (form.getBoundingClientRect().top > window.innerHeight - 90) form.scrollIntoView({ block: 'start' })
+  }
+
+  function settingsActions(label: string, command: () => Omit<SeatingCommand, 'requestId'> | null, cancelLabel = 'Отмена') {
+    saveButton(label, command)
+    const save = form.lastElementChild as HTMLButtonElement
+    save.className = 'button-primary hall-compact'
+    const cancel = button(cancelLabel, () => {
+      const hallKey = form.parentElement?.dataset.hallId
+      const tableKey = form.parentElement?.dataset.tableId
+      const addingHall = draft.form === 'hall' && draft.selected === undefined
+      if (!resetSettingsDraft(false)) return
+      render()
+      const selector = hallKey ? `[data-hall-id="${hallKey}"]` : tableKey ? `[data-table-id="${tableKey}"]` : null
+      const target = selector ? content.querySelector<HTMLElement>(`${selector} button[aria-expanded]`)
+        : addingHall ? content.querySelector<HTMLElement>('.hall-line button[aria-expanded]') : content.querySelector<HTMLElement>('.hall-placement select')
+      target?.focus({ preventScroll: true })
+    })
+    cancel.classList.add('hall-compact')
+    const actions = el('div', { className: 'hall-actions' })
+    append(actions, save, cancel); form.append(actions)
+    return save
+  }
+
+  function showInline(container: HTMLElement, name: string, id: number | undefined, open: () => void) {
+    if (draft.form === name && draft.selected === id || savedForm?.form === name && savedForm.selected === id) {
+      container.append(form)
+      if (!draft.attempt && draft.form === name) open()
+      append(form, status, conflictNotice)
+    }
+  }
+
+  function settingsButton(text: string, action: () => void) {
+    const control = button(text, action)
+    control.classList.add('hall-compact')
+    return control
+  }
+
+  function editButton(label: string, open: boolean, action: () => void) {
+    const edit = settingsButton('', action)
+    edit.classList.add('hall-icon')
+    edit.setAttribute('aria-expanded', String(open))
+    edit.setAttribute('aria-label', label)
+    if (open) edit.textContent = '⌃'
+    else edit.append(settingsIcon('edit'))
+    return edit
+  }
+
+  function renderSettings(data: HallState) {
+    header.after(status, conflictNotice)
+    revalidateSettings = () => {}
+    form.replaceChildren()
+    const tabs = el('div', { className: 'hall-tabs' })
+    for (const [value, label] of [['list', 'Список'], ['plan', 'Схема']] as const) {
+      const tab = settingsButton(label, () => { if (view !== value) showSettings(value) })
+      tab.setAttribute('aria-pressed', String(view === value))
+      tabs.append(tab)
+    }
+    content.append(tabs)
+    if (view === 'plan') { renderScheme(data); return }
+
+    const hallsTitle = el('div', { className: 'hall-line' })
+    const adding = draft.form === 'hall' && draft.selected === undefined
+    const add = settingsButton(adding ? 'Закрыть' : '+ Добавить зал', () => {
+      if (!adding) openSettingsForm('hall')
+      else if (resetSettingsDraft()) render()
+    })
+    add.setAttribute('aria-expanded', String(adding))
+    append(hallsTitle, el('h3', { text: 'Залы' }), add); content.append(hallsTitle)
+    const addCard = el('section', { className: 'card hall-settings-card' })
+    if (adding) addCard.append(el('h4', { text: 'Новый зал' }))
+    showInline(addCard, 'hall', undefined, () => hallForm())
+    if (addCard.childElementCount) content.append(addCard)
+
+    for (const hall of data.halls) {
+      const editing = draft.form === 'hall' && draft.selected === hall.id
+      const card = el('section', { className: 'card hall-settings-card' })
+      card.dataset.hallId = String(hall.id)
+      const heading = el('div', { className: 'hall-line' })
+      const count = data.tables.filter(t => t.hallId === hall.id).length
+      const labels = el('div')
+      append(labels, el('h4', { text: hall.name }), el('p', { text: `${tableCount(count)} · ${hall.active ? 'Активен' : 'Отключён'}` }))
+      append(heading, labels, editButton(`Редактировать зал: ${hall.name}`, editing, () => {
+        if (editing) { if (resetSettingsDraft()) render() }
+        else openSettingsForm('hall', hall.id)
+      }))
+      card.append(heading)
+      showInline(card, 'hall', hall.id, () => hallForm(hall.id))
+      const scheme = el('div', { className: 'hall-line hall-divider' })
+      const label = el('span', { className: 'hall-plan-label' })
+      append(label, settingsIcon('plan'), el('span', { text: hall.planId ? 'Схема загружена' : 'Схема не загружена' }))
+      append(scheme, label, settingsButton('Настроить', () => showSettings('plan', hall.id)))
+      append(card, scheme); content.append(card)
+    }
+
+    const tablesTitle = el('div', { className: 'hall-line' })
+    append(tablesTitle, el('h3', { text: 'Столы' }), el('span', { text: tableCount(data.tables.length) }))
+    content.append(tablesTitle)
+    for (const table of data.tables) {
+      const editing = draft.form === 'table' && draft.selected === table.id
+      const card = el('section', { className: 'card hall-settings-card hall-table' })
+      card.dataset.tableId = String(table.id)
+      card.classList.toggle('hall-card-open', editing)
+      const line = el('div', { className: 'hall-line' })
+      const labels = el('div')
+      const hall = data.halls.find(h => h.id === table.hallId)?.name ?? 'Без зала'
+      const detail = [table.capacity == null ? null : places(table.capacity), hall, !table.active ? 'Отключён' : table.capacity == null ? 'Активен' : null].filter(Boolean).join(' · ')
+      append(labels, el('h4', { text: `Стол №${table.number}` }), el('p', { text: detail }))
+      append(line, labels, editButton('Редактировать стол', editing, () => {
+        if (editing) { if (resetSettingsDraft()) render() }
+        else openSettingsForm('table', table.id)
+      }))
+      card.append(line)
+      showInline(card, 'table', table.id, () => tableForm(table))
+      content.append(card)
+    }
+  }
+
   function hallForm(id?: number) {
-    if (!state) return
-    const hall = state.halls.find(h => h.id === id)
+    const hall = state?.halls.find(h => h.id === id)
     if (!begin('hall', id, hall ? String(hall.revision) : undefined)) return
     const name = input('Название зала', 'name', hall?.name)
-    const active = check('Зал активен', 'active', hall?.active ?? true)
-    saveButton('Сохранить зал', () => ({ action: 'HALL', id, revision: hall?.revision, name: name.value, active: active.checked }))
+    name.placeholder = 'Например, VIP-зал'
+    const active = hall ? check('Зал активен', 'active', hall.active) : null
+    const save = settingsActions('Сохранить зал', () => ({ action: 'HALL', id, revision: hall?.revision, name: name.value.trim(), active: active?.checked ?? true }))
+    const validate = () => { save.disabled = !name.value.trim() || Boolean(draft.conflict) }
+    revalidateSettings = validate
+    name.addEventListener('input', validate); validate()
   }
+
   function tableForm(table: HallTable) {
     if (!state || !begin('table', table.id, String(table.revision))) return
-    form.append(el('h3', { text: `Стол №${table.number}: настройки` }))
     const number = input('Номер стола', 'number', String(table.number), 'number')
-    const capacity = input('Вместимость (пусто — неизвестна)', 'capacity', table.capacity == null ? '' : String(table.capacity), 'number')
-    const hall = select('Зал', 'hall', [['', 'Без зала'], ...state.halls.filter(h => h.active).map(h => [String(h.id), h.name] as [string, string])], String(table.hallId ?? ''))
+    number.min = '1'
+    const capacity = input('Вместимость', 'capacity', table.capacity == null ? '' : String(table.capacity), 'number')
+    capacity.min = '1'; capacity.max = '1000'
+    const pair = el('div', { className: 'hall-pair' })
+    append(pair, number.parentElement, capacity.parentElement); form.append(pair)
+    const choices: Array<[string, string]> = [['', 'Без зала'], ...state.halls.filter(h => h.active).map(h => [String(h.id), h.name] as [string, string])]
+    const previousHall = draft.values.hall ?? String(table.hallId ?? '')
+    const unavailable = previousHall && !choices.some(([id]) => id === previousHall)
+    if (unavailable) choices.push([previousHall, 'Зал недоступен — выберите другой'])
+    const hall = select('Зал', 'hall', choices, String(table.hallId ?? ''))
+    if (unavailable) hall.selectedOptions[0].disabled = true
     const active = check('Стол активен', 'active', table.active)
-    const shape = select('Форма', 'shape', [['RECTANGLE', 'Прямоугольник'], ['ELLIPSE', 'Круг / овал']], table.layout?.shape ?? 'RECTANGLE')
-    const layout = table.layout ?? { x: .5, y: .5, width: .12, height: .12, rotation: 0 }
-    const fields = Object.fromEntries((['x', 'y', 'width', 'height', 'rotation'] as const).map(k => [k, input(({ x: 'Положение X (0–1)', y: 'Положение Y (0–1)', width: 'Ширина (доля изображения)', height: 'Высота (доля изображения)', rotation: 'Поворот, градусы' })[k], k, String(layout[k]), 'number')]))
-    Object.values(fields).forEach(f => { f.step = '.01' })
-    saveButton('Сохранить стол', () => ({ action: 'TABLE', id: table.id, revision: table.revision, number: Number(number.value), capacity: capacity.value ? Number(capacity.value) : null, hallId: hall.value ? Number(hall.value) : null, active: active.checked,
-      layout: hall.value ? { x: Number(fields.x.value), y: Number(fields.y.value), width: Number(fields.width.value), height: Number(fields.height.value), rotation: Number(fields.rotation.value), shape: shape.value as Layout['shape'] } : null }))
+    const save = settingsActions('Сохранить стол', () => {
+      if (!hall.selectedOptions[0] || hall.selectedOptions[0].disabled) return null
+      const selectedHall = hall.value ? Number(hall.value) : null
+      const sameHall = selectedHall === table.hallId
+      if (!sameHall && table.layout && !window.confirm('Стол будет снят со старой схемы. QR, брони и посадки сохранятся. Продолжить?')) return null
+      return {
+        action: 'TABLE', id: table.id, revision: table.revision, number: Number(number.value), capacity: capacity.value ? Number(capacity.value) : null,
+        hallId: selectedHall, active: active.checked, layout: sameHall ? table.layout : null
+      }
+    })
+    const validate = () => {
+      save.disabled = Boolean(draft.conflict) || !hall.selectedOptions[0] || hall.selectedOptions[0].disabled
+    }
+    revalidateSettings = validate
+    hall.addEventListener('change', validate); validate()
   }
+  function renderScheme(data: HallState) {
+    const hall = data.halls.find(h => h.id === hallId) ?? data.halls.find(h => h.active) ?? data.halls[0]
+    const goList = () => showSettings('list')
+    if (!hall) {
+      const empty = el('section', { className: 'card hall-settings-card' })
+      append(empty, el('h3', { text: 'Залы ещё не добавлены' }), settingsButton('Перейти к списку', goList))
+      content.append(empty); return
+    }
+    hallId = hall.id
+    if (data.halls.length > 1) {
+      const wrap = el('label', { className: 'hall-field', text: 'Зал' })
+      const control = el('select', { className: 'venue-input' })
+      for (const h of data.halls) {
+        const option = el('option', { text: h.name }); option.value = String(h.id); control.append(option)
+      }
+      control.value = String(hall.id)
+      control.addEventListener('change', () => {
+        const next = Number(control.value)
+        control.value = String(hall.id)
+        showSettings('plan', next)
+      })
+      wrap.append(control); content.append(wrap)
+    }
+
+    const enabled = data.rules.usePlan && hall.active
+    const shell = el('section', { className: hall.planId ? 'hall-scheme' : 'card hall-settings-card' })
+    const title = el('div', { className: 'hall-line' })
+    const labels = el('div')
+    labels.append(el('h3', { text: hall.name }))
+    if (hall.planId) {
+      const indicator = el('p', { text: enabled ? 'Схема включена' : hall.active ? 'Схема выключена' : 'Зал отключён' })
+      if (enabled) indicator.classList.add('hall-enabled')
+      labels.append(indicator)
+    }
+    title.append(labels)
+    if (hall.planId) title.append(settingsButton('Заменить', () => {
+      if (draft.form === 'plan' && draft.selected === hall.id) {
+        form.querySelector<HTMLInputElement>('input[type=file]')?.click()
+      } else openSettingsForm('plan', hall.id)
+    }))
+    shell.append(title); content.append(shell)
+
+    const uploadSlot = el('div', { className: 'hall-upload-slot' })
+    if (!hall.planId) {
+      const empty = el('div', { className: 'hall-scheme-empty' })
+      append(empty, settingsIcon('upload'), el('h4', { text: 'Схема не загружена' }),
+        el('p', { text: 'Добавьте изображение зала, чтобы разместить на нём свои столы.' }))
+      uploadSlot.append(empty)
+      shell.append(uploadSlot)
+    }
+    if (draft.form === 'plan' && draft.selected === hall.id) {
+      const parent = uploadSlot.firstElementChild ?? uploadSlot
+      showInline(parent as HTMLElement, 'plan', hall.id, () => planForm(hall.id))
+      if (!uploadSlot.isConnected) shell.append(uploadSlot)
+      if (hall.planId) return
+    } else if (savedForm?.form === 'plan' && savedForm.selected === hall.id) {
+      append(uploadSlot, status, conflictNotice); shell.append(uploadSlot)
+    } else if (!hall.planId) {
+      // The file chooser must open in the original click on iOS.
+      uploadSlot.firstElementChild?.append(planPicker(hall))
+    }
+
+    if (!hall.planId || !enabled) {
+      const unavailable = el('div', { className: 'hall-divider hall-scheme-unavailable' })
+      unavailable.append(el('h4', { text: 'Использовать схему зала' }))
+      if (!hall.planId || !hall.active) {
+        unavailable.append(el('p', { text: !hall.planId ? 'Сначала загрузите изображение. Пока можно работать со столами в обычном списке.' : 'Включите зал в списке, чтобы редактировать его схему.' }))
+      } else {
+        const enable = settingsButton('Включить схему', () => {
+          if (!resetSettingsDraft()) return
+          draft = { form: 'scheme', selected: hall.id, values: {} }
+          unavailable.append(status, conflictNotice)
+          void send({ requestId: crypto.randomUUID(), action: 'RULES', revision: data.rules.revision, rules: { ...data.rules, usePlan: true, guestTableChoice: false } })
+        })
+        enable.classList.replace('button-secondary', 'button-primary')
+        unavailable.append(enable)
+        if (draft.form === 'scheme' && draft.conflict) {
+          enable.disabled = true
+          append(unavailable, status, conflictNotice)
+          // The enable button reads the latest rules only after acknowledgement.
+          form.replaceChildren(enable)
+          unavailable.prepend(form)
+        }
+      }
+      unavailable.append(settingsButton('Перейти к списку', goList))
+      shell.append(unavailable)
+      return
+    }
+
+    const board = el('div', { className: 'card hall-plan-board' })
+    const controls = el('section', { className: 'card hall-settings-card hall-placement' })
+    append(shell, board, controls)
+    const tables = data.tables.filter(t => t.hallId === hall.id)
+    let selected = tables.find(t => t.id === layoutTableId) ?? tables.find(t => t.layout) ?? tables[0]
+    if (draft.form === 'layout' && (!selected || selected.id !== draft.selected || draft.values.planId !== hall.planId)) {
+      if (!draft.attempt) {
+        draft = { values: {} }
+        persist()
+        status.textContent = 'Схема или зал стола изменились. Разместите стол заново.'
+      }
+    }
+    let imageReady = false
+    let syncControls = () => {}
+    const editor = renderHallPlan(board, {
+      base: backendUrl, venue: venueId, hall, tables,
+      onSelect: selectTable,
+      editor: {
+        selectedId: () => selected?.id,
+        layout: displayedLayout,
+        move: (table, x, y) => {
+          if (table !== selected) return
+          update({ x, y })
+        },
+        place: (x, y) => update({ x, y }),
+        onReady: ready => {
+          imageReady = ready
+          drawControls()
+          if (draft.conflict) showConflict(true)
+        }
+      }
+    })
+    planDispose = editor
+
+    function displayedLayout(table: HallTable): Layout | null {
+      if (draft.form === 'layout' && draft.selected === table.id && draft.values.planId === hall?.planId && draft.values.layout) {
+        return JSON.parse(draft.values.layout) as Layout
+      }
+      return table.layout
+    }
+    function selectTable(table: HallTable) {
+      if (selected === table || !resetSettingsDraft()) return
+      selected = table; layoutTableId = table.id
+      drawControls(); editor.refresh()
+    }
+    function update(change: Partial<Layout>) {
+      if (!hall?.planId || !selected || !imageReady || busy || settingsNeedsReload || draft.attempt || draft.conflict || draft.form && draft.form !== 'layout') return
+      const current = displayedLayout(selected)
+      if (!current && (change.x === undefined || change.y === undefined)) return
+      if (draft.form !== 'layout') {
+        draft = { form: 'layout', selected: selected.id, revision: String(selected.revision), values: { planId: hall.planId, hallId: String(hall.id) } }
+        layoutTableId = selected.id
+        savedForm = undefined; status.replaceChildren(); append(form, status, conflictNotice)
+      }
+      const defaults: Layout = { x: .5, y: .5, width: .18, height: .18, rotation: 0, shape: 'RECTANGLE' }
+      const next = { ...defaults, ...current, ...change }
+      next.x = bounded(next.x, 0, 1); next.y = bounded(next.y, 0, 1)
+      draft.values.layout = JSON.stringify(next)
+      persist(); editor.refresh(); syncControls()
+    }
+    function drawControls() {
+      controls.hidden = !imageReady
+      controls.replaceChildren()
+      if (!imageReady) return
+      if (!selected) { controls.append(el('p', { text: 'В этом зале пока нет столов.' })); return }
+      if (draft.form === 'layout' && !draft.attempt) begin('layout', selected.id, String(selected.revision))
+      else form.replaceChildren()
+      controls.append(form)
+      if (draft.form === 'layout' || savedForm?.form === 'layout') append(form, status, conflictNotice)
+      const selector = el('label', { className: 'hall-field', text: 'Стол для размещения' })
+      const list = el('select', { className: 'venue-input' })
+      for (const table of tables) {
+        const option = el('option', { text: markerOption(table) })
+        option.value = String(table.id); list.append(option)
+      }
+      list.value = String(selected.id)
+      list.addEventListener('change', () => {
+        const next = tables.find(t => String(t.id) === list.value)
+        list.value = String(selected?.id)
+        if (next) selectTable(next)
+      })
+      selector.append(list); form.prepend(selector)
+
+      const shapeGroup = el('div', { className: 'hall-shapes' })
+      const shapes = [['rectangle', '▭ Прямоугольник'], ['circle', '◯ Круг'], ['oval', '⬭ Овал']] as const
+      const measures = { width: hall?.planWidth || 1, height: hall?.planHeight || 1 }
+      const imageRatio = measures.width / measures.height
+      const circleRatio = bounded(imageRatio, .02, 50)
+      const shape = (layout: Layout | null) => !layout || layout.shape === 'RECTANGLE' ? 'rectangle'
+        : Math.abs(layout.height / layout.width / imageRatio - 1) < .015 ? 'circle' : 'oval'
+      const shapeButtons = shapes.map(([value, text]) => {
+        const b = settingsButton(text, () => {
+          const layout = selected && displayedLayout(selected)
+          if (!layout) return
+          if (value === 'rectangle') update({ shape: 'RECTANGLE' })
+          else {
+            const ratio = value === 'circle' ? circleRatio : bounded(imageRatio * .62, .02, 50)
+            const width = bounded(layout.width, Math.max(.02, .02 / ratio), Math.min(1, 1 / ratio))
+            update({ shape: 'ELLIPSE', width, height: bounded(width * ratio, .02, 1) })
+          }
+        })
+        shapeGroup.append(b); return b
+      })
+      const size = el('input')
+      size.type = 'range'; size.step = 'any'
+      size.setAttribute('aria-label', 'Размер стола')
+      const resize = (width: number) => {
+        const layout = selected && displayedLayout(selected)
+        if (!layout) return
+        const ratio = layout.height / layout.width
+        const next = bounded(width, Number(size.min) / 100, Number(size.max) / 100)
+        update({ width: next, height: bounded(next * ratio, .02, 1) })
+      }
+      size.addEventListener('input', () => resize(Number(size.value) / 100))
+      const smaller = settingsButton('−', () => resize(Number(size.value) / 100 - .02))
+      const bigger = settingsButton('+', () => resize(Number(size.value) / 100 + .02))
+      smaller.setAttribute('aria-label', 'Уменьшить стол'); bigger.setAttribute('aria-label', 'Увеличить стол')
+      const sizeRow = el('div', { className: 'hall-size' })
+      append(sizeRow, smaller, size, bigger)
+      const fine = el('details')
+      fine.append(el('summary', { text: 'Поворот и точная настройка' }))
+      const rotation = el('input'); rotation.type = 'range'; rotation.min = '-360'; rotation.max = '360'; rotation.step = '1'
+      const angle = el('span')
+      const rotationLabel = el('label', { className: 'hall-field' })
+      append(rotationLabel, angle, rotation)
+      rotation.setAttribute('aria-label', 'Поворот, градусы')
+      rotation.addEventListener('input', () => update({ rotation: Number(rotation.value) }))
+      const directions = el('div', { className: 'hall-shapes' })
+      const nudge = ([['←', 'Сдвинуть влево', -.02, 0], ['↑', 'Сдвинуть вверх', 0, -.02], ['↓', 'Сдвинуть вниз', 0, .02], ['→', 'Сдвинуть вправо', .02, 0]] as const).map(([arrow, label, x, y]) => {
+        const b = settingsButton(arrow, () => {
+          const layout = selected && displayedLayout(selected)
+          if (!layout) return
+          update({ x: layout.x + x, y: layout.y + y })
+        })
+        b.setAttribute('aria-label', label); directions.append(b); return b
+      })
+      const center = settingsButton('Разместить по центру', () => update({ x: .5, y: .5 }))
+      append(fine, center, rotationLabel, directions)
+      const statusAnchor = status.parentElement === form ? status : null
+      form.insertBefore(el('div', { text: 'Форма' }), statusAnchor)
+      for (const element of [shapeGroup, el('div', { text: 'Размер стола' }), sizeRow, fine]) form.insertBefore(element, statusAnchor)
+      const save = settingsActions('Сохранить расположение', () => ({
+        action: 'TABLE', id: selected!.id, revision: selected!.revision, number: selected!.number,
+        capacity: selected!.capacity, hallId: hall!.id, active: selected!.active, layout: displayedLayout(selected!)
+      }), 'Отмена изменений')
+      form.querySelector('.hall-actions')?.classList.add('hall-actions-stack')
+      syncControls = () => {
+        const layout = selected && displayedLayout(selected)
+        const blocked = !imageReady || busy || Boolean(draft.conflict || draft.attempt)
+        if (selected && list.selectedOptions[0]) list.selectedOptions[0].textContent = markerOption(selected)
+        const unavailable = blocked || !layout
+        for (const control of [...shapeButtons, size, smaller, bigger, rotation, ...nudge]) control.disabled = unavailable
+        center.disabled = blocked
+        center.hidden = Boolean(layout)
+        save.disabled = unavailable || draft.form !== 'layout'
+        for (const [i, [value]] of shapes.entries()) shapeButtons[i].setAttribute('aria-pressed', String(value === shape(layout)))
+        if (layout) {
+          const ratio = layout.height / layout.width
+          size.min = String(Math.max(.02, .02 / ratio) * 100)
+          size.max = String(Math.min(1, 1 / ratio) * 100)
+          size.value = String(layout.width * 100)
+          rotation.value = String(layout.rotation)
+          angle.textContent = `Поворот: ${layout.rotation}°`
+        } else angle.textContent = 'Поворот'
+      }
+      revalidateSettings = syncControls
+      syncControls()
+    }
+    function markerOption(table: HallTable) {
+      return `Стол ${table.number} · ${displayedLayout(table) ? 'Размещён' : 'Не размещён'}`
+    }
+    drawControls()
+  }
+
+  function planPicker(hall: Hall) {
+    const pick = settingsButton('Загрузить изображение', () => {
+      if (!resetSettingsDraft()) return
+      draft = { form: 'plan', selected: hall.id, values: {} }; persist()
+      render()
+      form.querySelector<HTMLInputElement>('input[type=file]')?.click()
+    })
+    pick.classList.replace('button-secondary', 'button-primary')
+    const wrapper = el('div')
+    pick.disabled = !state?.imageUploadAvailable
+    append(wrapper, pick, el('p', { text: state?.imageUploadAvailable ? 'JPEG, PNG · до 10 МБ' : 'Хранилище изображений недоступно.' }))
+    return wrapper
+  }
+
   function rulesForm() {
     if (!state || !begin('rules', undefined, String(state.rules.revision))) return
     const old = state.rules
@@ -273,28 +751,104 @@ export function renderVenueHall(options: Options) {
     form.append(button('Подтвердить освобождение', () => { if (window.confirm('Гости ушли, стол освобождён? Долг останется в учёте.')) void send({ requestId: crypto.randomUUID(), action: 'RELEASE', id: seat.id, revision: seat.revision }) }))
   }
   function planForm(id: number) {
-    if (!state) return
-    const hall = state.halls.find(h => h.id === id)
+    const hall = state?.halls.find(h => h.id === id)
     if (!hall || !begin('plan', id, String(hall.revision))) return
-    form.append(el('h3', { text: `План: ${hall.name}` }))
-    if (!state.imageUploadAvailable) { form.append(el('p', { text: 'Хранилище изображений недоступно. Работа со столами остаётся доступна списком.' })); return }
-    const file = document.createElement('input'); file.type = 'file'; file.accept = 'image/jpeg,image/png'; file.setAttribute('aria-label', 'Изображение плана'); form.append(file)
-    const preview = document.createElement('img'); preview.className = 'hall-plan-preview'; preview.alt = 'Предпросмотр новой схемы'; form.append(preview)
-    let requestId = draft.values.uploadRequestId ?? crypto.randomUUID()
-    let uncertain = Boolean(draft.values.uploadRequestId)
-    file.addEventListener('change', () => { if (!uncertain) requestId = crypto.randomUUID(); if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl); if (file.files?.[0]) { filePreviewUrl = URL.createObjectURL(file.files[0]); preview.src = filePreviewUrl } })
-    form.append(el('p', { text: 'Замена сбросит расположение маркеров и выключит гостевой выбор до проверки новой схемы. Брони, посадки и QR сохранятся.' }))
-    const upload = button('Загрузить выбранный план', async () => {
-      const selected = file.files?.[0]; if (!selected || busy) return
-      busy = true; draft.values.uploadRequestId = requestId; persist(); fieldLock(true)
-      const result = await requestApi<{ id: string; width: number; height: number }>(backendUrl, `/api/venue/${venueId}/hall/${hall.id}/plans`, { method: 'POST', headers: { 'Content-Type': selected.type, 'Idempotency-Key': requestId }, body: selected }, seatingDeps)
-      if (disposed) return
-      busy = false; fieldLock(false)
-      if (!result.ok && (result.error.status === 401 || result.error.status === 403)) { status.textContent = result.error.message ?? 'Доступ отозван.'; revokeAccess(); return }
-      if (!result.ok) { uncertain = result.error.status === 0 || result.error.status >= 500; if (!uncertain) { delete draft.values.uploadRequestId; persist() }; file.disabled = uncertain; status.textContent = (result.error.message ?? 'Не удалось загрузить. Последняя схема сохранена.') + (uncertain ? ' Повторите загрузку этого же файла с прежним ключом.' : ''); return }
-      upload.disabled = true; file.disabled = true
-      form.append(button('Подтвердить новую схему и разместить столы заново', () => void send({ requestId: crypto.randomUUID(), action: 'PLAN', id: hall.id, revision: state?.halls.find(h => h.id === hall.id)?.revision, planId: result.data.id, confirmPlanReplacement: true })))
-    }); form.append(upload)
+    if (!state?.imageUploadAvailable) { form.append(el('p', { text: 'Хранилище изображений недоступно.' })); return }
+
+    const file = el('input'); file.type = 'file'; file.accept = 'image/jpeg,image/png,.jpg,.jpeg,.png'
+    file.setAttribute('aria-label', 'Изображение плана')
+    file.className = 'hall-file'; file.tabIndex = -1
+    const preview = el('img', { className: 'hall-plan-preview' }); preview.alt = 'Предпросмотр новой схемы'
+    preview.hidden = true
+    const prepared = draft.values.uploadedPlanId
+    if (filePreviewUrl) {
+      preview.src = filePreviewUrl; preview.hidden = false
+    } else if (prepared) {
+      // After reopening, require choosing and previewing a file again before confirmation.
+      delete draft.values.uploadedPlanId; persist()
+    }
+    const choose = settingsButton(hall.planId ? 'Выбрать изображение' : 'Загрузить изображение', () => file.click())
+    choose.classList.replace('button-secondary', 'button-primary')
+    const submit = settingsButton('Загрузить выбранный план', () => void upload())
+    const cancel = settingsButton('Отмена', () => { if (resetSettingsDraft(false)) render() })
+    const actions = el('div', { className: 'hall-actions' })
+    append(actions, submit, cancel)
+    append(form, choose, file, el('p', { text: 'JPEG, PNG · до 10 МБ' }), preview)
+    if (hall.planId) form.append(el('p', { text: 'Замена сбросит расположение столов на схеме и выключит гостевой выбор. Брони, посадки и QR сохранятся.' }))
+    form.append(actions)
+    submit.hidden = true
+    const confirm = settingsButton(hall.planId ? 'Подтвердить новую схему и разместить столы заново' : 'Сохранить изображение', () => {
+      if (!draft.values.uploadedPlanId || draft.conflict) return
+      void send({ requestId: crypto.randomUUID(), action: 'PLAN', id, revision: hall.revision, planId: draft.values.uploadedPlanId, confirmPlanReplacement: true })
+    })
+    confirm.classList.replace('button-secondary', 'button-primary')
+    form.append(confirm)
+    let previewLoaded = false
+    function syncUpload() {
+      const uncertain = Boolean(draft.values.uploadRequestId)
+      const uploadingOrConflict = busy || Boolean(draft.conflict || draft.attempt)
+      submit.hidden = !previewLoaded || Boolean(draft.values.uploadedPlanId)
+      submit.disabled = uploadingOrConflict
+      confirm.hidden = !previewLoaded || !draft.values.uploadedPlanId
+      confirm.disabled = uploadingOrConflict
+      choose.disabled = uploadingOrConflict || (uncertain && Boolean(file.files?.[0]))
+      file.disabled = choose.disabled
+      cancel.disabled = busy || uncertain || Boolean(draft.attempt)
+    }
+    revalidateSettings = syncUpload
+    preview.addEventListener('load', () => { previewLoaded = true; syncUpload() })
+    preview.addEventListener('error', () => {
+      previewLoaded = false; preview.hidden = true; syncUpload()
+      status.textContent = 'Не удалось открыть изображение. Выберите файл JPEG или PNG.'
+    })
+    file.addEventListener('change', () => {
+      const selected = file.files?.[0]
+      if (!selected) return
+      delete draft.values.uploadedPlanId
+      draft.values.fileName = selected.name
+      persist(); previewLoaded = false; preview.hidden = true
+      if (filePreviewUrl) { URL.revokeObjectURL(filePreviewUrl); filePreviewUrl = null }
+      if (!['image/jpeg', 'image/png'].includes(selected.type) || !selected.size || selected.size > 10 * 1024 * 1024) {
+        file.value = ''; syncUpload()
+        status.textContent = 'Выберите изображение JPEG или PNG размером до 10 МБ.'
+        return
+      }
+      filePreviewUrl = URL.createObjectURL(selected)
+      preview.src = filePreviewUrl; preview.hidden = false
+      if (!draft.conflict) status.replaceChildren()
+      syncUpload()
+    })
+    async function upload() {
+      const selected = file.files?.[0]
+      if (!selected || !previewLoaded || busy || draft.conflict) return
+      const requestId = draft.values.uploadRequestId ?? crypto.randomUUID()
+      busy = true; draft.values.uploadRequestId = requestId; persist(); syncUpload()
+      status.textContent = 'Загружаем изображение…'
+      const result = await requestApi<{ id: string; width: number; height: number }>(backendUrl, `/api/venue/${venueId}/hall/${id}/plans`, {
+        method: 'POST', headers: { 'Content-Type': selected.type, 'Idempotency-Key': requestId }, body: selected
+      }, seatingDeps)
+      if (disposed || revoked) return
+      busy = false
+      if (!result.ok && (result.error.status === 401 || result.error.status === 403)) {
+        status.textContent = result.error.message ?? 'Доступ отозван.'
+        revokeAccess(); return
+      }
+      if (!result.ok) {
+        const uncertain = result.error.status === 0 || result.error.status >= 500
+        if (!uncertain) delete draft.values.uploadRequestId
+        status.textContent = (result.error.message ?? 'Не удалось загрузить. Последняя схема сохранена.') +
+          (uncertain ? ' Повторите загрузку этого же файла с прежним ключом.' : '')
+      } else {
+        delete draft.values.uploadRequestId
+        draft.values.uploadedPlanId = result.data.id
+        status.replaceChildren()
+      }
+      persist(); syncUpload()
+    }
+    if (draft.values.uploadRequestId && !file.files?.[0]) {
+      status.textContent = `Результат загрузки неизвестен. Выберите тот же файл${draft.values.fileName ? ` «${draft.values.fileName}»` : ''} и повторите загрузку.`
+    }
+    syncUpload()
   }
   function restoreForm() {
     if (!state) return
@@ -308,8 +862,43 @@ export function renderVenueHall(options: Options) {
     else if (draft.form === 'seat-booking' && booking) bookingForm(undefined, booking, true)
     else if (draft.form === 'assign' && booking) bookingForm(undefined, booking)
     else if (draft.form === 'rules') rulesForm()
-    else if (draft.form === 'plan' && draft.selected) planForm(draft.selected)
   }
   void load()
   return () => { disposed = true; controller.abort(); planDispose(); if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl); persist() }
+}
+
+function bounded(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value))
+}
+
+function tableCount(value: number) {
+  return `${value} ${plural(value, 'стол', 'стола', 'столов')}`
+}
+function places(value: number) {
+  return `${value} ${plural(value, 'место', 'места', 'мест')}`
+}
+function plural(value: number, one: string, few: string, many: string) {
+  const category = new Intl.PluralRules('ru').select(value)
+  return category === 'one' ? one : category === 'few' ? few : many
+}
+
+function settingsIcon(name: 'edit' | 'upload' | 'plan') {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  const path = document.createElementNS(ns, 'path')
+  const paths = {
+    edit: 'M4 16l-1 5 5-1L20 8l-4-4L4 16Zm9-9 4 4',
+    upload: 'M14 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-6M17 5h6m-3-3v6M3 17l5-5 4 4 3-3 5 5M8 8h.01',
+    plan: 'm3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2Zm6-2v16m6-14v16'
+  }
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  path.setAttribute('d', paths[name])
+  path.setAttribute('fill', 'none')
+  path.setAttribute('stroke', 'currentColor')
+  path.setAttribute('stroke-linecap', 'round')
+  path.setAttribute('stroke-linejoin', 'round')
+  path.setAttribute('stroke-width', '1.8')
+  svg.append(path)
+  return svg
 }
