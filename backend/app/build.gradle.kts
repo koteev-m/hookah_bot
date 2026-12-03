@@ -74,6 +74,11 @@ tasks.withType<AbstractArchiveTask>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    if (providers.environmentVariable("ACCOUNTING_PAYMENT_LIVE_DIR").isPresent ||
+        providers.environmentVariable("ACCOUNTING_CREATE_LIVE_DIR").isPresent
+    ) {
+        testLogging.showStandardStreams = true
+    }
 }
 
 ktlint {

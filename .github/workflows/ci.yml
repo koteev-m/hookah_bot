@@ -104,19 +104,33 @@ jobs:
           sudo -n apt-get -o APT::Update::Error-Mode=any update
           npx playwright install --with-deps chromium webkit
       - name: Verify accounting UI through PostgreSQL and restart
+        id: accounting-live
         env:
           JAVA_TOOL_OPTIONS: -Dapi.version=1.44
         run: |
           python3 scripts/test-accounting-payment-live.py
           python3 scripts/test-accounting-create-replay-live.py build/accounting-create-live-chromium chromium
           python3 scripts/test-accounting-create-replay-live.py build/accounting-create-live-webkit webkit
+      - name: Collect safe accounting live diagnostics
+        id: accounting-diagnostics
+        if: ${{ !cancelled() && steps.accounting-live.outcome == 'failure' }}
+        run: python3 -B scripts/collect_accounting_live_diagnostics.py build "${RUNNER_TEMP}/accounting-live-diagnostics"
+      - name: Upload accounting live diagnostics
+        if: ${{ !cancelled() && steps.accounting-diagnostics.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: accounting-live-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/accounting-live-diagnostics
+          if-no-files-found: warn
+          retention-days: 7
       - name: Run billing release-critical route and security tests
-        run: python3 -B scripts/check_ci_route_security.py run billing
+        id: billing-routes
+        run: python3 -B scripts/check_ci_route_security.py run billing --offline
       - name: Record synthetic PostgreSQL Testcontainers image identity
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.billing-routes.outcome == 'success' || steps.billing-routes.outcome == 'failure') }}
         run: docker image inspect --format '{{.Id}} {{json .RepoDigests}} {{.Os}}/{{.Architecture}}' postgres:17-alpine
       - name: Assert billing route and security test results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.billing-routes.outcome == 'success' || steps.billing-routes.outcome == 'failure') }}
         run: python3 -B scripts/check_ci_route_security.py verify billing
 
   backend-venue-booking-rbac:

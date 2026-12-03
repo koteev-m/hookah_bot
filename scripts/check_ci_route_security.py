@@ -147,13 +147,15 @@ expected_classes = [
 ]
 
 
-def run(group, extra_selectors):
+def run(group, extra_selectors, *, offline=False):
     prepare()
     classes = [name for name in expected_classes if route_group(name) == group]
     if not classes or set(classes) & set(extra_selectors) or len(extra_selectors) != len(set(extra_selectors)):
         raise SystemExit("empty or overlapping route/security selections")
-    command = ["./gradlew", "--no-daemon", "--no-build-cache", "--max-workers=1",
-               ":backend:app:test", "--rerun", "--console=plain"]
+    command = ["./gradlew", "--no-daemon", "--no-build-cache", "--max-workers=1"]
+    if offline:
+        command.append("--offline")
+    command.extend((":backend:app:test", "--rerun", "--console=plain"))
     for name in [*classes, *extra_selectors]:
         command.extend(("--tests", name))
     os.execvpe(command[0], command, {
@@ -581,10 +583,11 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=("run", "verify"))
     parser.add_argument("group", choices=GROUPS)
     parser.add_argument("selectors", nargs="*")
+    parser.add_argument("--offline", action="store_true", help="use the already warmed Gradle dependency cache")
     args = parser.parse_args()
     if args.action == "run":
-        run(args.group, args.selectors)
-    elif args.selectors:
-        parser.error("verify does not accept extra selectors")
+        run(args.group, args.selectors, offline=args.offline)
+    elif args.selectors or args.offline:
+        parser.error("verify does not accept extra selectors or Gradle options")
     else:
         verify(args.group)

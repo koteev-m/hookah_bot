@@ -23,7 +23,6 @@ try:
     deadline = time.monotonic() + 300
     while not (live / 'ready.json').exists():
         if backend.poll() is not None or time.monotonic() > deadline:
-            print((out / 'backend.log').read_text(errors='replace'), file=sys.stderr, end='')
             raise RuntimeError(
                 f'fresh PostgreSQL HTTP fixture did not become ready (Gradle exit: {backend.returncode}); '
                 'inspect backend.log'
