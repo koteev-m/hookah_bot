@@ -24,6 +24,9 @@ NAME = re.compile(r"full-[0-9]{8}T[0-9]{6}Z")
 MEMBERS = {"database.dump.age", "media.tar.age", "schema-version", "postgres-image", "source-coordinate", "SHA256SUMS"}
 VOLUME = Path("/Volumes/TOSHIBA EXT")
 SOURCE = "ht-production-backup-read:./"
+ON_DEMAND = "on-demand"
+RSYNC = ("rsync", "--timeout=120", "-e",
+         "ssh -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3")
 
 
 def private_directory(path):
@@ -100,40 +103,67 @@ def expire(directory, qualified, now):
             "retention deferred: renew off-site restore qualification")
 
 
-def create(plan, recipient_file, spool, qualified):
-    now = datetime.now(timezone.utc)
+def create(plan, recipient_file, spool, qualified, *, on_demand=False):
     with exclusive(spool):
+        now = datetime.now(timezone.utc)
         journal = qualified.parent / "ordinary-update.json"
         if journal.exists():
             update = private_json(journal)
-            if update["phase"] not in ("done", "rolled-back") and update.get("backup_plan") != str(plan):
+            if update["phase"] not in ("done", "rolled-back") and (on_demand or update.get("backup_plan") != str(plan)):
                 # A persistent timer can fire on reboot or immediately when the operator restarts it.
+                require(not on_demand, "reconcile the production update before capturing an on-demand point")
                 print("Backup deferred while reconciling production update", flush=True)
                 return
-        slot = now.replace(hour=now.hour // 6 * 6, minute=0, second=0, microsecond=0).strftime(STAMP)
+        slot_start = now.replace(hour=now.hour // 6 * 6, minute=0, second=0, microsecond=0)
+        slot = slot_start.strftime(STAMP)
         completed = sorted(p for p in spool.iterdir() if NAME.fullmatch(p.name) and p.name >= slot)
+        if on_demand:
+            if now < slot_start + timedelta(hours=2):
+                require(len(completed) == 1 and completed[0].name <= now.strftime(STAMP),
+                        "the current scheduled slot has priority; complete the planned point first")
+                verified(completed[0])
+            directory = spool / ON_DEMAND
+            directory.mkdir(mode=0o750, exist_ok=True)
+            with exclusive(directory), media_backup.host.operator_lock():
+                if journal.exists():
+                    require(private_json(journal)["phase"] in ("done", "rolled-back"),
+                            "reconcile the production update before capturing an on-demand point")
+                require(directory.stat().st_gid == spool.stat().st_gid, "on-demand spool group differs")
+                directory.chmod(0o2750)
+                dest = capture(plan, recipient_file, directory, now, locked=True)
+                expire(directory, qualified.parent / "on-demand-qualified.sha256", now)
+                atomic(qualified.parent / "on-demand-producer.json",
+                       {"version": producer(recipient_file), "point": dest.name, "pin": verified(dest)})
+            return
         if completed:
             require(len(completed) == 1 and completed[0].name <= now.strftime(STAMP), "unexpected point in current slot")
             verified(completed[0])
         else:
-            dest = spool / now.strftime(STAMP)
-            with tempfile.TemporaryDirectory(dir=spool, prefix=".writing-") as tmp:
-                point = Path(tmp) / "point"
-                media_backup.backup(plan, point, recipient_file.read_text().strip(), False, online=True)
-                verified(point)
-                publish(point, dest, shared=True)
+            dest = capture(plan, recipient_file, spool, now)
             # A reused slot cannot establish that a new producer actually wrote a point.
             marker = qualified.parent / "scheduled-producer.json"
             version = producer(recipient_file)
             if not marker.exists() or private_json(marker).get("version") != version:
                 atomic(marker, {"version": version, "first": dest.name})
-            print("Published online backup", dest.name, flush=True)
         expire(spool, qualified, now)
+
+
+def capture(plan, recipient_file, directory, now, *, locked=False):
+    dest = directory / now.strftime(STAMP)
+    require(not os.path.lexists(dest), "point already exists; retry with a new timestamp")
+    with tempfile.TemporaryDirectory(dir=directory, prefix=".writing-") as tmp:
+        point = Path(tmp) / "point"
+        backup = media_backup.backup_locked if locked else media_backup.backup
+        backup(plan, point, recipient_file.read_text().strip(), False, online=True)
+        verified(point)
+        publish(point, dest, shared=True)
+    print("Published online backup", dest.name, flush=True)
+    return dest
 
 
 def listing(source):
     # Only directory entries and sizes; no shell interpolation or remote-supplied file paths.
-    result = subprocess.check_output(["rsync", "--list-only", source], text=True)
+    result = subprocess.check_output([*RSYNC, "--list-only", source], text=True)
     return [line.split(maxsplit=4) for line in result.splitlines() if len(line.split(maxsplit=4)) == 5]
 
 
@@ -161,7 +191,7 @@ def pull_point(source, destination, state, name):
     # Also reconcile a crash after rename: never establish trust from a pre-existing disk copy alone.
     with tempfile.TemporaryDirectory(dir=state) as tmp:
         manifest = Path(tmp) / "SHA256SUMS"
-        subprocess.run(["rsync", "--max-size=2k", remote + manifest.name, str(manifest)], check=True)
+        subprocess.run([*RSYNC, "--max-size=2k", remote + manifest.name, str(manifest)], check=True)
         require(manifest.is_file() and 0 < manifest.stat().st_size <= 2048, "missing source manifest")
         expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
     if final.exists():
@@ -173,7 +203,7 @@ def pull_point(source, destination, state, name):
     with tempfile.TemporaryDirectory(dir=destination, prefix=".pull-") as tmp:
         point = destination / Path(tmp).name / "point"
         point.mkdir(mode=0o700)
-        subprocess.run(["rsync", "-rt", "--files-from=-", remote, str(point) + "/"],
+        subprocess.run([*RSYNC, "-rt", "--files-from=-", remote, str(point) + "/"],
                        input="\n".join(sorted(MEMBERS)) + "\n", text=True, check=True)
         pin = verified(point, expected)
         if receipt.exists():
@@ -209,7 +239,7 @@ def external_disk(uuid):
     return disk
 
 
-def pull(uuid, state):
+def pull(uuid, state, *, on_demand_point=None):
     private_directory(state)
     state = state.resolve()
     disk = external_disk(uuid)
@@ -217,9 +247,17 @@ def pull(uuid, state):
     os.chdir(VOLUME)
     require(os.stat(".").st_dev == os.stat(disk["DeviceNode"]).st_rdev and os.path.ismount(VOLUME),
             "external mount changed")
-    directory = Path("Hookah-Production-Scheduled")
+    directory = Path("Hookah-Production-On-Demand" if on_demand_point else "Hookah-Production-Scheduled")
     directory.mkdir(mode=0o700, exist_ok=True)
-    pull_points(SOURCE, directory, state)
+    if on_demand_point:
+        require(NAME.fullmatch(on_demand_point), "invalid on-demand point name")
+        with exclusive(directory):
+            pull_point(SOURCE + ON_DEMAND + "/", directory, state, on_demand_point)
+    else:
+        pull_points(SOURCE, directory, state)
+    require(os.stat(".").st_dev == os.stat(disk["DeviceNode"]).st_rdev
+            and external_disk(uuid)["DeviceNode"] == disk["DeviceNode"], "external mount changed")
+    return VOLUME / directory
 
 
 def external_point(directory, receipts, name):
@@ -255,11 +293,11 @@ def timestamp(name):
     return datetime.strptime(name, STAMP).replace(tzinfo=timezone.utc).timestamp()
 
 
-def release_backup(directory, receipts, now, tools):
+def release_backup(directory, receipts, now, tools, *, name=None):
     private_directory(receipts)
     require(not any(os.path.lexists(receipts / n) for n in ("restore-pending", "release-hold")),
             "unresolved backup or restore issue")
-    fresh = external_point(directory, receipts, newest(directory))
+    fresh = external_point(directory, receipts, name or newest(directory))
     require(0 <= now - timestamp(fresh["point"]) <= 8 * 3600, "external point outside eight-hour window")
     proof = receipts / "release-restore.json"
     private_file(proof)
@@ -268,6 +306,7 @@ def release_backup(directory, receipts, now, tools):
             and timestamp(tested["point"]) <= tested["completed"] <= now
             and now - tested["completed"] <= 7 * 86400, "new compatible isolated rehearsal required")
     prior = external_point(directory, receipts, tested["point"])
+    require(name is None or tested["point"] == name, "the requested on-demand point needs its own rehearsal")
     require(all(tested[k] == v for k, v in prior.items()) and
             all(prior[k] == fresh[k] for k in ("source", "postgres", "schema"))
             and coordinate(directory / prior["point"])[1] <= coordinate(directory / fresh["point"])[1],
@@ -275,7 +314,7 @@ def release_backup(directory, receipts, now, tools):
     return {"fresh": fresh, "tested": tested["point"]}
 
 
-def rehearse_if_due(directory, receipts, runner, *, force=False):
+def rehearse_if_due(directory, receipts, runner, *, force=False, name=None):
     """The custodian's adapter supplies the isolated host and volatile key, never the scheduler."""
     private_directory(receipts)
     private_file(runner)
@@ -286,13 +325,13 @@ def rehearse_if_due(directory, receipts, runner, *, force=False):
     pending = receipts / "restore-pending"
     if not force and proof.exists() and not pending.exists():
         try:
-            release_backup(directory, receipts, now, tools)
+            release_backup(directory, receipts, now, tools, name=name)
         except Refused:
             pass
         else:
             if now - json.loads(proof.read_bytes())["completed"] < 6 * 86400:
                 return
-    point = external_point(directory, receipts, newest(directory))
+    point = external_point(directory, receipts, name or newest(directory))
     require(0 <= now - timestamp(point["point"]) <= 8 * 3600, "fresh point required for periodic rehearsal")
     pending.touch(mode=0o600)
     sync_directory(receipts)
@@ -327,32 +366,58 @@ def status(spool, now):
     print("Four scheduled points present; disk reserve available")
 
 
+def capture_budget(now):
+    next_slot = now.replace(hour=now.hour // 6 * 6, minute=0, second=0, microsecond=0) + timedelta(hours=6)
+    seconds = min(6900, int((next_slot - now).total_seconds()) - 60)
+    require(seconds > 0, "the next scheduled slot has priority; retry after its point is published")
+    return seconds
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     make = sub.add_parser("create")
     for name in ("plan", "recipient", "spool", "qualified"):
         make.add_argument(name, type=Path)
+    make.add_argument("--on-demand", action="store_true", help="capture outside the scheduled slot ledger")
+    make.add_argument("--on-demand-worker", action="store_true", help=argparse.SUPPRESS)
     fetch = sub.add_parser("pull")
     fetch.add_argument("volume_uuid")
     fetch.add_argument("receipt_directory", type=Path)
     fetch.add_argument("--restore-runner", type=Path, help="private absolute custodian adapter, invoked after successful pull")
     fetch.add_argument("--rehearse-now", action="store_true", help="require a new rehearsal even inside the weekly window")
+    fetch.add_argument("--on-demand-point", help="transfer and rehearse the named on-demand point")
     sub.add_parser("status").add_argument("spool", type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == "create":
-        create(args.plan, args.recipient, args.spool, args.qualified)
+        require(not args.on_demand_worker or args.on_demand, "invalid on-demand invocation")
+        if args.on_demand and not args.on_demand_worker:
+            seconds = capture_budget(datetime.now(timezone.utc))
+            # Bound the whole process group, including surviving Docker, pg_dump and age clients.
+            command = ["/usr/bin/timeout", "--kill-after=15s", str(seconds), sys.executable, "-EBs",
+                       str(Path(__file__).resolve()), "create", str(args.plan), str(args.recipient), str(args.spool),
+                       str(args.qualified), "--on-demand", "--on-demand-worker"]
+            os.execv(command[0], command)
+        create(args.plan, args.recipient, args.spool, args.qualified, on_demand=args.on_demand)
     elif args.command == "pull":
-        require(not args.rehearse_now or args.restore_runner, "a custodian adapter is required")
+        name = args.on_demand_point
+        require(not name or NAME.fullmatch(name), "invalid on-demand point name")
+        require(not (args.rehearse_now or name) or args.restore_runner, "a custodian adapter is required")
         if args.restore_runner:
             require(args.restore_runner.is_absolute() and args.receipt_directory.is_absolute(), "absolute custody paths required")
         with exclusive(args.receipt_directory):
-            pull(args.volume_uuid, args.receipt_directory)
+            state = args.receipt_directory
+            if name:
+                state = state / ON_DEMAND
+                state.mkdir(mode=0o700, exist_ok=True)
+                private_directory(state)
+            directory = pull(args.volume_uuid, state, on_demand_point=name)
             if args.restore_runner:
-                directory = VOLUME / "Hookah-Production-Scheduled"
                 with exclusive(directory):
-                    rehearse_if_due(directory, args.receipt_directory, args.restore_runner, force=args.rehearse_now)
+                    if name:
+                        expire(directory, state / "qualified.sha256", datetime.now(timezone.utc))
+                    rehearse_if_due(directory, state, args.restore_runner, force=args.rehearse_now, name=name)
     else:
         status(args.spool, datetime.now(timezone.utc))
 

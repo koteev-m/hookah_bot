@@ -32,6 +32,24 @@ class ProductionMediaBackupTest(unittest.TestCase):
         stream.seek(0)
         return stream
 
+    def test_future_media_contract_is_schema_scoped_and_preserves_old_inventory(self):
+        key = "venue-branding/12345678-0000-0000-0000-000000000001.png"
+        row = [key, 10, "a" * 64, "b" * 64, True]
+        contract = media.MediaInventory("menu-item-photo-inventory.sql", ((rf"venue-branding/{media.UUID}\.png", 10),))
+        with patch.object(media, "RESTORABLE_SCHEMAS", (*media.RESTORABLE_SCHEMAS, 150)), \
+                self.assertRaisesRegex(Refused, "explicit media inventory"):
+            media.inventory_sql(150)
+        with patch.object(media, "RESTORABLE_SCHEMAS", (*media.RESTORABLE_SCHEMAS, 150)), \
+                patch.dict(media.MEDIA_INVENTORIES, {150: contract}):
+            with self.assertRaisesRegex(Refused, "invalid media inventory"):
+                media.inventory(json.dumps([row]), 149)
+            self.assertEqual(media.inventory(json.dumps([row]), 150)[key], tuple(row[1:]))
+            row[1] += 1
+            with self.assertRaisesRegex(Refused, "invalid media inventory"):
+                media.inventory(json.dumps([row]), 150)
+            self.assertEqual(media.inventory(self.raw, 150), self.rows)
+            self.assertEqual(media.inventory_sql(150).count("SELECT json_array_elements(("), 3)
+
     def test_backup_refuses_stale_plan_and_uses_installed_backend_mode(self):
         import production_traffic as traffic
         flags = ("STAFF_PHOTOS_R2_ENABLED", "VENUE_INFO_MEDIA_R2_ENABLED", "VENUE_INFO_PDF_WORKER_ENABLED")

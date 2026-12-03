@@ -134,6 +134,26 @@ class OrdinaryUpdateTest(Fixture):
         self.assertTrue(self.timer)
         self.publish.assert_called_once_with(self.release, archive=b"xip", expected_attempt=2)
 
+    def test_ordinary_v149_uses_the_live_schema_and_resumes_on_the_same_demand_point(self):
+        for plan in (self.old, self.new):
+            document = json.loads(plan.read_bytes())
+            document["x-hookah-schema"] = 149
+            document["x-hookah-sql-manifest"] = p.RESTORE_MANIFESTS[149]
+            document.setdefault("x-hookah-transition", {"from": p.CUMULATIVE_TARGET, "to": p.release_identity(document)})
+            plan.unlink()
+            p.admission_pin(plan).unlink()
+            p.publish_plan(plan, json.dumps(document).encode())
+        self.args.on_demand_point = "full-20261203T191200Z"
+        self.args.operator_sha = "c" * 40
+        self.assertEqual(u.Update(self.args, self.release).target_schema, 149)
+        self.assertEqual(self.update(), "done")
+        self.assertEqual(self.update(), "done")
+        self.backup.assert_called_once_with(self.old, u.settings() | {"ADMITTED_PLAN": self.old},
+                                           on_demand_point=self.args.on_demand_point)
+        journal = u.private_json(self.old.parent / "ordinary-update.json")
+        self.assertEqual(journal["key"]["on_demand_point"], self.args.on_demand_point)
+        self.assertEqual(journal["key"]["operator_sha"], self.args.operator_sha)
+
     def test_expired_backup_or_wrong_staging_stops_before_close(self):
         for check in (self.staging, self.backup):
             check.side_effect = u.Refused("unverified")
@@ -179,6 +199,28 @@ class OrdinaryUpdateTest(Fixture):
                 self.gate.write_text(OLD)
                 self.backend = "OLD running"
                 self.actions.clear()
+
+    def test_closed_ordinary_resume_rolls_back_expired_point_without_activating_candidate(self):
+        self.args.on_demand_point = "full-20261203T191200Z"
+        def interrupt_before_open(action, *args):
+            if action == "open":
+                raise KeyboardInterrupt()
+            self.operate(action, *args)
+        self.native.side_effect = interrupt_before_open
+        with self.assertRaises(KeyboardInterrupt):
+            self.update()
+        self.assertEqual(u.private_json(self.old.parent / "ordinary-update.json")["phase"], "opening")
+        self.native.side_effect = self.operate
+        self.backup.side_effect = u.Refused("expired on-demand point")
+        activation = self.gate.with_name("activate")
+        activation.touch()
+        with self.assertRaisesRegex(u.Refused, "activation must be reconciled"):
+            self.update()
+        self.assertEqual(self.backend, "NEW running")
+        activation.unlink()
+        self.assertEqual(self.update(), "rolled-back")
+        self.assertEqual(self.gate.read_text(), OLD)
+        self.assertTrue(self.timer)
 
     def test_interrupted_after_timer_stop_and_stale_backup_restarts_old_schedule(self):
         def stop_then_interrupt(cmd, **kwargs):
@@ -364,6 +406,40 @@ class ReleaseBackupTest(Fixture):
         with self.assertRaisesRegex(u.Refused, "enrolled backup implementation"):
             u.verify_backup(plan, cfg)
 
+    def test_on_demand_admission_requires_exact_current_producer_pin_and_pass(self):
+        spool = self.root / "spool"
+        demand = spool / bp.ON_DEMAND
+        demand.mkdir(parents=True)
+        name = self.now.strftime(bp.STAMP)
+        captured = point(demand, name)
+        recipient = self.state / "recipient"
+        recipient.write_text("custodian")
+        config = {"BACKUP_SPOOL": spool, "AGE_RECIPIENT_FILE": recipient,
+                  "QUALIFIED_POINTS": self.state / "qualified", "BACKUP_TOOL": p.PROFILE / "backup_points.py"}
+        fresh = dict(point=name, pin=bp.verified(captured), postgres=self.tested["postgres"], source=self.tested["source"],
+                     schema="143")
+        marker = self.state / "on-demand-producer.json"
+        u.atomic(marker, dict(version=bp.producer(recipient), point=name, pin=fresh["pin"]))
+        plan = self.state / "plan"
+        plan.write_text(json.dumps({"services": {"postgres": {"image": fresh["postgres"]}}, "x-hookah-schema": 143}))
+        monitor = self.replace(bp, "status")
+        self.replace(p, "verified_database", return_value="synthetic-db")
+        self.replace(p, "pg_query", return_value=fresh["source"])
+        self.replace(u.time, "time", return_value=self.now.timestamp())
+        answer = self.replace(u, "ask", return_value={"fresh": fresh, "tested": name})
+        u.verify_backup(plan, config, on_demand_point=name)
+        monitor.assert_called_once()
+        answer.assert_called_once_with("backup", tools=bp.producer(recipient)["tools"], point=name)
+        answer.return_value["tested"] = self.old
+        with self.assertRaisesRegex(u.Refused, "own restore PASS"):
+            u.verify_backup(plan, config, on_demand_point=name)
+        with self.assertRaisesRegex(u.Refused, "enrolled on-demand producer"):
+            u.verify_backup(plan, config, on_demand_point=self.old)
+        answer.return_value["tested"] = name
+        monitor.side_effect = u.Refused("missing scheduled UTC slots")
+        with self.assertRaisesRegex(u.Refused, "missing scheduled"):
+            u.verify_backup(plan, config, on_demand_point=name)
+
     def test_persistent_timer_after_reboot_defers_without_relabeling_old_point(self):
         u.atomic(self.state / "ordinary-update.json", {"phase":"staging"})
         with patch.object(u.media_backup, "backup") as backup:
@@ -373,6 +449,50 @@ class ReleaseBackupTest(Fixture):
 
 
 class BoundariesTest(Fixture):
+    def test_scheduled_restore_pending_and_agent_error_also_block_on_demand_admission(self):
+        state = self.root / "receipts"
+        spool = self.root / "Hookah-Production-On-Demand"
+        state.mkdir(mode=0o700)
+        spool.mkdir(mode=0o700)
+        with patch.object(bp, "VOLUME", self.root), patch.object(bp, "external_disk"), \
+                patch.object(bp, "release_backup") as backup, patch.object(u, "output") as launch:
+            config = {"receipts": str(state), "toshiba_uuid": "fixture"}
+            name = "full-20261203T191200Z"
+            launch.return_value = "last exit code = 1"
+            with self.assertRaisesRegex(u.Refused, "transfer is unverified"):
+                u.mac_backup(config, "tools", name=name)
+            launch.return_value = "last exit code = 0"
+            (state / "restore-pending").touch()
+            with self.assertRaisesRegex(u.Refused, "unresolved scheduled"):
+                u.mac_backup(config, "tools", name=name)
+            backup.assert_not_called()
+
+    def test_legacy_v149_plan_can_transition_forward_on_v149_but_not_to_unknown_sql(self):
+        def plan(release, version):
+            return {"x-hookah-schema": version, "services": {"backend": {
+                "image": release["image"], "environment": {"APP_VERSION": release["revision"]}}}}
+
+        old = self.root / "v149"
+        legacy = plan(p.CUMULATIVE_TARGET, 149)
+        legacy["x-hookah-transition"] = {"from": p.CUMULATIVE_SOURCE, "to": p.CUMULATIVE_TARGET}
+        old.write_text(json.dumps(legacy))
+        target = {"revision": NEW, "image": "ghcr.io/koteev-m/hookah_bot/backend@sha256:" + "2" * 64}
+        new = plan(target, 149)
+        new["x-hookah-transition"] = {"from": p.CUMULATIVE_TARGET, "to": target}
+        new["x-hookah-sql-manifest"] = p.RESTORE_MANIFESTS[149]
+        p.confirm_transition(old, json.dumps(new).encode())
+        new["x-hookah-sql-manifest"] = "0" * 64
+        with self.assertRaisesRegex(u.Refused, "unapproved plan schema"):
+            p.confirm_transition(old, json.dumps(new).encode())
+        new["x-hookah-schema"] = 150
+        with patch.dict(p.RESTORE_MANIFESTS, {150: "0" * 64}):
+            with self.assertRaisesRegex(u.Refused, "unapproved plan schema"):
+                p.confirm_transition(old, json.dumps(new).encode(), offline=True)
+            with patch.dict(p.STRICT_TRANSITIONS, { (149, 150): p.StrictTransition("probe.sql", "pristine.sql") }):
+                with self.assertRaisesRegex(u.Refused, "offline"):
+                    p.confirm_transition(old, json.dumps(new).encode())
+                p.confirm_transition(old, json.dumps(new).encode(), offline=True)
+
     def test_omitted_systemctl_arrays_require_typed_empty_dbus_replies(self):
         hooks = ("ExecCondition", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost")
         for unit, interface, names, empty in ((u.SERVICE, "Service", hooks, "a(sasbttttuii) 0"),
@@ -450,6 +570,21 @@ class BoundariesTest(Fixture):
             changes.return_value += b"backend/app/src/main/resources/db/migration/postgresql/V144__next.sql\0"
             with self.assertRaisesRegex(u.Refused, "strict"):
                 u.compatible_diff(OLD, NEW)
+
+    def test_ordinary_diff_accepts_only_tooling_already_enrolled(self):
+        operator = "c" * 40
+        with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as changes:
+            changes.return_value = b"scripts/production_update.py\0miniapp/src/screen.ts\0"
+            runner.return_value.returncode = 0
+            u.compatible_diff(OLD, NEW, operator)
+            self.assertEqual(runner.call_args.args[0][-5:],
+                             ["--quiet", operator, NEW, "--", ":(literal)scripts/production_update.py"])
+            runner.return_value.returncode = 1
+            with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
+                u.compatible_diff(OLD, NEW, operator)
+            changes.return_value = b"scripts/dev/private.py\0"
+            with self.assertRaisesRegex(u.Refused, "strict procedure required"):
+                u.compatible_diff(OLD, NEW, operator)
 
     def test_only_exact_running_staging_release(self):
         release = {"revision": NEW, "image": "backend@sha256:"+"b"*64, "ci_run": 3}

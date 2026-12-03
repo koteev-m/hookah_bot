@@ -1,5 +1,6 @@
 """Encrypted private media backup and isolated recovery for the production profile."""
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 import hashlib
 import io
 import json
@@ -11,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+from typing import Optional
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
@@ -18,17 +20,49 @@ import production_host as host
 from production_profile import (MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS,
                                 Refused, check_media, require, verified_database)
 
-INVENTORY = HERE / "media-inventory.sql"
-MENU_ITEM_PHOTO_INVENTORY = HERE / "menu-item-photo-inventory.sql"
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-KEY = re.compile(rf"(?:staff-photos/{UUID}\.jpg|venue-info/{UUID}\.(?:jpg|png|pdf))")
+
+
+@dataclass(frozen=True)
+class MediaInventory:
+    sql: Optional[str]
+    key_limits: tuple
+    repair_tables: tuple = ()
+
+
+MEDIA_INVENTORIES = {
+    142: MediaInventory("media-inventory.sql", ((rf"staff-photos/{UUID}\.jpg", 2 * 1024**2),
+                                               (rf"venue-info/{UUID}\.(?:jpg|png|pdf)", 10 * 1024**2))),
+    MENU_ITEM_PHOTO_SCHEMA: MediaInventory("menu-item-photo-inventory.sql", (),
+                                          ("menu_categories", "menu_items", "menu_item_photos", "menu_item_photo_cleanup")),
+}
+
+
+def media_inventories(schema):
+    require(schema in RESTORABLE_SCHEMAS, "unknown media inventory schema")
+    require(schema <= MENU_ITEM_PHOTO_SCHEMA or schema in MEDIA_INVENTORIES,
+            "this schema needs explicit media inventory coverage")
+    return tuple(contract for first, contract in sorted(MEDIA_INVENTORIES.items()) if first <= schema)
+
+
+def key_limit(key, schema):
+    for contract in media_inventories(schema):
+        for pattern, limit in contract.key_limits:
+            if re.fullmatch(pattern, key):
+                return limit
+    return 0
 
 
 def recovery_tools(root):
     """Bind a rehearsal to the backup/restore implementation that produced and consumed the point."""
     files = ["deploy/production/" + n for n in (
         "backup.sh", "backup_points.py", "media_backup.py", "restore-test.sh", "restore_test.py", "restore-scheduled.py",
-        "history.sql", "media-inventory.sql", "menu-item-photo-inventory.sql", "recovery-admission.sql")]
+        "history.sql", "recovery-admission.sql")]
+    from production_profile import STRICT_TRANSITIONS
+    contracts = {contract.sql for contract in MEDIA_INVENTORIES.values() if contract.sql}
+    contracts.update(name for transition in STRICT_TRANSITIONS.values()
+                     for name in (transition.inventory_sql, transition.pristine_sql))
+    files.extend("deploy/production/" + name for name in sorted(contracts))
     files += ["scripts/" + n for n in ("production_profile.py", "production_host.py", "production_traffic.py",
                                       "simple_staging.py")]
     migr = root / "backend/app/src/main/resources/db/migration/postgresql"
@@ -41,29 +75,28 @@ def recovery_tools(root):
     return h.hexdigest()
 
 
-def inventory(raw):
+def inventory(raw, schema=MENU_ITEM_PHOTO_SCHEMA):
     rows = {}
     decoded = json.loads(raw)
     require(isinstance(decoded, list), "invalid media inventory")
     for record in decoded:
         require(isinstance(record, list) and len(record) == 5, "invalid media inventory row")
         key, size, sha, policy, selectable = record
-        require(type(selectable) is bool and isinstance(key, str) and KEY.fullmatch(key) and key not in rows and type(size) is int and
-                0 < size <= (2 if key.startswith("staff-photos/") else 10) * 1024**2 and
+        require(type(selectable) is bool and isinstance(key, str) and key not in rows and type(size) is int and
+                0 < size <= key_limit(key, schema) and
                 all(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) for value in (sha, policy)), "invalid media inventory")
         rows[key] = (size, sha, policy, selectable)
     return rows
 
 
 def inventory_sql(schema):
-    require(schema in RESTORABLE_SCHEMAS, "unknown media inventory schema")
-    legacy = INVENTORY.read_text().strip().removesuffix(";")
-    if schema < MENU_ITEM_PHOTO_SCHEMA:
-        return legacy
-    menu = MENU_ITEM_PHOTO_INVENTORY.read_text().strip().removesuffix(";")
+    queries = [(HERE / contract.sql).read_text().strip().removesuffix(";")
+               for contract in media_inventories(schema) if contract.sql]
+    if len(queries) == 1:
+        return queries[0]
+    objects = " UNION ALL ".join(f"SELECT json_array_elements(({sql})) AS entry" for sql in queries)
     return ("SELECT coalesce(json_agg(entry ORDER BY entry ->> 0), '[]') FROM ("
-            f"SELECT json_array_elements(({legacy})) AS entry UNION ALL "
-            f"SELECT json_array_elements(({menu})) AS entry) AS objects")
+            f"{objects}) AS objects")
 
 
 def verified_bytes(stream, row):
@@ -164,13 +197,15 @@ def snapshot(cid, *, repair=False, online=False, pass_fds=(), expected_schema=No
             require(version.isdecimal(), "missing snapshot schema")
             schema = int(version)
             require(expected_schema is None or schema == expected_schema, "snapshot schema differs from backup plan")
-            if repair and schema >= MENU_ITEM_PHOTO_SCHEMA:
-                session.stdin.write("LOCK TABLE menu_categories, menu_items, menu_item_photos, "
-                                    "menu_item_photo_cleanup IN SHARE MODE; ")
+            if repair:
+                additional = tuple(dict.fromkeys(table for contract in media_inventories(schema)
+                                                 for table in contract.repair_tables))
+                if additional:
+                    session.stdin.write("LOCK TABLE " + ", ".join(additional) + " IN SHARE MODE; ")
             query = inventory_sql(schema)
             session.stdin.write("SELECT rows::jsonb::text FROM (" + query + ") AS captured(rows);\n")
             session.stdin.flush()
-            yield token, inventory(session.stdout.readline()), wal
+            yield token, inventory(session.stdout.readline(), schema), wal
         finally:
             session.stdin.close()
         require(session.wait() == 0, "snapshot transaction failed")
@@ -246,7 +281,7 @@ def verify_online_media(cid, env, rows, etags, schema):
         current = client.head_object(Bucket=PRODUCTION_BUCKET, Key=key, IfMatch=tag)
         require(current.get("ETag") == tag and current.get("ContentLength") == rows[key][0],
                 "R2 object changed during backup")
-    latest = inventory(pg_query(cid, "hookah_app", inventory_sql(schema)))
+    latest = inventory(pg_query(cid, "hookah_app", inventory_sql(schema)), schema)
     require(all(latest.get(key) == row for key, row in rows.items()), "required media changed during backup")
 
 
@@ -278,8 +313,9 @@ def backup_target(plan, recipient, *, online=False):
 
 
 def repair_object(plan, recipient, key, source):
+    from production_profile import plan_schema
     from production_traffic import GATE, check_edge_closed
-    require(KEY.fullmatch(key), "invalid object key")
+    require(key_limit(key, plan_schema(json.loads(plan.read_bytes()))), "invalid object key")
     with host.operator_lock(GATE):
         require(not any(os.path.lexists(GATE.with_name(name)) for name in ("open", "activate", "recovery-hold")),
                 "private repair requires closed ingress and the authoritative database")

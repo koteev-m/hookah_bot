@@ -19,6 +19,7 @@ from production_profile import (MENU_ITEM_PHOTO_SCHEMA, PROFILE, ROOT, Refused, 
 
 sys.path.insert(0, str(PROFILE))
 import media_backup
+import backup_points
 import production_traffic as traffic
 import restore_test as recovery
 
@@ -106,11 +107,17 @@ class SyntheticStorage:
         return {"Body": io.BytesIO(Key.encode())}
 
 
-def rehearse_online(root, cid, recipient, identity, image, key):
+def rehearse_online(root, cid, recipient, identity, image, key, *, schema=143):
     """Exercise publication and restore with real writers, pg_dump and age, using a synthetic object store."""
+    root.mkdir(mode=0o700, exist_ok=True)
     sql(cid, "CREATE TABLE online_backup_probe(n int); GRANT SELECT ON online_backup_probe TO hookah_app")
     plan = root / "online-plan"
-    plan.write_text(json.dumps({"x-hookah-schema": 143, "services": {"backend": {"environment": {}}}}))
+    environment = {"APP_VERSION": traffic.profile.CUMULATIVE_TARGET["revision"]} if schema == 149 else {}
+    doc = {"x-hookah-schema": schema, "services": {"backend": {"environment": environment}}}
+    if schema == 149:
+        doc["services"]["backend"]["image"] = traffic.profile.CUMULATIVE_TARGET["image"]
+        doc["x-hookah-transition"] = {"from": traffic.profile.CUMULATIVE_SOURCE, "to": traffic.profile.CUMULATIVE_TARGET}
+    plan.write_text(json.dumps(doc))
     export = media_backup.snapshot
 
     @contextmanager
@@ -153,8 +160,21 @@ def rehearse_online(root, cid, recipient, identity, image, key):
             patch.object(media_backup, "backup_target", return_value=(cid, "running", "true")), \
             patch.object(media_backup, "snapshot", concurrent), patch.object(media_backup, "storage_client", return_value=client), \
             patch.object(subprocess, "check_output", side_effect=output):
-        point = root / "online-ok"
-        media_backup.backup(plan, point, recipient, False, online=True)
+        spool, disk, receipts = (root / name for name in ("online-spool", "online-external", "online-receipts"))
+        for folder in (spool, disk, receipts):
+            folder.mkdir(mode=0o700)
+        recipient_file = receipts / "recipient"
+        recipient_file.write_text(recipient)
+        with patch.object(media_backup, "snapshot", export):
+            backup_points.create(plan, recipient_file, spool, receipts / "qualified.sha256")
+        backup_points.create(plan, recipient_file, spool, receipts / "qualified.sha256", on_demand=True)
+        demand = spool / backup_points.ON_DEMAND
+        name = backup_points.newest(demand)
+        backup_points.pull_point(str(demand) + "/", disk, receipts, name)
+        proof = backup_points.external_point(disk, receipts, name)
+        point = disk / name
+        require(proof["pin"] == backup_points.verified(demand / name) and proof["schema"] == str(schema),
+                "on-demand off-site receipt does not bind the source")
         recovery.verify_archive(point, image)
         recovery.coordinate(point)
         sql(cid, "CREATE DATABASE online_restored OWNER hookah_app")
@@ -162,7 +182,8 @@ def rehearse_online(root, cid, recipient, identity, image, key):
         recovery.load_database(point, identity, cid, "online_restored", restore_sql)
         require(recovery.docker(*restore_sql, payload=b"SELECT count(*) FROM online_backup_probe") == "0"
                 and sql(cid, "SELECT count(*) FROM online_backup_probe") == "1", "dump includes a post-snapshot write")
-        rows = media_backup.inventory(recovery.docker(*restore_sql, payload=media_backup.INVENTORY.read_bytes()))
+        rows = media_backup.inventory(recovery.docker(*restore_sql, payload=media_backup.inventory_sql(schema).encode()),
+                                      schema)
         require(key in rows, "missing fixture media")
         counts = media_backup.restore(point, identity, rows, rows)
         require(counts["selected"] + counts["excluded"] == len(rows), "incomplete online archive")
@@ -180,6 +201,7 @@ def rehearse_online(root, cid, recipient, identity, image, key):
             require(not (failed / "SHA256SUMS").exists(), "failed online point was published")
     sql(cid, f"UPDATE venue_info_section_media SET is_visible=true WHERE object_key='{key}'; DROP TABLE online_backup_probe")
     print("PASS online snapshot + independent writer, encrypted PG and media restore, four refusal cases")
+    return point
 
 
 def rehearse_repair(root, cid, recipient, live_key, denied_keys):
@@ -402,6 +424,7 @@ def rehearse_menu_photos(root, image):
             old_point = root / f"menu-legacy-{old_schema}"
             legacy[old_point] = capture(old_point, cid, recipient, image, include_bytes=True, schema=old_schema)
         migrate_source(root, cid, schema)
+        rehearse_online(root / "v149-online", cid, recipient, identity, image, legacy_key, schema=schema)
         sql(cid, "DELETE FROM venue_info_section_media; DELETE FROM venue_info_media_cleanup; "
                  f"DELETE FROM venues WHERE id={venue}")
         admission = recovery_admission_sql(schema)

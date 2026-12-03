@@ -1,5 +1,6 @@
 """Check a pilot configuration, or admit an immutable release to a private Compose file."""
 import argparse
+from dataclasses import dataclass
 import hashlib
 import io
 import json
@@ -122,10 +123,26 @@ PILOT_MANIFEST = "d1474a3b83ce086761a058edf124cecb3ca6d5687462a2bc868c2118e1f87b
 PARTICIPATION_MANIFEST = "111a982031d430f7528f0c87c1b8d150680b5e307188430a630d4439271ec97a"
 # Archive verification does not admit a schema for a serving production plan.
 MENU_ITEM_PHOTO_SCHEMA = 149
-RESTORABLE_SCHEMAS = (142, 143, 147, 148, MENU_ITEM_PHOTO_SCHEMA)
 RESTORE_MANIFESTS = {
     148: "7882faeef2425d232f8dba0e543cacac22c3e52a513d75f2e52dc83cf383e915",
     MENU_ITEM_PHOTO_SCHEMA: "9ed6dee1ac62ff7731a7f1ebeb2a72c203eb24749e7ea9ee32b8c725ca9486df",
+}
+RESTORABLE_SCHEMAS = (142, 143, 147, *RESTORE_MANIFESTS)
+# New schema versions require a reviewed SQL manifest, media/recovery coverage and
+# an explicit transition profile before production can execute them.
+ORDINARY_SCHEMAS = (143, 147, 149)
+
+
+@dataclass(frozen=True)
+class StrictTransition:
+    inventory_sql: str
+    pristine_sql: str
+
+
+STRICT_TRANSITIONS = {}
+RECOVERY_PRISTINE = {
+    147: ("bot_prepared_checkouts", "guest_visit_generations"),
+    149: ("menu_item_photos", "menu_item_photo_cleanup"),
 }
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",
@@ -326,6 +343,7 @@ def compare_update(previous, desired):
     for doc in (old, new):
         doc.pop("x-hookah-transition", None)
         doc.pop("x-hookah-schema", None)
+        doc.pop("x-hookah-sql-manifest", None)
         doc.pop("x-hookah-release-evidence", None)
         backend = doc["services"]["backend"]
         if "pdf-worker" in doc["services"]:
@@ -350,11 +368,14 @@ def confirm_transition(previous, desired, *, offline=False):
     if offline and versions == (147, 149):
         require(release_identity(old) == CUMULATIVE_SOURCE and release_identity(new) == CUMULATIVE_TARGET,
                 "offline V147 to V149 requires the exact approved releases")
-    elif offline:
-        require(versions == (143, 147) and release_identity(old) == PARTICIPATION_SOURCE,
+    elif offline and versions == (143, 147):
+        require(release_identity(old) == PARTICIPATION_SOURCE,
                 "offline cutover requires the approved V143 predecessor and V147 target")
+    elif offline:
+        strict_transition(*versions)
     else:
-        require(versions in ((142, 143), (143, 143), (147, 147)), "production offline cutover required")
+        require(versions == (142, 143) or versions[0] == versions[1] in ORDINARY_SCHEMAS,
+                "production offline cutover required")
     predecessor, target = release_identity(old), release_identity(new)
     require(predecessor["revision"] != target["revision"] and predecessor["image"] != target["image"]
             and new.get("x-hookah-transition") == {"from": predecessor, "to": target}, "update lacks this admitted forward transition")
@@ -521,8 +542,21 @@ def plan_schema(document):
     require(type(version) is int and (version in (142, 143, 147) or
             (version == 149 and document.get("x-hookah-transition") ==
              {"from": CUMULATIVE_SOURCE, "to": CUMULATIVE_TARGET} and "services" in document
-             and release_identity(document) == CUMULATIVE_TARGET)), "unapproved plan schema")
+             and release_identity(document) == CUMULATIVE_TARGET) or
+            (version in RESTORE_MANIFESTS and
+             (version in ORDINARY_SCHEMAS or any(end == version for _, end in STRICT_TRANSITIONS)) and
+             document.get("x-hookah-sql-manifest") == RESTORE_MANIFESTS[version] and
+             document.get("x-hookah-transition", {}).get("to") == release_identity(document))),
+            "unapproved plan schema")
     return version
+
+
+def strict_transition(source, target):
+    contract = STRICT_TRANSITIONS.get((source, target))
+    require(type(source) is int and type(target) is int and source < target and
+            target in RESTORE_MANIFESTS and isinstance(contract, StrictTransition),
+            "no reviewed strict migration contract for this schema pair")
+    return contract
 
 
 def cluster_identity(plan):
@@ -547,7 +581,8 @@ def database_identity(plan, transition_from=None):
     allowed = [plan_schema(json.loads(plan.read_bytes()))]
     if transition_from is not None:
         predecessor = plan_schema(json.loads(transition_from.read_bytes()))
-        if (predecessor, allowed[0]) in ((143, 147), (147, 149)):
+        pair = (predecessor, allowed[0])
+        if pair in ((143, 147), (147, 149)) or pair in STRICT_TRANSITIONS:
             # Observe an interrupted Flyway run only for the exact admitted maintenance pair.
             # A single-plan check (including open, rollback and backup) still requires its final version.
             confirm_transition(transition_from, plan.read_bytes(), offline=True)
@@ -580,11 +615,12 @@ def verified_database(plan, recipient=None, transition_from=None):
 
 def recovery_admission_sql(schema):
     require(schema in RESTORABLE_SCHEMAS, "unknown recovery admission schema")
+    require(schema <= MENU_ITEM_PHOTO_SCHEMA or schema in RECOVERY_PRISTINE,
+            "this schema needs explicit successor recovery checks")
     sql = (PROFILE / "recovery-admission.sql").read_text().rstrip().removesuffix(";")
-    if schema >= 147:
-        sql += " AND NOT EXISTS (SELECT FROM bot_prepared_checkouts) AND NOT EXISTS (SELECT FROM guest_visit_generations)"
-    if schema >= MENU_ITEM_PHOTO_SCHEMA:
-        sql += " AND NOT EXISTS (SELECT FROM menu_item_photos) AND NOT EXISTS (SELECT FROM menu_item_photo_cleanup)"
+    for introduced, tables in sorted(RECOVERY_PRISTINE.items()):
+        if introduced <= schema:
+            sql += "".join(f" AND NOT EXISTS (SELECT FROM {table})" for table in tables)
     return sql + ";"
 
 
@@ -689,10 +725,18 @@ def execute(args):
         if args.action == "admit":
             plan = json.loads(document)
             schema = getattr(args, "schema", 147)
-            if schema == 149:
-                require(args.previous and getattr(args, "offline", False)
-                        and release == dict(CUMULATIVE_TARGET, ci_run=CUMULATIVE_RUN)
-                        and args.attempt == CUMULATIVE_ATTEMPT, "unapproved V149 admission")
+            offline = getattr(args, "offline", False)
+            old_schema = plan_schema(json.loads(args.previous.read_bytes())) if args.previous else None
+            historical = offline and (old_schema, schema) == (147, 149)
+            if historical:
+                require(release == dict(CUMULATIVE_TARGET, ci_run=CUMULATIVE_RUN) and args.attempt == CUMULATIVE_ATTEMPT,
+                        "unapproved V149 admission")
+            elif schema in RESTORE_MANIFESTS:
+                require(args.previous and (offline or old_schema == schema in ORDINARY_SCHEMAS),
+                        "unapproved production schema admission")
+                if offline:
+                    strict_transition(old_schema, schema)
+                plan["x-hookah-sql-manifest"] = RESTORE_MANIFESTS[schema]
             else:
                 require(schema in (143, 147), "unapproved admission schema")
             plan["x-hookah-schema"] = schema
@@ -704,7 +748,7 @@ def execute(args):
                 plan["x-hookah-transition"] = {"from": release_identity(json.loads(args.previous.read_bytes())),
                                               "to": release_identity(plan)}
                 document = json.dumps(plan).encode()
-                confirm_transition(args.previous, document, offline=getattr(args, "offline", False))
+                confirm_transition(args.previous, document, offline=offline)
             archive = getattr(args, "archive", None)
             if getattr(args, "candidate_zip", None):
                 require(args.candidate_zip.stat().st_size <= 4 * 1024**2, "candidate ZIP exceeds limit")

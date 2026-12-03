@@ -71,8 +71,14 @@ class CutoverPolicy(unittest.TestCase):
                 release.run_locked_update(args)
             observed.return_value = db
             args.participation_cutover = False
-            with self.assertRaises(profile.Refused):
-                release.run_locked_update(args)
+            with patch.object(release, "Update", return_value=operation):
+                self.assertEqual(release.run_locked_update(args), "acceptance")
+                observed.assert_called_with(old, None)
+                operation.run.reset_mock()
+                path.write_text(json.dumps({**receipt, "registered": False}))
+                with self.assertRaisesRegex(profile.Refused, "installation in progress"):
+                    release.run_locked_update(args)
+                path.write_bytes(original[0])
             args.participation_cutover = True
             gate.with_name("recovery-hold").touch()
             with self.assertRaises(profile.Refused):
