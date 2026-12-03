@@ -22446,7 +22446,9 @@ class TelegramBotRouterTableTokenTest {
                     match {
                         it.contains("✍️ Помочь с текстом акции") &&
                             it.contains("Назовите тему акции без личных данных") &&
-                            it.contains("ничего не сохранит")
+                            it.contains("Цены и сроки добавьте после проверки") &&
+                            it.contains("ничего не сохранит в настройках акции") &&
+                            it.contains("не опубликует черновик")
                     },
                     any(),
                 )
