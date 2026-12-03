@@ -8297,6 +8297,8 @@ extra = {
     'h2/V149__venue_location_region.sql': 'fd83c624625c36655835f7a15ed75c798822b88902551002af36af0790fbd747',
     'postgresql/V149__menu_item_photos.sql': 'a852de1ad38a0074022d1285a634887768a87c863e38b3a1d0871fa658f0b2fe',
     'h2/V150__menu_item_photos.sql': 'a852de1ad38a0074022d1285a634887768a87c863e38b3a1d0871fa658f0b2fe',
+    'postgresql/V150__venue_branding.sql': '0d9596fe5a0dc595517fc419383f01bf45f2056bf128a1e3f1e3c07f0f354577',
+    'h2/V151__venue_branding.sql': '0d9596fe5a0dc595517fc419383f01bf45f2056bf128a1e3f1e3c07f0f354577',
 }
 paths = {p.relative_to(root).as_posix(): p for p in root.rglob('*') if not p.is_dir() or p.is_symlink()}
 if set(paths) != set(historical) | set(extra):
@@ -8429,7 +8431,9 @@ PY
     postgresql/V148__venue_location_region.sql \
     h2/V149__venue_location_region.sql \
     postgresql/V149__menu_item_photos.sql \
-    h2/V150__menu_item_photos.sql; do
+    h2/V150__menu_item_photos.sql \
+    postgresql/V150__venue_branding.sql \
+    h2/V151__venue_branding.sql; do
     printf '\n-- forbidden reviewed tail drift\n' >> "${fixture}/${addition}"
     expect_failure "changed reviewed tail SQL rejects lineage: ${addition}" 'reviewed migration drift' \
       verify_current_migration_lineage "${fixture}"
@@ -8467,13 +8471,15 @@ PY
     postgresql/V148__venue_location_region.sql \
     h2/V149__venue_location_region.sql \
     postgresql/V149__menu_item_photos.sql \
-    h2/V150__menu_item_photos.sql; do
+    h2/V150__menu_item_photos.sql \
+    postgresql/V150__venue_branding.sql \
+    h2/V151__venue_branding.sql; do
     rm "${fixture}/${addition}"
-    expect_failure "missing reviewed menu SQL rejects lineage: ${addition}" 'migration inventory drift' \
+    expect_failure "missing reviewed SQL rejects lineage: ${addition}" 'migration inventory drift' \
       verify_current_migration_lineage "${fixture}"
     cp "${REPO_ROOT}/${migration_root}/${addition}" "${fixture}/${addition}"
     chmod +x "${fixture}/${addition}"
-    expect_failure "executable reviewed menu SQL rejects lineage: ${addition}" 'migration object type drift' \
+    expect_failure "executable reviewed SQL rejects lineage: ${addition}" 'migration object type drift' \
       verify_current_migration_lineage "${fixture}"
     chmod -x "${fixture}/${addition}"
     rm "${fixture}/${addition}"

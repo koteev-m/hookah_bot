@@ -86,6 +86,24 @@ def project_identity(task):
     return head
 
 
+RELEASE_TOOLING_PATHS = {
+    media_backup.BRANDING_INVENTORY,
+    ".github/workflows/ci.yml",
+    "backend/app/build.gradle.kts",
+    "settings.gradle.kts",
+    "scripts/check_ci_route_security.py",
+    "scripts/collect_accounting_live_diagnostics.py",
+    "scripts/test-accounting-payment-live.py",
+    "scripts/test-v126-cutover.sh",
+    "scripts/test-v126-isolated-inventory.py",
+    "scripts/test-v126-linux-runtime.py",
+    "scripts/fixtures/v126-linux-runtime/V126RuntimeFixture.java",
+    "scripts/test_analytics_billing_ci.py",
+    "scripts/simple_staging.py",
+    "scripts/test_simple_staging.py",
+}
+
+
 def compatible_diff(old, new, operator_sha=None, *, migrating=False):
     # The operator reviews data semantics for this exact pair. Route infrastructure changes to the strict procedure.
     subprocess.run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", old, new], cwd=ROOT, check=True)
@@ -93,14 +111,15 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False):
                                      "--name-only", "-z", old, new], cwd=ROOT).decode().split("\0")
     allowed = ("miniapp/src/", "miniapp/e2e/", "backend/app/src/main/kotlin/", "backend/app/src/test/",
                "docs/", "miniapp/public/")
-    migration_dir = "backend/app/src/main/resources/db/migration/postgresql/"
+    migration_dir = "backend/app/src/main/resources/db/migration/"
     tooling = []
     for path in paths:
         if path.startswith(allowed) or path in ("", "PROJECT_STATUS.md"):
             continue
-        if migrating and path.startswith(migration_dir) and re.fullmatch(r"V[0-9]+__[^/]+\.sql", path[len(migration_dir):]):
+        if migrating and path.startswith(migration_dir) and re.fullmatch(
+                r"(?:postgresql|h2)/V[0-9]+__[^/]+\.sql", path[len(migration_dir):]):
             continue
-        if operator_sha and (path.startswith("deploy/production/") or
+        if operator_sha and (path in RELEASE_TOOLING_PATHS or path.startswith("deploy/production/") or
                              re.fullmatch(r"scripts/(?:production_[a-z_]+|test[-_]production[-_a-z]+)\.py", path)):
             tooling.append(path)
             continue
@@ -988,6 +1007,7 @@ def mac(args, release):
                            check=True)
         require(not output("git", "--no-optional-locks", "status", "--porcelain", "--",
                            "scripts", "deploy", "backend/app/src/main/resources/db/migration/postgresql",
+                           *sorted(RELEASE_TOOLING_PATHS),
                            ":(exclude)scripts/dev"), "operator tools differ from their approved Git revision")
     elif maintenance:
         require(args.compatible_from == profile.PARTICIPATION_SOURCE["revision"] and

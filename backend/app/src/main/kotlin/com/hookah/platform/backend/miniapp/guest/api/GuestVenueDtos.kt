@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.miniapp.guest.api
 
+import com.hookah.platform.backend.miniapp.venue.media.VenueBranding
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -48,6 +49,7 @@ data class VenueDto(
     val promotions: List<GuestVenuePromotionDto> = emptyList(),
     val status: String,
     val isFavorite: Boolean,
+    val branding: VenueBranding? = null,
 )
 
 @Serializable

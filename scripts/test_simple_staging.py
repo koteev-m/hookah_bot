@@ -256,6 +256,54 @@ class PostgresBindingTests(unittest.TestCase):
         self.assertFalse(list(self.r.root.glob('backup-*')))
 
 
+class VenueBrandingAdmissionTests(unittest.TestCase):
+    def test_flag_requires_existing_private_media_profile(self):
+        fixture = config()
+        runtime = fixture['runtime']
+        runtime[s.BRANDING_FLAG] = 'yes'
+        with self.assertRaisesRegex(s.Refused, 'BRANDING_FLAG_INVALID'):
+            s.validate_config(fixture)
+        runtime[s.BRANDING_FLAG] = 'true'
+        with self.assertRaisesRegex(s.Refused, 'BRANDING_REQUIRES_PRIVATE_MEDIA'):
+            s.validate_config(fixture)
+        runtime['VENUE_INFO_MEDIA_R2_ENABLED'] = 'true'
+        with self.assertRaisesRegex(s.Refused, 'R2_CONFIG_INCOMPLETE'):
+            s.validate_config(fixture)
+        runtime.update(r2_config())
+        s.validate_config(fixture)
+
+    def test_exact_manifest_review_and_explicit_runtime_change_preserve_the_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = RuntimeStaging(Path(tmp).resolve())
+            runner.config['runtime'].update(r2_config(), VENUE_INFO_MEDIA_R2_ENABLED='true')
+            old, target = image('b', 149), image('c', 150)
+            runner.images.update({candidate['image']: candidate for candidate in (old, target)})
+            runner.compose('up', 'postgres')
+            current_doc = runner.document(old)
+            s.atomic(runner.compose_file, current_doc)
+            runner.save({'status': 'SUCCESS', 'operation': 'fixture-v149', 'target': old,
+                         'binding': runner.binding(), 'runtime_hash': s.digest(runner.config['runtime']),
+                         'config_binding': runner.config_binding(), 'compose_hash': s.digest(current_doc)})
+            runner.compose('up', 'backend')
+            before = runner.state()
+            binding = copy.deepcopy(runner.pg)
+            runner.config['runtime'][s.BRANDING_FLAG] = 'true'
+            with self.assertRaisesRegex(s.Refused, 'RUNTIME_CONFIG_CHANGED_USE_APPLY_CONFIG'):
+                runner.apply('deploy', record(old))
+            with self.assertRaisesRegex(s.Refused, 'BRANDING_REQUIRES_SCHEMA_V150'):
+                runner.apply('deploy', record(old), apply_config=True)
+            with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW_REQUIRED'):
+                runner.apply('deploy', record(target), apply_config=True)
+            self.assertEqual(runner.state(), before)
+            review = {'from_manifest': s.digest(old['manifest']), 'to_manifest': s.digest(target['manifest']),
+                      'backward_compatible': True, 'reason': 'V150 adds separate venue branding tables'}
+            self.assertEqual(runner.apply('deploy', record(target), review, apply_config=True)['schema'], 150)
+            self.assertEqual(runner.app_env[s.BRANDING_FLAG], 'true')
+            self.assertEqual(runner.pg, binding)
+            with self.assertRaisesRegex(s.Refused, 'SCHEMA_ROLLBACK_FORBIDDEN'):
+                runner.apply('rollback')
+
+
 class PublicLinkOriginTests(unittest.TestCase):
     key = 'VENUE_PUBLIC_LINK_ORIGIN'
     origin = 'https://hookahtootah.club'
@@ -761,7 +809,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 150)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 151)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -806,17 +854,24 @@ class ContractTests(unittest.TestCase):
             'V147__shift_extension_terms_revision.sql',
             'V148__venue_location_region.sql',
             'V149__menu_item_photos.sql',
+            'V150__venue_branding.sql',
         ])
 
-        self.assertEqual(current[-2], {
+        self.assertEqual(current[147], {
             'version': 148, 'script': 'V148__venue_location_region.sql',
             'sha256': 'fd83c624625c36655835f7a15ed75c798822b88902551002af36af0790fbd747',
             'checksum': 2097337739,
         })
-        self.assertEqual(current[-1], {
+        self.assertEqual(current[148], {
             'version': 149, 'script': 'V149__menu_item_photos.sql',
             'sha256': 'a852de1ad38a0074022d1285a634887768a87c863e38b3a1d0871fa658f0b2fe',
             'checksum': 1858912995,
+        })
+
+        self.assertEqual(current[149], {
+            'version': 150, 'script': 'V150__venue_branding.sql',
+            'sha256': '0d9596fe5a0dc595517fc419383f01bf45f2056bf128a1e3f1e3c07f0f354577',
+            'checksum': -1062131183,
         })
 
         def reviewed(old, new):

@@ -26,11 +26,15 @@ import com.hookah.platform.backend.miniapp.guest.db.MenuModel
 import com.hookah.platform.backend.miniapp.guest.db.VenueShort
 import com.hookah.platform.backend.miniapp.guest.db.effectiveType
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
+import com.hookah.platform.backend.miniapp.venue.brandingImageId
+import com.hookah.platform.backend.miniapp.venue.brandingKind
 import com.hookah.platform.backend.miniapp.venue.media.MenuItemPhotoService
+import com.hookah.platform.backend.miniapp.venue.media.VenueBrandingService
 import com.hookah.platform.backend.miniapp.venue.menu.menuPhotoScope
 import com.hookah.platform.backend.miniapp.venue.menu.photoId
 import com.hookah.platform.backend.miniapp.venue.menu.respondMenuPhoto
 import com.hookah.platform.backend.miniapp.venue.requireUserId
+import com.hookah.platform.backend.miniapp.venue.respondBrandingImage
 import com.hookah.platform.backend.telegram.TelegramDownloadedFile
 import com.hookah.platform.backend.telegram.db.VenueInfoSectionMediaRepository
 import com.hookah.platform.backend.telegram.db.VenueInfoSectionsRepository
@@ -51,6 +55,7 @@ fun Route.guestVenueRoutes(
     guestVenueReadService: GuestVenueReadService,
     photos: MenuItemPhotoService? = null,
     maintenancePolicy: StagingMaintenancePolicy = StagingMaintenancePolicy.off(),
+    branding: VenueBrandingService? = null,
 ) {
     get("/catalog") {
         val userId = call.requireUserId()
@@ -80,6 +85,19 @@ fun Route.guestVenueRoutes(
         val rawId = call.parameters["id"] ?: throw InvalidInputException("id is required")
         val venueId = rawId.toLongOrNull() ?: throw InvalidInputException("id must be a number")
         call.respond(guestVenueReadService.getVenue(userId = userId, venueId = venueId))
+    }
+
+    if (branding != null) {
+        get("/venue/{id}/branding/{kind}/{imageId}") {
+            call.requireUserId()
+            if (maintenancePolicy.active) throw MaintenanceUnavailableException()
+            val venue = call.parameters["id"]?.toLongOrNull() ?: throw InvalidInputException()
+            call.respondBrandingImage(
+                branding.bytes(venue, call.brandingKind(), call.brandingImageId()) {
+                    ensureGuestBrowseAvailableReadOnly(venue, guestVenueRepository, subscriptionRepository)
+                },
+            )
+        }
     }
 
     get("/venue/{id}/today-staff") {

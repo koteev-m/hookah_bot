@@ -21,6 +21,7 @@ SELECT format(
 FROM pg_tables WHERE schemaname='public' AND NOT (:cutover_from = 143 AND tablename IN
     ('guest_visit_generations', 'bot_prepared_checkouts', 'shift_extension_request_keys'))
 AND NOT (:cutover_from = 147 AND tablename IN ('menu_item_photos', 'menu_item_photo_cleanup'))
+AND NOT (:cutover_from = 149 AND tablename IN ('venue_branding', 'venue_branding_assets'))
 ORDER BY tablename COLLATE "C"
 \gexec
 COMMIT;

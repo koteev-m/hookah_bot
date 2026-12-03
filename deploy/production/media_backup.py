@@ -17,24 +17,26 @@ from typing import Optional
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 import production_host as host
-from production_profile import (MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS,
+from production_profile import (MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS, VENUE_BRANDING_SCHEMA,
                                 Refused, check_media, require, verified_database)
 
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+BRANDING_INVENTORY = "backend/app/src/main/resources/venue-branding/media-inventory.sql"
 
 
 @dataclass(frozen=True)
 class MediaInventory:
-    sql: Optional[str]
+    sql: Optional[str]  # Relative to the enrolled repository root.
     key_limits: tuple
     repair_tables: tuple = ()
 
 
 MEDIA_INVENTORIES = {
-    142: MediaInventory("media-inventory.sql", ((rf"staff-photos/{UUID}\.jpg", 2 * 1024**2),
+    142: MediaInventory("deploy/production/media-inventory.sql", ((rf"staff-photos/{UUID}\.jpg", 2 * 1024**2),
                                                (rf"venue-info/{UUID}\.(?:jpg|png|pdf)", 10 * 1024**2))),
-    MENU_ITEM_PHOTO_SCHEMA: MediaInventory("menu-item-photo-inventory.sql", (),
+    MENU_ITEM_PHOTO_SCHEMA: MediaInventory("deploy/production/menu-item-photo-inventory.sql", (),
                                           ("menu_categories", "menu_items", "menu_item_photos", "menu_item_photo_cleanup")),
+    VENUE_BRANDING_SCHEMA: MediaInventory(BRANDING_INVENTORY, (), ("venue_branding", "venue_branding_assets")),
 }
 
 
@@ -60,9 +62,9 @@ def recovery_tools(root):
         "history.sql", "recovery-admission.sql")]
     from production_profile import STRICT_TRANSITIONS
     contracts = {contract.sql for contract in MEDIA_INVENTORIES.values() if contract.sql}
-    contracts.update(name for transition in STRICT_TRANSITIONS.values()
+    contracts.update("deploy/production/" + name for transition in STRICT_TRANSITIONS.values()
                      for name in (transition.inventory_sql, transition.pristine_sql))
-    files.extend("deploy/production/" + name for name in sorted(contracts))
+    files.extend(sorted(contracts))
     files += ["scripts/" + n for n in ("production_profile.py", "production_host.py", "production_traffic.py",
                                       "simple_staging.py")]
     migr = root / "backend/app/src/main/resources/db/migration/postgresql"
@@ -90,13 +92,19 @@ def inventory(raw, schema=MENU_ITEM_PHOTO_SCHEMA):
 
 
 def inventory_sql(schema):
-    queries = [(HERE / contract.sql).read_text().strip().removesuffix(";")
+    queries = [(HERE.parents[1] / contract.sql).read_text().strip().removesuffix(";")
                for contract in media_inventories(schema) if contract.sql]
     if len(queries) == 1:
         return queries[0]
     objects = " UNION ALL ".join(f"SELECT json_array_elements(({sql})) AS entry" for sql in queries)
     return ("SELECT coalesce(json_agg(entry ORDER BY entry ->> 0), '[]') FROM ("
             f"{objects}) AS objects")
+
+
+def branding_inventory_sql(schema):
+    require(schema in RESTORABLE_SCHEMAS, "unknown media inventory schema")
+    if schema >= VENUE_BRANDING_SCHEMA:
+        return (HERE.parents[1] / BRANDING_INVENTORY).read_bytes()
 
 
 def verified_bytes(stream, row):
@@ -121,7 +129,7 @@ def archive(rows, client, output, *, etags=None):
             tar.addfile(member, io.BytesIO(data))
 
 
-def unpack(source, archived, metadata, store=None):
+def unpack(source, archived, metadata, store=None, *, quarantine_branding=()):
     """Verify every archived byte. A matching snapshot is only a private recovery candidate."""
     remaining = dict(archived)
     selected = 0
@@ -133,7 +141,7 @@ def unpack(source, archived, metadata, store=None):
             data = verified_bytes(tar.extractfile(member), row)
             target = metadata.get(member.name)
             require(target is None or row[:2] == target[:2], "immutable media key has conflicting content")
-            if target == row and row[3]:
+            if target == row and (row[3] or member.name in quarantine_branding):
                 if store is not None:
                     store(member.name, data)
                 selected += 1
@@ -142,11 +150,11 @@ def unpack(source, archived, metadata, store=None):
             "newer_without_bytes": len(metadata.keys() - archived.keys())}
 
 
-def restore(point, identity, archived, metadata, store=None):
+def restore(point, identity, archived, metadata, store=None, *, quarantine_branding=()):
     with subprocess.Popen(["age", "-d", "-i", identity, point / "media.tar.age"],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as decrypt:
         try:
-            result = unpack(decrypt.stdout, archived, metadata, store)
+            result = unpack(decrypt.stdout, archived, metadata, store, quarantine_branding=quarantine_branding)
             while decrypt.stdout.read(65536):
                 pass
         finally:

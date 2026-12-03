@@ -24,6 +24,7 @@ import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.miniapp.venue.containsOpenInstant
 import com.hookah.platform.backend.miniapp.venue.formatScheduleRange
 import com.hookah.platform.backend.miniapp.venue.formatScheduleTime
+import com.hookah.platform.backend.miniapp.venue.media.VenueBrandingService
 import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffModuleSettingsRepository
 import com.hookah.platform.backend.telegram.db.VenueBookingDateOverride
 import com.hookah.platform.backend.telegram.db.VenueBookingHours
@@ -57,6 +58,7 @@ class GuestVenueReadService(
     private val venueStaffModuleSettingsRepository: VenueStaffModuleSettingsRepository,
     private val guestTodayStaffResolver: GuestTodayStaffResolver,
     private val clock: Clock = Clock.systemUTC(),
+    private val branding: VenueBrandingService? = null,
 ) {
     suspend fun getVenue(
         userId: Long,
@@ -125,7 +127,7 @@ class GuestVenueReadService(
                     timezone = zoneId.id,
                     promotions = promotions.map { it.toGuestDto() },
                     isFavorite = isFavorite,
-                ),
+                ).copy(branding = branding?.saved(venue.id)),
         )
     }
 

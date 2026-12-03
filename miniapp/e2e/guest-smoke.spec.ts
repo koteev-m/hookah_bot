@@ -35697,3 +35697,187 @@ test('venue notification settings are hidden for a manager and direct navigation
   await expect(page.getByText('Уведомления заведения может менять только владелец.')).toBeVisible()
   expect(requests).toBe(0)
 })
+
+test('venue branding local candidate preserves the saved guest projection across a failed edit', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installTelegramWebApp(page, 123456789)
+  const name = 'Тихий сад'
+  const address = 'Оранжерейный переулок, 7'
+  await mockVenueShiftExtensionApi(page, {
+    role: 'OWNER', permissions: ownerUxPermissions, publicCardSettings: buildPublicCardSettings({ name, address })
+  })
+
+  const reference = process.env.BRANDING_REFERENCE_HTML
+    ? readFileSync(process.env.BRANDING_REFERENCE_HTML, 'utf8').match(/const coverAsset = "data:image\/jpeg;base64,([^"]+)"/)?.[1]
+    : undefined
+  const bytes = reference ? Buffer.from(reference, 'base64') : syntheticStaffPng
+  const contentType = reference ? 'image/jpeg' : 'image/png'
+  let branding = { revision: 1, accent: 'warm', cropX: 50, cropY: 46, coverId: 'cover-one', logoId: null }
+  let fail = true
+  await page.route('**/api/venue/1/branding', async route => {
+    if (route.request().method() === 'PUT') {
+      if (fail) return route.fulfill(jsonResponse({ error: { code: 'VENUE_INFO_MEDIA_CONFLICT' } }, 409))
+      const edit = route.request().postDataJSON()
+      branding = { ...branding, revision: branding.revision + 1, accent: edit.accent, cropX: edit.cropX, cropY: edit.cropY,
+        coverId: edit.removeCover ? null : edit.cover ? 'cover-two' : branding.coverId }
+    }
+    return route.fulfill(jsonResponse({ branding }))
+  })
+  await page.route('**/branding/cover/*', route => route.fulfill({ contentType, body: bytes }))
+  await page.route('**/api/venue/1/guest-preview', route => {
+    const fixture = buildVenueGuestPreviewFixture(1)
+    return route.fulfill(jsonResponse({
+      ...fixture, venue: { ...fixture.venue, name, branding, todaySchedule: {
+        date: '2026-12-03', isClosed: false, isOpenNow: true,
+        statusLabel: 'Открыто до 00:00', timeLabel: '14:00–00:00'
+      } }
+    }))
+  })
+  await page.goto('?mode=venue&venueId=1#/settings/card')
+  const editor = page.locator('.venue-brand-editor')
+  await expect(editor.getByRole('heading', { name: 'Оформление заведения' })).toBeVisible()
+  await expect(editor.locator('.venue-brand-preview .venue-brand-cover img')).toBeVisible()
+  const artwork = editor.locator('.venue-brand-preview')
+  await expect(artwork).toContainText('Открыто до 00:00 · 14:00–00:00')
+  for (const label of ['Меню', 'Забронировать', 'Задать вопрос', 'В избранное', 'Как добраться']) {
+    await expect(artwork.getByText(label, { exact: true })).toBeVisible()
+  }
+  await expect(artwork.getByRole('button')).toHaveCount(0)
+  await editor.getByRole('button', { name: 'Тёмная', exact: true }).click()
+  await editor.getByRole('button', { name: 'Хвойный', exact: true }).click()
+  await editor.getByRole('slider').fill('81')
+  await expect(editor.locator('.venue-brand-preview')).toHaveAttribute('data-venue-branding', 'pine')
+  await expect(editor.locator('.venue-brand-preview')).toHaveAttribute('data-branding-theme', 'dark')
+  if (process.env.BRANDING_SCREENSHOTS) {
+    await editor.screenshot({ path: `${process.env.BRANDING_SCREENSHOTS}/editor-dark.png`, scale: 'css' })
+  }
+  await editor.getByRole('button', { name: 'Сохранить оформление' }).click()
+  await expect(editor.getByRole('status')).toContainText('Правки остались')
+  expect(branding.accent).toBe('warm')
+  await expect(editor.getByRole('button', { name: 'Обновить данные', exact: true })).toBeVisible()
+  if (process.env.BRANDING_SCREENSHOTS) {
+    await editor.screenshot({ path: `${process.env.BRANDING_SCREENSHOTS}/editor-conflict.png`, scale: 'css' })
+  }
+  page.once('dialog', dialog => dialog.accept())
+  await editor.getByRole('button', { name: 'Обновить данные', exact: true }).click()
+  await expect(editor.getByRole('status', { includeHidden: true })).toBeEmpty()
+  await expect(editor.getByRole('button', { name: 'Обновить данные', exact: true })).toBeHidden()
+  await expect(artwork).toHaveAttribute('data-venue-branding', 'warm')
+  await editor.getByRole('button', { name: 'Хвойный', exact: true }).click()
+  await editor.getByRole('button', { name: 'Отменить правки' }).click()
+  await expect(artwork).toHaveAttribute('data-venue-branding', 'warm')
+  await editor.getByRole('button', { name: 'Светлая', exact: true }).click()
+  if (process.env.BRANDING_SCREENSHOTS) {
+    await editor.screenshot({ path: `${process.env.BRANDING_SCREENSHOTS}/editor-light.png`, scale: 'css' })
+  }
+  fail = false
+  await editor.locator('input[type=file]').nth(1).setInputFiles({ name: reference ? 'cover.jpg' : 'cover.png', mimeType: contentType, buffer: bytes })
+  await editor.getByRole('button', { name: 'Хвойный', exact: true }).click()
+  await editor.getByRole('button', { name: 'Сохранить оформление' }).click()
+  await expect(editor.getByRole('status')).toHaveText('Оформление сохранено.')
+  expect(branding.coverId).toBe('cover-two')
+  await page.getByRole('button', { name: 'Предпросмотр для гостя' }).click()
+  const saved = page.locator('.venue-screen')
+  await expect(saved).toHaveAttribute('data-venue-branding', 'pine')
+  const cover = saved.locator('.guest-venue-branding .venue-brand-cover img')
+  await expect(cover).toBeVisible()
+  await expect(saved).toContainText('Открыто до 00:00 · 14:00–00:00')
+  for (const [theme, expected] of [['light', '#2c614d'], ['dark', '#a8d9be']] as const) {
+    await page.emulateMedia({ colorScheme: theme })
+    await expect.poll(() => saved.evaluate(el => getComputedStyle(el).getPropertyValue('--brand-action').trim())).toBe(expected)
+    await expect(cover).toHaveCSS('object-position', `${branding.cropX}% ${branding.cropY}%`)
+    if (process.env.BRANDING_SCREENSHOTS) {
+      await saved.screenshot({ path: `${process.env.BRANDING_SCREENSHOTS}/guest-preview-${theme}.png`, scale: 'css' })
+    }
+  }
+})
+
+test('venue branding local candidate keeps guest actions and menu scoped to one venue', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installTelegramWebApp(page, 123456789)
+  const menuCategories: GuestMenuCategory[] = [{
+    id: 20, name: 'Напитки', categoryType: 'DRINK',
+    items: [
+      { id: 200, name: 'Чай с лимоном и розмарином', priceMinor: 42000, currency: 'RUB', isAvailable: true,
+        effectiveItemType: 'DRINK', description: 'Чёрный чай, лимон и розмарин', photoId: '71000000-0000-4000-8000-000000000001' },
+      { id: 201, name: 'Улун «Горный туман»', priceMinor: 39000, currency: 'RUB', isAvailable: true,
+        effectiveItemType: 'DRINK', description: 'Листовой чай · 600 мл' },
+      { id: 202, name: 'Авторский пряный чай с печёной грушей, можжевельником и сибирским мёдом',
+        priceMinor: 54000, currency: 'RUB', isAvailable: true, effectiveItemType: 'DRINK' }
+    ]
+  }]
+  await mockGuestApi(page, { restoreContext: null, menuCategories })
+  await page.route(/\/api\/guest\/favorites\/items\?/, route => route.fulfill(jsonResponse({ items: [] })))
+  await page.route('**/api/guest/venue/1/info-sections', route => route.fulfill(jsonResponse({ venueId: 1, sections: [{
+    id: 10, type: 'text', displayTitle: 'О заведении', text: 'Листовой чай, домашние десерты и тихий зал.', media: []
+  }] })))
+  const reference = process.env.BRANDING_REFERENCE_HTML
+    ? readFileSync(process.env.BRANDING_REFERENCE_HTML, 'utf8').match(/const coverAsset = "data:image\/jpeg;base64,([^"]+)"/)?.[1]
+    : undefined
+  await page.route('**/api/guest/venue/*', route => {
+    const id = Number(new URL(route.request().url()).pathname.split('/').at(-1))
+    return route.fulfill(jsonResponse({ venue: {
+      id, name: id === 1 ? 'Тихий сад' : 'Соседнее заведение у Старой оранжереи и Большого ботанического павильона',
+      city: 'Москва', address: 'Оранжерейный переулок, 7', displayAddress: 'Москва, Оранжерейный переулок, 7',
+      isFavorite: false, status: 'PUBLISHED',
+      promotions: id === 1 ? [{ id: 1, title: 'Чай недели', description: 'Спросите команду, какой чай сегодня заваривают.', templateType: 'TEXT_ONLY' }] : [],
+      todaySchedule: { date: '2026-12-03', isClosed: false, isOpenNow: true, statusLabel: 'Открыто до 00:00', timeLabel: '14:00–00:00' },
+      branding: id === 1 ? { revision: 1, accent: 'warm', coverId: 'cover-one', cropX: 50, cropY: 46 } : { accent: 'neutral' }
+    } }))
+  })
+  await page.route('**/api/guest/venue/1/branding/cover/*', route => route.fulfill({
+    contentType: reference ? 'image/jpeg' : 'image/png', body: reference ? Buffer.from(reference, 'base64') : syntheticStaffPng
+  }))
+  const tea = process.env.BRANDING_REFERENCE_HTML
+    ? readFileSync(process.env.BRANDING_REFERENCE_HTML, 'utf8').match(/const teaAsset = "data:image\/jpeg;base64,([^"]+)"/)?.[1]
+    : undefined
+  await page.route('**/api/guest/venue/1/menu/items/200/photo/*', route => route.fulfill({
+    contentType: tea ? 'image/jpeg' : 'image/png', body: tea ? Buffer.from(tea, 'base64') : syntheticStaffPng
+  }))
+  await page.goto('?mode=guest#/venue/1?browseMenu=0')
+  const guest = page.locator('.venue-screen')
+  await expect(guest).toHaveAttribute('data-venue-branding', 'warm')
+  await expect(guest.locator('.venue-brand-cover img')).toBeVisible()
+  await expect(guest.getByRole('button', { name: 'Забронировать', exact: true })).toBeVisible()
+  await expect(guest.getByRole('button', { name: 'Задать вопрос', exact: true })).toBeVisible()
+  await expect(guest.getByText('Как добраться', { exact: true })).toBeVisible()
+  await expect(guest.getByText('Чай недели', { exact: true })).toBeVisible()
+  await expect(guest.getByText('О заведении', { exact: true })).toBeVisible()
+  for (const [theme, expected] of [['dark', '#ffb595'], ['light', '#9a4329']] as const) {
+    await page.emulateMedia({ colorScheme: theme })
+    await expect.poll(() => guest.evaluate(el => getComputedStyle(el).getPropertyValue('--brand-action').trim())).toBe(expected)
+    await expect(guest.locator('.venue-brand-cover img')).toHaveCSS('object-position', '50% 46%')
+    if (process.env.BRANDING_SCREENSHOTS) {
+      const suffix = theme === 'light' ? '' : '-dark'
+      await guest.screenshot({ path: `${process.env.BRANDING_SCREENSHOTS}/guest-card${suffix}.png`, scale: 'css' })
+    }
+  }
+  await guest.getByRole('button', { name: 'Меню', exact: true }).click()
+  await expect(guest).toHaveAttribute('data-venue-branding', 'warm')
+  await guest.getByRole('button', { name: /Напитки ·/ }).click()
+  await expect(guest.getByRole('button', { name: 'Открыть позицию «Чай с лимоном и розмарином»' })).toBeVisible()
+  await expect(guest.locator('.menu-photo-thumbnail')).toBeVisible()
+  for (const [theme, expected] of [['dark', '#ffb595'], ['light', '#9a4329']] as const) {
+    await page.emulateMedia({ colorScheme: theme })
+    await expect.poll(() => guest.evaluate(el => getComputedStyle(el).getPropertyValue('--brand-action').trim())).toBe(expected)
+    if (process.env.BRANDING_SCREENSHOTS) {
+      const suffix = theme === 'light' ? '' : '-dark'
+      await page.setViewportSize({ width: 390, height: 1100 })
+      await guest.screenshot({ path: `${process.env.BRANDING_SCREENSHOTS}/guest-menu${suffix}.png`, scale: 'css' })
+      await page.setViewportSize({ width: 390, height: 844 })
+    }
+  }
+  await guest.getByRole('button', { name: 'Открыть позицию «Чай с лимоном и розмарином»' }).click()
+  await expect(page.getByRole('dialog', { name: 'Чай с лимоном и розмарином' })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Чай с лимоном и розмарином' }).getByText('Для заказа отсканируйте QR на столе.')).toBeVisible()
+  if (process.env.BRANDING_SCREENSHOTS) {
+    await page.getByRole('dialog').screenshot({ path: `${process.env.BRANDING_SCREENSHOTS}/guest-item.png`, scale: 'css' })
+  }
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await expect(guest.getByRole('button', { name: 'Открыть позицию «Чай с лимоном и розмарином»' })).toBeFocused()
+  await page.goto('?mode=guest#/venue/2?browseMenu=0')
+  await expect(guest).toHaveAttribute('data-venue-branding', 'neutral')
+  await expect(guest.locator('.venue-brand-cover img')).toHaveCount(0)
+  await expect(guest.locator('.venue-brand-title')).toHaveAttribute('data-branding-title-size', 'small')
+  await expect(guest.locator('.venue-brand-title')).toHaveText('Соседнее заведение у Старой оранжереи и Большого ботанического павильона')
+})

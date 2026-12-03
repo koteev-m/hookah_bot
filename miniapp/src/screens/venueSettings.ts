@@ -1,3 +1,4 @@
+import { mountVenueBranding } from './venueBranding'
 import { mountVenuePublicLink } from './venuePublicLink'
 import { mountVenuePublication } from './venuePublication'
 import { createVenueInfoMediaEditor } from './venueInfoMedia'
@@ -1166,6 +1167,19 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     publication?.draftChanged()
     options.onDraftChange?.()
   })
+  const brandingSlot = el('section')
+  const brandingEditor = canManagePublicCard
+    ? mountVenueBranding(brandingSlot, backendUrl, venueId, buildApiDeps(isDebug), () => ({
+      name: refs.nameInput.value,
+      address: [refs.cityInput.value, refs.addressInput.value].filter(Boolean).join(', ')
+    }), notifyDraftChange) : null
+  if (brandingEditor) {
+    refs.publicCardPreviewButton.after(brandingSlot)
+    for (const field of [refs.nameInput, refs.cityInput, refs.addressInput]) {
+      disposables.push(on(field, 'input', brandingEditor.updateIdentity))
+    }
+    disposables.push(brandingEditor.dispose)
+  }
   const mediaEditor = canManagePublicCard ? createVenueInfoMediaEditor(backendUrl, isDebug, venueId, notifyDraftChange) : null
   if (mediaEditor) {
     const container = refs.publicCard.querySelector('[data-testid="venue-card-info-media"]')
@@ -1642,6 +1656,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
         return
       }
       applyPublicCardSettings(result.data)
+      brandingEditor?.updateIdentity()
       updatePublicCardSaveButton()
     }
     if (canManageReviewLink) {
@@ -1792,6 +1807,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
       return
     }
     applyPublicCardSettings(result.data)
+    brandingEditor?.updateIdentity()
     options.onCardSaved?.(result.data)
     publication?.updateName(result.data.name)
     window.dispatchEvent(new CustomEvent('venue-public-card-saved', { detail: result.data }))
@@ -2137,7 +2153,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
   }
 
   const openPublicCardPreview = () => {
-    if (!settingsLoaded || publicCardSaving || scheduleSaving) {
+    if (!settingsLoaded || brandingEditor?.busy() || publicCardSaving || scheduleSaving) {
       refs.status.textContent = 'Дождитесь загрузки настроек.'
       return
     }
@@ -2362,7 +2378,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     refs.guestContactInput.value !== (publicCardSnapshot.guestContact ?? '') ||
     refs.cardDescriptionInput.value !== (publicCardSnapshot.cardDescription ?? '')
   )
-  const hasUnsavedChanges = () => !discarded && (hasRawCardDraft() || publicCardIsDirty() || publicLink?.isDirty() || reviewLinkIsDirty() || (currentReviewLinkSettings !== null && refs.reviewLinkInput.value !== (currentReviewLinkSettings.publicReviewUrl ?? '')) || scheduleIsDirty() || staffModuleIsDirty() ||
+  const hasUnsavedChanges = () => !discarded && (brandingEditor?.dirty() || hasRawCardDraft() || publicCardIsDirty() || publicLink?.isDirty() || reviewLinkIsDirty() || (currentReviewLinkSettings !== null && refs.reviewLinkInput.value !== (currentReviewLinkSettings.publicReviewUrl ?? '')) || scheduleIsDirty() || staffModuleIsDirty() ||
     (currentBookingSettings !== null && refs.holdInput.value !== String(currentBookingSettings.holdMinutes)) ||
     (currentShiftExtensionSettings !== null && (
       refs.enabledInput.checked !== currentShiftExtensionSettings.enabled ||
@@ -2374,7 +2390,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     refs.status.textContent = message
     showToast(message)
   }
-  const isSaving = () => Boolean(publication?.isPublishing() || publicLink?.isSaving() || mediaEditor?.busy() || publicCardSaving || reviewLinkSaving || scheduleSaving || bookingSaveAbort || extensionSaveAbort || staffModuleSaving)
+  const isSaving = () => Boolean(brandingEditor?.busy() || publication?.isPublishing() || publicLink?.isSaving() || mediaEditor?.busy() || publicCardSaving || reviewLinkSaving || scheduleSaving || bookingSaveAbort || extensionSaveAbort || staffModuleSaving)
   const canLeave = () => {
     if (isSaving()) {
       refs.status.textContent = 'Дождитесь завершения сохранения.'
@@ -2403,7 +2419,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
       root: publicationSlot, backendUrl, isDebug, venueId, initialStatus: access.venueStatus, isOwner,
       blocked: () => {
         if (!settingsLoaded) return 'Дождитесь загрузки карточки заведения.'
-        if (publicCardSaving || reviewLinkSaving || publicLink?.isSaving() || mediaEditor?.busy()) return 'Дождитесь завершения сохранения.'
+        if (brandingEditor?.busy() || publicCardSaving || reviewLinkSaving || publicLink?.isSaving() || mediaEditor?.busy()) return 'Дождитесь завершения сохранения.'
         if (hasUnsavedChanges() || mediaEditor?.pending()) return 'Сохраните изменения карточки или отмените их, затем повторите проверку готовности.'
         return ''
       },

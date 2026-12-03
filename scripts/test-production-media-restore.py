@@ -14,8 +14,8 @@ import time
 from unittest.mock import patch
 from uuid import UUID
 
-from production_profile import (MENU_ITEM_PHOTO_SCHEMA, PROFILE, ROOT, Refused, recovery_admission_sql, require,
-                                require_empty_enrollment)
+from production_profile import (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, PROFILE, ROOT, Refused,
+                                recovery_admission_sql, require, require_empty_enrollment, strict_transition)
 
 sys.path.insert(0, str(PROFILE))
 import media_backup
@@ -502,12 +502,102 @@ def rehearse_menu_photos(root, image):
     print("PASS menu item photo inventory, encrypted bytes, isolated V147/V148 restores, V149 later metadata and repair")
 
 
+def rehearse_branding(root, image):
+    identity = root / "branding-fixture.agekey"
+    subprocess.run(["age-keygen", "-o", identity], check=True, stderr=subprocess.DEVNULL)
+    recipient = subprocess.check_output(["age-keygen", "-y", identity], text=True).strip()
+    cold, point, metadata = (root / name for name in ("branding-v149", "branding-v150", "branding-later"))
+    source, target = MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA
+    contract = strict_transition(source, target)
+    legacy, closed, public, replaced, deleted, new = [f"venue-info/{UUID(int=n)}.jpg" for n in range(31, 37)]
+    def asset_id(key):
+        return Path(key).stem
+
+    def preserved_inventory(cid):
+        return recovery.docker("exec", "-i", cid, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
+                               "-v", f"cutover_from={source}", "-U", "postgres", "-d", "hookah_prod",
+                               payload=(PROFILE / contract.inventory_sql).read_bytes())
+
+    with migrated_source(root, image, source) as cid:
+        live_venue = sql(cid, "INSERT INTO venues(name,status) VALUES('Open venue','PUBLISHED') RETURNING id")
+        private_venue = sql(cid, "INSERT INTO venues(name,status) VALUES('Closed venue','DRAFT') RETURNING id")
+        sql(cid, f"INSERT INTO venue_subscriptions(venue_id,status) VALUES ({live_venue},'ACTIVE') "
+                 "ON CONFLICT (venue_id) DO UPDATE SET status='ACTIVE'")
+        category = sql(cid, f"INSERT INTO menu_categories(venue_id,name) VALUES ({live_venue},'Menu') RETURNING id")
+        item = sql(cid, f"INSERT INTO menu_items(venue_id,category_id,name,price_minor) "
+                        f"VALUES ({live_venue},{category},'Item',350) RETURNING id")
+        checksum = sha(legacy.encode())
+        sql(cid, f"INSERT INTO menu_item_photo_cleanup(object_key) VALUES ('{legacy}'); "
+                 "INSERT INTO menu_item_photos(id,venue_id,item_id,actor_id,request_id,input_sha256,"
+                 "object_key,checksum_sha256,size_bytes,mime_type,status,current_slot) "
+                 f"VALUES ('{asset_id(legacy)}',{live_venue},{item},42,'{asset_id(legacy)}','{checksum}',"
+                 f"'{legacy}','{checksum}',{len(legacy)},'image/jpeg','READY',1)")
+        before = preserved_inventory(cid)
+        cold_pin = capture(cold, cid, recipient, image, include_bytes=True, schema=source)
+        migrate_source(root, cid, target)
+        require(preserved_inventory(cid) == before, "V150 changed V149 data or historical migrations")
+        require(sql(cid, (PROFILE / contract.pristine_sql).read_text()) == "t", "branding is not pristine after migration")
+
+        def upload(key, venue):
+            sql(cid, "INSERT INTO venue_branding_assets(id,venue_id,object_key,size_bytes,mime_type,checksum_sha256) "
+                     f"VALUES ('{asset_id(key)}',{venue},'{key}',{len(key)},'image/jpeg','{sha(key.encode())}')")
+
+        for key, venue in ((closed, private_venue), (public, live_venue), (replaced, live_venue), (deleted, private_venue)):
+            upload(key, venue)
+        sql(cid, "INSERT INTO venue_branding(venue_id,revision,accent,crop_x,crop_y,logo_id,cover_id) VALUES "
+                 f"({live_venue},1,'warm',50,50,'{asset_id(public)}','{asset_id(replaced)}'),"
+                 f"({private_venue},1,'pine',50,50,'{asset_id(closed)}','{asset_id(deleted)}')")
+        rows = media_backup.inventory(sql(cid, media_backup.inventory_sql(target)), target)
+        require(set(rows) == {legacy, closed, public, replaced, deleted} and
+                not rows[closed][3] and rows[public][3] and rows[legacy][3],
+                "wrong V150 composed inventory")
+        with media_backup.snapshot(cid, repair=True, expected_schema=target):
+            writer = subprocess.run(["docker", "exec", "-i", cid, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
+                                     "-v", "VERBOSITY=verbose", "-U", "hookah_app", "-d", "hookah_prod"],
+                                    input="SET lock_timeout='250ms'; UPDATE venue_branding SET crop_x=20;",
+                                    capture_output=True, text=True, timeout=10)
+            require(writer.returncode and "55P03" in writer.stderr, "repair did not fence branding changes")
+        pin = capture(point, cid, recipient, image, include_bytes=True, schema=target)
+        upload(new, live_venue)
+        sql(cid, f"UPDATE venue_branding SET cover_id='{asset_id(new)}',revision=2 WHERE venue_id={live_venue}; "
+                 f"UPDATE venue_branding SET cover_id=NULL,revision=2 WHERE venue_id={private_venue}; "
+                 "UPDATE venue_branding_assets SET due_at=now()+interval '7 days' "
+                 f"WHERE object_key IN ('{replaced}','{deleted}')")
+        rehearse_repair(root, cid, recipient, public, (closed, replaced, deleted))
+        metadata_pin = capture(metadata, cid, recipient, image, include_bytes=False, schema=target)
+
+    state = root / "hookah-production-restore"
+    options = {"env": dict(os.environ, XDG_STATE_HOME=str(root)), "check": True}
+    for archive, archive_pin in ((cold, cold_pin), (point, pin)):
+        subprocess.run(["bash", PROFILE / "restore-test.sh", archive, identity, image, "--point-sha256", archive_pin,
+                        "--release-json"], **options)
+    try:
+        subprocess.run(["bash", PROFILE / "restore-test.sh", point, identity, image, "--point-sha256", pin,
+                        "--metadata-point", metadata, "--metadata-sha256", metadata_pin, "--keep-quarantine"], **options)
+        receipt, = state.glob("*-quarantine.json")
+        recovered = "ht-restore-" + json.loads(receipt.read_bytes())["attempt"]
+        results = sql(recovered, "SELECT object_key,encode(sha256(content),'hex') "
+                                 "FROM hookah_recovery.objects ORDER BY object_key").splitlines()
+        require(results == sorted(f"{key}|{sha(key.encode())}" for key in (legacy, closed, public)),
+                "wrong bytes or selection in V150 quarantine")
+        require(sql(recovered, "SELECT count(*) FROM venue_branding_assets WHERE due_at IS NOT NULL") == "2" and
+                sql(recovered, f"SELECT cover_id FROM venue_branding WHERE venue_id={live_venue}") == asset_id(new),
+                "later branding metadata or tombstones were lost")
+    finally:
+        for receipt in state.glob("*.json"):
+            recovery.cleanup(receipt, recovery.docker("info", "--format", "{{.ID}}"))
+    print("PASS V149→V150 unchanged data, encrypted recovery, closed branding, suppression and repair")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("postgres_image", help="locally cached official PostgreSQL 17 linux/amd64 digest")
-    image = parser.parse_args().postgres_image
+    parser.add_argument("--branding-only", action="store_true", help="run only the V149→V150 rehearsal")
+    args = parser.parse_args()
+    image = args.postgres_image
     require(re.fullmatch(recovery.PG_REF, image), "immutable PostgreSQL fixture image required")
     with tempfile.TemporaryDirectory(prefix="ht-media-recovery-") as temp:
-        rehearse(Path(temp), image)
-        rehearse_menu_photos(Path(temp), image)
-    print("Two-point and stale-only recovery, permanent archive isolation, replacement SQL admission and restart passed")
+        if not args.branding_only:
+            rehearse(Path(temp), image)
+            rehearse_menu_photos(Path(temp), image)
+        rehearse_branding(Path(temp), image)

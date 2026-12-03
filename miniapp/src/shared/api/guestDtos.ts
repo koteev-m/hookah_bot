@@ -1,3 +1,4 @@
+import type { VenueBranding } from './venueBranding'
 // Backend Json uses explicitNulls=true and encodeDefaults=false, so nullable defaults can be omitted, while nullable fields without defaults are always present.
 export type CatalogResponse = {
   venues: CatalogVenueDto[]
@@ -25,6 +26,7 @@ export type VenueResponse = {
 }
 
 export type VenueDto = {
+  branding?: VenueBranding | null
   id: number
   name: string
   city?: string | null
