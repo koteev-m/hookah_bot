@@ -141,6 +141,7 @@ jobs:
       - name: Run venue booking RBAC tests
         env:
           TZ: UTC
+          JAVA_TOOL_OPTIONS: -Dapi.version=1.44
         run: |
           echo "CI timezone contract: $TZ"
           ./gradlew --no-daemon :backend:app:test \
@@ -183,7 +184,7 @@ jobs:
                       "TEST-com.hookah.platform.backend.miniapp.guest."
                       "BookingReminderWorkerTest.xml"
                   ),
-                  3,
+                  4,
               ),
               (
                   "venue booking routes",
@@ -260,6 +261,7 @@ jobs:
               "TEST-com.hookah.platform.backend.miniapp.guest.BookingReminderWorkerTest.xml": {
                   "traffic policy skip leaves reminder unchanged and does not starve later allowed reminder",
                   "enqueue exception remains a failed reminder delivery",
+                  "postgres dispatch fences stale reminders and preserves acceptance and response history",
               },
               "TEST-com.hookah.platform.backend.miniapp.guest.GuestBookingRoutesTest.xml": {
                   "guest attendance missing timezone uses Moscow once for response staff and deadline under UTC",
@@ -311,6 +313,7 @@ jobs:
               raise SystemExit("\n".join(problems))
           PY
       - name: Run venue release-critical route and security tests
+        if: ${{ !cancelled() }}
         run: python3 -B scripts/check_ci_route_security.py run venue
       - name: Assert venue route and security test results
         if: ${{ !cancelled() }}
