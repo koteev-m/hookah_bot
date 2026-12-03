@@ -17,6 +17,7 @@ from xml.etree import ElementTree as ET
 
 import check_ci_route_security as routes
 import check_miniapp_smoke_results as smoke
+import collect_accounting_live_diagnostics as diagnostics
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / '.github/workflows/ci.yml'
@@ -207,6 +208,69 @@ class AnalyticsBillingCiTest(unittest.TestCase):
         inventory = smoke.REQUIRED_SPECS
         self.assertEqual(sum(count for (file, _), count in inventory.items()
                              if file == 'accounting-payments-finalize.spec.ts'), 19)
+
+    def test_accounting_failure_artifacts_keep_diagnostics_without_session_or_secrets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            src = base / 'build' / 'accounting-payment-live'
+            session = src / 'session'
+            session.mkdir(parents=True)
+            (session / 'ready.json').write_text('session material')
+            (src / 'trace.zip').write_text('trace material')
+            token = 'eyJfixture.payload.signature'
+            (src / 'backend.log').write_text(f'start failed\nAuthorization: Bearer {token}\ndb.password=fixture-password\n')
+            (src / 'browser.log').write_text('expected locator absent\npostgresql://test:db-password@127.0.0.1/test')
+            (src / 'browser.json').write_text(json.dumps({
+                'stats': {'unexpected': 1},
+                'errors': [{'message': f'expected locator\nJWT {token}', 'cookie': 'cookie-value',
+                            'managerToken': 'fixture-manager-value'}],
+                'attachments': [{'body': 'trace material'}],
+            }))
+            build = src.parent
+            (build / 'accounting-create-live-chromium').symlink_to(src, target_is_directory=True)
+            other = build / 'accounting-create-live-webkit'
+            other.mkdir()
+            (other / 'session').mkdir()
+            (other / 'session' / 'ready.json').write_text('session material')
+            (other / 'session' / 'server-first.log').write_text(f'Ktor boot\nBearer {token}')
+            (other / 'browser.json').write_text('{"incomplete":')
+            (other / 'backend.log').write_text('fixture stopped')
+            output = base / 'artifact'
+            diagnostics.collect(build, output)
+            files = {p.relative_to(output).as_posix(): p.read_text() for p in output.rglob('*') if p.is_file()}
+            self.assertEqual(set(files), {
+                'accounting-payment-live/backend.log', 'accounting-payment-live/browser.log',
+                'accounting-payment-live/browser.json', 'accounting-create-live-webkit/backend.log',
+                'accounting-create-live-webkit/server-first.log',
+            })
+            combined = '\n'.join(files.values())
+            for secret in (token, 'db-password', 'fixture-password', 'cookie-value', 'fixture-manager-value',
+                           'trace material', 'session material'):
+                self.assertNotIn(secret, combined)
+            self.assertIn('start failed', combined)
+            self.assertIn('expected locator', combined)
+            self.assertIn('Ktor boot', combined)
+            self.assertEqual(json.loads(files['accounting-payment-live/browser.json'])['stats'], {'unexpected': 1})
+        collect = step(self.workflow, 'Collect safe accounting live diagnostics')
+        upload = step(self.workflow, 'Upload accounting live diagnostics')
+        self.assertIn("steps.accounting-live.outcome == 'failure'", collect)
+        self.assertIn("steps.accounting-diagnostics.outcome == 'success'", upload)
+        self.assertNotIn('session', upload)
+        for name in ('Record synthetic PostgreSQL Testcontainers image identity', 'Assert billing route and security test results'):
+            check = step(self.workflow, name)
+            self.assertIn("steps.billing-routes.outcome == 'success'", check)
+            self.assertIn("steps.billing-routes.outcome == 'failure'", check)
+
+    def test_warmed_billing_run_is_offline_with_all_selectors_and_fresh_results(self):
+        with patch.object(routes, 'prepare') as prepare, patch.object(routes.os, 'execvpe') as execute:
+            routes.run('billing', [], offline=True)
+        prepare.assert_called_once()
+        command = execute.call_args.args[1]
+        self.assertIn('--offline', command)
+        self.assertIn('--rerun', command)
+        self.assertIn('--no-build-cache', command)
+        self.assertEqual([command[i + 1] for i, arg in enumerate(command) if arg == '--tests'],
+                         [name for name in self.inventory['expected_classes'] if routes.route_group(name) == 'billing'])
 
     def test_create_result_inventory_rejects_missing_and_skipped_and_requires_both_live_browsers(self):
         prefix = 'com.hookah.platform.backend.miniapp.venue.accounting.'

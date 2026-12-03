@@ -163,13 +163,16 @@ def restore(point, identity, image, assertions, attempt, metadata=None, keep=Fal
         docker(*sql, payload=b"CREATE DATABASE archive_index OWNER hookah_app")
         source_sql = [*sql[:-1], "archive_index"]
         load_database(point, identity, cid, "archive_index", source_sql)
-        archived = media_backup.inventory(docker(*source_sql, payload=media_backup.inventory_sql(point_schema(point)).encode()))
+        archived_schema = point_schema(point)
+        archived = media_backup.inventory(docker(*source_sql, payload=media_backup.inventory_sql(archived_schema).encode()),
+                                          archived_schema)
         docker(*sql, payload=b"DROP DATABASE archive_index")
     load_database(metadata or point, identity, cid, "hookah_prod", sql)
     if assertions:
         with open(assertions, "rb") as f:
             subprocess.run(["docker", *sql], stdin=f, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-    rows = media_backup.inventory(docker(*sql, payload=media_backup.inventory_sql(point_schema(metadata or point)).encode()))
+    schema = point_schema(metadata or point)
+    rows = media_backup.inventory(docker(*sql, payload=media_backup.inventory_sql(schema).encode()), schema)
     if not metadata:
         archived = rows
     store = None

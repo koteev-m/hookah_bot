@@ -16,6 +16,7 @@ import unittest
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent
+SOURCE_CLOSURE_PREFIX = 'v126-source-closure-OK-'
 GENESIS_CASES = (
     'test_existing_ordinary_writer_blocks_genesis_before_registry_creation',
     'test_genesis_holds_ordinary_lock_before_mkdir_through_completion',
@@ -88,7 +89,7 @@ raise SystemExit(completed.returncode)
 
 class IsolatedSourceInventory(unittest.TestCase):
     def run_harness(self, missing=False):
-        with tempfile.TemporaryDirectory(prefix='v126-source-closure-') as tmp:
+        with tempfile.TemporaryDirectory(prefix=SOURCE_CLOSURE_PREFIX) as tmp:
             base = Path(tmp)
             shim = base / 'docker'
             shim.write_text('#!' + sys.executable + '\n' + DOCKER_SHIM)
@@ -118,8 +119,9 @@ class IsolatedSourceInventory(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('FileNotFoundError', result.stderr)
         self.assertIn('staging_release.py', result.stderr)
-        self.assertIn('FAILED (errors=', result.stderr)
-        self.assertNotIn('OK', result.stderr)
+        self.assertIn(SOURCE_CLOSURE_PREFIX, result.stderr)
+        summary = result.stderr.rstrip().splitlines()[-1]
+        self.assertRegex(summary, r'^FAILED \(errors=[1-9][0-9]*\)$')
 
 
 if __name__ == '__main__':

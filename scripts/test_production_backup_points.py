@@ -1,4 +1,5 @@
 """Scheduled full points: exercise real rsync, retention, custody and publication without a server."""
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -115,10 +116,79 @@ class ScheduledPointsTest(unittest.TestCase):
             self.assertEqual(capturer.call_count, 1)
         self.assertEqual(len(list(self.dest.iterdir())), 1)
 
+    def test_new_producer_can_capture_outside_a_completed_slot_without_relabeling_it(self):
+        recipient = self.state / "recipient"
+        recipient.write_text("new-recipient")
+        qualified = self.state / "qualified"
+        scheduled_marker = self.state / "scheduled-producer.json"
+        scheduled_marker.write_text('{"version":"old","first":"fixture"}')
+        scheduled_marker.chmod(0o600)
+        original = scheduled_marker.read_bytes()
+        now = datetime(2026, 1, 14, 14, tzinfo=timezone.utc)
+        scheduled = point(self.source, "full-20260114T121022Z")
+
+        def capture(plan, dest, key, metadata_only, *, online):
+            self.assertTrue(online)
+            self.assertFalse(metadata_only)
+            self.assertEqual(key, "new-recipient")
+            point(dest.parent, dest.name)
+
+        with patch.object(bp, "datetime") as clock, patch.object(media.host, "operator_lock", side_effect=nullcontext), \
+                patch.object(media, "backup_locked", side_effect=capture) as capturer:
+            clock.now.return_value = now
+            bp.create(self.root / "plan", recipient, self.source, qualified, on_demand=True)
+            bp.create(self.root / "plan", recipient, self.source, qualified)
+            capturer.assert_called_once()
+        name = now.strftime(bp.STAMP)
+        demand = self.source / bp.ON_DEMAND / name
+        self.assertEqual(scheduled_marker.read_bytes(), original)
+        self.assertEqual(json.loads((self.state / "on-demand-producer.json").read_bytes()),
+                         dict(version=bp.producer(recipient), point=name, pin=bp.verified(demand)))
+        self.pull()
+        self.assertTrue((self.dest / scheduled.name).exists())
+        self.assertFalse((self.dest / name).exists())
+        isolated_state = self.state / bp.ON_DEMAND
+        isolated_state.mkdir(mode=0o700)
+        isolated_disk = self.dest / bp.ON_DEMAND
+        isolated_disk.mkdir(mode=0o700)
+        bp.pull_point(str(demand.parent) + "/", isolated_disk, isolated_state, name)
+        self.assertEqual(bp.external_point(isolated_disk, isolated_state, name)["pin"], bp.verified(demand))
+
+    def test_catch_up_after_mac_was_unavailable_transfers_all_retained_slots(self):
+        names = ("full-20260114T000001Z", "full-20260114T060001Z", "full-20260114T120001Z")
+        for name in names:
+            point(self.source, name)
+        with patch.object(bp, "expire"):
+            self.pull()
+        for name in names:
+            self.assertEqual(bp.external_point(self.dest, self.state, name)["pin"], bp.verified(self.source / name))
+        template = plistlib.loads((PROFILE / "com.hookahtootah.production-db-backup.plist.example").read_bytes())
+        self.assertTrue(template["RunAtLoad"])
+        self.assertTrue(template["StartOnMount"])
+        self.assertEqual(template["StartInterval"], 1800)
+
+    def test_on_demand_deadline_and_unfinished_slot_keep_scheduled_priority(self):
+        now = datetime(2026, 1, 14, 12, 10, tzinfo=timezone.utc)
+        with patch.object(bp, "datetime") as clock, patch.object(media, "backup_locked") as capture:
+            clock.now.return_value = now
+            with self.assertRaisesRegex(Refused, "current scheduled slot has priority"):
+                bp.create(self.root / "plan", self.state / "recipient", self.source,
+                          self.state / "qualified", on_demand=True)
+            capture.assert_not_called()
+        self.assertEqual(bp.capture_budget(now), 6900)
+        self.assertEqual(bp.capture_budget(now.replace(hour=17, minute=58)), 60)
+        with self.assertRaisesRegex(Refused, "next scheduled slot has priority"):
+            bp.capture_budget(now.replace(hour=17, minute=59))
+
     def test_monitor_detects_a_missing_slot_after_grace(self):
         now = datetime(2026, 1, 14, 14, tzinfo=timezone.utc)
         for stamp in ("20260113T180000", "20260114T000000", "20260114T060000"):
             point(self.dest, "full-" + stamp + "Z")
+        with self.assertRaisesRegex(Refused, "missing scheduled UTC slots: full-20260114T120000Z"):
+            bp.status(self.dest, now)
+        demand = self.dest / bp.ON_DEMAND
+        demand.mkdir()
+        point(demand, "full-20260114T121022Z")
         with self.assertRaisesRegex(Refused, "missing scheduled UTC slots: full-20260114T120000Z"):
             bp.status(self.dest, now)
         point(self.dest, "full-20260114T121022Z")
