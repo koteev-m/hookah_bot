@@ -69,6 +69,7 @@ class SupportThreadReadCursorMigrationH2Test {
                     "148" to "V148__shift_extension_terms_revision.sql",
                     "149" to "V149__venue_location_region.sql",
                     "150" to "V150__menu_item_photos.sql",
+                    "151" to "V151__venue_branding.sql",
                 ),
             ddlFailureContract = MigrationDdlFailureContract.NON_TRANSACTIONAL,
         )

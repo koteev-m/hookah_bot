@@ -509,6 +509,7 @@ state is displayed. This supersedes the UX01 DRAFT setup home and grouped More n
   form/API slice; menu/tables/promotions retain their existing direct routes. Team/access links to
   personnel/invites and staff-chat management and contains the existing team-module settings.
   Operational shift viewing remains on Home; it is distinct from configuring the module.
+- The local venue-branding candidate adds an Owner/Manager editor and saved guest presentation. See [venue branding and release admission](VENUE_BRANDING.md).
 - The card form contains location, contacts, description, saved Guest Preview and the Owner-only
   external review URL. Feedback viewing lives in More and is separate from that URL setting.
   OWNER/MANAGER see `Фотографии и PDF` with a direct JPEG/PNG/PDF editor, attachment/section

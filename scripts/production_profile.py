@@ -123,14 +123,16 @@ PILOT_MANIFEST = "d1474a3b83ce086761a058edf124cecb3ca6d5687462a2bc868c2118e1f87b
 PARTICIPATION_MANIFEST = "111a982031d430f7528f0c87c1b8d150680b5e307188430a630d4439271ec97a"
 # Archive verification does not admit a schema for a serving production plan.
 MENU_ITEM_PHOTO_SCHEMA = 149
+VENUE_BRANDING_SCHEMA = 150
 RESTORE_MANIFESTS = {
     148: "7882faeef2425d232f8dba0e543cacac22c3e52a513d75f2e52dc83cf383e915",
     MENU_ITEM_PHOTO_SCHEMA: "9ed6dee1ac62ff7731a7f1ebeb2a72c203eb24749e7ea9ee32b8c725ca9486df",
+    VENUE_BRANDING_SCHEMA: "8ff21a3406525783f8b71064b9f6208fce6c4eb960bed0a1d2595b3fd2694164",
 }
 RESTORABLE_SCHEMAS = (142, 143, 147, *RESTORE_MANIFESTS)
 # New schema versions require a reviewed SQL manifest, media/recovery coverage and
 # an explicit transition profile before production can execute them.
-ORDINARY_SCHEMAS = (143, 147, 149)
+ORDINARY_SCHEMAS = (143, 147, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA)
 
 
 @dataclass(frozen=True)
@@ -139,10 +141,14 @@ class StrictTransition:
     pristine_sql: str
 
 
-STRICT_TRANSITIONS = {}
+STRICT_TRANSITIONS = {
+    (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA): StrictTransition(
+        "participation-inventory.sql", "branding-pristine.sql"),
+}
 RECOVERY_PRISTINE = {
     147: ("bot_prepared_checkouts", "guest_visit_generations"),
     149: ("menu_item_photos", "menu_item_photo_cleanup"),
+    VENUE_BRANDING_SCHEMA: ("venue_branding", "venue_branding_assets"),
 }
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",

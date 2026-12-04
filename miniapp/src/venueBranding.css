@@ -1,0 +1,89 @@
+[data-venue-branding] { --brand-action: #444a54; --brand-on-action: #fff; --brand-soft: #e8eaf0; }
+[data-venue-branding="warm"] { --brand-action: #9a4329; --brand-soft: #f6e7dc; }
+[data-venue-branding="pine"] { --brand-action: #2c614d; --brand-soft: #e2efe7; }
+[data-color-scheme="dark"] [data-venue-branding]:not([data-branding-theme]),
+[data-venue-branding][data-branding-theme="dark"] {
+  --brand-action: #bec6d8; --brand-on-action: #20252c; --brand-soft: #303644;
+}
+[data-color-scheme="dark"] [data-venue-branding="warm"]:not([data-branding-theme]),
+[data-venue-branding="warm"][data-branding-theme="dark"] {
+  --brand-action: #ffb595; --brand-on-action: #392015; --brand-soft: #462f26;
+}
+[data-color-scheme="dark"] [data-venue-branding="pine"]:not([data-branding-theme]),
+[data-venue-branding="pine"][data-branding-theme="dark"] {
+  --brand-action: #a8d9be; --brand-on-action: #183629; --brand-soft: #2d4237;
+}
+.venue-brand-cover {
+  position: relative; overflow: hidden; width: 100%; aspect-ratio: 2.35; border-radius: 14px;
+  background: radial-gradient(ellipse at 78% 26%, #a47b59 0, transparent 52%), linear-gradient(145deg, #3b493e, #26332c);
+}
+.venue-brand-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: var(--brand-crop-x, 50%) var(--brand-crop-y, 50%); }
+.venue-brand-mark {
+  position: relative; display: grid; place-items: center; margin: -23px 0 6px 12px; overflow: hidden;
+  width: 56px; height: 56px; border: 3px solid var(--brand-surface, var(--app-surface)); border-radius: 16px;
+  background: var(--brand-soft); color: var(--brand-on-action); background-color: var(--brand-action);
+  font: italic 700 1.35rem Georgia, serif;
+}
+.venue-brand-mark img { width: 100%; height: 100%; object-fit: cover; }
+.venue-brand-title[data-branding-title-size] { font: 500 clamp(1.65rem, 6.7vw, 2.35rem)/1.04 Georgia, serif; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.venue-brand-title[data-branding-title-size="medium"] { font-size: clamp(1.4rem, 5.7vw, 1.95rem); }
+.venue-brand-title[data-branding-title-size="small"] { font-size: clamp(1.25rem, 5vw, 1.65rem); }
+[data-venue-branding] button.guest-venue-menu-button:not(.button-secondary):not(:disabled),
+[data-venue-branding] .menu-category-button:not(:disabled) {
+  border-color: var(--brand-action);
+}
+[data-venue-branding] button.guest-venue-menu-button:not(.button-secondary):not(:disabled),
+.venue-brand-preview .venue-brand-example-primary {
+  background: var(--brand-action); color: var(--brand-on-action); border-color: var(--brand-action);
+}
+.venue-brand-preview { --brand-surface: #fffdf8; color: #23221c; background: var(--brand-surface); border: 1px solid #dedacf; border-radius: 17px; overflow: hidden; padding: 0 0 12px; }
+.venue-brand-preview[data-branding-theme="dark"] { --brand-surface: #22241f; color: #f3f0e6; border-color: #42453b; }
+.venue-brand-preview .venue-brand-cover { border-radius: 0; }
+.venue-brand-preview .venue-brand-title, .venue-brand-preview .venue-brand-address,
+.venue-brand-preview .venue-brand-schedule, .venue-brand-preview .venue-brand-directions { margin: 5px 12px 8px; }
+.venue-brand-preview-actions {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 7px; margin: 11px 12px;
+}
+.venue-brand-preview-actions > span {
+  display: grid; place-items: center; min-height: 42px; padding: 7px;
+  text-align: center; background: #f0efe9; border-radius: 10px; font-weight: 650; line-height: 1.2;
+  font-size: .875rem;
+}
+.venue-brand-preview[data-branding-theme="dark"] .venue-brand-preview-actions > span:not(.venue-brand-example-primary) { background: #343831; }
+.venue-brand-preview-actions > .venue-brand-example-primary { background: var(--brand-action); color: var(--brand-on-action); }
+.venue-brand-preview .venue-brand-schedule { font-size: .875rem; }
+.venue-brand-preview .venue-brand-is-open { color: #296240; font-weight: 650; }
+.venue-brand-preview[data-branding-theme="dark"] .venue-brand-is-open { color: #a8d9be; }
+.venue-brand-preview .venue-brand-directions { border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); padding-top: 8px; font-weight: 600; }
+.venue-brand-editor, .venue-brand-editor-form { display: grid; gap: 12px; min-width: 0; }
+.venue-brand-editor[hidden], .venue-brand-editor-form[hidden] { display: none; }
+.guest-venue-brand-actions { display: grid; gap: 8px; width: 100%; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); }
+.guest-venue-brand-actions > button { margin: 0; width: 100%; }
+.venue-brand-editor h3, .venue-brand-editor h4, .venue-brand-editor p { margin: 0; }
+.venue-brand-editor .venue-brand-upload { display: grid; grid-template-columns: 42px minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 6px; padding: 8px 0; }
+.venue-brand-uploads { border-block: 1px solid var(--app-border); }
+.venue-brand-upload + .venue-brand-upload { border-top: 1px solid var(--app-border); }
+.venue-brand-upload-thumbnail {
+  display: grid; place-items: center; width: 42px; height: 42px; border-radius: 8px; overflow: hidden;
+  background: var(--app-soft); color: var(--app-muted); font-weight: 700;
+}
+.venue-brand-upload-thumbnail { grid-row: span 2; align-self: center; }
+.venue-brand-upload-thumbnail > span { display: grid; place-items: center; width: 100%; height: 100%; }
+.venue-brand-upload > strong { grid-column: 2/-1; }
+.venue-brand-upload > button { padding-inline: 7px; }
+.venue-brand-editor > .status { font: inherit; font-size: .875rem; }
+[data-branding-choice]::before {
+  content: ''; display: inline-block; margin-right: .42rem; width: .75rem; height: .75rem;
+  border-radius: 50%; background: var(--brand-choice, #515b70);
+}
+[data-branding-choice="warm"] { --brand-choice: #a74d32; }
+[data-branding-choice="pine"] { --brand-choice: #32624e; }
+.venue-brand-upload-thumbnail img { width: 100%; height: 100%; object-fit: cover; }
+.venue-brand-editor .venue-brand-actions, .venue-brand-editor .venue-brand-choices { display: flex; flex-wrap: wrap; gap: 7px; }
+.venue-brand-editor .venue-brand-actions > button { flex: 1 1 auto; }
+.venue-brand-editor [aria-pressed="true"] { border: 2px solid var(--app-accent); }
+.venue-brand-crop { display: grid; gap: 6px; }
+.venue-brand-crop .venue-brand-cover { touch-action: none; cursor: grab; }
+.venue-brand-crop label { display: grid; gap: 4px; }
+.venue-brand-crop input[type="range"] { width: 100%; accent-color: var(--app-accent); }
+.venue-brand-editor a[aria-disabled="true"] { pointer-events: none; }

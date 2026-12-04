@@ -35,6 +35,12 @@ object PostgresTestEnv {
     }
 
     fun createDatabase(): PostgresTestDatabase {
+        val nativePort = System.getenv("HOOKAH_NATIVE_TEST_POSTGRES_PORT")
+        if (nativePort != null) {
+            val port = nativePort.toInt()
+            require(port in 1024..65535)
+            return createSchema("jdbc:postgresql://127.0.0.1:$port/hookah_test", "hookah", "")
+        }
         Assumptions.assumeTrue(
             dockerAvailable,
             "Docker is required to run Postgres Testcontainers tests",
@@ -42,19 +48,21 @@ object PostgresTestEnv {
         if (!container.isRunning) {
             container.start()
         }
+        return createSchema(container.jdbcUrl, container.username, container.password)
+    }
+
+    private fun createSchema(
+        jdbcUrl: String,
+        user: String,
+        password: String,
+    ): PostgresTestDatabase {
         val schema = "test_${UUID.randomUUID().toString().replace("-", "")}".lowercase()
-        DriverManager.getConnection(container.jdbcUrl, container.username, container.password).use { connection ->
+        DriverManager.getConnection(jdbcUrl, user, password).use { connection ->
             connection.createStatement().use { statement ->
                 statement.execute("CREATE SCHEMA $schema")
             }
         }
-        val jdbcUrl = buildJdbcUrlWithSchema(container.jdbcUrl, schema)
-        return PostgresTestDatabase(
-            schema = schema,
-            jdbcUrl = jdbcUrl,
-            user = container.username,
-            password = container.password,
-        )
+        return PostgresTestDatabase(schema, buildJdbcUrlWithSchema(jdbcUrl, schema), user, password)
     }
 
     fun buildConfig(database: PostgresTestDatabase): MapApplicationConfig {

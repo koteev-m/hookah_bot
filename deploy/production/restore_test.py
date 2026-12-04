@@ -176,7 +176,13 @@ def restore(point, identity, image, assertions, attempt, metadata=None, keep=Fal
     if not metadata:
         archived = rows
     store = None
+    quarantine_branding = set()
     if keep:
+        branding_sql = media_backup.branding_inventory_sql(schema)
+        if branding_sql:
+            branding = media_backup.inventory(docker(*sql, payload=branding_sql), schema)
+            require(branding.items() <= rows.items(), "branding differs from authoritative media inventory")
+            quarantine_branding = branding.keys()
         docker(*sql, payload=b"CREATE SCHEMA hookah_recovery AUTHORIZATION postgres; "
                b"REVOKE ALL ON SCHEMA hookah_recovery FROM PUBLIC, hookah_app; "
                b"CREATE TABLE hookah_recovery.objects(object_key text PRIMARY KEY, content bytea NOT NULL);")
@@ -190,7 +196,7 @@ def restore(point, identity, image, assertions, attempt, metadata=None, keep=Fal
             require(docker(*sql, payload=copy_input + verify.encode("ascii")) == rows[key][1],
                     "quarantine stored checksum mismatch")
     if (point / "media.tar.age").exists():
-        counts = media_backup.restore(point, identity, archived, rows, store)
+        counts = media_backup.restore(point, identity, archived, rows, store, quarantine_branding=quarantine_branding)
     else:
         require(not archived, "missing media recovery archive")
         counts = {"selected": 0, "excluded": 0, "newer_without_bytes": len(rows)}

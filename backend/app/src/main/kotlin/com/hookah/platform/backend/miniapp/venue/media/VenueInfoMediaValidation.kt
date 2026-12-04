@@ -29,11 +29,43 @@ data class ValidatedVenueInfoMedia(val bytes: ByteArray, val mime: String) {
     val checksum get() = mediaDigest(bytes)
 }
 
+internal data class VenueInfoImageLimits(
+    val maxSide: Int,
+    val maxPixels: Long,
+    val maxOutputBytes: Int,
+    val eightBitOnly: Boolean = false,
+    val maxDecodedSide: Int = maxSide,
+)
+
+private val DEFAULT_IMAGE_LIMITS = VenueInfoImageLimits(8192, 32_000_000, VENUE_INFO_MEDIA_MAX_BYTES)
+
+private class BoundedImageOutput(private val limit: Int) : ByteArrayOutputStream() {
+    override fun write(value: Int) {
+        if (count == limit) throw VenueInfoMediaInvalidException()
+        super.write(value)
+    }
+
+    override fun write(
+        bytes: ByteArray,
+        offset: Int,
+        length: Int,
+    ) {
+        if (length > limit - count) throw VenueInfoMediaInvalidException()
+        super.write(bytes, offset, length)
+    }
+}
+
 object VenueInfoMediaValidation {
     fun validateImage(
         bytes: ByteArray,
         declared: String?,
     ): ValidatedVenueInfoMedia = validate(bytes, declared, allowPdf = false)
+
+    internal fun validateImage(
+        bytes: ByteArray,
+        declared: String?,
+        limits: VenueInfoImageLimits,
+    ): ValidatedVenueInfoMedia = validate(bytes, declared, allowPdf = false, limits = limits)
 
     fun validate(
         bytes: ByteArray,
@@ -50,6 +82,7 @@ object VenueInfoMediaValidation {
         pdfValidator: (
             ByteArray,
         ) -> Unit = com.hookah.platform.backend.miniapp.venue.media.pdf.PdfWorkerClient()::validate,
+        limits: VenueInfoImageLimits = DEFAULT_IMAGE_LIMITS,
     ): ValidatedVenueInfoMedia {
         if (bytes.isEmpty() || bytes.size > VENUE_INFO_MEDIA_MAX_BYTES) {
             throw VenueInfoMediaInvalidException(
@@ -68,7 +101,9 @@ object VenueInfoMediaValidation {
         }
         try {
             if (mime == "application/pdf") {
-                if (!allowPdf) throw VenueInfoMediaInvalidException("Выберите фотографию JPEG или PNG.")
+                if (!allowPdf) {
+                    throw VenueInfoMediaInvalidException("Выберите фотографию JPEG или PNG.")
+                }
                 VenueInfoPdfPreflight.check(bytes)
                 pdfValidator(bytes)
                 return ValidatedVenueInfoMedia(bytes, mime)
@@ -89,18 +124,35 @@ object VenueInfoMediaValidation {
                 val reader = readers.next()
                 try {
                     reader.setInput(input, true, true)
-                    val width = reader.getWidth(0)
-                    val height = reader.getHeight(0)
-                    if (width !in 1..8192 || height !in 1..8192 || width.toLong() * height > 32_000_000) {
-                        throw VenueInfoMediaInvalidException(
-                            "Максимум 8192 пикселя по стороне и 32 Мп.",
-                        )
+                    val sourceWidth = reader.getWidth(0)
+                    val sourceHeight = reader.getHeight(0)
+                    if (sourceWidth !in 1..limits.maxSide || sourceHeight !in 1..limits.maxSide ||
+                        sourceWidth.toLong() * sourceHeight > limits.maxPixels
+                    ) {
+                        val message =
+                            if (limits == DEFAULT_IMAGE_LIMITS) {
+                                "Максимум 8192 пикселя по стороне и 32 Мп."
+                            } else {
+                                "Максимум 4096 пикселей по стороне и 12,5 Мп."
+                            }
+                        throw VenueInfoMediaInvalidException(message)
+                    }
+                    if (limits.eightBitOnly) {
+                        val highDepthPng = mime == "image/png" && bytes[24].toInt() > 8
+                        val highDepthRaster = reader.getRawImageType(0)?.sampleModel?.sampleSize?.any { it > 8 } == true
+                        if (highDepthPng || highDepthRaster) {
+                            throw VenueInfoMediaInvalidException("Допустимо до 8 бит на канал.")
+                        }
                     }
                     var warning = false
                     reader.addIIOReadWarningListener { _, _ -> warning = true }
-                    val decoded = reader.read(0) ?: throw VenueInfoMediaInvalidException()
+                    val stride = (maxOf(sourceWidth, sourceHeight) + limits.maxDecodedSide - 1) / limits.maxDecodedSide
+                    val params = reader.defaultReadParam.apply { setSourceSubsampling(stride, stride, 0, 0) }
+                    val decoded = reader.read(0, params) ?: throw VenueInfoMediaInvalidException()
                     try {
                         if (warning) throw VenueInfoMediaInvalidException()
+                        val width = decoded.width
+                        val height = decoded.height
                         val metadata =
                             if (mime == "image/jpeg") {
                                 JpegMetadataReader.readMetadata(
@@ -146,13 +198,18 @@ object VenueInfoMediaValidation {
                                     }
                                 }
                             }
-                        val output = ByteArrayOutputStream()
+                        val output =
+                            if (limits == DEFAULT_IMAGE_LIMITS) {
+                                ByteArrayOutputStream()
+                            } else {
+                                BoundedImageOutput(limits.maxOutputBytes)
+                            }
                         try {
                             check(ImageIO.write(normalized, if (mime == "image/png") "png" else "jpeg", output))
                         } finally {
                             if (normalized !== decoded) normalized.flush()
                         }
-                        if (output.size() > VENUE_INFO_MEDIA_MAX_BYTES) throw VenueInfoMediaInvalidException()
+                        if (output.size() > limits.maxOutputBytes) throw VenueInfoMediaInvalidException()
                         return ValidatedVenueInfoMedia(output.toByteArray(), mime)
                     } finally {
                         decoded.flush()

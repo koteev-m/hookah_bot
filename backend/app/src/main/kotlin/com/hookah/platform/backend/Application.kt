@@ -96,6 +96,8 @@ import com.hookah.platform.backend.miniapp.venue.location.VenueLocationProvider
 import com.hookah.platform.backend.miniapp.venue.location.createVenueLocationProvider
 import com.hookah.platform.backend.miniapp.venue.media.MenuItemPhotoRepository
 import com.hookah.platform.backend.miniapp.venue.media.MenuItemPhotoService
+import com.hookah.platform.backend.miniapp.venue.media.VenueBrandingRepository
+import com.hookah.platform.backend.miniapp.venue.media.VenueBrandingService
 import com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaRepository
 import com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaService
 import com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaStorage
@@ -124,6 +126,7 @@ import com.hookah.platform.backend.miniapp.venue.stats.venueStatsRoutes
 import com.hookah.platform.backend.miniapp.venue.tables.VenueTableRepository
 import com.hookah.platform.backend.miniapp.venue.tables.venueTableRoutes
 import com.hookah.platform.backend.miniapp.venue.venueBillingRoutes
+import com.hookah.platform.backend.miniapp.venue.venueBrandingRoutes
 import com.hookah.platform.backend.miniapp.venue.venueGuestPreviewRoutes
 import com.hookah.platform.backend.miniapp.venue.venueInfoMediaRoutes
 import com.hookah.platform.backend.miniapp.venue.venueNotificationSettingsRoutes
@@ -338,6 +341,7 @@ internal data class ModuleOverrides(
     val seatingClock: Clock? = null,
     val staffPhotoStorage: StaffPhotoStorage? = null,
     val venueInfoMediaStorage: VenueInfoMediaStorage? = null,
+    val venueBrandingEnabled: Boolean? = null,
     val venueInfoPdfValidator: ((ByteArray) -> Unit)? = null,
     val afterPlatformGuestTeardown: (
         suspend (com.hookah.platform.backend.miniapp.guest.db.GuestTableTeardownResult.Cleared) -> Unit
@@ -808,6 +812,17 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             uploads = infoMediaService.uploads,
             reads = infoMediaService.reads,
         )
+    val venueBrandingService =
+        VenueBrandingService(
+            VenueBrandingRepository(dataSource, auditLogRepository, staffOperationsClock),
+            infoMediaStorage,
+            miniAppAbuseProtection,
+            uploads = infoMediaService.uploads,
+            reads = infoMediaService.reads,
+            enabled =
+                !stagingMaintenancePolicy.active &&
+                    (overrides.venueBrandingEnabled ?: (System.getenv("VENUE_BRANDING_ENABLED") == "true")),
+        )
     val seatingRepository = SeatingRepository(dataSource, clock = overrides.seatingClock ?: Clock.systemUTC())
     val hallPlanService = HallPlanService(seatingRepository, infoMediaStorage)
     val guestTodayStaffResolver = GuestTodayStaffResolver(venueStaffProfileRepository, staffPhotoRepository)
@@ -824,6 +839,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             venueStaffModuleSettingsRepository = venueStaffModuleSettingsRepository,
             guestTodayStaffResolver = guestTodayStaffResolver,
             clock = staffOperationsClock,
+            branding = venueBrandingService,
         )
     val staffPhotoService =
         StaffPhotoService(
@@ -1094,6 +1110,20 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                                             throw e
                                         } catch (_: Exception) {
                                             logger.warn("Menu item photo cleanup deferred")
+                                        }
+                                        delay(60_000)
+                                    }
+                                }
+                            }
+                            if (venueBrandingService.enabled && infoMediaStorage.available && appEnv != "test") {
+                                launch {
+                                    while (isActive) {
+                                        try {
+                                            venueBrandingService.cleanup()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (_: Exception) {
+                                            logger.warn("Venue branding cleanup deferred")
                                         }
                                         delay(60_000)
                                     }
@@ -1519,6 +1549,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                         guestVenueReadService = guestVenueReadService,
                         photos = menuItemPhotoService,
                         maintenancePolicy = stagingMaintenancePolicy,
+                        branding = venueBrandingService,
                     )
                     guestFavoritesRoutes(
                         guestFavoritesRepository = guestFavoritesRepository,
@@ -1648,6 +1679,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                         call.respond(mapOf("ok" to true))
                     }
                 }
+                venueBrandingRoutes(venueBrandingService)
                 venueGuestPreviewRoutes(
                     venueAccessRepository = venueAccessRepository,
                     guestVenueReadService = guestVenueReadService,
@@ -1655,6 +1687,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     venueInfoSectionMediaRepository = venueInfoSectionMediaRepository,
                     telegramFileDownloader = guestInfoMediaDownloader,
                     mediaService = infoMediaService,
+                    branding = venueBrandingService,
                 )
                 venueRoutes(
                     venueAccessRepository = venueAccessRepository,

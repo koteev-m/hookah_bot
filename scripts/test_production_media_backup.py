@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from production_profile import MENU_ITEM_PHOTO_SCHEMA, PROFILE, Refused, check_history, plan_schema
+from production_profile import MENU_ITEM_PHOTO_SCHEMA, PROFILE, VENUE_BRANDING_SCHEMA, Refused, check_history, plan_schema
 sys.path.insert(0, str(PROFILE))
 import media_backup as media
 import restore_test as recovery
@@ -35,20 +35,43 @@ class ProductionMediaBackupTest(unittest.TestCase):
     def test_future_media_contract_is_schema_scoped_and_preserves_old_inventory(self):
         key = "venue-branding/12345678-0000-0000-0000-000000000001.png"
         row = [key, 10, "a" * 64, "b" * 64, True]
-        contract = media.MediaInventory("menu-item-photo-inventory.sql", ((rf"venue-branding/{media.UUID}\.png", 10),))
-        with patch.object(media, "RESTORABLE_SCHEMAS", (*media.RESTORABLE_SCHEMAS, 150)), \
+        future = VENUE_BRANDING_SCHEMA + 1
+        contract = media.MediaInventory(media.BRANDING_INVENTORY, ((rf"venue-branding/{media.UUID}\.png", 10),))
+        with patch.object(media, "RESTORABLE_SCHEMAS", (*media.RESTORABLE_SCHEMAS, future)), \
                 self.assertRaisesRegex(Refused, "explicit media inventory"):
-            media.inventory_sql(150)
-        with patch.object(media, "RESTORABLE_SCHEMAS", (*media.RESTORABLE_SCHEMAS, 150)), \
-                patch.dict(media.MEDIA_INVENTORIES, {150: contract}):
+            media.inventory_sql(future)
+        with patch.object(media, "RESTORABLE_SCHEMAS", (*media.RESTORABLE_SCHEMAS, future)), \
+                patch.dict(media.MEDIA_INVENTORIES, {future: contract}):
             with self.assertRaisesRegex(Refused, "invalid media inventory"):
                 media.inventory(json.dumps([row]), 149)
-            self.assertEqual(media.inventory(json.dumps([row]), 150)[key], tuple(row[1:]))
+            self.assertEqual(media.inventory(json.dumps([row]), future)[key], tuple(row[1:]))
             row[1] += 1
             with self.assertRaisesRegex(Refused, "invalid media inventory"):
-                media.inventory(json.dumps([row]), 150)
-            self.assertEqual(media.inventory(self.raw, 150), self.rows)
-            self.assertEqual(media.inventory_sql(150).count("SELECT json_array_elements(("), 3)
+                media.inventory(json.dumps([row]), future)
+            self.assertEqual(media.inventory(self.raw, future), self.rows)
+            self.assertEqual(media.inventory_sql(future).count("SELECT json_array_elements(("), 4)
+
+    def test_closed_branding_is_selected_only_in_quarantine_against_the_exact_later_row(self):
+        public = self.rows[self.key]
+        closed = (*public[:3], False)
+        stable, replaced, deleted, changed, unrelated, new = [
+            f"venue-info/12345678-0000-0000-0000-{i:012d}.png" for i in range(2, 8)]
+        archived = {self.key: public, **dict.fromkeys((stable, replaced, deleted, changed, unrelated), closed)}
+        current = {self.key: public, stable: closed, unrelated: closed, changed: (*closed[:2], "b"*64, False), new: closed}
+        keys = {stable, changed, new}
+        self.client.get_object.side_effect = lambda **kw: {"Body": io.BytesIO(self.data)}
+        data = io.BytesIO()
+        media.archive(archived, self.client, data)
+        for eligible, expected in ((set(), {self.key}), (keys, {self.key, stable})):
+            selected = {}
+            counts = media.unpack(io.BytesIO(data.getvalue()), archived, current, selected.__setitem__,
+                                  quarantine_branding=eligible)
+            self.assertEqual(counts, {"selected": len(expected), "excluded": len(archived) - len(expected),
+                                      "newer_without_bytes": 1})
+            self.assertEqual(selected, dict.fromkeys(expected, self.data))
+        current[stable] = (closed[0], "0"*64, *closed[2:])
+        with self.assertRaisesRegex(Refused, "immutable media key has conflicting content"):
+            media.unpack(io.BytesIO(data.getvalue()), archived, current, quarantine_branding=keys)
 
     def test_backup_refuses_stale_plan_and_uses_installed_backend_mode(self):
         import production_traffic as traffic
@@ -129,13 +152,15 @@ class ProductionMediaBackupTest(unittest.TestCase):
         from production_profile import history_for, recovery_admission_sql, source_manifest
 
         for schema, rows in ((147, source_manifest()), *((n, source_manifest(restore_schema=n))
-                             for n in (148, MENU_ITEM_PHOTO_SCHEMA))):
+                             for n in (148, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA))):
             with self.subTest(schema=schema):
                 raw = [dict(row, success=True) for row in history_for(rows)]
                 check_history(json.dumps(raw), [schema])
                 self.assertIn("staff_profile_photos", media.inventory_sql(schema))
-                self.assertEqual("menu_item_photos" in media.inventory_sql(schema), schema == MENU_ITEM_PHOTO_SCHEMA)
-                self.assertEqual("menu_item_photo_cleanup" in recovery_admission_sql(schema), schema == MENU_ITEM_PHOTO_SCHEMA)
+                self.assertEqual("menu_item_photos" in media.inventory_sql(schema), schema >= MENU_ITEM_PHOTO_SCHEMA)
+                self.assertEqual("menu_item_photo_cleanup" in recovery_admission_sql(schema), schema >= MENU_ITEM_PHOTO_SCHEMA)
+                self.assertEqual("venue_branding_assets" in media.inventory_sql(schema), schema >= VENUE_BRANDING_SCHEMA)
+                self.assertEqual("venue_branding_assets" in recovery_admission_sql(schema), schema >= VENUE_BRANDING_SCHEMA)
                 with self.assertRaises(Refused):
                     check_history(json.dumps(raw[:-1]), [schema])
                 if schema > 147:

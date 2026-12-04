@@ -48,7 +48,11 @@ PUBLIC_LINK_ORIGIN_KEY = 'VENUE_PUBLIC_LINK_ORIGIN'
 PUBLIC_LINK_FORMAT_KEY = 'VENUE_PUBLIC_LINK_FORMAT'
 MAIN_MINI_APP_KEY = 'TELEGRAM_MAIN_MINI_APP_CONFIGURED'
 STAGING_BRANDED_ORIGIN = 'https://hookahtootah.club'
-OPTIONAL_RUNTIME_KEYS = PHOTO_RUNTIME_KEYS | {PDF_FLAG, PUBLIC_LINK_ORIGIN_KEY, PUBLIC_LINK_FORMAT_KEY, MAIN_MINI_APP_KEY}
+BRANDING_FLAG = 'VENUE_BRANDING_ENABLED'
+VENUE_BRANDING_SCHEMA = 150
+OPTIONAL_RUNTIME_KEYS = PHOTO_RUNTIME_KEYS | {
+    PDF_FLAG, PUBLIC_LINK_ORIGIN_KEY, PUBLIC_LINK_FORMAT_KEY, MAIN_MINI_APP_KEY, BRANDING_FLAG,
+}
 RUNTIME_KEYS = BASE_RUNTIME_KEYS | OPTIONAL_RUNTIME_KEYS
 REQUIRED_JOBS = {'backend-ktlint', 'backend-compile', 'backend-archive-reproducibility',
                  'backend-release-critical-routes', 'backend-venue-booking-rbac',
@@ -306,6 +310,9 @@ def validate_config(c):
     require(e.get(MAIN_MINI_APP_KEY, 'false') in ('true', 'false'), 'TELEGRAM_MAIN_MINI_APP_CONFIGURED_INVALID')
     require(e.get('STAFF_PHOTOS_R2_ENABLED', 'false') in ('true', 'false'), 'R2_FLAG_INVALID')
     require(e.get('VENUE_INFO_MEDIA_R2_ENABLED', 'false') in ('true', 'false'), 'INFO_MEDIA_FLAG_INVALID')
+    require(e.get(BRANDING_FLAG, 'false') in ('true', 'false'), 'BRANDING_FLAG_INVALID')
+    require(e.get(BRANDING_FLAG) != 'true' or e.get('VENUE_INFO_MEDIA_R2_ENABLED') == 'true',
+            'BRANDING_REQUIRES_PRIVATE_MEDIA')
     if e.get('STAFF_PHOTOS_R2_ENABLED') == 'true' or e.get('VENUE_INFO_MEDIA_R2_ENABLED') == 'true' or R2_CONNECTION_KEYS & set(e):
         require(R2_CONNECTION_KEYS | {'STAFF_PHOTOS_R2_ENABLED'} <= set(e), 'R2_CONFIG_INCOMPLETE')
         require(e['STAFF_PHOTOS_R2_BUCKET'] == 'hookah-tootah-media-staging-eu', 'R2_BUCKET_INVALID')
@@ -719,6 +726,8 @@ class Staging(PdfWorkerAdmission):
                 pg = self.inspect_image(self.config['postgres_image'])
                 require('PG_MAJOR=17' in pg['Config']['Env'], 'POSTGRES_17_REQUIRED')
         old_pdf = bool(state and self.compose_file.exists() and 'pdf-worker' in private_json(self.compose_file)['services'])
+        require(self.config['runtime'].get(BRANDING_FLAG) != 'true' or len(target['manifest']) >= VENUE_BRANDING_SCHEMA,
+                'BRANDING_REQUIRES_SCHEMA_V150')
         new_pdf = self.config['runtime'].get(PDF_FLAG) == 'true'
         require(not old_pdf or new_pdf, 'PDF_WORKER_TOPOLOGY_DOWNGRADE_REQUIRES_REVIEW')
         if new_pdf:

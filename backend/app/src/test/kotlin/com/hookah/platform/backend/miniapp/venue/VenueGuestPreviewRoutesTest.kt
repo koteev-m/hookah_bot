@@ -2,11 +2,18 @@ package com.hookah.platform.backend.miniapp.venue
 
 import com.hookah.platform.backend.ModuleOverrides
 import com.hookah.platform.backend.api.ApiErrorCodes
+import com.hookah.platform.backend.api.VenueInfoMediaUnavailableException
 import com.hookah.platform.backend.miniapp.guest.api.GuestTodayStaffResponse
 import com.hookah.platform.backend.miniapp.guest.api.VenueInfoSectionsResponse
 import com.hookah.platform.backend.miniapp.guest.api.VenueResponse
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
+import com.hookah.platform.backend.miniapp.venue.media.BRANDING_BODY_LIMIT
+import com.hookah.platform.backend.miniapp.venue.media.BrandingChange
+import com.hookah.platform.backend.miniapp.venue.media.BrandingFile
+import com.hookah.platform.backend.miniapp.venue.media.ValidatedVenueInfoMedia
+import com.hookah.platform.backend.miniapp.venue.media.VenueBranding
+import com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaStorage
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.telegram.TelegramDownloadedFile
@@ -14,6 +21,8 @@ import com.hookah.platform.backend.test.assertApiErrorEnvelope
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
+import io.ktor.client.request.put
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -22,6 +31,9 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.config.MapApplicationConfig
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.Statement
@@ -32,7 +44,10 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -456,6 +471,132 @@ class VenueGuestPreviewRoutesTest {
             assertEquals(HttpStatusCode.Forbidden, foreignResponse.status)
             assertEquals("no-store", foreignResponse.headers[HttpHeaders.CacheControl])
             assertEquals(listOf("public-telegram-file"), downloadedFileIds)
+        }
+
+    @Test
+    fun `branding saves atomically and is scoped to guest and private preview availability`() =
+        testApplication {
+            val jdbcUrl = buildJdbcUrl("venue-branding")
+            val config = buildConfig(jdbcUrl)
+            val objects = ConcurrentHashMap<String, ByteArray>()
+            var failAfter: Int? = null
+            val storage =
+                object : VenueInfoMediaStorage {
+                    override val available = true
+
+                    override suspend fun put(
+                        key: String,
+                        file: ValidatedVenueInfoMedia,
+                    ) {
+                        failAfter?.let {
+                            if (it == 0) throw VenueInfoMediaUnavailableException()
+                            failAfter = it - 1
+                        }
+                        objects[key] = file.bytes
+                    }
+
+                    override suspend fun get(key: String) = objects[key]
+
+                    override suspend fun delete(key: String) {
+                        objects.remove(key)
+                    }
+
+                    override suspend fun exists(key: String) = key in objects.keys
+                }
+            environment { this.config = config }
+            application {
+                moduleWithOverrides(
+                    ModuleOverrides(venueBrandingEnabled = true, venueInfoMediaStorage = storage),
+                )
+            }
+            client.get("/health")
+            val fixture = seedPublishedPreview(jdbcUrl)
+            val owner = issueToken(config, ACTOR_USER_ID)
+            val foreign = issueToken(config, FOREIGN_USER_ID)
+            val venue = fixture.venueId
+            val manage = "/api/venue/$venue/branding"
+            val public = "/api/guest/venue/$venue"
+            val preview = previewPath(venue)
+            val png =
+                ByteArrayOutputStream().use {
+                    ImageIO.write(BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", it)
+                    Base64.getEncoder().encodeToString(it.toByteArray())
+                }
+            val file = BrandingFile("image/png", png)
+            val first = BrandingChange(0, "warm", 17, 62, logo = file, cover = file)
+
+            suspend fun save(
+                change: BrandingChange,
+                token: String = owner,
+            ) = client.put(manage) {
+                headers {
+                    append(HttpHeaders.Authorization, "Bearer $token")
+                    append(HttpHeaders.ContentType, "application/json")
+                }
+                setBody(json.encodeToString(BrandingChange.serializer(), change))
+            }
+
+            suspend fun guest() =
+                json.decodeFromString<VenueResponse>(
+                    client.getAuthenticated(public, owner).bodyAsText(),
+                ).venue
+
+            suspend fun saved() =
+                json.decodeFromJsonElement(
+                    VenueBranding.serializer(),
+                    json.parseToJsonElement(
+                        client.getAuthenticated(manage, owner).bodyAsText(),
+                    ).jsonObject.getValue("branding"),
+                )
+
+            val oversized =
+                client.put(manage) {
+                    headers {
+                        append(HttpHeaders.Authorization, "Bearer $owner")
+                        append(HttpHeaders.ContentType, "application/json")
+                    }
+                    setBody(ByteArray(BRANDING_BODY_LIMIT + 1))
+                }
+            assertEquals(HttpStatusCode.PayloadTooLarge, oversized.status)
+            assertTrue(objects.isEmpty())
+            assertEquals(0L, saved().revision)
+
+            assertEquals(HttpStatusCode.Forbidden, save(first, foreign).status)
+            assertEquals(HttpStatusCode.OK, save(first).status)
+            val committed = saved()
+            val id = requireNotNull(committed.coverId)
+            val logo = requireNotNull(committed.logoId)
+            assertEquals(1L, committed.revision)
+            assertEquals("warm", committed.accent)
+            assertEquals(62, committed.cropY)
+            assertEquals(committed, guest().branding)
+            assertEquals(VenueStatus.PUBLISHED.dbValue, guest().status)
+            assertTrue(guest().promotions.isNotEmpty())
+            assertEquals(HttpStatusCode.OK, client.getAuthenticated("$public/branding/cover/$id", owner).status)
+            assertEquals(HttpStatusCode.NotFound, client.getAuthenticated("$public/branding/logo/$id", owner).status)
+            assertEquals(HttpStatusCode.Forbidden, client.getAuthenticated("$manage/cover/$id", foreign).status)
+            assertEquals(HttpStatusCode.OK, client.getAuthenticated("$preview/branding/cover/$id", owner).status)
+            assertEquals(
+                HttpStatusCode.Forbidden,
+                client.getAuthenticated("$preview/branding/cover/$id", foreign).status,
+            )
+            assertEquals(HttpStatusCode.Conflict, save(first).status)
+
+            assertEquals(HttpStatusCode.OK, client.getAuthenticated("$public/branding/logo/$logo", owner).status)
+            failAfter = 1
+            assertEquals(HttpStatusCode.ServiceUnavailable, save(first.copy(revision = 1, accent = "pine")).status)
+            assertEquals(committed, saved())
+            assertEquals(3, objects.size, "Partial upload keeps an orphan for cleanup")
+            failAfter = null
+            updateMembershipRole(jdbcUrl, venue, ACTOR_USER_ID, "STAFF")
+            assertEquals(HttpStatusCode.Forbidden, save(first.copy(revision = 1)).status)
+            updateMembershipRole(jdbcUrl, venue, ACTOR_USER_ID, "MANAGER")
+            assertEquals(HttpStatusCode.OK, save(BrandingChange(1, "pine", 50, 50, removeCover = true)).status)
+            assertNull(saved().coverId)
+            assertEquals(logo, saved().logoId)
+            assertEquals(HttpStatusCode.NotFound, client.getAuthenticated("$public/branding/cover/$id", owner).status)
+            assertTrue(objects.isNotEmpty(), "Replacement/removal keeps bytes during retention")
+            assertEquals(VenueStatus.PUBLISHED.dbValue, guest().status)
         }
 
     private fun seedPublishedPreview(

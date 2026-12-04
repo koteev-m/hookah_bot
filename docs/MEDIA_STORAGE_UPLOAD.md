@@ -1,5 +1,7 @@
 # Venue Media Storage And Upload
 
+The local logo/cover candidate uses the existing private image pipeline. Its separate lifecycle and pending backup/restore admission are described in [Venue Branding](VENUE_BRANDING.md).
+
 
 ## Production profile
 

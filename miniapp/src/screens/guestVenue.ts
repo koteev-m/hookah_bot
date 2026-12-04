@@ -1,3 +1,5 @@
+import { loadBrandingImage, type BrandingImage } from '../shared/api/venueBranding'
+import { brandingArtwork, formatVenueTodaySchedule, setBrandingAccent, setBrandingTitle, showBrandingArtwork } from '../shared/ui/venueBranding'
 import { renderGuestPromotion } from './guestPromotions'
 import { isPersonalVenueBrowse } from '../shared/state/venueBrowseContext'
 import { createInfoMediaPreview, type InfoMediaLoader } from '../shared/ui/infoMediaPreview'
@@ -29,7 +31,6 @@ import type {
   VenueDto,
   VenueInfoSectionDto,
   VenueInfoSectionsResponse,
-  VenueTodayScheduleDto
 } from '../shared/api/guestDtos'
 import { venueGetGuestPreview } from '../shared/api/venueApi'
 import type {
@@ -563,13 +564,6 @@ function formatStaffCallTime(epochSeconds: number | null | undefined) {
 
 
 
-function formatTodaySchedule(schedule: VenueTodayScheduleDto | null | undefined): string {
-  if (!schedule) return ''
-  if (schedule.isConfigured === false) return schedule.statusLabel || 'График не указан'
-  const timeLabel = schedule.timeLabel?.trim()
-  return timeLabel ? `${schedule.statusLabel} · ${timeLabel}` : schedule.statusLabel
-}
-
 function formatGuestScheduleDate(value: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
   return match ? `${match[3]}.${match[2]}.${match[1]}` : value
@@ -849,12 +843,28 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   const menuButton = el('button', { className: 'guest-venue-menu-button', text: 'Меню' })
   const catalogButton = el('button', { className: 'button-secondary button-small', text: 'Другие заведения' })
   catalogButton.hidden = true
+  const brandingActions = el('div', { className: 'guest-venue-brand-actions' })
   if (!readOnlyPreview && venueId) {
     refs.bookingButton.before(menuButton)
     refs.retryButton.before(catalogButton)
     catalogButton.addEventListener('click', () => options.onOpenCatalog?.())
   }
   let disposed = false
+  const brandingSlot = el('div', { className: 'guest-venue-branding' })
+  brandingSlot.hidden = true
+  refs.venueTitle.before(brandingSlot)
+  let brandingAbort: AbortController | null = null
+  const brandingUrls: string[] = []
+  const clearBranding = () => {
+    brandingAbort?.abort()
+    brandingAbort = null
+    for (const url of brandingUrls.splice(0)) URL.revokeObjectURL(url)
+    brandingSlot.replaceChildren()
+    brandingSlot.hidden = true
+    setBrandingAccent(refs.header.parentElement!)
+    setBrandingAccent(itemDialog)
+    refs.venueTitle.classList.remove('venue-brand-title')
+  }
   let focusHeading = options.focusHeading === true
   let menuAbort: AbortController | null = null
   let favoriteAbort: AbortController | null = null
@@ -1330,6 +1340,44 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     refs.staffError.hidden = false
   }
 
+  function renderBranding(venue: VenueDto, menuOpen: boolean) {
+    clearBranding()
+    const branding = venue.branding
+    if (!branding) {
+      if (brandingActions.parentElement) {
+        brandingActions.before(menuButton, refs.bookingButton)
+        brandingActions.remove()
+      }
+      return
+    }
+    if (!readOnlyPreview && venueId && !brandingActions.parentElement) {
+      menuButton.before(brandingActions)
+      append(brandingActions, menuButton, refs.bookingButton)
+    }
+    setBrandingAccent(refs.header.parentElement!, branding)
+    setBrandingAccent(itemDialog, branding)
+    refs.venueTitle.classList.add('venue-brand-title')
+    setBrandingTitle(refs.venueTitle, venue.name)
+    if (menuOpen) return
+    const artwork = brandingArtwork(venue.name, branding.cropX ?? 50, branding.cropY ?? 50)
+    brandingSlot.hidden = false
+    append(brandingSlot, artwork.cover, artwork.mark)
+    const controller = new AbortController()
+    brandingAbort = controller
+    for (const [kind, id, element] of [
+      ['cover', branding.coverId, artwork.cover], ['logo', branding.logoId, artwork.mark]
+    ] as const) {
+      if (!id) continue
+      void loadBrandingImage(backendUrl, venue.id, readOnlyPreview ? 'preview' : 'guest',
+        kind as BrandingImage, id, buildApiDeps(isDebug), controller.signal).then(result => {
+        if (!result.ok || disposed || controller.signal.aborted) return
+        const url = URL.createObjectURL(result.data.blob)
+        brandingUrls.push(url)
+        showBrandingArtwork(element, url)
+      })
+    }
+  }
+
   const renderVenueInfo = (venue: VenueDto) => {
     currentIsFavorite = venue.isFavorite
     updateFavoriteButton()
@@ -1341,6 +1389,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       focusHeading = false
     }
     const menuOpen = shouldShowOrderMenu()
+    renderBranding(venue, menuOpen)
     menuButton.textContent = menuOpen ? 'Карточка заведения' : 'Меню'
     menuButton.classList.toggle('button-secondary', menuOpen)
     menuButton.onclick = () => {
@@ -1358,7 +1407,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     const inTableContext = isTableVenueContext()
     refs.venueLocation.hidden = inTableContext && menuOpen
     refs.venueLocation.textContent = displayAddress || 'Адрес не указан'
-    const scheduleText = formatTodaySchedule(venue.todaySchedule)
+    const scheduleText = formatVenueTodaySchedule(venue.todaySchedule)
     refs.venueSchedule.textContent = scheduleText
     refs.venueSchedule.hidden = !scheduleText
     const latitude = venue.latitude
@@ -2291,6 +2340,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
 
   return () => {
     disposed = true
+    clearBranding()
     closeItemDialog()
     clearStaffPhotos()
     clearInfoMedia()

@@ -485,13 +485,20 @@ class BoundariesTest(Fixture):
         with self.assertRaisesRegex(u.Refused, "unapproved plan schema"):
             p.confirm_transition(old, json.dumps(new).encode())
         new["x-hookah-schema"] = 150
-        with patch.dict(p.RESTORE_MANIFESTS, {150: "0" * 64}):
-            with self.assertRaisesRegex(u.Refused, "unapproved plan schema"):
-                p.confirm_transition(old, json.dumps(new).encode(), offline=True)
-            with patch.dict(p.STRICT_TRANSITIONS, { (149, 150): p.StrictTransition("probe.sql", "pristine.sql") }):
-                with self.assertRaisesRegex(u.Refused, "offline"):
-                    p.confirm_transition(old, json.dumps(new).encode())
-                p.confirm_transition(old, json.dumps(new).encode(), offline=True)
+        with self.assertRaisesRegex(u.Refused, "unapproved plan schema"):
+            p.confirm_transition(old, json.dumps(new).encode(), offline=True)
+        new["x-hookah-sql-manifest"] = p.RESTORE_MANIFESTS[150]
+        with self.assertRaisesRegex(u.Refused, "offline"):
+            p.confirm_transition(old, json.dumps(new).encode())
+        p.confirm_transition(old, json.dumps(new).encode(), offline=True)
+        old.write_text(json.dumps(new))
+        subsequent = {"revision": "4" * 40, "image": "ghcr.io/koteev-m/hookah_bot/backend@sha256:" + "4" * 64}
+        later = plan(subsequent, 150)
+        later.update({"x-hookah-transition": {"from": target, "to": subsequent},
+                      "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[150]})
+        p.confirm_transition(old, json.dumps(later).encode())
+        with self.assertRaisesRegex(u.Refused, "no reviewed strict migration contract"):
+            p.confirm_transition(old, json.dumps(later).encode(), offline=True)
 
     def test_omitted_systemctl_arrays_require_typed_empty_dbus_replies(self):
         hooks = ("ExecCondition", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost")

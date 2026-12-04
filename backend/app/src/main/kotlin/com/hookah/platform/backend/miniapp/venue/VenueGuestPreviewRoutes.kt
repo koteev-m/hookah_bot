@@ -5,6 +5,7 @@ import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.miniapp.guest.GuestVenueReadService
+import com.hookah.platform.backend.miniapp.venue.media.VenueBrandingService
 import com.hookah.platform.backend.telegram.TelegramDownloadedFile
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.db.VenueInfoSectionMediaRepository
@@ -33,6 +34,7 @@ fun Route.venueGuestPreviewRoutes(
     venueInfoSectionMediaRepository: VenueInfoSectionMediaRepository,
     telegramFileDownloader: (suspend (String) -> TelegramDownloadedFile?)? = null,
     mediaService: com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaService? = null,
+    branding: VenueBrandingService? = null,
 ) {
     route("/venue/{venueId}/guest-preview") {
         get {
@@ -49,6 +51,14 @@ fun Route.venueGuestPreviewRoutes(
                     )
                 },
             )
+        }
+
+        if (branding != null) {
+            get("/branding/{kind}/{imageId}") {
+                val actor = call.requireUserId()
+                val venue = call.requireVenueId()
+                call.respondBrandingImage(branding.bytes(venue, call.brandingKind(), call.brandingImageId(), actor))
+            }
         }
 
         get("/info-sections/{sectionId}/media/{mediaId}") {

@@ -635,6 +635,24 @@ observations; `SIMULATED_ACCEPTED` не является operational evidence.
 
 ### Venue information media: optional reuse of staging R2 (HT-VENUE-CARD-R2-DIRECT-UPLOAD-01)
 
+#### Оформление заведения V150
+
+Контроллер HT70 допускает аддитивную V150 после проверки точного артефакта и
+совпадения манифеста V1–V149. Для V149 → V150 требуется review с хешами обоих
+манифестов, подтверждённой обратной совместимостью до остановки writer и
+обоснованием. Backend останавливается перед штатной копией. PostgreSQL сохраняет
+binding, после старта проверяется точный Flyway V150. Откат на образ V149 после
+применения V150 запрещён.
+
+Оформление по умолчанию выключено. Для включения требуется отдельно разрешённое
+`deploy --apply-config`, `VENUE_BRANDING_ENABLED=true`, включённый частный
+`VENUE_INFO_MEDIA_R2_ENABLED` и существующая допущенная конфигурация staging R2.
+Проверьте прохождение тела до 13 985 112 байт через фактический ingress и выдачу
+413 сверх лимита. После выпуска проверьте сохранение, Guest Preview и гостевую
+карточку на одноразовом заведении. Проверьте копию по [контракту V150](VENUE_BRANDING_MEDIA_V150.md).
+
+#### Действующая конфигурация медиа информационных разделов
+
 Local direct information-media implementation adds optional `VENUE_INFO_MEDIA_R2_ENABLED`
 (`true`/`false`, absent means disabled). It reuses the complete validated existing
 `STAFF_PHOTOS_R2_*` connection block and staging bucket, with separate `venue-info/` keys;
