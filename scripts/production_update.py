@@ -103,6 +103,11 @@ RELEASE_TOOLING_PATHS = {
     "scripts/test_simple_staging.py",
 }
 
+PRODUCTION_CONTROLLER_PATHS = {
+    "scripts/production_profile.py", "scripts/production_update.py",
+    "scripts/test_production_profile.py", "scripts/test_production_update.py",
+}
+
 
 def compatible_diff(old, new, operator_sha=None, *, migrating=False):
     # The operator reviews data semantics for this exact pair. Route infrastructure changes to the strict procedure.
@@ -124,6 +129,14 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False):
             tooling.append(path)
             continue
         raise Refused("strict procedure required: changes outside ordinary application scope")
+    if migrating and PRODUCTION_CONTROLLER_PATHS.intersection(tooling):
+        # A separately qualified strict controller may follow the already approved application image.
+        # Only these files (outside the application's build) may differ in a descendant operator checkout.
+        relation = subprocess.run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", new, operator_sha],
+                                  cwd=ROOT)
+        require(relation.returncode in (0, 1), "cannot establish candidate/operator ancestry")
+        if relation.returncode == 0:
+            tooling = [path for path in tooling if path not in PRODUCTION_CONTROLLER_PATHS]
     if tooling:
         result = subprocess.run(["git", "--no-optional-locks", "diff", "--no-ext-diff", "--quiet",
                                  operator_sha, new, "--", *[":(literal)" + path for path in tooling]], cwd=ROOT)
@@ -153,6 +166,9 @@ def flags(args):
                 "invalid operator revision")
     point = getattr(args, "on_demand_point", None)
     require(point is None or points.NAME.fullmatch(point), "invalid on-demand point")
+    if getattr(args, "enable_venue_branding", False):
+        require(getattr(args, "strict_transition", None) == "149:150",
+                "branding approval is valid only for strict V149 to V150")
     if getattr(args, "strict_transition", None):
         require(args.operator_sha and re.fullmatch(r"[1-9][0-9]{0,3}:[1-9][0-9]{0,3}", args.strict_transition),
                 "strict migration requires the enrolled operator revision and source:target schemas")
@@ -273,7 +289,7 @@ def ask(kind, **fields):
     return response
 
 
-def staging(release):
+def staging(release, *, venue_branding=False):
     record = private_json(Path("/opt/hookah-bot/result.json"))
     require(record["status"] == "SUCCESS" and all(record["target"].get(k) == v for k, v in release.items()),
             "approved candidate differs from successful Hookah staging")
@@ -283,6 +299,13 @@ def staging(release):
             "running staging image differs")
     version = json.loads(output("curl", "-fsS", "--max-time", "8", "--noproxy", "*", "http://127.0.0.1:8080/version"))
     require(version["env"] == "staging" and version["version"] == release["revision"], "staging version mismatch")
+    if venue_branding:
+        env = json.loads(output("docker", "inspect", "--format", "{{json .Config.Env}}", ids[0]))
+        expected = {profile.BRANDING_FLAG: "true", "VENUE_INFO_MEDIA_R2_ENABLED": "true",
+                    "STAFF_PHOTOS_R2_BUCKET": "hookah-tootah-media-staging-eu"}
+        require(all([line for line in env if line.startswith(key + "=")] == [key + "=" + value]
+                    for key, value in expected.items()),
+                "running staging has not enabled venue branding on its private R2")
 
 
 def native(action, plan, previous=None):
@@ -349,6 +372,9 @@ class Update:
         self.on_demand = getattr(args, "on_demand_point", None)
         if self.on_demand:
             self.key["on_demand_point"] = self.on_demand
+        self.enable_venue_branding = getattr(args, "enable_venue_branding", False)
+        if self.enable_venue_branding:
+            self.key[profile.BRANDING_APPROVAL] = True
         self.record = private_json(self.journal) if self.journal.exists() else {}
         # Only restart_backups grants a catch-up snapshot. Never carry the grant into a later phase.
         self.record.pop("backup_plan", None)
@@ -374,11 +400,17 @@ class Update:
         atomic(self.journal, dict(self.record, phase=phase))
         self.record["phase"] = phase
 
+    def verify_staging(self):
+        if self.enable_venue_branding:
+            staging(self.release, venue_branding=True)
+        else:
+            staging(self.release)
+
     def prepare(self):
         require(self.config["ADMITTED_PLAN"] == self.old, "unexpected backup target at admission")
         check_open(self.old)
         schedule(True)
-        staging(self.release)
+        self.verify_staging()
         archive = base64.b64decode(ask("artifact"), validate=True)
         if not self.new.exists():
             with tempfile.NamedTemporaryFile(mode="w", dir=OPERATOR) as f:
@@ -387,7 +419,7 @@ class Update:
                 profile.execute(SimpleNamespace(action="admit", runtime=OPERATOR / "runtime.env", candidate=Path(f.name),
                     output=self.new, previous=self.old, bind_directory=existing_binds(self.old),
                     offline=self.offline, schema=self.target_schema, archive=archive, attempt=self.args.attempt, image_sizes=None,
-                    evidence=None, evidence_sha256=None))
+                    evidence=None, evidence_sha256=None, enable_venue_branding=self.enable_venue_branding))
         else:
             profile.verify_published(self.release, archive=archive, expected_attempt=self.args.attempt)
         self.plans()
@@ -405,6 +437,8 @@ class Update:
         profile.verify_plan_pin(self.new)
         doc = json.loads(self.new.read_bytes())
         profile.confirm_transition(self.old, self.new.read_bytes(), offline=self.offline)
+        require(doc["x-hookah-transition"].get(profile.BRANDING_APPROVAL, False) is self.enable_venue_branding,
+                "admitted branding approval differs from this operation")
         require((self.offline or profile.plan_schema(json.loads(self.old.read_bytes())) == profile.plan_schema(doc))
                 and doc["x-hookah-release-evidence"]["candidate"] == self.release
                 and doc["x-hookah-release-evidence"]["attempt"] == self.args.attempt,
@@ -549,7 +583,8 @@ class ParticipationCutover(Update):
         values = profile.runtime(OPERATOR / "runtime.env")
         profile.verify_images(values, self.source_release, schema=self.source_schema)
         if self.new.exists():
-            profile.verify_images(values, self.release, schema=self.target_schema)
+            branding_options = {"venue_branding": True} if self.enable_venue_branding else {}
+            profile.verify_images(values, self.release, schema=self.target_schema, **branding_options)
         check = json.loads(self.old.read_bytes())["x-hookah-release-evidence"]["candidate"]
         require(all(check.get(k) == v for k, v in self.source_release.items()), "source receipt mismatch")
         super().prepare()
@@ -718,11 +753,31 @@ class ParticipationCutover(Update):
         self.scheduled()
 
     def run(self):
-        if not self.record:
+        fresh = not self.record
+        if fresh:
             require(not self.args.accept_jvm, "start maintenance before accepting it")
             self.prepare()
         self.plans()
         if self.record["phase"] == "closing":
+            if self.enable_venue_branding:
+                require(not self.args.accept_jvm, "complete closed technical acceptance before accepting a JVM")
+                if not fresh and os.path.lexists(profile.GATE):
+                    # A lost result may leave OLD serving, even if its timer was already stopped.
+                    check_open(self.old)
+                    require(self.config["ADMITTED_PLAN"] == self.old, "unexpected backup target while OLD is still open")
+                    try:
+                        self.verify_staging()
+                        self.verify_backup()
+                    except (Refused, OSError, ValueError, KeyError, subprocess.SubprocessError):
+                        check_open(self.old)
+                        require(self.old_writers() == self.record["writers"],
+                                "predecessor writers changed; reconcile before restoring the schedule")
+                        self.restart_backups(self.old)
+                        self.journal.unlink()
+                        profile.sync_directory(self.journal.parent)
+                        raise
+                    require(self.old_writers() == self.record["writers"],
+                            "predecessor writers changed before fencing")
             self.fence()
         if self.record["phase"] == "cold-backup":
             self.backup()
@@ -1049,6 +1104,8 @@ def mac(args, release):
         require(Path(checkout).name == (operator_sha or args.approved_sha), "install the exact maintenance operator checkout")
         if strict:
             remote.extend(["--strict-transition", strict])
+            if getattr(args, "enable_venue_branding", False):
+                remote.append("--enable-venue-branding")
         elif cumulative:
             remote.append("--cumulative-cutover")
         else:
@@ -1114,6 +1171,7 @@ def main():
     modes.add_argument("--participation-cutover", action="store_true", help="offline V143 to V147, stop for acceptance")
     modes.add_argument("--cumulative-cutover", action="store_true", help="offline V147 to V149, stop for acceptance")
     modes.add_argument("--strict-transition", help="reviewed offline source:target schema pair, stop for acceptance")
+    parser.add_argument("--enable-venue-branding", action="store_true", help="explicitly enable venue branding during strict V149 to V150")
     parser.add_argument("--operator-sha", help="exact independently approved tooling revision")
     parser.add_argument("--on-demand-point", help="use this separately captured and restore-tested predecessor point")
     parser.add_argument("--accept-jvm", help="explicitly open this manually reviewed maintenance JVM")
