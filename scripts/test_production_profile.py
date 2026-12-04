@@ -294,6 +294,51 @@ class ProductionProfileTest(unittest.TestCase):
         with self.assertRaisesRegex(p.Refused, "requires the admitted private production R2"):
             p.render(self.values, self.release, venue_branding=True)
 
+    def test_v151_requires_exact_strict_transition_then_allows_ordinary_with_unchanged_runtime(self):
+        self.write_values(PRODUCTION_MEDIA_ENABLED="true", STAFF_PHOTOS_R2_BUCKET=p.PRODUCTION_BUCKET,
+                          STAFF_PHOTOS_R2_REGION="auto", STAFF_PHOTOS_R2_JURISDICTION="eu",
+                          STAFF_PHOTOS_R2_ENDPOINT="https://" + "d"*32 + ".eu.r2.cloudflarestorage.com",
+                          STAFF_PHOTOS_R2_ACCESS_KEY="a"*32, STAFF_PHOTOS_R2_SECRET_KEY="b"*64)
+        def plan(n, previous, release):
+            doc = json.loads(p.render(p.runtime(self.path), release, venue_branding=True))
+            doc.update({"x-hookah-schema": n, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[n],
+                        "x-hookah-transition": {"from": p.release_identity(previous), "to": p.release_identity(doc)}})
+            return doc
+
+        v149 = json.loads(p.render(p.runtime(self.path), p.CUMULATIVE_TARGET))
+        v150 = plan(150, v149, self.release)
+        self.path.with_suffix(".plan").write_text(json.dumps(v150))
+        v151_path = self.path.with_suffix(".plan")
+        new_release = dict(self.release, revision="3"*40, image=p.CUMULATIVE_SOURCE["image"])
+        v151 = plan(151, v150, new_release)
+        with self.assertRaisesRegex(p.Refused, "offline cutover"):
+            p.confirm_transition(v151_path, json.dumps(v151).encode())
+        p.confirm_transition(v151_path, json.dumps(v151).encode(), offline=True)
+        for mutation in (
+            lambda doc: doc.update({"x-hookah-sql-manifest": "0"*64}),
+            lambda doc: doc["x-hookah-transition"].update({p.BRANDING_APPROVAL: True}),
+            lambda doc: doc["services"]["backend"]["environment"].update(VENUE_BRANDING_ENABLED="false"),
+            lambda doc: doc["services"]["backend"]["environment"].update(AI_ASSISTANT_ENABLED="true"),
+            lambda doc: doc["services"]["backend"]["environment"].update(BOOKING_REMINDER_WORKER_ENABLED="true"),
+        ):
+            changed = copy.deepcopy(v151)
+            mutation(changed)
+            with self.assertRaises(p.Refused):
+                p.confirm_transition(v151_path, json.dumps(changed).encode(), offline=True)
+        v151_path.write_text(json.dumps(v151))
+        newer = dict(self.release, revision="4"*40,
+                     image="ghcr.io/koteev-m/hookah_bot/backend@sha256:" + "4"*64)
+        after = plan(151, v151, newer)
+        self.assertTrue(p.branding_enabled(after))
+        p.confirm_transition(v151_path, json.dumps(after).encode())
+        with self.assertRaisesRegex(p.Refused, "no reviewed strict migration contract"):
+            p.confirm_transition(v151_path, json.dumps(after).encode(), offline=True)
+        with self.assertRaisesRegex(p.Refused, "no reviewed strict migration contract"):
+            p.strict_transition(149, 151)
+        self.assertNotIn("billing_invoice_corrections", p.recovery_admission_sql(151))
+        self.assertIn("venue_branding_assets", p.recovery_admission_sql(151))
+        self.assertNotIn("billing_invoice_corrections", p.recovery_admission_sql(150))
+
     def test_rejects_green_ci_for_other_branch_without_downloading(self):
         run = {"id": 10, "repository": {"full_name": p.REPO}, "head_repository": {"full_name": p.REPO},
                "event": "push", "head_branch": "other", "head_sha": self.release["revision"],

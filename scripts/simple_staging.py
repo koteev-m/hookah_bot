@@ -236,6 +236,19 @@ def history_for(rows):
 
 
 # These PostgreSQL versions require fencing all older writers before migration.
+BILLING_CUTOVER = '150:151'
+BILLING_CUTOVER_MANIFESTS = (
+    '8ff21a3406525783f8b71064b9f6208fce6c4eb960bed0a1d2595b3fd2694164',
+    'a1840ac18269916ffe7c06d81552bed4f3a3a65524777db7f485bc8ed20cb45e',
+)
+BILLING_CUTOVER_SQL = {
+    'participation-inventory.sql':
+        'e53e36032dea12b55a91d5e5200173713068bd9caed72d28b8b9bdae899c592b',
+    'billing-corrections-schema.sql':
+        '0480c5ae0b03dfc9fab49e8a6e18d9f2ebd6fb8fe879a2e9360a7adc2627c09b',
+    'billing-corrections-pristine.sql':
+        'f0e039c56b568b39c5b278223e4fd898c348a77c14dd9351ac0cb7977443f51c',
+}
 OFFLINE_CUTOVER_VERSIONS = frozenset({144, 145, 146, 147})
 
 
@@ -244,6 +257,7 @@ def compatibility(old, new, review=None):
     if new != old:
         require(not any(row['version'] in OFFLINE_CUTOVER_VERSIONS for row in new[len(old):]),
                 'PARTICIPATION_OFFLINE_CUTOVER_REQUIRED')
+        require(all(row['version'] != 151 for row in new[len(old):]), 'BILLING_OFFLINE_CUTOVER_REQUIRED')
         require(review is not None and review.get('from_manifest') == digest(old)
                 and review.get('to_manifest') == digest(new)
                 and review.get('backward_compatible') is True
@@ -439,6 +453,12 @@ PARTICIPATION_TARGET = ('581ee73b26805acb150a5765ffa2839cbbeb3da4',
 def participation_identity(image):
     require(re.fullmatch(IMAGE_RE, image['image']), 'CUTOVER_IMAGE_REFERENCE_INVALID')
     return image['revision'], image['image'].split('@')[-1], digest(image['manifest'])
+
+
+def billing_cutover_manifests(old, new):
+    require(len(old) == 150 and len(new) == 151 and new[:150] == old
+            and (digest(old), digest(new)) == BILLING_CUTOVER_MANIFESTS,
+            'BILLING_CUTOVER_MANIFEST_MISMATCH')
 
 
 class Staging(PdfWorkerAdmission):
@@ -806,8 +826,9 @@ class Staging(PdfWorkerAdmission):
     def participation_backends(self):
         return [c for c in self.containers() if c['Config']['Labels']['com.docker.compose.service'] == 'backend']
 
-    def quiet_database(self, state):
-        require(self.binding_matches(state['binding']) and self.history() == history_for(state['previous']['manifest']),
+    def quiet_database(self, state, *, migrated=False):
+        reference = state['target' if migrated else 'previous']
+        require(self.binding_matches(state['binding']) and self.history() == history_for(reference['manifest']),
                 'CUTOVER_SOURCE_DATABASE_CHANGED')
         require(self.db("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() "
                         "AND backend_type='client backend' AND pid<>pg_backend_pid()") == '0',
@@ -841,43 +862,117 @@ class Staging(PdfWorkerAdmission):
         return self.db("SELECT md5(jsonb_agg(to_jsonb(h) ORDER BY installed_rank)::text) "
                        "FROM flyway_schema_history h WHERE version::int <= 143")
 
-    def begin_participation(self, st, record, user, smoke_port):
+    def billing_cutover_files(self):
+        files = {}
+        for name, checksum in BILLING_CUTOVER_SQL.items():
+            path = self.root / name
+            st = path.lstat()
+            require(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
+                    and not st.st_mode & 0o077, 'BILLING_CUTOVER_SQL_NOT_PRIVATE')
+            raw = path.read_bytes()
+            require(hashlib.sha256(raw).hexdigest() == checksum, 'BILLING_CUTOVER_SQL_CHANGED')
+            files[name] = raw
+        return files
+
+    def billing_cutover_query(self, files, name):
+        return self.compose('exec', '-T', 'postgres', 'psql', '-XqAtw', '-v', 'ON_ERROR_STOP=1',
+                            '-v', 'cutover_from=150', '-U', 'hookah', '-d', 'hookah',
+                            payload=files[name])
+
+    def billing_cutover_inventory(self, files):
+        result = self.billing_cutover_query(files, 'participation-inventory.sql')
+        require(bool(result), 'BILLING_CUTOVER_EMPTY_INVENTORY')
+        return hashlib.sha256(result).hexdigest()
+
+    def verify_billing_cutover(self, st, files):
+        require(self.billing_cutover_inventory(files) == st['historical_rows'],
+                'CUTOVER_HISTORICAL_ROWS_CHANGED')
+        for name in ('billing-corrections-schema.sql', 'billing-corrections-pristine.sql'):
+            require(self.billing_cutover_query(files, name).strip() == b't',
+                    'BILLING_CUTOVER_SCHEMA_OR_OPERATIONS_CHANGED')
+
+    def open_billing_product(self, st, target, product, files):
+        apps = self.participation_backends()
+        require(len(apps) <= 1, 'CUTOVER_UNKNOWN_WRITER')
+        if apps and apps[0]['Id'] == st['smoke_container']:
+            smoke = self.cutover_backend(target, st['smoke_user'], st['smoke_port'])
+            self.run(['docker', 'update', '--restart=no', smoke['Id']])
+            if smoke['State']['Running']:
+                self.run(['docker', 'stop', '--time', '30', smoke['Id']])
+            self.run(['docker', 'rm', smoke['Id']])
+            apps = self.participation_backends()
+            require(not apps, 'CUTOVER_SMOKE_WRITER_REMAINS')
+
+        if not apps:
+            self.quiet_database(st, migrated=True)
+            self.verify_billing_cutover(st, files)
+            atomic(self.compose_file, product)
+            self.compose('up', '--no-start', '--no-deps', '--pull', 'never', 'backend')
+
+        require(digest(private_json(self.compose_file)) == digest(product), 'CUTOVER_COMPOSE_CHANGED')
+        app = self.cutover_backend(target)
+        require(app['Id'] != st['smoke_container'], 'CUTOVER_SMOKE_WRITER_REMAINS')
+        if app['State']['Status'] == 'created':
+            self.quiet_database(st, migrated=True)
+            self.verify_billing_cutover(st, files)
+            self.run(['docker', 'start', app['Id']])
+        else:
+            require(app['State']['Running'], 'CUTOVER_PRODUCT_OUTCOME_UNKNOWN')
+
+    def begin_participation(self, st, record, user, smoke_port, *, strict=None, attempt=None):
         self.check_smoke_port(smoke_port)
         self.require_free_smoke_port(smoke_port)
         old = st['target']
-        require(participation_identity(old) == PARTICIPATION_SOURCE and
-                digest(private_json(self.compose_file)) == st['compose_hash'], 'CUTOVER_SOURCE_MISMATCH')
+        require(digest(private_json(self.compose_file)) == st['compose_hash'], 'CUTOVER_SOURCE_MISMATCH')
+        if strict == BILLING_CUTOVER:
+            require(len(old['manifest']) == 150 and digest(old['manifest']) == BILLING_CUTOVER_MANIFESTS[0],
+                    'CUTOVER_SOURCE_MISMATCH')
+            self.billing_cutover_files()
+        else:
+            require(participation_identity(old) == PARTICIPATION_SOURCE, 'CUTOVER_SOURCE_MISMATCH')
         require(self.config['runtime'].get(PDF_FLAG) == 'true', 'CUTOVER_PDF_REQUIRED')
         self.observe(old, st['binding']); self.ready(old)
-        require(record and record.get('ci_run') == 45891729670 and record.get('revision') == PARTICIPATION_TARGET[0]
-                and record.get('image') == 'ghcr.io/koteev-m/hookah_bot/backend@' + PARTICIPATION_TARGET[1],
-                'CUTOVER_CANDIDATE_MISMATCH')
+        if strict == BILLING_CUTOVER:
+            require(type(attempt) is int and attempt > 0 and record and record['revision'] != old['revision']
+                    and record['image'] != old['image'], 'CUTOVER_CANDIDATE_MISMATCH')
+        else:
+            require(record and record.get('ci_run') == 45891729670 and record.get('revision') == PARTICIPATION_TARGET[0]
+                    and record.get('image') == 'ghcr.io/koteev-m/hookah_bot/backend@' + PARTICIPATION_TARGET[1],
+                    'CUTOVER_CANDIDATE_MISMATCH')
         source_info = self.inspect_image(old['image'], pull=False)
         labels = source_info['Config'].get('Labels', {})
         require(source_info['Id'] == old['id'] and labels.get('org.opencontainers.image.revision') == old['revision']
                 and labels.get('org.opencontainers.image.source') == SOURCE, 'CUTOVER_SOURCE_IMAGE_CHANGED')
         require(re.fullmatch(r'17[0-9]{4}', self.db('SHOW server_version_num')),
                 'CUTOVER_POSTGRES_17_REQUIRED')
-        new = self.candidate(record, expected_attempt=2)
-        require(participation_identity(new) == PARTICIPATION_TARGET and new['manifest'][:143] == old['manifest'],
-                'CUTOVER_TARGET_MISMATCH')
+        new = self.candidate(record, expected_attempt=attempt if strict else 2)
+        if strict:
+            billing_cutover_manifests(old['manifest'], new['manifest'])
+        else:
+            require(participation_identity(new) == PARTICIPATION_TARGET and new['manifest'][:143] == old['manifest'],
+                    'CUTOVER_TARGET_MISMATCH')
         self.require_free_smoke_port(smoke_port)
         st = dict(status='APPLYING', operation=uuid.uuid4().hex, action='participation-cutover', phase='FENCE', target=new,
                   previous=old, binding=st['binding'], runtime_hash=st['runtime_hash'],
                   previous_runtime_hash=st['runtime_hash'], config_binding=st['config_binding'],
                   compose_hash=st['compose_hash'], smoke_user=user, smoke_port=smoke_port,
                   old_backend=self.participation_backends()[0]['Id'])
+        if strict:
+            st.update(strict_transition=strict, ci_attempt=attempt)
         self.save(st)
         return st
 
-    def participation(self, action, record, user, operation, *, smoke_port=None):
+    def participation(self, action, record, user, operation, *, smoke_port=None, strict=None, attempt=None):
         self.host_check()
         st = self.state()
+        require(strict in (None, BILLING_CUTOVER) and (attempt is None or strict == BILLING_CUTOVER),
+                'CUTOVER_OPTIONS_INVALID')
         require(st and st['config_binding'] == self.config_binding() and
                 st['runtime_hash'] == digest(self.config['runtime']), 'CUTOVER_CONFIG_CHANGED')
         if (action == 'participation-open' and st.get('action') == 'participation-cutover'
                 and st['status'] == 'SUCCESS' and st.get('phase') == 'COMPLETE'):
-            require(operation == st['operation'] and record is None and user is None and smoke_port is None,
+            require(operation == st['operation'] and record is None and user is None and smoke_port is None
+                    and strict is None and attempt is None,
                     'CUTOVER_RESUME_ID_REQUIRED')
             require(digest(private_json(self.compose_file)) == st['compose_hash'], 'CUTOVER_COMPOSE_CHANGED')
             self.observe(st['target'], st['binding']); self.ready(st['target'])
@@ -887,17 +982,26 @@ class Staging(PdfWorkerAdmission):
         if st.get('action') != 'participation-cutover' or st['status'] == 'SUCCESS':
             require(action == 'participation-cutover' and st['status'] == 'SUCCESS' and not operation
                     and isinstance(user, str) and re.fullmatch(r'[1-9][0-9]{0,17}', user), 'CUTOVER_ADMISSION_REQUIRED')
-            st = self.begin_participation(st, record, user, smoke_port)
+            if strict:
+                st = self.begin_participation(st, record, user, smoke_port, strict=strict, attempt=attempt)
+            else:
+                st = self.begin_participation(st, record, user, smoke_port)
         else:
-            require(operation == st['operation'] and record is None and user is None and smoke_port is None,
+            require(operation == st['operation'] and record is None and user is None and smoke_port is None
+                    and strict is None and attempt is None,
                     'CUTOVER_RESUME_ID_REQUIRED')
 
         smoke_port = st.get('smoke_port')
         self.check_smoke_port(smoke_port)
         target, binding = st['target'], st['binding']
-        require(participation_identity(target) == PARTICIPATION_TARGET and
-                participation_identity(st['previous']) == PARTICIPATION_SOURCE and self.binding_matches(binding),
-                'CUTOVER_BINDING_CHANGED')
+        files = None
+        if st.get('strict_transition') == BILLING_CUTOVER:
+            billing_cutover_manifests(st['previous']['manifest'], target['manifest'])
+            files = self.billing_cutover_files()
+        else:
+            require('strict_transition' not in st and participation_identity(target) == PARTICIPATION_TARGET
+                    and participation_identity(st['previous']) == PARTICIPATION_SOURCE, 'CUTOVER_BINDING_CHANGED')
+        require(self.binding_matches(binding), 'CUTOVER_BINDING_CHANGED')
         smoke = self.participation_document(target, st['smoke_user'], smoke_port)
         product = self.document(target)
         fenced = self.document(st['previous'])
@@ -929,17 +1033,20 @@ class Staging(PdfWorkerAdmission):
                 self.run(['docker', 'stop', '--time', '30', app['Id']])
                 self.run(['docker', 'rm', app['Id']])
             self.quiet_database(st)
-            st['historical_rows'] = self.participation_history()
+            st['historical_rows'] = self.billing_cutover_inventory(files) if files else self.participation_history()
             st['backup'] = self.backup(binding)
             st['compose_hash'] = digest(fenced)
             checkpoint('PREPARE')
-            # Give the operator a fenced V143 recovery point to retain off-host.
+            # Give the operator the fenced source recovery point to retain off-host.
             return {'operation': st['operation'], 'status': st['status'], 'phase': 'PREPARE',
                     'backup': st['backup']['path'], 'sha256': st['backup']['sha256'], 'smoke_port': smoke_port}
         if st['phase'] == 'PREPARE':
             self.require_free_smoke_port(smoke_port)
             self.quiet_database(st)
             self.verify_participation_backup(st)
+            if files:
+                require(self.billing_cutover_inventory(files) == st['historical_rows'],
+                        'CUTOVER_HISTORICAL_ROWS_CHANGED')
             atomic(self.compose_file, smoke)
             self.compose('up', '-d', '--no-deps', '--pull', 'never', '--wait', 'pdf-worker')
             self.compose('up', '--no-start', '--no-deps', '--pull', 'never', 'backend')
@@ -954,13 +1061,19 @@ class Staging(PdfWorkerAdmission):
             if app['State']['Status'] == 'created':
                 self.verify_participation_backup(st)
                 self.quiet_database(st)
+                if files:
+                    require(self.billing_cutover_inventory(files) == st['historical_rows'],
+                            'CUTOVER_HISTORICAL_ROWS_CHANGED')
                 self.require_free_smoke_port(smoke_port)
                 self.run(['docker', 'start', app['Id']])
             else:
                 require(app['State']['Running'], 'CUTOVER_START_OUTCOME_UNKNOWN')
             self.ready(target, smoke_port=smoke_port)
             self.observe(target, binding, smoke_user=st['smoke_user'], smoke_port=smoke_port)
-            require(self.participation_history() == st['historical_rows'], 'CUTOVER_HISTORICAL_ROWS_CHANGED')
+            if files:
+                self.verify_billing_cutover(st, files)
+            else:
+                require(self.participation_history() == st['historical_rows'], 'CUTOVER_HISTORICAL_ROWS_CHANGED')
             checkpoint('ACCEPTANCE')
         if action == 'participation-open' and st['phase'] == 'ACCEPTANCE':
             self.ready(target, smoke_port=smoke_port)
@@ -970,15 +1083,18 @@ class Staging(PdfWorkerAdmission):
         if st['phase'] == 'OPENING':
             require(action == 'participation-open', 'CUTOVER_OPEN_CONFIRMATION_REQUIRED')
             require(self.history() == history_for(target['manifest']), 'CUTOVER_HISTORY_CHANGED')
-            atomic(self.compose_file, product)
-            apps = self.participation_backends()
-            if not apps or (len(apps) == 1 and apps[0]['Id'] == st['smoke_container']):
-                self.compose('up', '--no-start', '--no-deps', '--pull', 'never', 'backend')
-            app = self.cutover_backend(target)
-            if app['State']['Status'] == 'created':
-                self.run(['docker', 'start', app['Id']])
+            if files:
+                self.open_billing_product(st, target, product, files)
             else:
-                require(app['State']['Running'], 'CUTOVER_PRODUCT_OUTCOME_UNKNOWN')
+                atomic(self.compose_file, product)
+                apps = self.participation_backends()
+                if not apps or (len(apps) == 1 and apps[0]['Id'] == st['smoke_container']):
+                    self.compose('up', '--no-start', '--no-deps', '--pull', 'never', 'backend')
+                app = self.cutover_backend(target)
+                if app['State']['Status'] == 'created':
+                    self.run(['docker', 'start', app['Id']])
+                else:
+                    require(app['State']['Running'], 'CUTOVER_PRODUCT_OUTCOME_UNKNOWN')
             self.ready(target); self.observe(target, binding)
             st['compose_hash'] = digest(product)
             st['status'] = 'SUCCESS'
@@ -1009,6 +1125,8 @@ def main():
     parser.add_argument('--smoke-user')
     parser.add_argument('--smoke-port', type=int, help='loopback port for a new participation cutover')
     parser.add_argument('--operation')
+    parser.add_argument('--strict-transition', choices=[BILLING_CUTOVER])
+    parser.add_argument('--attempt', type=int)
     parser.add_argument('--candidate', type=Path)
     parser.add_argument('--compatibility-review', type=Path)
     parser.add_argument('--apply-config', action='store_true')
@@ -1021,6 +1139,9 @@ def main():
     args = parser.parse_args()
     try:
         require(args.smoke_port is None or args.action == 'participation-cutover', 'CUTOVER_OPTIONS_INVALID')
+        require((args.strict_transition is None and args.attempt is None) or
+                (args.action == 'participation-cutover' and args.strict_transition and args.attempt and args.attempt > 0),
+                'CUTOVER_OPTIONS_INVALID')
         if args.action == 'verify-ci':
             result = verify_ci(args.revision or '', args.ci_run or '')
         else:
@@ -1050,8 +1171,10 @@ def main():
                 require(args.action not in ('install', 'deploy') or record is not None, 'CANDIDATE_REQUIRED')
                 if args.action in ('participation-cutover', 'participation-open'):
                     require(not args.apply_config and review is None, 'CUTOVER_OPTIONS_INVALID')
+                    options = (dict(strict=args.strict_transition, attempt=args.attempt)
+                               if args.strict_transition else {})
                     result = runtime.participation(args.action, record, args.smoke_user, args.operation,
-                                                   smoke_port=args.smoke_port)
+                                                   smoke_port=args.smoke_port, **options)
                 elif args.action == 'inspect':
                     runtime.host_check()
                     require(record is not None, 'CANDIDATE_REQUIRED')

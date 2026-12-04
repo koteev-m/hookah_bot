@@ -16,7 +16,7 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
-from production_profile import GATE, RESTORABLE_SCHEMAS, Refused, check_history, require
+from production_profile import BILLING_CORRECTIONS_CONTRACT, BILLING_CORRECTIONS_SCHEMA, GATE, RESTORABLE_SCHEMAS, Refused, check_history, require
 import media_backup
 
 LABEL = "club.hookahtootah.production.restore-attempt"
@@ -218,7 +218,11 @@ def load_database(point, identity, cid, database, sql):
         finally:
             decrypt.stdout.close()
         require(decrypt.wait() == 0, "age authentication failed")
-    check_history(docker(*sql, payload=(HERE / "history.sql").read_bytes()), [point_schema(point)])
+    schema = point_schema(point)
+    check_history(docker(*sql, payload=(HERE / "history.sql").read_bytes()), [schema])
+    if schema == BILLING_CORRECTIONS_SCHEMA:
+        require(docker(*sql, payload=(HERE / BILLING_CORRECTIONS_CONTRACT).read_bytes()) == "t",
+                "restored billing invoice correction schema differs")
     docker("exec", cid, "pg_amcheck", "--install-missing", "-U", "postgres", "-d", database)
 
 
