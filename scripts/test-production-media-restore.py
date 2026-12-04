@@ -14,7 +14,7 @@ import time
 from unittest.mock import patch
 from uuid import UUID
 
-from production_profile import (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, PROFILE, ROOT, Refused,
+from production_profile import (BILLING_CORRECTIONS_CONTRACT, BILLING_CORRECTIONS_SCHEMA, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, PROFILE, ROOT, Refused,
                                 recovery_admission_sql, require, require_empty_enrollment, strict_transition)
 
 sys.path.insert(0, str(PROFILE))
@@ -589,15 +589,93 @@ def rehearse_branding(root, image):
     print("PASS V149→V150 unchanged data, encrypted recovery, closed branding, suppression and repair")
 
 
+def rehearse_billing_corrections(root, image):
+    identity = root / "billing-fixture.agekey"
+    subprocess.run(["age-keygen", "-o", identity], check=True, stderr=subprocess.DEVNULL)
+    recipient = subprocess.check_output(["age-keygen", "-y", identity], text=True).strip()
+    source, target = VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA
+    contract = strict_transition(source, target)
+    cold, populated = root / "billing-v150", root / "billing-v151"
+    media_key = f"venue-info/{UUID(int=91)}.jpg"
+
+    with migrated_source(root, image, source) as cid:
+        venue = sql(cid, "INSERT INTO venues(name,status) VALUES('Billing history','DRAFT') RETURNING id")
+        asset = str(UUID(int=91))
+        sql(cid, f"""INSERT INTO venue_branding_assets(id,venue_id,object_key,size_bytes,mime_type,checksum_sha256)
+                    VALUES ('{asset}',{venue},'{media_key}',{len(media_key)},'image/jpeg','{sha(media_key.encode())}');
+                    INSERT INTO venue_branding(venue_id,revision,accent,crop_x,crop_y,logo_id)
+                    VALUES ({venue},1,'warm',50,50,'{asset}')""")
+        def invoice(start, end, price, status):
+            return sql(cid, "INSERT INTO billing_invoices(venue_id,period_start,period_end,due_at,"
+                       "amount_minor,currency,description,provider,status) "
+                       f"VALUES ({venue},'{start}','{end}','{start}',{price},'RUB','fixture','FAKE','{status}') RETURNING id")
+
+        paid = invoice("2026-01-01", "2026-01-31", 12500, "PAID")
+        original = invoice("2026-02-01", "2026-02-28", 9500, "OPEN")
+        sql(cid, f"""INSERT INTO billing_payments(invoice_id,provider,provider_event_id,
+                    amount_minor,currency,status,occurred_at) VALUES
+                    ({paid},'FAKE','payment-history',12500,'RUB','SUCCEEDED','2026-01-02')""")
+        def preserved():
+            return sql(cid, f"\\set cutover_from {source}\n" + (PROFILE / contract.inventory_sql).read_text())
+
+        inventory = preserved()
+        media_rows = media_backup.inventory(sql(cid, media_backup.inventory_sql(source)), source)
+        cold_pin = capture(cold, cid, recipient, image, include_bytes=True, schema=source)
+
+        migrate_source(root, cid, target)
+        require(preserved() == inventory, "V151 changed historical finance, media or Flyway records")
+        require(sql(cid, (PROFILE / contract.pristine_sql).read_text()) == "t", "V151 operation ledger is not pristine")
+        schema_sql = (PROFILE / BILLING_CORRECTIONS_CONTRACT).read_text()
+        require(sql(cid, schema_sql) == "t", "V151 catalog proof failed")
+        require(media_backup.inventory(sql(cid, media_backup.inventory_sql(target)), target) == media_rows
+                and set(media_rows) == {media_key} and not media_rows[media_key][3],
+                "V151 changed the V150 media inventory or private object policy")
+
+        sql(cid, f"UPDATE billing_invoices SET status='VOID' WHERE id={original}")
+        replacement = invoice("2026-02-01", "2026-02-28", 11000, "OPEN")
+        key = str(UUID(int=151))
+        sql(cid, f"""INSERT INTO billing_invoice_corrections(
+                    operation_key,invoice_id,actor_user_id,request_fingerprint,replacement_invoice_id)
+                    VALUES ('{key}',{original},42,'{'a' * 64}',{replacement})""")
+        pin = capture(populated, cid, recipient, image, include_bytes=True, schema=target)
+        sql(cid, "ALTER TABLE billing_invoices DROP CONSTRAINT uq_billing_invoices_active_period")
+        require(sql(cid, schema_sql) == "f", "V151 schema proof accepted a missing active period constraint")
+
+    assertions = root / "billing-restored.sql"
+    assertions.write_text(f"""DO $$ BEGIN
+        IF NOT EXISTS (SELECT FROM billing_invoices WHERE id={paid} AND status='PAID' AND amount_minor=12500)
+           OR NOT EXISTS (SELECT FROM billing_payments WHERE invoice_id={paid} AND provider_event_id='payment-history'
+                          AND amount_minor=12500 AND status='SUCCEEDED')
+           OR NOT EXISTS (SELECT FROM billing_invoices WHERE id={original} AND status='VOID' AND amount_minor=9500)
+           OR NOT EXISTS (SELECT FROM billing_invoices WHERE id={replacement} AND status='OPEN' AND amount_minor=11000)
+           OR NOT EXISTS (SELECT FROM billing_invoice_corrections WHERE operation_key='{key}'
+                          AND invoice_id={original} AND actor_user_id=42 AND request_fingerprint='{'a' * 64}'
+                          AND replacement_invoice_id={replacement})
+        THEN RAISE EXCEPTION 'restored billing history differs'; END IF;
+    END $$;
+    """)
+    options = {"env": dict(os.environ, XDG_STATE_HOME=str(root)), "check": True}
+    subprocess.run(["bash", PROFILE / "restore-test.sh", cold, identity, image,
+                    "--point-sha256", cold_pin, "--release-json"], **options)
+    subprocess.run(["bash", PROFILE / "restore-test.sh", populated, identity, image, assertions,
+                    "--point-sha256", pin], **options)
+    print("PASS V150→V151 preserved history, catalog proof, unchanged media and encrypted restore of populated ledger")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("postgres_image", help="locally cached official PostgreSQL 17 linux/amd64 digest")
-    parser.add_argument("--branding-only", action="store_true", help="run only the V149→V150 rehearsal")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--branding-only", action="store_true", help="run only the V149→V150 rehearsal")
+    mode.add_argument("--billing-only", action="store_true", help="run only the V150→V151 rehearsal")
     args = parser.parse_args()
     image = args.postgres_image
     require(re.fullmatch(recovery.PG_REF, image), "immutable PostgreSQL fixture image required")
     with tempfile.TemporaryDirectory(prefix="ht-media-recovery-") as temp:
-        if not args.branding_only:
+        if not args.branding_only and not args.billing_only:
             rehearse(Path(temp), image)
             rehearse_menu_photos(Path(temp), image)
-        rehearse_branding(Path(temp), image)
+        if not args.billing_only:
+            rehearse_branding(Path(temp), image)
+        if not args.branding_only:
+            rehearse_billing_corrections(Path(temp), image)

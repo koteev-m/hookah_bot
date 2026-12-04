@@ -385,16 +385,22 @@ class SubscriptionResumeConflictException(message: String) : ApiException(
     message = message,
 )
 
+class BillingInvoiceCorrectionConflict(message: String) : ApiException(
+    code = "BILLING_INVOICE_CORRECTION_CONFLICT",
+    httpStatus = HttpStatusCode.Conflict,
+    message = message,
+)
+
 class BillingOperationConflictException : ApiException(
     code = "BILLING_OPERATION_CONFLICT",
     httpStatus = HttpStatusCode.Conflict,
-    message = "Ключ операции уже использован для другого начисления.",
+    message = "Ключ операции уже использован для другого изменения.",
 )
 
 class BillingOperationKeyRequiredException : ApiException(
     code = "BILLING_OPERATION_KEY_REQUIRED",
     httpStatus = HttpStatusCode(428, "Precondition Required"),
-    message = "Обновите Mini App и повторите начисление. Требуется Idempotency-Key.",
+    message = "Обновите Mini App и повторите операцию. Требуется Idempotency-Key.",
 )
 
 class VisitVersionRequiredException : ApiException(

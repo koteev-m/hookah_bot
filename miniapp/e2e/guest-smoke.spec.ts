@@ -19838,6 +19838,74 @@ test('platform billing keeps the courtesy key through response loss and refresh'
   expect(prompts.map(message => message.split(' ')[0])).toEqual(['Добавить', 'Повторить', 'Добавить'])
 })
 
+test('platform invoice correction retries the same command after lost response and history refresh', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const original = buildBillingOverview()
+  const invoice = original.invoices[0]
+  const preview = {
+    invoiceId: invoice.id,
+    invoiceStatus: 'OPEN',
+    original: { periodStart: invoice.periodStart, periodEnd: invoice.periodEnd, amountMinor: invoice.amountMinor, currency: invoice.currency },
+    replacement: { periodStart: '2026-07-04', periodEnd: '2026-08-03', amountMinor: 150000, currency: 'RUB' },
+    courtesyUntil: '2026-07-03'
+  }
+  await mockPlatformBillingApi(page, { manualOnly: true })
+  let corrected = false
+  const calls: { key: string; body: unknown }[] = []
+  await page.route('**/api/platform/venues/1/billing', async route => {
+    const replacement = { ...invoice, id: 99, ...preview.replacement }
+    await route.fulfill(jsonResponse({
+      ...original,
+      invoiceCorrectionAvailable: true,
+      invoices: corrected ? [replacement] : [invoice],
+      payableInvoice: corrected ? replacement : invoice
+    }))
+  })
+  await page.route(`**/api/platform/venues/1/billing/invoices/${invoice.id}/correction**`, async route => {
+    if (route.request().method() === 'GET') {
+      expect(new URL(route.request().url()).searchParams.get('courtesyDays')).toBe('3')
+      await route.fulfill(jsonResponse(preview))
+      return
+    }
+    calls.push({ key: route.request().headers()['idempotency-key'], body: route.request().postDataJSON() })
+    corrected = true
+    if (calls.length === 1) await route.abort()
+    else await route.fulfill(jsonResponse({ voidedInvoiceId: invoice.id, replacementInvoiceId: 99 }))
+  })
+  const enter = async () => {
+    await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+    await page.getByRole('button', { name: 'Открыть' }).click()
+  }
+  await enter()
+  await page.getByRole('button', { name: 'Исправить счёт', exact: true }).click()
+  await page.getByLabel('Причина исправления').fill('Сбой сервиса')
+  await page.getByLabel('Бесплатные дни при пересечении со счётом').fill('3')
+  const prompt = page.waitForEvent('dialog')
+  await Promise.all([
+    prompt.then(async dialog => {
+      expect(dialog.message()).toContain('будет аннулирован')
+      expect(dialog.message()).toContain('04.07.2026')
+      await dialog.accept()
+    }),
+    page.getByRole('button', { name: 'Проверить исправление' }).click()
+  ])
+  await expect(page.getByRole('button', { name: 'Повторить исправление' })).toBeEnabled()
+  expect(calls).toHaveLength(1)
+
+  await page.reload()
+  await enter()
+  await expect(page.getByText(`Счёт #${invoice.id} · Открыт`)).toHaveCount(0)
+  await page.getByRole('button', { name: `Проверить исход исправления счёта #${invoice.id}` }).click()
+  await page.getByLabel('Причина исправления').fill('Сбой сервиса')
+  await page.getByRole('button', { name: 'Повторить исправление' }).click()
+  await expect(page.getByText(`Счёт #${invoice.id} аннулирован. Новый счёт #99.`)).toBeVisible()
+  await expect(page.getByRole('button', { name: /Проверить исход исправления счёта/ })).toHaveCount(0)
+  expect(calls).toHaveLength(2)
+  expect(calls[0].key).toMatch(/^[0-9a-f-]{36}$/)
+  expect(calls[1]).toEqual(calls[0])
+  expect(calls[0].body).toEqual({ reason: 'Сбой сервиса', expected: preview, courtesyDays: 3 })
+})
+
 test('platform billing cockpit explains missing setup before checkout', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   await mockPlatformBillingApi(page, {

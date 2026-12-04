@@ -816,7 +816,9 @@ MUST:
 - Payment/support problems route through `SUPPORT_TICKET` / Platform Support Center when platform-scoped.
 SHOULD:
 - Billing events log; self-serve invoice link generation.
-- Follow-up: audited invoice void/reissue for open future invoice conflicts after courtesy adjustments.
+- Platform Owner can preview and confirm correction of an unpaid manual subscription invoice,
+  including a future invoice that conflicts with courtesy days. The operation preserves paid
+  history and records the result for safe replay. [Billing correction](PLATFORM_COCKPIT.md#correcting-an-unpaid-subscription-invoice).
 - Follow-up: distinguish billing-created from manual `SUSPENDED_BY_PLATFORM` before broader auto-reactivation.
 
 ## Block 13 — Analytics/KPI/events

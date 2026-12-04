@@ -16,6 +16,8 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import javax.sql.DataSource
 
+internal class BillingPeriodCoveredException : RuntimeException()
+
 class BillingInvoiceRepository(private val dataSource: DataSource?) {
     suspend fun createInvoice(
         venueId: Long,
@@ -40,6 +42,17 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
                     val initialAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
+                        lockBillingVenue(connection, venueId)
+                        val exact = loadInvoiceByPeriod(connection, venueId, periodStart, periodEnd)
+                        val existing =
+                            exact ?: findActiveInvoiceOverlapping(connection, venueId, periodStart, periodEnd)
+                        if (existing != null) {
+                            connection.commit()
+                            return@withContext existing
+                        }
+                        if (coveredByCourtesy(connection, venueId, periodStart, periodEnd)) {
+                            throw BillingPeriodCoveredException()
+                        }
                         val insertedId =
                             insertInvoice(
                                 connection = connection,
@@ -69,7 +82,7 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
                     } catch (e: CancellationException) {
                         rollbackBestEffort(connection)
                         throw e
-                    } catch (e: SQLException) {
+                    } catch (e: Throwable) {
                         rollbackBestEffort(connection)
                         throw e
                     } finally {
@@ -82,25 +95,17 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
         }
     }
 
+    internal suspend fun <T> withMutation(
+        venueId: Long,
+        block: (Connection) -> T,
+    ): T = BillingAdjustmentRepository(dataSource).withVenueTransaction(venueId, block)
+
     suspend fun markInvoicePastDue(invoiceId: Long): Boolean {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use { connection ->
-                    connection.prepareStatement(
-                        """
-                        UPDATE billing_invoices
-                        SET status = ?,
-                            updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
-                          AND status = ?
-                        """.trimIndent(),
-                    ).use { statement ->
-                        statement.setString(1, InvoiceStatus.PAST_DUE.dbValue)
-                        statement.setLong(2, invoiceId)
-                        statement.setString(3, InvoiceStatus.OPEN.dbValue)
-                        statement.executeUpdate() > 0
-                    }
+                    markInvoicePastDue(connection, invoiceId)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -109,6 +114,25 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
             }
         }
     }
+
+    internal fun markInvoicePastDue(
+        connection: Connection,
+        invoiceId: Long,
+    ): Boolean =
+        connection.prepareStatement(
+            """
+            UPDATE billing_invoices
+            SET status = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+              AND status = ?
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setString(1, InvoiceStatus.PAST_DUE.dbValue)
+            statement.setLong(2, invoiceId)
+            statement.setString(3, InvoiceStatus.OPEN.dbValue)
+            statement.executeUpdate() > 0
+        }
 
     suspend fun markInvoicePaid(
         invoiceId: Long,
@@ -119,25 +143,7 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use { connection ->
-                    connection.prepareStatement(
-                        """
-                        UPDATE billing_invoices
-                        SET status = ?,
-                            paid_at = ?,
-                            updated_at = CURRENT_TIMESTAMP,
-                            updated_by_user_id = ?
-                        WHERE id = ?
-                          AND status IN (?, ?)
-                        """.trimIndent(),
-                    ).use { statement ->
-                        statement.setString(1, InvoiceStatus.PAID.dbValue)
-                        statement.setObject(2, LocalDateTime.ofInstant(paidAt, ZoneOffset.UTC))
-                        setLongOrNull(statement, 3, actorUserId)
-                        statement.setLong(4, invoiceId)
-                        statement.setString(5, InvoiceStatus.OPEN.dbValue)
-                        statement.setString(6, InvoiceStatus.PAST_DUE.dbValue)
-                        statement.executeUpdate() > 0
-                    }
+                    markInvoicePaid(connection, invoiceId, paidAt, actorUserId)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -146,6 +152,32 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
             }
         }
     }
+
+    internal fun markInvoicePaid(
+        connection: Connection,
+        invoiceId: Long,
+        paidAt: Instant,
+        actorUserId: Long?,
+    ): Boolean =
+        connection.prepareStatement(
+            """
+            UPDATE billing_invoices
+            SET status = ?,
+                paid_at = ?,
+                updated_at = CURRENT_TIMESTAMP,
+                updated_by_user_id = ?
+            WHERE id = ?
+              AND status IN (?, ?)
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setString(1, InvoiceStatus.PAID.dbValue)
+            statement.setObject(2, LocalDateTime.ofInstant(paidAt, ZoneOffset.UTC))
+            setLongOrNull(statement, 3, actorUserId)
+            statement.setLong(4, invoiceId)
+            statement.setString(5, InvoiceStatus.OPEN.dbValue)
+            statement.setString(6, InvoiceStatus.PAST_DUE.dbValue)
+            statement.executeUpdate() > 0
+        }
 
     suspend fun updateProviderDetails(
         invoiceId: Long,
@@ -164,7 +196,7 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
                             payment_url = ?,
                             provider_raw_payload = ?,
                             updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
+                        WHERE id = ? AND status <> 'VOID'
                         """.trimIndent(),
                     ).use { statement ->
                         setStringOrNull(statement, 1, providerInvoiceId)
@@ -435,6 +467,45 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
         }
     }
 
+    private fun coveredByCourtesy(
+        connection: Connection,
+        venueId: Long,
+        periodStart: LocalDate,
+        periodEnd: LocalDate,
+    ): Boolean =
+        connection.prepareStatement(
+            """
+            SELECT 1 FROM billing_adjustments
+            WHERE venue_id = ? AND kind = 'COURTESY_DAYS'
+              AND new_paid_through >= ? AND previous_paid_through < ?
+            """.trimIndent(),
+        ).use { query ->
+            query.setLong(1, venueId)
+            query.setObject(2, periodStart)
+            query.setObject(3, periodEnd)
+            query.executeQuery().use { it.next() }
+        }
+
+    private fun findActiveInvoiceOverlapping(
+        connection: Connection,
+        venueId: Long,
+        periodStart: LocalDate,
+        periodEnd: LocalDate,
+    ): BillingInvoice? =
+        connection.prepareStatement(
+            """
+            SELECT * FROM billing_invoices
+            WHERE venue_id = ? AND active_period_slot = 1 AND period_start <= ? AND period_end >= ?
+            ORDER BY period_start, id
+            LIMIT 1
+            """.trimIndent(),
+        ).use { query ->
+            query.setLong(1, venueId)
+            query.setObject(2, periodEnd)
+            query.setObject(3, periodStart)
+            query.executeQuery().use { if (it.next()) mapInvoice(it) else null }
+        }
+
     suspend fun listInvoicesByVenue(
         venueId: Long,
         status: InvoiceStatus?,
@@ -524,7 +595,7 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
         }
     }
 
-    private fun insertInvoice(
+    internal fun insertInvoice(
         connection: Connection,
         venueId: Long,
         periodStart: LocalDate,
@@ -568,6 +639,7 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
                     WHERE venue_id = ?
                       AND period_start = ?
                       AND period_end = ?
+                      AND active_period_slot = 1
                 )
                 """.trimIndent()
             } else {
@@ -589,7 +661,7 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
                     updated_by_user_id
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (venue_id, period_start, period_end) DO NOTHING
+                ON CONFLICT ON CONSTRAINT uq_billing_invoices_active_period DO NOTHING
                 """.trimIndent()
             }
         connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS).use { statement ->
@@ -622,16 +694,17 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
         }
     }
 
-    private fun loadInvoiceById(
+    internal fun loadInvoiceById(
         connection: Connection,
         invoiceId: Long,
+        forUpdate: Boolean = false,
     ): BillingInvoice? {
         connection.prepareStatement(
             """
             SELECT *
             FROM billing_invoices
             WHERE id = ?
-            """.trimIndent(),
+            """.trimIndent() + if (forUpdate) " FOR UPDATE" else "",
         ).use { statement ->
             statement.setLong(1, invoiceId)
             statement.executeQuery().use { rs ->
@@ -643,7 +716,7 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
         }
     }
 
-    private fun loadInvoiceByPeriod(
+    internal fun loadInvoiceByPeriod(
         connection: Connection,
         venueId: Long,
         periodStart: LocalDate,
@@ -656,6 +729,8 @@ class BillingInvoiceRepository(private val dataSource: DataSource?) {
             WHERE venue_id = ?
               AND period_start = ?
               AND period_end = ?
+            ORDER BY CASE WHEN active_period_slot = 1 THEN 0 ELSE 1 END, id DESC
+            LIMIT 1
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, venueId)

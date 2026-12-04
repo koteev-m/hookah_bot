@@ -54,12 +54,22 @@
 
 | ID | Feature | Priority | Current status | Blocking impact |
 | --- | --- | --- | --- | --- |
-| [`GROWTH-LOYALTY-PRODUCTIZE-001`](#growth-loyalty-productize-001) | Nth Hookah financial cycle | P1 | `PLANNED` | Local paid-lifecycle validation/review precedes separately authorized financial/device acceptance. |
+| [`GROWTH-LOYALTY-PRODUCTIZE-001`](#growth-loyalty-productize-001) | Nth Hookah financial cycle | P1 | `PLANNED` | Implementation is in the release line. The remaining live paid cycle and exact-unit correction limit full loyalty financial/device acceptance. |
 | [`GUEST-VISIT-COLD-RESTART-MANUAL-001`](#guest-visit-cold-restart-manual-001) | Guest visit after closing Telegram | P1 | `BLOCKED_BY_ENVIRONMENT` | Required on the repaired staging build before closing the reported iPhone regression. |
-| [`ORDER-CONTEXT-MANUAL-001`](#order-context-manual-001) | Guest order/tab authorization and monetary isolation | P0 privacy | `BLOCKED_BY_ENVIRONMENT` | The merged feature has green CI; staging privacy/order release evidence remains blocked by environment prerequisites. |
+| [`ORDER-CONTEXT-MANUAL-001`](#order-context-manual-001) | Guest order/tab authorization and monetary isolation | P0 privacy | `BLOCKED_BY_ENVIRONMENT` | Limits live two-account privacy and monetary-isolation acceptance for personal/shared bills and reuse of old visit context. |
 | [`REPEAT-MANUAL-001`](#repeat-manual-001) | Repeat as Template Phase 1 | P1 | `BLOCKED_BY_ENVIRONMENT` | Repeat production-readiness remains open for environment-dependent parity/privacy/context scenarios; independent bounded development may continue. |
 | [`CATALOG-SEARCH-MANUAL-001`](#catalog-search-manual-001) | Catalog Search and Filter Phase 1 | P2 | `BLOCKED_BY_ENVIRONMENT` | Does not block the current MVP/release; required before catalog pagination, ranking, map/geo or a large pilot rollout. |
 | [`STAFF-IDENTITY-MANUAL-001`](#staff-identity-manual-001) | Staff Identity create-from-member free-account scenario | P2 | `BLOCKED_BY_ENVIRONMENT` | Non-blocking coverage gap only; Identity Linking remains `DONE / MVP / STAGING-SMOKE-PASSED`. |
+
+## Reused acceptance and specific remainders
+
+| Path | Reuse | Remaining evidence |
+| --- | --- | --- |
+| `HT-MENU-ITEM-CARD-UX-01` | Owner confirmed the compact layout works in Telegram on iPhone at staging `c7d6a339963bf37ec75a0c2e1afd00e036dca046`. [Media evidence](MEDIA_STORAGE_UPLOAD.md) | Regress affected behavior on changes. A separate 7/7 protocol is unnecessary for the accepted layout. |
+| `HT-GROWTH-FAVORITE-MENU-SECTION-01` / `GROWTH-FAVORITE-MENU-001` | Menu Favorites section in PR #305 and prior browser evidence. Global Favorites and compact item details retain existing coverage. | Real Telegram for the later section where missing: first and last favorite, venue/user isolation, hide/return after stop-list change, and navigation with options and the original visit. |
+| `HT-HALLS-SEATING-TABLE-BOOKING-01-UX-FOLLOWUP` / `VENUE-TABLE-CRUD-001` | Owner acceptance of the scheme in the cumulative staging release applies to the flow exercised. [Hall QA](TESTING_QA_SMOKE_STRATEGY.md#halls-seating-and-table-booking--ht-halls-seating-table-booking-01) | Separate targeted evidence for replacement failure preserving the old plan, denied role/venue access and a guest/manual booking overlap, where absent. |
+| `SECURITY-TABLE-QR-TG-CONFIRM-001` / `SECURITY-TABLE-QR-AUDIT-001` | Owner acceptance of the exercised QR flow. The existing Bot/PostgreSQL tests cover cancel, repeat/stale confirmation and authority. [Venue tables and QR](VENUE_OPERATIONS.md#tables--qr) | Check a changed bulk or export flow against its own scope and policy. |
+| `HT-VISUAL-DESIGN-AND-VENUE-BRANDING-001` | Owner accepted staging V150 branding. [V150 checkpoint](../PROJECT_STATUS.md#ht-production-release-flexibility-001--обычные-выпуски-после-v150) | Physical deletion after the existing R2 lifecycle remains separate. Public Caddy request-body evidence stays in the production checkpoint. |
 
 ## GUEST-VISIT-COLD-RESTART-MANUAL-001
 
@@ -126,10 +136,9 @@
   keyboard or duplicate batch. Record queuing and real Telegram delivery separately.
 - **Feature / date:** Guest Order / Session / Tab Isolation Consolidation, 2026-09-16.
 - **Priority / status:** P0 privacy / `BLOCKED_BY_ENVIRONMENT`.
-- **Reason deferred:** staging still runs V125 and the merged candidate is not deployed. The V126
-  transition prerequisites remain incomplete, and the required Guest A, Guest B, Staff,
-  disposable venue/table QR, clean personal/shared tab context and cleanup authority are not all
-  established.
+- **Reason deferred:** the implementation and historical V126 transition are in the release line.
+  The remaining live proof requires Guest A, Guest B, Staff, a disposable venue/table QR,
+  clean personal/shared tab context and cleanup authority in the same authorized window.
 - **Prerequisites:** separately authorized staging candidate, two Guest accounts, a disposable
   venue/table with QR, clean personal/shared tab contexts and a staff account; confirm test-data
   cleanup authority.
@@ -153,9 +162,9 @@
 - **Cleanup:** close only scenario-owned test orders/tabs through normal authorized flows;
   preserve historical rows and unrelated sessions. Record cleanup outcome.
 - **Result / date / actor / cleanup:** not run / pending / pending / pending.
-- **Blocking impact:** the merged feature has green CI, but staging privacy/order release evidence
-  remains blocked by environment prerequisites; no claim of `STAGING-SMOKE-PASSED` or production
-  readiness.
+- **Blocking impact:** this evidence is required before claiming live privacy and monetary
+  isolation of the tested personal/shared bill and old-visit paths. Independent releases
+  continue under their own targeted checks.
 - **Related docs:** `ORDER_SESSION_TAB_CORE.md`, `TESTING_QA_SMOKE_STRATEGY.md`.
 
 ## STAFF-IDENTITY-MANUAL-001
@@ -651,10 +660,11 @@ A и Guest B.
 ## GROWTH-LOYALTY-PRODUCTIZE-001
 
 - Feature/priority/status: existing Nth Hookah earn/redeem/correction cycle; P1; PLANNED.
-- Deferred: owner-approved policies are implemented locally in HT-GROWTH-LOYALTY-PRODUCTIZE-002/003;
-  no authorized test account/venue or physical Telegram/device run is consumed by local fixes.
-- Prerequisites: completed local validation, independent review, exact-SHA CI and separately
-  authorized staging with isolated test venue/accounts and agreed restoration of test state.
+- Deferred: owner-approved policies from HT-GROWTH-LOYALTY-PRODUCTIZE-002/003 are in main
+  through PR #258. The open part is financial/device evidence. Reuse the [implemented
+  loyalty contract](GROWTH_RETENTION.md#nth-hookah-productization--ht-growth-loyalty-productize-001--002--003).
+- Prerequisites: use applicable exact-release evidence and a separately authorized staging
+  window with isolated test venue/accounts and agreed restoration of test state.
 - Local automated scope: exact digital-sale settlement, frozen cycles/legacy preservation, reserve/issue/compensation, PG/H2 concurrency, rollback and API/Bot/Chromium. Local results are not live payment/device acceptance.
 - Manual steps after approval: record attributed purchases on personal/shared tabs; confirm the
   approved payment event and partial/full settlement; cross thresholds; preview and spend once;

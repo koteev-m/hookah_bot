@@ -1,6 +1,8 @@
 package com.hookah.platform.backend.billing
 
+import com.hookah.platform.backend.api.BillingInvoiceCorrectionConflict
 import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.billing.subscription.SubscriptionBillingConfig
 import com.hookah.platform.backend.billing.subscription.SubscriptionBillingPeriodResolver
 import com.hookah.platform.backend.miniapp.subscription.GuestAvailabilityDisplay
@@ -113,6 +115,7 @@ data class OwnerBillingOverviewResponse(
     val payableInvoice: OwnerBillingInvoiceDto? = null,
     val invoices: List<OwnerBillingInvoiceDto>,
     val outstandingInvoices: OutstandingInvoicePage? = null,
+    val invoiceCorrectionAvailable: Boolean = false,
 )
 
 class BillingOverviewService(
@@ -135,6 +138,8 @@ class BillingOverviewService(
                 maintenanceActive = maintenanceActive,
             )
         }
+
+    internal fun supportsInvoiceCorrection(): Boolean = provider.providerName() == "FAKE"
 
     internal fun billingDate(value: Instant): LocalDate = value.atZone(config.timeZone).toLocalDate()
 
@@ -215,38 +220,42 @@ class BillingOverviewService(
         subscriptionRepository.ensureRowExistsForVenue(venueId)
         val period =
             if (allowAdvance) next else resolveBillablePeriod(snapshot, effectivePaidThrough, enforceLeadWindow = true)
-        if (period != null) {
-            val existing =
-                invoiceRepository.getInvoiceByPeriod(
-                    venueId = venueId,
-                    periodStart = period.periodStart,
-                    periodEnd = period.periodEnd,
-                )
-            if (existing == null) {
-                if (provider.ownerCheckoutAvailable()) {
-                    billingService.createDraftOrOpenInvoice(
+        try {
+            if (period != null) {
+                val existing =
+                    invoiceRepository.getInvoiceByPeriod(
                         venueId = venueId,
-                        amountMinor = period.price.priceMinor,
-                        currency = period.price.currency,
-                        description =
-                            SubscriptionBillingPeriodResolver.buildInvoiceDescription(
-                                periodStart = period.periodStart,
-                                periodEnd = period.periodEnd,
-                                zone = config.timeZone,
-                            ),
                         periodStart = period.periodStart,
                         periodEnd = period.periodEnd,
-                        dueAt = period.periodStart.atStartOfDay(config.timeZone).toInstant(),
                     )
-                } else {
-                    createManualInvoice(period)
+                if (existing == null) {
+                    if (provider.ownerCheckoutAvailable()) {
+                        billingService.createDraftOrOpenInvoice(
+                            venueId = venueId,
+                            amountMinor = period.price.priceMinor,
+                            currency = period.price.currency,
+                            description =
+                                SubscriptionBillingPeriodResolver.buildInvoiceDescription(
+                                    periodStart = period.periodStart,
+                                    periodEnd = period.periodEnd,
+                                    zone = config.timeZone,
+                                ),
+                            periodStart = period.periodStart,
+                            periodEnd = period.periodEnd,
+                            dueAt = period.periodStart.atStartOfDay(config.timeZone).toInstant(),
+                        )
+                    } else {
+                        createManualInvoice(period)
+                    }
+                } else if (
+                    provider.ownerCheckoutAvailable() &&
+                    (existing.status == InvoiceStatus.OPEN || existing.status == InvoiceStatus.PAST_DUE)
+                ) {
+                    ensureProviderCheckoutDetails(existing)
                 }
-            } else if (
-                provider.ownerCheckoutAvailable() &&
-                (existing.status == InvoiceStatus.OPEN || existing.status == InvoiceStatus.PAST_DUE)
-            ) {
-                ensureProviderCheckoutDetails(existing)
             }
+        } catch (_: BillingPeriodCoveredException) {
+            // The locked invoice writer saw courtesy newer than the checkout snapshot.
         }
 
         return readOverview(venueId)
@@ -329,6 +338,189 @@ class BillingOverviewService(
             response
         }
     }
+
+    suspend fun previewInvoiceCorrection(
+        venueId: Long,
+        invoiceId: Long,
+        courtesyDays: Int,
+    ): BillingInvoiceCorrectionPreview =
+        adjustmentRepository.withVenueTransaction(venueId) { connection ->
+            planInvoiceCorrection(connection, venueId, invoiceId, courtesyDays).preview
+        }
+
+    suspend fun correctInvoice(
+        venueId: Long,
+        invoiceId: Long,
+        actor: Long,
+        key: UUID,
+        input: BillingInvoiceCorrectionRequest,
+        audit: AuditLogRepository,
+    ): BillingInvoiceCorrectionResult {
+        val request = input.validated()
+        val fingerprint = request.fingerprint()
+        return adjustmentRepository.withVenueTransaction(venueId) { connection ->
+            if (invoiceRepository.loadInvoiceById(connection, invoiceId)?.venueId != venueId) throw NotFoundException()
+            replayInvoiceCorrection(
+                connection,
+                key,
+                invoiceId,
+                actor,
+                fingerprint,
+            )?.let { return@withVenueTransaction it }
+            val plan = planInvoiceCorrection(connection, venueId, invoiceId, request.courtesyDays)
+            if (plan.preview != request.expected) {
+                throw BillingInvoiceCorrectionConflict(
+                    "Условия счёта изменились. Проверьте новый расчёт перед подтверждением.",
+                )
+            }
+            connection.prepareStatement(
+                "UPDATE billing_invoices SET status = 'VOID', updated_at = CURRENT_TIMESTAMP, " +
+                    "updated_by_user_id = ? WHERE id = ?",
+            ).use { update ->
+                update.setLong(1, actor)
+                update.setLong(2, invoiceId)
+                check(update.executeUpdate() == 1)
+            }
+            plan.preview.courtesyUntil?.let { until ->
+                val grant =
+                    adjustmentRepository.createCourtesyDaysAdjustment(
+                        connection,
+                        venueId,
+                        request.courtesyDays,
+                        request.reason,
+                        checkNotNull(plan.previousPaidThrough),
+                        LocalDate.parse(until),
+                        actor,
+                    )
+                if (grant.newPaidThrough >= LocalDate.now(clock.withZone(config.timeZone))) {
+                    subscriptionRepository.activatePastDueForCourtesy(connection, venueId)
+                }
+                appendBillingCourtesyDaysAudit(connection, audit, actor, grant)
+            }
+            val replacementId =
+                plan.preview.replacement?.let { replacement ->
+                    val start = LocalDate.parse(replacement.periodStart)
+                    val end = LocalDate.parse(replacement.periodEnd)
+                    invoiceRepository.insertInvoice(
+                        connection, venueId, start, end, start.atStartOfDay(config.timeZone).toInstant(),
+                        replacement.amountMinor, replacement.currency,
+                        SubscriptionBillingPeriodResolver.buildInvoiceDescription(start, end, config.timeZone),
+                        provider.providerName(), null, null, null, InvoiceStatus.OPEN, null, actor,
+                    ) ?: throw BillingInvoiceCorrectionConflict(
+                        "Счёт для этого периода уже существует. Обновите данные.",
+                    )
+                }
+            val result = BillingInvoiceCorrectionResult(invoiceId, replacementId)
+            recordInvoiceCorrection(connection, key, actor, fingerprint, result)
+            audit.appendJson(
+                connection = connection,
+                actorUserId = actor,
+                action = "BILLING_INVOICE_CORRECTED",
+                entityType = "billing_invoice",
+                entityId = invoiceId,
+                payload =
+                    buildJsonObject {
+                        put("venueId", venueId)
+                        put("reason", request.reason)
+                        put("previousStatus", plan.preview.invoiceStatus)
+                        put("newStatus", InvoiceStatus.VOID.dbValue)
+                        put("replacementInvoiceId", replacementId)
+                    },
+            )
+            result
+        }
+    }
+
+    private fun planInvoiceCorrection(
+        connection: Connection,
+        venueId: Long,
+        invoiceId: Long,
+        courtesyDays: Int,
+    ): InvoiceCorrectionPlan {
+        if (courtesyDays < 0) throw InvalidInputException("Количество бесплатных дней должно быть неотрицательным.")
+        if (!supportsInvoiceCorrection()) {
+            throw BillingInvoiceCorrectionConflict("Исправление доступно только в ручном биллинге.")
+        }
+        val invoice = loadCorrectableInvoice(connection, invoiceRepository, venueId, invoiceId)
+        val snapshot = settingsRepository.getSubscriptionSnapshot(connection, venueId) ?: throw NotFoundException()
+        val paidThrough =
+            effectivePaidThrough(
+                invoiceRepository.findLatestPaidInvoicePeriodEnd(connection, venueId),
+                adjustmentRepository.findLatestCourtesyAdjustment(connection, venueId),
+            )
+        val until =
+            if (courtesyDays > 0) {
+                val previous = paidThrough ?: throw InvalidInputException("NO_PAID_PERIOD_TO_EXTEND")
+                val extended = previous.plusDays(courtesyDays.toLong())
+                if (invoice.periodStart > extended || invoice.periodEnd <= previous) {
+                    throw BillingInvoiceCorrectionConflict("Этот счёт не пересекается с периодом бесплатных дней.")
+                }
+                ensureNoOtherActiveInvoice(connection, invoice, previous.plusDays(1), extended)
+                extended
+            } else {
+                if (paidThrough != null && invoice.periodStart <= paidThrough) {
+                    throw BillingInvoiceCorrectionConflict("Период счёта уже пересекается с действующим покрытием.")
+                }
+                null
+            }
+
+        val period =
+            if (until != null) {
+                resolveBillablePeriod(snapshot, until, enforceLeadWindow = false)
+            } else {
+                settingsRepository.resolveEffectivePrice(snapshot.settings, snapshot.schedule, invoice.periodStart)
+                    ?.let { BillablePeriod(venueId, invoice.periodStart, invoice.periodEnd, it) }
+            } ?: throw BillingInvoiceCorrectionConflict("Проверьте настройки периода и стоимости подписки.")
+        val replacement =
+            if (period.price.priceMinor > 0) {
+                ensureNoOtherActiveInvoice(connection, invoice, period.periodStart, period.periodEnd)
+                BillingInvoiceCorrectionTerms(
+                    period.periodStart.toString(),
+                    period.periodEnd.toString(),
+                    period.price.priceMinor,
+                    period.price.currency,
+                )
+            } else {
+                null
+            }
+        return InvoiceCorrectionPlan(
+            BillingInvoiceCorrectionPreview(
+                invoice.id,
+                invoice.status.dbValue,
+                invoice.correctionTerms(),
+                replacement,
+                until?.toString(),
+            ),
+            paidThrough,
+        )
+    }
+
+    private fun ensureNoOtherActiveInvoice(
+        connection: Connection,
+        invoice: BillingInvoice,
+        start: LocalDate,
+        end: LocalDate,
+    ) {
+        val overlap =
+            connection.prepareStatement(
+                """
+                SELECT id FROM billing_invoices
+                WHERE venue_id = ? AND id <> ? AND active_period_slot = 1 AND period_start <= ? AND period_end >= ?
+                """.trimIndent(),
+            ).use { query ->
+                query.setLong(1, invoice.venueId)
+                query.setLong(2, invoice.id)
+                query.setObject(3, end)
+                query.setObject(4, start)
+                query.executeQuery().use { it.next() }
+            }
+        if (overlap) throw BillingInvoiceCorrectionConflict("Период пересекается с другим действующим счётом.")
+    }
+
+    private data class InvoiceCorrectionPlan(
+        val preview: BillingInvoiceCorrectionPreview,
+        val previousPaidThrough: LocalDate?,
+    )
 
     private fun buildOverview(
         venueId: Long,

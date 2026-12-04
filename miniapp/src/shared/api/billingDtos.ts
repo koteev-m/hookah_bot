@@ -43,6 +43,7 @@ export type OwnerBillingOverviewResponse = {
   lastCourtesyReason?: string | null
   lastCourtesyCreatedAt?: string | null
   paymentAvailable: boolean
+  invoiceCorrectionAvailable?: boolean
   platformCheckoutEnsureAvailable?: boolean
   checkoutEnsureAvailable: boolean
   unavailableReason?: string | null

@@ -687,6 +687,89 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(s.main(), 0)
         app.participation.assert_called_once_with('participation-cutover', None, None, None, smoke_port=28080)
 
+    def test_billing_cutover_uses_existing_resume_and_open_phases(self):
+        self.install()
+        runner = self.r
+        old, target = copy.deepcopy(image('a')), copy.deepcopy(image('b'))
+        old['manifest'], target['manifest'] = real_manifest()[:150], real_manifest()
+        runner.config['runtime'][s.PDF_FLAG] = 'true'
+        operation = runner.state()
+        operation.update(status='APPLYING', action='participation-cutover', phase='START',
+                         smoke_user='123', smoke_port=28080, strict_transition=s.BILLING_CUTOVER,
+                         ci_attempt=2, previous=old, target=target, smoke_container='candidate',
+                         historical_rows='fingerprint', runtime_hash=s.digest(runner.config['runtime']))
+        state_doc = runner.participation_document(target, '123', 28080)
+        s.atomic(runner.compose_file, state_doc)
+        operation['compose_hash'] = s.digest(state_doc)
+        runner.save(operation)
+        runner.rows = s.history_for(target['manifest'])
+        runner.app = target['id']
+        app = {'Id': 'candidate', 'State': {'Status': 'running', 'Running': True}}
+        product = {'Id': 'product', 'State': {'Status': 'created', 'Running': False}}
+        with patch.object(runner, 'cutover_backend', side_effect=lambda _, user=None, port=None: app if user else product), \
+                patch.object(runner, 'ready'), patch.object(runner, 'observe'), patch.object(runner, 'quiet_database'), \
+                patch.object(runner, 'billing_cutover_files', return_value={'proof': b'sql'}), \
+                patch.object(runner, 'billing_cutover_inventory', return_value='changed') as current, \
+                patch.object(runner, 'billing_cutover_query', return_value=b't') as check, \
+                patch.object(runner, 'participation_backends', side_effect=[[app], []]):
+            with self.assertRaisesRegex(s.Refused, 'HISTORICAL_ROWS_CHANGED'):
+                runner.participation('participation-cutover', None, None, operation['operation'])
+            self.assertEqual(runner.state()['phase'], 'START')
+            current.return_value = 'fingerprint'
+            check.return_value = b'f'
+            with self.assertRaisesRegex(s.Refused, 'SCHEMA_OR_OPERATIONS_CHANGED'):
+                runner.participation('participation-cutover', None, None, operation['operation'])
+            check.return_value = b't'
+            runner.participation('participation-cutover', None, None, operation['operation'])
+            self.assertEqual(runner.state()['phase'], 'ACCEPTANCE')
+            with self.assertRaisesRegex(s.Refused, 'CUTOVER_RESUME_ID_REQUIRED'):
+                runner.participation('participation-open', None, None, 'other-operation')
+            runner.participation('participation-open', None, None, operation['operation'])
+            self.assertEqual(runner.state()['phase'], 'COMPLETE')
+        self.assertEqual(s.private_json(runner.compose_file), runner.document(target))
+        self.assertEqual(runner.binding(), operation['binding'])
+        self.assertEqual(s.private_json(runner.compose_file)['services']['backend']['environment']['STAGING_MAINTENANCE_MODE'],
+                         'OFF')
+
+    def test_billing_open_resume_fences_smoke_before_inventory_even_with_product_plan(self):
+        self.install()
+        runner = self.r
+        target = image('b')
+        product = runner.document(target)
+        s.atomic(runner.compose_file, product)
+        smoke = {'Id': 'admitted-smoke', 'State': {'Status': 'running', 'Running': True}}
+        operation = dict(smoke_container=smoke['Id'], smoke_user='123', smoke_port=28080,
+                         historical_rows='recorded')
+        with patch.object(runner, 'participation_backends', side_effect=[[smoke], []]), \
+                patch.object(runner, 'cutover_backend', return_value=smoke), \
+                patch.object(runner, 'run') as docker, patch.object(runner, 'quiet_database') as quiet, \
+                patch.object(runner, 'billing_cutover_inventory', return_value='changed'), \
+                patch.object(runner, 'compose') as compose:
+            with self.assertRaisesRegex(s.Refused, 'HISTORICAL_ROWS_CHANGED'):
+                runner.open_billing_product(operation, target, product, {'proof': b'sql'})
+        docker.assert_any_call(['docker', 'stop', '--time', '30', smoke['Id']])
+        quiet.assert_called_once_with(operation, migrated=True)
+        compose.assert_not_called()
+        self.assertFalse(any(call.args[0][:2] == ['docker', 'start'] for call in docker.call_args_list))
+
+    def test_billing_cutover_only_admits_pinned_sql_and_noneditable_manifest(self):
+        rows = real_manifest()
+        s.billing_cutover_manifests(rows[:150], rows)
+        wrong = copy.deepcopy(rows)
+        wrong[-1]['checksum'] = 0
+        with self.assertRaisesRegex(s.Refused, 'MANIFEST_MISMATCH'):
+            s.billing_cutover_manifests(rows[:150], wrong)
+        source = Path(s.__file__).resolve().parents[1] / 'deploy/production'
+        for name in s.BILLING_CUTOVER_SQL:
+            path = self.root / name
+            path.write_bytes((source / name).read_bytes())
+            path.chmod(0o600)
+        files = self.r.billing_cutover_files()
+        self.assertEqual(set(files), set(s.BILLING_CUTOVER_SQL))
+        (self.root / 'billing-corrections-pristine.sql').write_text('SELECT TRUE;')
+        with self.assertRaisesRegex(s.Refused, 'SQL_CHANGED'):
+            self.r.billing_cutover_files()
+
     def test_changed_historical_sql_rejected(self):
         self.install(); target = self.r.images[image('b')['image']]; target['manifest'][0]['sha256'] = 'changed'
         with self.assertRaisesRegex(s.Refused, 'APPEND_ONLY'): self.r.apply('deploy', record(target))
@@ -809,7 +892,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 151)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 152)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -855,6 +938,7 @@ class ContractTests(unittest.TestCase):
             'V148__venue_location_region.sql',
             'V149__menu_item_photos.sql',
             'V150__venue_branding.sql',
+            'V151__billing_invoice_corrections.sql',
         ])
 
         self.assertEqual(current[147], {
@@ -874,16 +958,27 @@ class ContractTests(unittest.TestCase):
             'checksum': -1062131183,
         })
 
+        self.assertEqual(current[150], {
+            'version': 151, 'script': 'V151__billing_invoice_corrections.sql',
+            'sha256': '625ec4ed8d380a3fcb841c81fffcfa1b60e707a08f8a6cf430f346e1db3c2917',
+            'checksum': 270021681,
+        })
+
         def reviewed(old, new):
             return dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
                         backward_compatible=True, reason='Synthetic exact compatibility fixture only.')
 
         with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
-            s.compatibility(current[:147], current)
+            s.compatibility(current[:147], current[:150])
         previous = current[:-1]
-        with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
+        with self.assertRaisesRegex(s.Refused, 'BILLING_OFFLINE_CUTOVER_REQUIRED'):
             s.compatibility(previous, current)
-        s.compatibility(previous, current, reviewed(previous, current))
+        strict_review = reviewed(previous, current)
+        strict_review['backward_compatible'] = False
+        strict_review['reason'] = 'V150 invoice writer relies on the exact-period constraint replaced by V151.'
+        with self.assertRaisesRegex(s.Refused, 'BILLING_OFFLINE_CUTOVER_REQUIRED'):
+            s.compatibility(previous, current, strict_review)
+        s.compatibility(previous[:-1], previous, reviewed(previous[:-1], previous))
 
         compatible = current[:143]
         review = reviewed(historical, compatible)

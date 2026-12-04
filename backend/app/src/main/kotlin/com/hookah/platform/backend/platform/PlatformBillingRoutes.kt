@@ -3,6 +3,7 @@ package com.hookah.platform.backend.platform
 import com.hookah.platform.backend.api.BillingOperationKeyRequiredException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.billing.BillingInvoiceCorrectionRequest
 import com.hookah.platform.backend.billing.BillingInvoiceRepository
 import com.hookah.platform.backend.billing.BillingOverviewService
 import com.hookah.platform.backend.billing.BillingService
@@ -78,7 +79,11 @@ fun Route.platformBillingRoutes(
             val overview =
                 billingOverviewService.readOverview(venueId, call.request.queryParameters["outstandingAfterId"])
                     ?: throw NotFoundException()
-            call.respond(overview.toResponse(billingOverviewService))
+            call.respond(
+                overview.toResponse(billingOverviewService).copy(
+                    invoiceCorrectionAvailable = billingOverviewService.supportsInvoiceCorrection(),
+                ),
+            )
         }
 
         post("/{venueId}/billing/checkout") {
@@ -97,16 +102,29 @@ fun Route.platformBillingRoutes(
                 actorType = "platform_owner",
                 overview = overview,
             )
-            call.respond(overview.toResponse(billingOverviewService))
+            call.respond(
+                overview.toResponse(billingOverviewService).copy(
+                    invoiceCorrectionAvailable = billingOverviewService.supportsInvoiceCorrection(),
+                ),
+            )
         }
 
         post("/{venueId}/billing/resume-subscription") {
             val actor = call.requirePlatformOwner(platformConfig)
-            val venueId = call.parameters["venueId"]?.toLongOrNull() ?: throw InvalidInputException("Invalid venueId")
+            val venueId =
+                call.parameters["venueId"]?.toLongOrNull() ?: throw InvalidInputException("Invalid venueId")
             val request = call.receive<ResumeSubscriptionRequest>()
             val expected = parseInstant(request.expectedUpdatedAt, "expectedUpdatedAt")
             call.respond(
-                billingOverviewService.resumeSubscription(venueId, actor, request.reason, expected, auditLogRepository),
+                billingOverviewService.resumeSubscription(
+                    venueId,
+                    actor,
+                    request.reason,
+                    expected,
+                    auditLogRepository,
+                ).copy(
+                    invoiceCorrectionAvailable = billingOverviewService.supportsInvoiceCorrection(),
+                ),
             )
         }
 
@@ -129,8 +147,43 @@ fun Route.platformBillingRoutes(
                     actorUserId,
                     operation,
                     auditLogRepository,
-                ),
+                ).copy(invoiceCorrectionAvailable = billingOverviewService.supportsInvoiceCorrection()),
             )
+        }
+
+        route("/{venueId}/billing/invoices/{invoiceId}/correction") {
+            get {
+                call.requirePlatformOwner(platformConfig)
+                val venueId =
+                    call.parameters["venueId"]?.toLongOrNull() ?: throw InvalidInputException("Invalid venueId")
+                val invoiceId =
+                    call.parameters["invoiceId"]?.toLongOrNull() ?: throw InvalidInputException("Invalid invoiceId")
+                val rawDays = call.request.queryParameters["courtesyDays"]
+                val days = rawDays?.let { it.toIntOrNull() ?: throw InvalidInputException("Invalid courtesyDays") } ?: 0
+                call.respond(billingOverviewService.previewInvoiceCorrection(venueId, invoiceId, days))
+            }
+            post {
+                val actor = call.requirePlatformOwner(platformConfig)
+                val venueId =
+                    call.parameters["venueId"]?.toLongOrNull() ?: throw InvalidInputException("Invalid venueId")
+                val invoiceId =
+                    call.parameters["invoiceId"]?.toLongOrNull() ?: throw InvalidInputException("Invalid invoiceId")
+                val rawKey = call.request.headers["Idempotency-Key"] ?: throw BillingOperationKeyRequiredException()
+                val key = runCatching { UUID.fromString(rawKey) }.getOrNull()
+                if (key == null || !key.toString().equals(rawKey, ignoreCase = true)) {
+                    throw InvalidInputException("Idempotency-Key must be a UUID")
+                }
+                call.respond(
+                    billingOverviewService.correctInvoice(
+                        venueId,
+                        invoiceId,
+                        actor,
+                        key,
+                        call.receive<BillingInvoiceCorrectionRequest>(),
+                        auditLogRepository,
+                    ),
+                )
+            }
         }
 
         get("/{venueId}/invoices") {
@@ -174,38 +227,21 @@ fun Route.platformBillingRoutes(
             val invoice =
                 billingInvoiceRepository.getInvoiceById(invoiceId)
                     ?: throw NotFoundException()
-            val previousStatus = invoice.status
-
-            if (invoice.status == InvoiceStatus.PAID) {
-                auditLogRepository.appendJson(
-                    actorUserId = actorUserId,
-                    action = "BILLING_MARK_PAID",
-                    entityType = "billing_invoice",
-                    entityId = invoice.id,
-                    payload =
-                        buildJsonObject {
-                            put("actorUserId", actorUserId)
-                            put("invoiceId", invoice.id)
-                            put("venueId", invoice.venueId)
-                            put("amountMinor", invoice.amountMinor)
-                            put("currency", invoice.currency)
-                            put("previousStatus", previousStatus.dbValue)
-                            put("newStatus", InvoiceStatus.PAID.dbValue)
-                            put("source", "manual_platform_action")
-                            put("alreadyPaid", true)
-                        },
-                )
-                call.respond(PlatformMarkInvoicePaidResponse(ok = true, alreadyPaid = true))
-                return@post
-            }
-
-            if (invoice.status != InvoiceStatus.OPEN && invoice.status != InvoiceStatus.PAST_DUE) {
+            if (invoice.status !in setOf(InvoiceStatus.OPEN, InvoiceStatus.PAST_DUE, InvoiceStatus.PAID)) {
                 throw InvalidInputException("invoice must be OPEN or PAST_DUE to mark paid")
             }
 
-            val occurredAt = request.occurredAt?.let { parseInstant(it, "occurredAt") } ?: Instant.now()
-            billingService.applyManualPayment(invoice, occurredAt = occurredAt, actorUserId = actorUserId)
-            val updatedInvoice = billingInvoiceRepository.getInvoiceById(invoice.id)
+            val occurredAt =
+                if (invoice.status == InvoiceStatus.PAID) {
+                    null
+                } else {
+                    request.occurredAt?.let { parseInstant(it, "occurredAt") } ?: Instant.now()
+                }
+            val previousStatus =
+                occurredAt?.let {
+                    billingService.applyManualPayment(invoice, it, actorUserId)
+                } ?: InvoiceStatus.PAID
+            val alreadyPaid = previousStatus == InvoiceStatus.PAID
             auditLogRepository.appendJson(
                 actorUserId = actorUserId,
                 action = "BILLING_MARK_PAID",
@@ -219,13 +255,13 @@ fun Route.platformBillingRoutes(
                         put("amountMinor", invoice.amountMinor)
                         put("currency", invoice.currency)
                         put("previousStatus", previousStatus.dbValue)
-                        put("newStatus", updatedInvoice?.status?.dbValue ?: InvoiceStatus.PAID.dbValue)
+                        put("newStatus", InvoiceStatus.PAID.dbValue)
                         put("source", "manual_platform_action")
-                        put("alreadyPaid", false)
-                        put("occurredAt", occurredAt.toString())
+                        put("alreadyPaid", alreadyPaid)
+                        if (!alreadyPaid) put("occurredAt", occurredAt.toString())
                     },
             )
-            call.respond(PlatformMarkInvoicePaidResponse(ok = true, alreadyPaid = false))
+            call.respond(PlatformMarkInvoicePaidResponse(ok = true, alreadyPaid = alreadyPaid))
         }
     }
 }
