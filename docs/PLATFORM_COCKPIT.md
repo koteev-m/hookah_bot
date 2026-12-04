@@ -1,5 +1,23 @@
 # Platform Cockpit Model
 
+## Venue management in the Platform Mini App
+
+The venue list keeps the name search and separate publication and subscription
+filters. Returning from a venue restores the list position and focus. The venue
+overview shows publication, guest availability and subscription as separate facts.
+The **Подписка и счета** entry shows the current payable invoice when available.
+
+Four sections keep the existing operations in context: basic details, owners and
+access, subscription and invoices, and publication and the guest link. Invoices
+are at the top of the finance section, with the current payable invoice expanded.
+Section changes keep form inputs while the same venue is open. Leaving the finance
+section invalidates an outstanding correction preview before it can ask for
+confirmation. Browser and Telegram Back return through the venue overview.
+
+The server continues to enforce the existing access, publication and billing
+rules. Destructive confirmations and the V151 invoice correction contract remain
+in force.
+
 ## Platform Analytics read models — stage 2
 
 `GET /api/platform/analytics/v1` is **LOCAL IMPLEMENTED / INDEPENDENT REVIEW PASS**, Platform Owner only.

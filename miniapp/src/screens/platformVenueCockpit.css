@@ -1,0 +1,108 @@
+.platform-venue-cockpit {
+  display: grid;
+  gap: .75rem;
+}
+
+.platform-venue-stack,
+.platform-venue-sections,
+.platform-venue-heading {
+  display: grid;
+  gap: .625rem;
+}
+
+.platform-venue-cockpit :is(h2, h3, h4, .platform-venue-facts p) {
+  margin: 0;
+}
+
+.platform-venue-cockpit .status {
+  min-height: 0;
+  margin-block: 0;
+}
+
+.platform-venue-cockpit .status:empty {
+  display: none;
+}
+
+.platform-venue-facts {
+  display: grid;
+  gap: .375rem;
+}
+
+.platform-venue-section-title {
+  color: var(--app-muted);
+}
+
+.platform-venue-back {
+  justify-self: start;
+}
+
+.platform-venue-section-link {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: .75rem 1rem;
+  text-align: start;
+  color: var(--app-text);
+  background: var(--app-surface);
+  border: 1px solid var(--app-control-border);
+}
+
+.platform-venue-section-link::after {
+  content: '';
+  flex: 0 0 .5rem;
+  height: .5rem;
+  border: solid var(--app-accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+
+.platform-venue-section-link strong,
+.platform-venue-muted {
+  display: block;
+}
+
+.platform-venue-muted {
+  margin-top: .25rem;
+  color: var(--app-muted);
+  font-size: .875rem;
+  font-weight: 400;
+}
+
+.platform-venue-section-link[data-section='billing'] {
+  box-shadow: inset .25rem 0 var(--app-accent);
+}
+
+.platform-venue-list-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-bottom: .75rem;
+}
+
+.platform-venue-filters {
+  display: grid;
+  gap: .5rem;
+  margin-top: .5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+}
+
+.platform-venue-other {
+  gap: .375rem;
+}
+
+.platform-venue-list .venue-order-row {
+  align-items: start;
+  gap: .75rem;
+}
+
+.platform-venue-list .venue-order-meta > p {
+  margin: 0;
+}
+
+.platform-venue-cockpit .venue-staff-row {
+  flex-wrap: wrap;
+}

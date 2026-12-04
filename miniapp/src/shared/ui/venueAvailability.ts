@@ -26,9 +26,12 @@ const subscriptionRestrictions: Record<string, string> = {
   suspended_by_platform: 'Подписка заблокирована платформой.'
 }
 
+export function publicationLabel(venueStatus?: string | null) {
+  return publicationLabels[venueStatus?.trim().toUpperCase() ?? ''] ?? 'Не подтверждена'
+}
+
 export function publicationRow(venueStatus?: string | null) {
-  const label = publicationLabels[venueStatus?.trim().toUpperCase() ?? ''] ?? 'Не подтверждена'
-  return el('p', { text: `Публикация: ${label}` })
+  return el('p', { text: `Публикация: ${publicationLabel(venueStatus)}` })
 }
 
 export function guestAvailabilityRows(

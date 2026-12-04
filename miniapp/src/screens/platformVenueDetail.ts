@@ -1,3 +1,4 @@
+import './platformVenueCockpit.css'
 import { getTelegramContext } from '../shared/telegram'
 import { mountPlatformInvoiceCorrection, pendingInvoiceCorrectionIds } from './platformInvoiceCorrection'
 import { mountVenuePublicLink } from './venuePublicLink'
@@ -45,9 +46,35 @@ export type PlatformVenueDetailOptions = {
   isDebug: boolean
   venueId: number
   focusHeadingOnLoad?: boolean
+  section?: PlatformVenueSection
+  onSectionChange: (section?: PlatformVenueSection) => void
+  onBack: () => void
+  bindSectionNavigation: (show: (section?: PlatformVenueSection) => void) => void
+}
+
+const sectionLabels = {
+  details: 'Основные сведения',
+  access: 'Владельцы и доступ',
+  billing: 'Подписка и счета',
+  publication: 'Публикация и гостевая ссылка'
+}
+
+export type PlatformVenueSection = keyof typeof sectionLabels
+
+export function parsePlatformVenueSection(value?: string): PlatformVenueSection | undefined {
+  return value && Object.hasOwn(sectionLabels, value) ? value as PlatformVenueSection : undefined
 }
 
 type DetailRefs = {
+  overview: HTMLElement
+  overviewFacts: HTMLElement
+  sectionLinks: Map<PlatformVenueSection, HTMLButtonElement>
+  panes: Record<PlatformVenueSection, HTMLElement>
+  sectionTitle: HTMLHeadingElement
+  back: HTMLButtonElement
+  publicationFacts: HTMLDivElement
+  accessSubtext: HTMLElement
+  billingSubtext: HTMLElement
   status: HTMLParagraphElement
   error: HTMLDivElement
   errorTitle: HTMLHeadingElement
@@ -61,7 +88,6 @@ type DetailRefs = {
   userSearch: HTMLInputElement
   userResults: HTMLDivElement
   selectedUserLabel: HTMLParagraphElement
-  ownerRoleSelect: HTMLSelectElement
   assignButton: HTMLButtonElement
   inviteTtlInput: HTMLInputElement
   inviteButton: HTMLButtonElement
@@ -122,51 +148,89 @@ function labeledField(labelText: string, input: HTMLInputElement, helperText?: s
 }
 
 function buildDetailDom(root: HTMLDivElement): DetailRefs {
-  const wrapper = el('div', { className: 'venue-settings' })
+  const wrapper = el('div', { className: 'venue-settings platform-venue-cockpit' })
+  const overview = el('section', { className: 'platform-venue-stack' })
+  const overviewFacts = el('section', { className: 'card platform-venue-facts' })
+  overviewFacts.hidden = true
+  overviewFacts.setAttribute('aria-label', 'Состояние заведения')
+  const sections = el('div', { className: 'platform-venue-sections' })
+  const sectionLinks = new Map<PlatformVenueSection, HTMLButtonElement>()
+  const accessSubtext = el('span', { className: 'platform-venue-muted', text: 'Назначения и приглашения' })
+  const billingSubtext = el('span', { className: 'platform-venue-muted', text: 'Счета, оплата и тариф' })
+  const labels = [
+    ['billing', billingSubtext],
+    ['details', null],
+    ['access', accessSubtext],
+    ['publication', null]
+  ] as const
+  for (const [section, subtitle] of labels) {
+    const button = el('button', { className: 'button-secondary platform-venue-section-link' })
+    const label = el('span')
+    append(label, el('strong', { text: sectionLabels[section] }))
+    if (subtitle) append(label, subtitle)
+    append(button, label)
+    button.dataset.section = section
+    sectionLinks.set(section, button)
+    append(sections, button)
+  }
+  append(overview, overviewFacts, sections)
+  const panes = {
+    details: el('section', { className: 'platform-venue-stack' }),
+    access: el('section', { className: 'platform-venue-stack' }),
+    billing: el('section', { className: 'platform-venue-stack' }),
+    publication: el('section', { className: 'platform-venue-stack' })
+  }
+  const back = el('button', { className: 'button-small button-secondary platform-venue-back', text: '‹ Заведения' })
+  const sectionTitle = el('h3', { className: 'platform-venue-section-title' })
+  sectionTitle.id = 'platform-venue-section-heading'
+  sectionTitle.tabIndex = -1
+  for (const pane of Object.values(panes)) pane.setAttribute('aria-labelledby', sectionTitle.id)
 
-  const summaryCard = el('div', { className: 'card' })
+  const summaryCard = el('div', { className: 'platform-venue-heading' })
   const summaryTitle = el('h2', { text: 'Заведение' })
   summaryTitle.id = 'platform-venue-detail-heading'
   summaryTitle.dataset.platformVenueDetailHeading = 'true'
   summaryTitle.tabIndex = -1
-  const summaryInfo = el('div', { className: 'venue-summary' })
-  const ownersTitle = el('h3', { text: 'Владельцы' })
+  const summaryInfo = el('div', { className: 'card platform-venue-facts' })
+  const ownersTitle = el('h4', { text: 'Владельцы' })
   const ownersList = el('div', { className: 'venue-staff-list' })
-  append(summaryCard, summaryTitle, summaryInfo, ownersTitle, ownersList)
+  append(summaryCard, back, summaryTitle, sectionTitle)
+  append(panes.details, summaryInfo)
 
   const statusCard = el('div', { className: 'card' })
-  const statusTitle = el('h3', { text: 'Статус' })
+  const statusTitle = el('h4', { text: 'Публикация заведения' })
+  const publicationFacts = el('div', { className: 'platform-venue-facts' })
   const statusButtons = el('div', { className: 'venue-inline-actions' })
-  append(statusCard, statusTitle, statusButtons)
+  append(statusCard, statusTitle, publicationFacts, statusButtons)
+  append(panes.publication, statusCard)
 
   const ownersCard = el('div', { className: 'card' })
-  const ownersHeader = el('h3', { text: 'Назначить владельца' })
+  append(ownersCard, ownersTitle, ownersList)
+  const ownersHeader = el('h4', { text: 'Назначить владельца' })
   const searchRow = el('div', { className: 'venue-form-row' })
   const userSearch = document.createElement('input')
   userSearch.className = 'venue-input'
-  userSearch.placeholder = 'Поиск пользователя по имени/username'
+  userSearch.placeholder = 'Имя или @username'
+  userSearch.setAttribute('aria-label', 'Поиск пользователя')
   const userResults = el('div', { className: 'venue-staff-list' })
   const selectedUserLabel = el('p', { className: 'venue-order-sub', text: 'Пользователь не выбран.' })
   append(searchRow, userSearch)
 
-  const ownerRoleSelect = document.createElement('select')
-  ownerRoleSelect.className = 'venue-select'
-  ownerRoleSelect.appendChild(new Option('OWNER', 'OWNER'))
-
   const assignButton = el('button', { text: 'Назначить владельца' }) as HTMLButtonElement
   const assignRow = el('div', { className: 'venue-inline-actions' })
-  append(assignRow, ownerRoleSelect, assignButton)
+  append(assignRow, assignButton)
   append(ownersCard, ownersHeader, searchRow, selectedUserLabel, userResults, assignRow)
 
   const inviteCard = el('div', { className: 'card' })
-  const inviteTitle = el('h3', { text: 'Инвайт владельца' })
+  const inviteTitle = el('h4', { text: 'Приглашение владельца' })
   const inviteRow = el('div', { className: 'venue-form-row' })
   const inviteTtlInput = document.createElement('input')
   inviteTtlInput.className = 'venue-input'
   inviteTtlInput.type = 'number'
   inviteTtlInput.min = '60'
-  inviteTtlInput.placeholder = 'TTL (сек), минимум 60'
-  const inviteButton = el('button', { text: 'Сгенерировать инвайт' }) as HTMLButtonElement
+  inviteTtlInput.placeholder = 'От 60 секунд'
+  inviteTtlInput.setAttribute('aria-label', 'Срок действия приглашения, секунды')
+  const inviteButton = el('button', { text: 'Создать приглашение' }) as HTMLButtonElement
   append(inviteRow, inviteTtlInput, inviteButton)
   const inviteResult = el('div', { className: 'venue-invite-result' })
   inviteResult.hidden = true
@@ -189,9 +253,10 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
     inviteCopyButton
   )
   append(inviteCard, inviteTitle, inviteRow, inviteResult)
+  append(panes.access, ownersCard, inviteCard)
 
   const subscriptionCard = el('div', { className: 'card' })
-  const subscriptionTitle = el('h3', { text: 'Подписка и цены' })
+  const subscriptionTitle = el('h4', { text: 'Подписка и цены' })
   const subscriptionForm = el('div', { className: 'venue-form-grid' })
   const trialEndInput = document.createElement('input')
   trialEndInput.className = 'venue-input'
@@ -244,7 +309,7 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
   append(subscriptionCard, subscriptionTitle, subscriptionForm, scheduleDetails)
 
   const billingCard = el('div', { className: 'card' })
-  const billingTitle = el('h3', { text: 'Счета и оплата' })
+  const billingTitle = el('h4', { text: 'Счета и оплата' })
   const billingSummary = el('div', { className: 'venue-summary' }) as HTMLDivElement
   const billingActions = el('div', { className: 'venue-inline-actions' })
   const billingRefreshButton = el('button', {
@@ -290,7 +355,10 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
   append(resumeForm, labeledField('Обоснование восстановления', resumeReason), resumeButton, resumeFeedback)
   const billingInvoices = el('div', { className: 'venue-staff-list' }) as HTMLDivElement
   append(billingActions, billingRefreshButton, billingEnsureCheckoutButton, billingOpenCheckoutButton)
-  append(billingCard, billingTitle, billingSummary, billingActions, courtesyForm, resumeForm, billingInvoices)
+  append(billingCard, billingTitle, billingActions, billingInvoices)
+  const billingContext = el('div', { className: 'card' })
+  append(billingContext, el('h4', { text: 'Состояние подписки' }), billingSummary, resumeForm, courtesyForm)
+  append(panes.billing, billingCard, billingContext, subscriptionCard)
 
   const status = el('p', { className: 'status', text: '' })
 
@@ -302,10 +370,13 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
   const errorDetails = el('div')
   append(error, errorTitle, errorMessage, errorActions, errorDetails)
 
-  append(wrapper, summaryCard, statusCard, ownersCard, inviteCard, subscriptionCard, billingCard, status, error)
+  status.setAttribute('role', 'status')
+  error.setAttribute('role', 'alert')
+  append(wrapper, summaryCard, status, error, overview, ...Object.values(panes))
   root.replaceChildren(wrapper)
 
   return {
+    overview, overviewFacts, sectionLinks, panes, sectionTitle, back, publicationFacts, accessSubtext, billingSubtext,
     status,
     error,
     errorTitle,
@@ -319,7 +390,6 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
     userSearch,
     userResults,
     selectedUserLabel,
-    ownerRoleSelect,
     assignButton,
     inviteTtlInput,
     inviteButton,
@@ -526,8 +596,34 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
   const { root, backendUrl, isDebug, venueId, focusHeadingOnLoad = false } = options
   if (!root) return () => undefined
   const refs = buildDetailDom(root)
-  const { dispose: disposePublicLink } = mountVenuePublicLink(root, backendUrl, isDebug, venueId, true)
+  const { dispose: disposePublicLink, refresh: refreshPublicLink } = mountVenuePublicLink(refs.panes.publication, backendUrl, isDebug, venueId, true)
   const deps = buildApiDeps(isDebug)
+  let currentSection: PlatformVenueSection | undefined
+  let sectionVisit = 0
+  const showSection = (section?: PlatformVenueSection, focus = true) => {
+    const previous = currentSection
+    currentSection = section
+    sectionVisit++
+    refs.overview.hidden = !!section
+    refs.sectionTitle.hidden = !section
+    refs.sectionTitle.textContent = section ? sectionLabels[section] : ''
+    refs.back.textContent = section ? '‹ Обзор' : '‹ Заведения'
+    for (const [name, pane] of Object.entries(refs.panes)) pane.hidden = name !== section
+    if (focus) {
+      window.scrollTo(0, 0)
+      const target = section ? refs.sectionTitle : previous ? refs.sectionLinks.get(previous) : refs.summaryTitle
+      target?.focus({ preventScroll: true })
+    }
+  }
+  options.bindSectionNavigation(showSection)
+  showSection(options.section, false)
+  window.scrollTo(0, 0)
+  const disposeNavigation = Array.from(refs.sectionLinks, ([section, button]) =>
+    on(button, 'click', () => options.onSectionChange(section)))
+  disposeNavigation.push(on(refs.back, 'click', () => {
+    if (currentSection) options.onSectionChange()
+    else options.onBack()
+  }))
 
   let disposed = false
   let venueAbort: AbortController | null = null
@@ -564,7 +660,8 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       headingFocusFrame = null
       if (disposed || headingFocused || !refs.summaryTitle.isConnected) return
       headingFocused = true
-      refs.summaryTitle.focus({ preventScroll: true })
+      const heading = currentSection ? refs.sectionTitle : refs.summaryTitle
+      heading.focus({ preventScroll: true })
     })
   }
 
@@ -585,9 +682,13 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     refs.error.dataset.severity = presentation.severity
     refs.errorTitle.textContent = presentation.title
     refs.errorMessage.textContent = presentation.message
+    const retryFromError = () => {
+      hideError()
+      void retry()
+    }
     const actions: ApiErrorAction[] = presentation.actions.length
-      ? presentation.actions.map((action) => (action.label === 'Повторить' ? { ...action, onClick: retry } : action))
-      : [{ label: 'Повторить', kind: 'primary' as const, onClick: retry }]
+      ? presentation.actions.map((action) => (action.label === 'Повторить' ? { ...action, onClick: retryFromError } : action))
+      : [{ label: 'Повторить', kind: 'primary' as const, onClick: retryFromError }]
     renderErrorActions(refs.errorActions, actions)
     renderErrorDetails(refs.errorDetails, error, { isDebug })
     refs.error.hidden = false
@@ -595,10 +696,11 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
 
   const setLoadingState = (value: boolean) => {
     isLoading = value
-    refs.assignButton.disabled = value || !selectedUser || isAssigning
-    refs.inviteButton.disabled = value || isInviting
-    refs.saveSubscriptionButton.disabled = value || isUpdatingSettings
-    refs.saveScheduleButton.disabled = value || isUpdatingSchedule
+    refs.assignButton.disabled = value || !currentVenue || !selectedUser || isAssigning
+    refs.inviteButton.disabled = value || !currentVenue || isInviting
+    refs.saveSubscriptionButton.disabled = value || !currentSubscription || isUpdatingSettings
+    refs.addScheduleButton.disabled = value || !currentSubscription
+    refs.saveScheduleButton.disabled = value || !currentSubscription || isUpdatingSchedule
     refs.resumeButton.disabled = value || isResuming
     refs.billingRefreshButton.disabled = value
     refs.billingEnsureCheckoutButton.disabled = value || isEnsuringCheckout || !canEnsureCheckout(currentBilling)
@@ -620,16 +722,39 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     })
   }
 
+  const renderOverview = () => {
+    if (!currentVenue) return
+    const status = currentVenue.venue.status
+    const availability = guestAvailabilityRows(currentBilling?.guestAvailability, status, currentBilling ?? undefined)
+    const publication = [publicationRow(status), ...availability]
+    refs.publicationFacts.replaceChildren(...publication)
+    const invoice = currentBilling ? currentPayableInvoice(currentBilling) : null
+    refs.overviewFacts.replaceChildren(
+      publicationRow(status),
+      ...guestAvailabilityRows(currentBilling?.guestAvailability, status, currentBilling ?? undefined),
+      el('p', { text: currentBilling
+        ? `Подписка: ${subscriptionStatusLabel(currentBilling.subscriptionStatus)}`
+        : 'Подписка: не подтверждена' })
+    )
+    refs.overviewFacts.hidden = false
+    refs.billingSubtext.textContent = invoice
+      ? `К оплате #${invoice.id} · ${formatMoney(invoice.amountMinor, invoice.currency)}`
+      : currentBilling ? 'Нет текущего счёта к оплате' : 'Счета, оплата и тариф'
+    refs.accessSubtext.textContent = currentVenue.owners.length
+      ? `Владельцев: ${currentVenue.owners.length}`
+      : 'Владельцы не назначены'
+  }
+
   const renderSummary = () => {
     if (!currentVenue) return
     refs.summaryTitle.textContent = currentVenue.venue.name
     refs.summaryInfo.replaceChildren(
       el('p', { text: `#${currentVenue.venue.id}` }),
-      publicationRow(currentVenue.venue.status),
       el('p', { text: `Создано: ${formatDateTime(currentVenue.venue.createdAt)}` }),
       el('p', { text: `Город: ${currentVenue.venue.city ?? '—'}` }),
       el('p', { text: `Адрес: ${currentVenue.venue.address ?? '—'}` })
     )
+    renderOverview()
     refs.ownersList.replaceChildren()
     if (!currentVenue.owners.length) {
       refs.ownersList.appendChild(el('p', { className: 'venue-empty', text: 'Владельцы не назначены.' }))
@@ -697,9 +822,11 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
   }
 
   const renderBilling = () => {
+    renderOverview()
     refs.resumeForm.hidden = currentBilling?.subscriptionStatus !== 'suspended_by_platform'
     refs.billingEnsureCheckoutButton.hidden = currentBilling?.priceMinor === 0
-    refs.billingOpenCheckoutButton.hidden = currentBilling?.priceMinor === 0 && !safeCheckoutUrl(currentBilling.checkoutUrl)
+    refs.billingOpenCheckoutButton.hidden = !safeCheckoutUrl(currentBilling?.checkoutUrl) &&
+      (currentBilling?.priceMinor === 0 || currentBilling?.unavailableReason === 'fake_provider_manual_only')
     refs.billingSummary.replaceChildren()
     refs.billingInvoices.replaceChildren()
     refs.billingOpenCheckoutButton.disabled = isLoading || !safeCheckoutUrl(currentBilling?.checkoutUrl)
@@ -749,7 +876,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       append(refs.billingInvoices, correctionButton(id, true))
     }
     renderBillingInvoices(refs.billingInvoices, currentBilling, renderBillingInvoiceRow, afterId =>
-      platformGetBilling(backendUrl, venueId, deps, undefined, afterId))
+      platformGetBilling(backendUrl, venueId, deps, undefined, afterId), invoice?.id)
     updateActionButtons()
   }
 
@@ -757,6 +884,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     const correction = {
       backendUrl, venueId, invoiceId, actor: courtesyActor, deps,
       isCurrent: () => !disposed,
+      confirmationScope: () => currentSection === 'billing' ? sectionVisit : null,
       onApplied: (result: { voidedInvoiceId: number; replacementInvoiceId?: number | null }) => {
         showToast(result.replacementInvoiceId
           ? `Счёт #${result.voidedInvoiceId} аннулирован. Новый счёт #${result.replacementInvoiceId}.`
@@ -887,15 +1015,16 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     renderSummary()
     focusHeadingAfterRender()
     renderStatusButtons()
-    updateActionButtons()
+    setLoadingState(isLoading)
     setStatus('')
   }
 
   const loadSubscription = async () => {
     subscriptionAbort?.abort()
-    subscriptionAbort = new AbortController()
-    const result = await platformGetSubscription(backendUrl, venueId, deps, subscriptionAbort.signal)
-    if (disposed) return
+    const controller = new AbortController()
+    subscriptionAbort = controller
+    const result = await platformGetSubscription(backendUrl, venueId, deps, controller.signal)
+    if (disposed || subscriptionAbort !== controller) return
     if (!result.ok) {
       if (result.error.code === REQUEST_ABORTED_CODE) return
       showError(result.error, loadSubscription)
@@ -903,6 +1032,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     }
     currentSubscription = result.data
     renderSubscription()
+    setLoadingState(isLoading)
   }
 
   const loadBilling = async () => {
@@ -955,7 +1085,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       renderBilling()
     }
     updateActionButtons()
-    await loadBilling()
+    await Promise.all([loadBilling(), refreshPublicLink()])
   }
 
   const renderUserResults = (users: PlatformUserDto[], query: string) => {
@@ -1022,7 +1152,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       venueId,
       {
         userId: selectedUser.userId,
-        role: refs.ownerRoleSelect.value
+        role: 'OWNER'
       },
       deps
     )
@@ -1270,10 +1400,12 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     currentBilling = result.data
     renderBilling()
     showToast('Административная блокировка подписки снята.')
+    void refreshPublicLink()
   }
 
   const handleAddCourtesyDays = async () => {
-    if (isAddingCourtesyDays || !currentBilling?.paidThrough) return
+    if (currentSection !== 'billing' || isAddingCourtesyDays || !currentBilling?.paidThrough) return
+    const visit = sectionVisit
     const days = Number(refs.billingCourtesyDaysInput.value.trim())
     const reason = refs.billingCourtesyReasonInput.value.trim()
     if (!Number.isInteger(days) || days <= 0) {
@@ -1295,6 +1427,11 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     let key: string
     try {
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([days, reason])))
+      if (disposed || visit !== sectionVisit || getTelegramContext().telegramUserId !== courtesyActor) {
+        isAddingCourtesyDays = false
+        if (!disposed) setLoadingState(isLoading)
+        return
+      }
       const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
       slot = `courtesy:${backendUrl}:${courtesyActor}:${venueId}:${fingerprint}`
       const pending = sessionStorage.getItem(slot)
@@ -1318,7 +1455,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       ...deps,
       getAccessToken: async () => {
         const session = await deps.getAccessToken()
-        if (disposed || getTelegramContext().telegramUserId !== courtesyActor) {
+        if (disposed || visit !== sectionVisit || getTelegramContext().telegramUserId !== courtesyActor) {
           return { ok: false, error: { status: 409, message: 'Пользователь изменился. Откройте заведение заново.' } }
         }
         return session
@@ -1419,6 +1556,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
 
   return () => {
     disposePublicLink()
+    disposeNavigation.forEach((dispose) => dispose())
     disposed = true
     if (headingFocusFrame != null) window.cancelAnimationFrame(headingFocusFrame)
     headingFocusFrame = null
