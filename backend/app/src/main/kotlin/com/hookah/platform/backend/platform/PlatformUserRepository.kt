@@ -28,6 +28,7 @@ class PlatformUserRepository(private val dataSource: DataSource?) {
                     val params = mutableListOf<Any>()
                     val search = query?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
                     if (search != null) {
+                        sql.append(' ')
                         sql.append(
                             """
                             WHERE LOWER(username) LIKE ?
@@ -36,7 +37,8 @@ class PlatformUserRepository(private val dataSource: DataSource?) {
                             """.trimIndent(),
                         )
                         val like = "%$search%"
-                        params.add(like)
+                        val username = search.removePrefix("@").ifEmpty { search }
+                        params.add("%$username%")
                         params.add(like)
                         params.add(like)
                     }
