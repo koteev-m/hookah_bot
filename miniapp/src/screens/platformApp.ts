@@ -19,8 +19,12 @@ import {
 } from './platformApplications'
 import { renderPlatformCreateVenueScreen } from './platformCreateVenue'
 import { renderPlatformSupportScreen } from './platformSupport'
-import { renderPlatformVenueDetailScreen } from './platformVenueDetail'
-import { renderPlatformVenuesListScreen } from './platformVenuesList'
+import {
+  parsePlatformVenueSection,
+  renderPlatformVenueDetailScreen,
+  type PlatformVenueSection
+} from './platformVenueDetail'
+import { renderPlatformVenuesListScreen, type PlatformVenuesListState } from './platformVenuesList'
 import {
   renderPlatformOwnerDetailScreen,
   renderPlatformOwnersListScreen
@@ -46,6 +50,7 @@ type RouteName =
 type Route = {
   name: RouteName
   venueId: number | null
+  venueSection?: PlatformVenueSection
   requestId: number | null
   userId: number | null
 }
@@ -93,7 +98,7 @@ function resolveRoute(): Route {
   }
   if (route === 'venue') {
     const venueId = parsePositiveInt(segments[1])
-    return { name: 'venue', venueId: venueId ?? null, requestId: null, userId: null }
+    return { name: 'venue', venueId: venueId ?? null, venueSection: parsePlatformVenueSection(segments[2]), requestId: null, userId: null }
   }
   if (route === 'application') {
     return { name: route, venueId: null, requestId: parsePositiveInt(segments[1]) ?? null, userId: null }
@@ -249,6 +254,26 @@ export function mountPlatformApp(options: PlatformAppOptions) {
 
   let currentDispose: (() => void) | null = null
   let currentRoute = resolveRoute()
+  let sectionBackPending = false
+  let showVenueSection: ((section?: PlatformVenueSection) => void) | null = null
+  const venuesListState: PlatformVenuesListState = { status: 'any', subscription: 'any', query: '' }
+
+  const navigateVenueSection = (venueId: number, section?: PlatformVenueSection) => {
+    const overview = `#/venue/${venueId}`
+    if (sectionBackPending) return
+    if (!section && history.state?.platformVenueOverview === overview) {
+      sectionBackPending = true
+      history.back()
+      return
+    }
+    if (section) {
+      history.pushState({ ...history.state, platformVenueOverview: overview }, '', `${overview}/${section}`)
+    } else {
+      history.replaceState(history.state, '', overview)
+    }
+    render()
+    notifyRouteChange()
+  }
 
   const routeListeners = new Set<() => void>()
   const notifyRouteChange = () => {
@@ -261,6 +286,9 @@ export function mountPlatformApp(options: PlatformAppOptions) {
     back: () => {
       if (currentRoute.name === 'application') return navigate('#/applications')
       if (currentRoute.name === 'owner') return navigate('#/owners')
+      if (currentRoute.name === 'venue' && currentRoute.venueId && currentRoute.venueSection) {
+        return navigateVenueSection(currentRoute.venueId)
+      }
       navigate('#/venues')
     },
     canGoBack: () => currentRoute.name !== 'venues',
@@ -281,6 +309,7 @@ export function mountPlatformApp(options: PlatformAppOptions) {
       case 'venues':
         return renderPlatformVenuesListScreen({
           root: refs.content,
+          state: venuesListState,
           backendUrl,
           isDebug,
           onNavigate: navigate
@@ -343,8 +372,9 @@ export function mountPlatformApp(options: PlatformAppOptions) {
           backendUrl,
           isDebug
         })
-      case 'venue':
-        if (!route.venueId) {
+      case 'venue': {
+        const { venueId, venueSection } = route
+        if (!venueId) {
           navigate('#/venues')
           return () => undefined
         }
@@ -352,9 +382,14 @@ export function mountPlatformApp(options: PlatformAppOptions) {
           root: refs.content,
           backendUrl,
           isDebug,
-          venueId: route.venueId,
-          focusHeadingOnLoad: focusVenueHeading
+          venueId,
+          focusHeadingOnLoad: focusVenueHeading,
+          section: venueSection,
+          onSectionChange: (section) => navigateVenueSection(venueId, section),
+          onBack: () => navigate('#/venues'),
+          bindSectionNavigation: (show) => { showVenueSection = show }
         })
+      }
     }
   }
 
@@ -362,10 +397,16 @@ export function mountPlatformApp(options: PlatformAppOptions) {
     const route = resolveRoute()
     const previousRoute = currentRoute
     currentRoute = route
+    if (hasAccess && accessActor === getTelegramContext().telegramUserId && showVenueSection &&
+        route.name === 'venue' && previousRoute.name === 'venue' && route.venueId === previousRoute.venueId) {
+      if (route.venueSection !== previousRoute.venueSection) showVenueSection(route.venueSection)
+      return
+    }
+    showVenueSection = null
     currentDispose?.()
     currentDispose = renderRouteContent(
       route,
-      previousRoute.name === 'application' && route.name === 'venue'
+      route.name === 'venue'
     )
     const returnedToList =
       (previousRoute.name === 'application' && route.name === 'applications') ||
@@ -380,6 +421,7 @@ export function mountPlatformApp(options: PlatformAppOptions) {
   }
 
   const onHashChange = () => {
+    sectionBackPending = false
     render()
     notifyRouteChange()
   }

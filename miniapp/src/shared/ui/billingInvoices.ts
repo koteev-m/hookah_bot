@@ -8,7 +8,8 @@ export function renderBillingInvoices(
   container: HTMLElement,
   overview: OwnerBillingOverviewResponse,
   renderRow: (invoice: OwnerBillingInvoiceDto) => HTMLElement,
-  loadPage: (afterId?: number) => Promise<ApiResult<OwnerBillingOverviewResponse>>
+  loadPage: (afterId?: number) => Promise<ApiResult<OwnerBillingOverviewResponse>>,
+  initialOpenInvoiceId?: number
 ) {
   const first = overview.outstandingInvoices
   if (!first) {
@@ -24,6 +25,7 @@ export function renderBillingInvoices(
     for (const invoice of page.items) {
       const status = invoice.status === 'PAST_DUE' ? 'Просрочен' : 'Открыт'
       const details = el('details')
+      details.open = isFirst && invoice.id === initialOpenInvoiceId
       append(details, el('summary', {
         text: `Счёт #${invoice.id} · ${status} · ${formatPrice(invoice.amountMinor, invoice.currency)}`
       }), renderRow(invoice))

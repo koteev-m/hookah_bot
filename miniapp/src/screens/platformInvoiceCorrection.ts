@@ -15,6 +15,7 @@ type CorrectionOptions = {
   actor: number | null
   deps: RequestDependencies
   isCurrent: () => boolean
+  confirmationScope: () => number | null
   onApplied: (result: InvoiceCorrectionResult) => void
 }
 
@@ -89,23 +90,25 @@ export function mountPlatformInvoiceCorrection(options: CorrectionOptions, menuB
     submit.textContent = 'Повторить исправление'
   }
   showPending()
-  const stillCurrent = () =>
-    options.actor != null && getTelegramContext().telegramUserId === options.actor && options.isCurrent() && form.isConnected
-  const deps: RequestDependencies = {
-    ...options.deps,
-    getAccessToken: async () => {
-      const session = await options.deps.getAccessToken()
-      return stillCurrent()
-        ? session
-        : { ok: false, error: { status: 409, message: 'Контекст изменился. Откройте заведение заново.' } }
-    }
-  }
   const terms = (value: InvoiceCorrectionTerms) =>
     `${formatBillingDate(value.periodStart)} — ${formatBillingDate(value.periodEnd)} · ${formatPrice(value.amountMinor, value.currency)}`
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
+    const scope = options.confirmationScope()
+    const stillCurrent = () =>
+      scope != null && options.confirmationScope() === scope &&
+      options.actor != null && getTelegramContext().telegramUserId === options.actor && options.isCurrent() && form.isConnected
     if (submit.disabled || !stillCurrent() || !reason.value.trim()) return
+    const deps: RequestDependencies = {
+      ...options.deps,
+      getAccessToken: async () => {
+        const session = await options.deps.getAccessToken()
+        return stillCurrent()
+          ? session
+          : { ok: false, error: { status: 409, message: 'Контекст изменился. Откройте заведение заново.' } }
+      }
+    }
     const explanation = reason.value.trim()
     const requestedDays = pending?.courtesyDays ?? Number(days.value)
     submit.disabled = true

@@ -19505,6 +19505,187 @@ test('venue manager sees read-only statistics and switches period', async ({ pag
   expect(api.getPeriods()).toEqual(['today', '7d'])
 })
 
+async function openPlatformVenueBilling(page: Page) {
+  await page.getByRole('button', { name: 'Открыть', exact: true }).click()
+  await page.getByRole('button', { name: /^Подписка и счета/ }).click()
+}
+
+test('platform venue cockpit has discoverable sections, returns to filtered list and preserves form input', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installTelegramWebApp(page, 123456789)
+  const invoice = buildBillingOverview().invoices[0]
+  const api = await mockPlatformBillingApi(page, { manualOnly: true, overview: {
+    invoiceCorrectionAvailable: true, unavailableReason: 'fake_provider_manual_only',
+    outstandingInvoices: { items: [invoice], hasMore: false, nextAfterId: null }
+  } })
+  const paths: string[] = []
+  await page.route('**/api/platform/venues?**', async (route) => {
+    paths.push(new URL(route.request().url()).searchParams.get('q') ?? '')
+    await route.fallback()
+  })
+  let guestAvailable = true
+  let publicationChanges = 0
+  await page.route('**/api/platform/venues/1/status', async route => {
+    expect(route.request().postDataJSON()).toEqual({ action: 'hide' })
+    publicationChanges++
+    guestAvailable = false
+    await route.fulfill(jsonResponse({ venue: { id: 1, name: 'Микс', city: 'Москва', status: 'HIDDEN' } }))
+  })
+  await page.route('**/api/venue/1/public-link', route => route.fulfill(jsonResponse({
+    venueId: 1, name: 'Микс', address: 'Пилотная, 1', slug: 'mix', catalogListed: true, canManage: true,
+    guestAvailable, guestUnavailableReason: guestAvailable ? null : 'PUBLICATION',
+    telegramUrl: 'https://t.me/h_t_stage_bot?startapp=venue_1'
+  })))
+  const screenshotDir = process.env.MINIAPP_COCKPIT_SCREENSHOTS
+  const capture = async (name: string) => {
+    if (screenshotDir && testInfo.project.name === 'webkit') {
+      await page.screenshot({ path: `${screenshotDir}/${name}.png`, animations: 'disabled' })
+    }
+  }
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  const search = page.getByRole('textbox', { name: 'Поиск по названию' })
+  await expect(page.getByRole('button', { name: 'Открыть', exact: true })).toBeVisible()
+  await capture('venues-light')
+  await search.fill('Микс')
+  await page.getByRole('combobox', { name: 'Фильтр публикации' }).selectOption('PUBLISHED')
+  await expect.poll(() => paths.at(-1)).toBe('Микс')
+  await page.getByRole('button', { name: 'Открыть', exact: true }).click()
+
+  const overview = page.getByRole('region', { name: 'Состояние заведения' })
+  await expect(overview).toContainText('Публикация: Опубликовано')
+  await expect(overview).toContainText('Доступность для гостей: Доступно')
+  await expect(overview).toContainText('Подписка: Просрочена')
+  const billingLink = page.getByRole('button', { name: /^Подписка и счета/ })
+  await expect(billingLink).toContainText('К оплате #77')
+  await expect(page.getByRole('button', { name: 'Исправить счёт', exact: true })).toBeHidden()
+  await capture('venue-overview-light')
+
+  await billingLink.click()
+  await expect(page.getByRole('heading', { name: 'Подписка и счета', exact: true })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Исправить счёт', exact: true })).toBeInViewport()
+  await expect(page.getByRole('heading', { name: 'Назначить владельца' })).toBeHidden()
+  await capture('venue-billing-light')
+  const price = page.getByLabel('Индивидуальная цена для этой кальянной, ₽/мес')
+  await expect(page.getByLabel('Базовая цена, ₽/мес')).toHaveValue('1500')
+  await price.fill('1900')
+  await clickTelegramBackButton(page)
+  await expect(billingLink).toBeFocused()
+  await billingLink.click()
+  await expect(price).toHaveValue('1900')
+  expect(api.getLastSubscriptionUpdate()).toBeNull()
+  await page.goBack()
+  await expect(billingLink).toBeVisible()
+
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark')
+  await capture('venue-overview-dark')
+  await page.getByRole('button', { name: /^Владельцы и доступ/ }).click()
+  await expect(page.getByRole('button', { name: 'Назначить владельца' })).toBeVisible()
+  await capture('venue-access-dark')
+  await clickTelegramBackButton(page)
+  const publicationLink = page.getByRole('button', { name: 'Публикация и гостевая ссылка', exact: true })
+  await publicationLink.click()
+  await expect(page.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeEnabled()
+  await capture('venue-publication-dark')
+  const hide = page.getByRole('button', { name: 'Скрыть', exact: true })
+  page.once('dialog', dialog => dialog.dismiss())
+  await hide.click()
+  expect(publicationChanges).toBe(0)
+  page.once('dialog', dialog => dialog.accept())
+  await hide.click()
+  await expect(page.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeDisabled()
+  expect(publicationChanges).toBe(1)
+  await clickTelegramBackButton(page)
+  await expect(publicationLink).toBeFocused()
+  await clickTelegramBackButton(page)
+  await expect(search).toHaveValue('Микс')
+  await expect(page.getByRole('combobox', { name: 'Фильтр публикации' })).toHaveValue('PUBLISHED')
+  await expect(page.getByRole('button', { name: 'Открыть', exact: true })).toBeFocused()
+  await expectTelegramBackButtonHidden(page)
+  expect(api.getCheckoutPostCalls()).toBe(0)
+  expect(api.getBillingGetCalls()).toBe(2)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+test('platform venue cockpit retries subscription loading and ignores a deferred invoice preview after Back', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockPlatformBillingApi(page, { manualOnly: true, overview: { invoiceCorrectionAvailable: true } })
+  let reads = 0
+  await page.route('**/api/platform/venues/1/subscription', async route => {
+    if (++reads === 1) await route.fulfill(jsonResponse({ error: { code: 'DATABASE_UNAVAILABLE' } }, 503))
+    else await route.fallback()
+  })
+  let releasePreview: () => void = () => undefined
+  const pending = new Promise<void>(resolve => { releasePreview = resolve })
+  let requested = false
+  let mutationCount = 0
+  const invoice = buildBillingOverview().invoices[0]
+  await page.route(`**/api/platform/venues/1/billing/invoices/${invoice.id}/correction**`, async route => {
+    if (route.request().method() === 'POST') mutationCount++
+    else {
+      requested = true
+      await pending
+    }
+    await route.fulfill(jsonResponse({ original: invoice, replacement: invoice }))
+  })
+  await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await openPlatformVenueBilling(page)
+  const save = page.getByRole('button', { name: 'Сохранить настройки', exact: true })
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(save).toBeDisabled()
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click()
+  await expect(save).toBeEnabled()
+  await expect(page.getByRole('alert')).toBeHidden()
+
+  await page.getByRole('button', { name: 'Исправить счёт', exact: true }).click()
+  await page.getByLabel('Причина исправления').fill('Проверка')
+  const submit = page.getByRole('button', { name: 'Проверить исправление', exact: true })
+  let dialogs = 0
+  page.on('dialog', dialog => { dialogs++; return dialog.dismiss() })
+  try {
+    await submit.click()
+    await expect.poll(() => requested).toBe(true)
+    await clickTelegramBackButton(page)
+    const billing = page.getByRole('button', { name: /^Подписка и счета/ })
+    await expect(billing).toBeFocused()
+    await billing.click()
+  } finally {
+    releasePreview()
+  }
+  await expect(submit).toBeEnabled()
+  expect(dialogs).toBe(0)
+  expect(mutationCount).toBe(0)
+})
+
+test('platform venue cockpit opens at the top and restores a scrolled venue list', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 700 })
+  await installTelegramWebApp(page, 123456789)
+  await mockPlatformBillingApi(page)
+  await page.route('**/api/platform/venues?**', async route => {
+    await route.fulfill(jsonResponse({ venues: Array.from({ length: 26 }, (_, index) => ({
+      id: index === 25 ? 1 : 100 + index,
+      name: index === 25 ? 'Микс' : `Тестовое заведение №${index + 1}`,
+      status: 'PUBLISHED', ownersCount: 1
+    })) }))
+  })
+  await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  const target = page.locator('.venue-order-row').filter({ hasText: 'Микс' })
+    .getByRole('button', { name: 'Открыть', exact: true })
+  await target.scrollIntoViewIfNeeded()
+  const before = await page.evaluate(() => window.scrollY)
+  expect(before).toBeGreaterThan(1000)
+  await target.click()
+  const heading = page.locator('[data-platform-venue-detail-heading="true"]')
+  await expect(heading).toHaveText('Микс')
+  await expect(heading).toBeInViewport()
+  expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  await clickTelegramBackButton(page)
+  await expect(target).toBeFocused()
+  await expect(target).toBeInViewport()
+  expect(Math.abs(before - await page.evaluate(() => window.scrollY))).toBeLessThan(24)
+})
+
 test('platform billing cockpit shows invoices and uses explicit checkout and mark paid actions', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   const api = await mockPlatformBillingApi(page)
@@ -19513,6 +19694,9 @@ test('platform billing cockpit shows invoices and uses explicit checkout and mar
 
   await expect(page.getByRole('heading', { name: 'Заведения' })).toBeVisible()
   await page.getByRole('button', { name: 'Открыть' }).click()
+  await expect(page.getByRole('region', { name: 'Состояние заведения' })
+    .getByText('Публикация: Опубликовано')).toBeVisible()
+  await page.getByRole('button', { name: /^Подписка и счета/ }).click()
   await expect(page.getByRole('heading', { name: 'Счета и оплата' })).toBeVisible()
   await expect(page.getByLabel('Пробный период до')).toHaveValue('2026-06-30')
   await expect(page.getByLabel('Платный период с')).toHaveValue('2026-07-01')
@@ -19523,8 +19707,8 @@ test('platform billing cockpit shows invoices and uses explicit checkout and mar
   await expect(page.getByRole('heading', { name: 'Расписание цен' })).toBeHidden()
   await expect(page.getByText(/копейки/)).toHaveCount(0)
   await expect(page.getByText('Статус подписки: Просрочена')).toBeVisible()
-  await expect(page.getByText('Публикация: Опубликовано')).toBeVisible()
-  await expect(page.getByText('Доступность для гостей: Доступно')).toBeVisible()
+
+  await expect(page.getByText('Доступность для гостей: Доступно').filter({ visible: true })).toBeVisible()
   await expect(page.getByText(/Цена:.*₽/)).toBeVisible()
   await expect(page.getByText('Пробный период до: 30.06.2026')).toBeVisible()
   await expect(page.getByText('Платный период с: 01.07.2026')).toBeVisible()
@@ -19586,7 +19770,7 @@ for (const mode of ['platform', 'venue'] as const) {
       await mockVenueBillingApi(page, { role: 'OWNER', permissions: ['ORDER_QUEUE_VIEW'], overview })
     }
     await page.goto(`?mode=${mode}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-    if (mode === 'platform') await page.getByRole('button', { name: 'Открыть' }).click()
+    if (mode === 'platform') await openPlatformVenueBilling(page)
     else await openVenueSection(page, 'Подписка')
     await expect(page.getByText(/Бесплатный период/).first()).toBeVisible()
     await expect(page.getByText(/Следующая оплата с|Льгота до/)).toHaveCount(0)
@@ -19610,18 +19794,18 @@ for (const mode of ['platform', 'venue'] as const) {
       if (mode === 'platform') await mockPlatformBillingApi(page, { overview })
       else await mockVenueBillingApi(page, { role: 'OWNER', permissions: ['ORDER_QUEUE_VIEW', 'SUPPORT_MANAGE'], overview })
       await page.goto(`?mode=${mode}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-      if (mode === 'platform') await page.getByRole('button', { name: 'Открыть' }).click()
+      if (mode === 'platform') await openPlatformVenueBilling(page)
       else await openVenueSection(page, 'Подписка')
       await expect(page.getByText(scenario === 'debt' ? /Неоплаченный счёт #77/ : /Бесплатный период/).first()).toBeVisible()
       await expect(page.getByText(/Следующая оплата с|Оплата учтена|Текущий период оплачен/)).toHaveCount(0)
       if (scenario === 'suspended') {
-        await expect(page.getByText('Публикация: Опубликовано')).toBeVisible()
-        await expect(page.getByText('Доступность для гостей: Недоступно')).toBeVisible()
-        await expect(page.getByText('Причина: Подписка заблокирована платформой.')).toBeVisible()
+        if (mode === 'venue') await expect(page.getByText('Публикация: Опубликовано')).toBeVisible()
+        await expect(page.getByText('Доступность для гостей: Недоступно').filter({ visible: true })).toBeVisible()
+        await expect(page.getByText('Причина: Подписка заблокирована платформой.').filter({ visible: true })).toBeVisible()
         if (mode === 'platform') await expect(page.getByRole('button', { name: 'Снять блокировку подписки' })).toBeVisible()
         else await expect(page.getByRole('link', { name: 'Открыть поддержку' })).toBeVisible()
       } else {
-        await expect(page.getByText('Доступность для гостей: Доступно')).toBeVisible()
+        await expect(page.getByText('Доступность для гостей: Доступно').filter({ visible: true })).toBeVisible()
       }
       if (scenario === 'paid') await expect(page.getByText(/#77.*оплачен/i).first()).toBeVisible()
     })
@@ -19641,7 +19825,7 @@ for (const mode of ['venue', 'platform'] as const) {
     if (mode === 'platform') await mockPlatformBillingApi(page, { overview })
     else await mockVenueBillingApi(page, { role: 'OWNER', permissions: ['ORDER_QUEUE_VIEW'], overview })
     await page.goto(`?mode=${mode}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-    if (mode === 'platform') await page.getByRole('button', { name: 'Открыть' }).click()
+    if (mode === 'platform') await openPlatformVenueBilling(page)
     else await openVenueSection(page, 'Подписка')
     await expect(page.getByText('Оплачено до 31.10.2026 включительно', { exact: true })).toBeVisible()
     await expect(page.getByText('Льгота до 07.11.2026 включительно', { exact: true })).toBeVisible()
@@ -19671,7 +19855,7 @@ for (const mode of ['platform', 'venue'] as const) {
       })))
     })
     await page.goto(`?mode=${mode}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-    if (mode === 'platform') await page.getByRole('button', { name: 'Открыть' }).click()
+    if (mode === 'platform') await openPlatformVenueBilling(page)
     else await openVenueSection(page, 'Подписка')
     const refresh = mode === 'platform'
       ? page.getByRole('heading', { name: 'Счета и оплата', exact: true }).locator('..')
@@ -19719,11 +19903,12 @@ for (const mode of ['platform', 'venue'] as const) {
       }))
     })
     await page.goto(`?mode=${mode}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-    if (mode === 'platform') await page.getByRole('button', { name: 'Открыть' }).click()
+    if (mode === 'platform') await openPlatformVenueBilling(page)
     else await openVenueSection(page, 'Подписка')
     for (const [id, status, price] of [[41, 'Просрочен', '50,00'], [42, 'Открыт', '10,00']] as const) {
       const item = page.locator('details').filter({ has: page.locator('summary', { hasText: `Счёт #${id} · ${status}` }) })
-      await item.locator('summary').click()
+      if (mode === 'platform' && id === 42) await expect(item).toHaveAttribute('open', '')
+      else await item.locator('summary').click()
       await expect(item).toContainText(price)
       await expect(item.getByText(/Срок оплаты:/)).toBeVisible()
       if (id === 42) await expect(item.getByText(/15.01.2099/)).toBeVisible()
@@ -19755,7 +19940,7 @@ test('platform billing resume requires a reason and separate confirmation', asyn
     } else await route.fulfill(jsonResponse({ ...overview, subscriptionStatus: 'active' }))
   })
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-  await page.getByRole('button', { name: 'Открыть' }).click()
+  await openPlatformVenueBilling(page)
   const resume = page.getByRole('button', { name: 'Снять блокировку подписки' })
   const reason = page.getByLabel('Обоснование восстановления')
   await expect(resume).toBeVisible({ timeout: 4000 })
@@ -19783,7 +19968,7 @@ test('platform billing saves just the date on a stored free tariff', async ({ pa
   await installTelegramWebApp(page, 123456789)
   const api = await mockPlatformBillingApi(page, { savedBasePriceMinor: 0, overview: { priceMinor: 0 } })
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-  await page.getByRole('button', { name: 'Открыть' }).click()
+  await openPlatformVenueBilling(page)
   await expect(page.getByLabel('Базовая цена, ₽/мес')).toHaveValue('0')
   await page.getByLabel('Платный период с').fill('2027-01-01')
   await page.getByRole('button', { name: 'Сохранить настройки' }).click()
@@ -19805,7 +19990,7 @@ test('platform billing keeps the courtesy key through response loss and refresh'
   })
   const enter = async () => {
     await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-    await page.getByRole('button', { name: 'Открыть' }).click()
+    await openPlatformVenueBilling(page)
   }
   const grant = async () => {
     await page.getByLabel('Бесплатные дни').fill('3')
@@ -19829,7 +20014,7 @@ test('platform billing keeps the courtesy key through response loss and refresh'
   await grant()
   await expect.poll(() => keys.length).toBe(2)
   await expect(page.getByLabel('Причина')).toHaveValue('')
-  await expect(page.getByText('Доступность для гостей: Доступно', { exact: true })).toBeVisible()
+  await expect(page.getByText('Доступность для гостей: Доступно', { exact: true }).filter({ visible: true })).toBeVisible()
   await grant()
   await expect.poll(() => keys.length).toBe(3)
   expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/)
@@ -19874,7 +20059,7 @@ test('platform invoice correction retries the same command after lost response a
   })
   const enter = async () => {
     await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-    await page.getByRole('button', { name: 'Открыть' }).click()
+    await openPlatformVenueBilling(page)
   }
   await enter()
   await page.getByRole('button', { name: 'Исправить счёт', exact: true }).click()
@@ -19921,7 +20106,7 @@ test('platform billing cockpit explains missing setup before checkout', async ({
 
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await page.getByRole('button', { name: 'Открыть' }).click()
+  await openPlatformVenueBilling(page)
   await expect(
     page.getByText('Что сделать дальше: Цена не задана. Укажите цену в блоке «Подписка и цены» и сохраните настройки.')
   ).toBeVisible()
@@ -19945,7 +20130,7 @@ test('platform billing cockpit explains missing paid period and manual provider 
 
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await page.getByRole('button', { name: 'Открыть' }).click()
+  await openPlatformVenueBilling(page)
   await expect(
     page.getByText('Что сделать дальше: Платный период не задан. Укажите дату начала платного периода.')
   ).toBeVisible()
@@ -19967,7 +20152,7 @@ test('platform billing cockpit supports manual invoice without exposing fake lin
 
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await page.getByRole('button', { name: 'Открыть' }).click()
+  await openPlatformVenueBilling(page)
   await expect(page.getByText('Счёт #77 · Открыт')).toBeVisible()
   await expect(
     page.getByText('Онлайн-оплата: недоступна. Онлайн-оплата не подключена. Можно вести оплату вручную.')
@@ -19992,9 +20177,9 @@ test('platform billing cockpit avoids stale trial contradiction when paid period
 
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await page.getByRole('button', { name: 'Открыть' }).click()
+  await openPlatformVenueBilling(page)
   await expect(page.getByText('Статус подписки: Пробный период')).toBeVisible()
-  await expect(page.getByText('Доступность для гостей: Доступно')).toBeVisible()
+  await expect(page.getByText('Доступность для гостей: Доступно').filter({ visible: true })).toBeVisible()
   await expect(page.getByText('Платный период с: 01.07.2026')).toBeVisible()
   await expect(page.getByText('Счёт #77 · Открыт')).toBeVisible()
   await expect(page.getByText('Пробный период закончился. Настройте платный период или оплату.')).toHaveCount(0)

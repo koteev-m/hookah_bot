@@ -1,3 +1,4 @@
+import './platformVenueCockpit.css'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
@@ -7,13 +8,21 @@ import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
-import { publicationRow } from '../shared/ui/venueAvailability'
+import { publicationLabel, publicationRow } from '../shared/ui/venueAvailability'
 
 export type PlatformVenuesListOptions = {
   root: HTMLDivElement | null
+  state: PlatformVenuesListState
   backendUrl: string
   isDebug: boolean
   onNavigate: (hash: string) => void
+}
+
+export type PlatformVenuesListState = {
+  status: string
+  subscription: string
+  query: string
+  returnTo?: { venueId: number; scrollTop: number }
 }
 
 type ListRefs = {
@@ -53,33 +62,29 @@ function renderErrorActions(container: HTMLElement, actions: ApiErrorAction[]) {
 }
 
 function buildListDom(root: HTMLDivElement): ListRefs {
-  const wrapper = el('div', { className: 'venue-orders' })
-  const cockpitCard = el('div', { className: 'card' })
-  const cockpitTitle = el('h2', { text: 'Панель платформы' })
-  const cockpitLead = el('p', {
-    text:
-      'Здесь доступны рабочие операции по заведениям и подпискам. Разделы без полной Mini App parity показывают безопасное объяснение, а не частично работающие controls.'
-  })
-  const cockpitActions = el('div', { className: 'venue-inline-actions' })
+  const wrapper = el('div', { className: 'venue-orders platform-venue-cockpit' })
+  const cockpitActions = el('nav', { className: 'venue-inline-actions platform-venue-other' })
+  cockpitActions.setAttribute('aria-label', 'Другие разделы платформы')
   const onboardingButton = el('button', { className: 'button-small button-secondary', text: 'Заявки' }) as HTMLButtonElement
   const ownersButton = el('button', { className: 'button-small button-secondary', text: 'Владельцы' }) as HTMLButtonElement
   const placementsButton = el('button', { className: 'button-small button-secondary', text: 'Размещения' }) as HTMLButtonElement
   const supportButton = el('button', { className: 'button-small button-secondary', text: 'Обращения' }) as HTMLButtonElement
   const analyticsButton = el('button', { className: 'button-small button-secondary', text: 'Аналитика' }) as HTMLButtonElement
   append(cockpitActions, onboardingButton, ownersButton, placementsButton, supportButton, analyticsButton)
-  append(cockpitCard, cockpitTitle, cockpitLead, cockpitActions)
 
   const header = el('div', { className: 'card' })
   const title = el('h2', { text: 'Заведения' })
-  const controls = el('div', { className: 'venue-form-grid' })
+  const controls = el('div', { className: 'platform-venue-filters' })
   const statusFilter = document.createElement('select')
   statusFilter.className = 'venue-select'
+  statusFilter.setAttribute('aria-label', 'Фильтр публикации')
   ;['any', 'DRAFT', 'PUBLISHED', 'HIDDEN', 'PAUSED', 'SUSPENDED', 'ARCHIVED', 'DELETED'].forEach((status) => {
-    const label = status === 'any' ? 'Все статусы' : status
+    const label = status === 'any' ? 'Все статусы публикации' : publicationLabel(status)
     statusFilter.appendChild(new Option(label, status))
   })
   const subscriptionFilter = document.createElement('select')
   subscriptionFilter.className = 'venue-select'
+  subscriptionFilter.setAttribute('aria-label', 'Фильтр подписки')
   const subscriptionOptions: Array<[string, string]> = [
     ['any', 'Все подписки'],
     ['trial_active', 'Действующий пробный период'],
@@ -93,11 +98,14 @@ function buildListDom(root: HTMLDivElement): ListRefs {
   const searchInput = document.createElement('input')
   searchInput.className = 'venue-input'
   searchInput.placeholder = 'Поиск по названию'
+  searchInput.setAttribute('aria-label', 'Поиск по названию')
 
   const createButton = el('button', { text: 'Создать заведение' }) as HTMLButtonElement
 
-  append(controls, statusFilter, subscriptionFilter, searchInput, createButton)
-  append(header, title, controls)
+  append(controls, statusFilter, subscriptionFilter)
+  const heading = el('div', { className: 'platform-venue-list-heading' })
+  append(heading, title, createButton)
+  append(header, heading, searchInput, controls)
 
   const status = el('p', { className: 'status', text: '' })
 
@@ -109,9 +117,11 @@ function buildListDom(root: HTMLDivElement): ListRefs {
   const errorDetails = el('div')
   append(error, errorTitle, errorMessage, errorActions, errorDetails)
 
-  const list = el('div', { className: 'venue-orders-list' })
+  const list = el('div', { className: 'venue-orders-list platform-venue-list' })
 
-  append(wrapper, cockpitCard, header, status, error, list)
+  status.setAttribute('role', 'status')
+  error.setAttribute('role', 'alert')
+  append(wrapper, header, cockpitActions, status, error, list)
   root.replaceChildren(wrapper)
 
   return {
@@ -149,7 +159,9 @@ function renderVenueRow(venue: PlatformVenueSummaryDto, onOpen: (id: number) => 
   )
 
   const actions = el('div', { className: 'venue-order-actions' })
-  const openButton = el('button', { className: 'button-small', text: 'Открыть' }) as HTMLButtonElement
+  const openButton = el('button', { className: 'button-small button-secondary', text: 'Открыть' }) as HTMLButtonElement
+  openButton.dataset.venueId = String(venue.id)
+  openButton.title = `Открыть ${venue.name}`
   openButton.addEventListener('click', () => onOpen(venue.id))
   append(actions, openButton)
 
@@ -171,9 +183,12 @@ function formatOwnerSummary(venue: PlatformVenueSummaryDto) {
 }
 
 export function renderPlatformVenuesListScreen(options: PlatformVenuesListOptions) {
-  const { root, backendUrl, isDebug, onNavigate } = options
+  const { root, backendUrl, isDebug, onNavigate, state } = options
   if (!root) return () => undefined
   const refs = buildListDom(root)
+  refs.statusFilter.value = state.status
+  refs.subscriptionFilter.value = state.subscription
+  refs.searchInput.value = state.query
   const deps = buildApiDeps(isDebug)
 
   let disposed = false
@@ -215,7 +230,10 @@ export function renderPlatformVenuesListScreen(options: PlatformVenuesListOption
       return
     }
     venues.forEach((venue) => {
-      refs.list.appendChild(renderVenueRow(venue, (id) => onNavigate(`#/venue/${id}`)))
+      refs.list.appendChild(renderVenueRow(venue, (id) => {
+        state.returnTo = { venueId: id, scrollTop: window.scrollY }
+        onNavigate(`#/venue/${id}`)
+      }))
     })
   }
 
@@ -223,8 +241,12 @@ export function renderPlatformVenuesListScreen(options: PlatformVenuesListOption
     loadAbort?.abort()
     loadAbort = new AbortController()
     const seq = ++loadSeq
+    state.status = refs.statusFilter.value
+    state.subscription = refs.subscriptionFilter.value
+    state.query = refs.searchInput.value
     hideError()
-    setStatus('Загрузка...')
+    refs.list.replaceChildren()
+    setStatus('Загружаем заведения…')
     const result = await platformListVenues(
       backendUrl,
       {
@@ -246,6 +268,12 @@ export function renderPlatformVenuesListScreen(options: PlatformVenuesListOption
     }
     setStatus(`Найдено: ${result.data.venues.length}`)
     renderList(result.data.venues)
+    if (state.returnTo) {
+      const { venueId, scrollTop } = state.returnTo
+      state.returnTo = undefined
+      window.scrollTo(0, scrollTop)
+      refs.list.querySelector<HTMLButtonElement>(`[data-venue-id="${venueId}"]`)?.focus({ preventScroll: true })
+    }
   }
 
   const clearSearchDebounce = () => {
@@ -262,6 +290,11 @@ export function renderPlatformVenuesListScreen(options: PlatformVenuesListOption
 
   const searchHandler = () => {
     clearSearchDebounce()
+    state.query = refs.searchInput.value
+    loadAbort?.abort()
+    loadSeq++
+    refs.list.replaceChildren()
+    setStatus('Ищем заведения…')
     searchDebounce = setTimeout(() => {
       if (disposed) return
       void loadVenues()
