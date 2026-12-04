@@ -7,6 +7,7 @@ import com.hookah.platform.backend.module
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
+import io.ktor.client.request.parameter
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -273,6 +274,42 @@ class PlatformRoutesTest {
             val payload = json.decodeFromString(PlatformUserListResponse.serializer(), response.bodyAsText())
             assertTrue(payload.users.isNotEmpty())
             assertEquals(9002L, payload.users.first().userId)
+        }
+
+    @Test
+    fun `owner searches platform users by name or username with optional at sign`() =
+        testApplication {
+            val jdbcUrl = buildJdbcUrl("platform-users-search")
+            val ownerId = 707L
+            val config = buildConfig(jdbcUrl, platformOwnerId = ownerId)
+
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+
+            seedUser(jdbcUrl, 9001L, "Alex", "River")
+            seedUser(jdbcUrl, 9002L, "Maria", "Stone")
+            val token = issueToken(config, userId = ownerId)
+            val queries =
+                mapOf(
+                    "  aLeX  " to listOf(9001L),
+                    "tOnE" to listOf(9002L),
+                    "USER9001" to listOf(9001L),
+                    "  @UsEr9001  " to listOf(9001L),
+                    "@" to emptyList(),
+                    "unknown" to emptyList(),
+                )
+
+            for ((query, expected) in queries) {
+                val response =
+                    client.get("/api/platform/users") {
+                        parameter("q", query)
+                        headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                    }
+                assertEquals(HttpStatusCode.OK, response.status, "Query: $query")
+                val payload = json.decodeFromString(PlatformUserListResponse.serializer(), response.bodyAsText())
+                assertEquals(expected, payload.users.map { it.userId }, "Query: $query")
+            }
         }
 
     private fun buildJdbcUrl(prefix: String): String {
