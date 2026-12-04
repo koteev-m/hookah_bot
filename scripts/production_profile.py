@@ -34,6 +34,9 @@ KEYS = SECRET_KEYS | {
 MEDIA_FLAG = "PRODUCTION_MEDIA_ENABLED"
 MEDIA_KEYS = {MEDIA_FLAG} | R2_CONNECTION_KEYS
 PRODUCTION_BUCKET = "hookah-tootah-media-production-eu"
+BRANDING_FLAG = "VENUE_BRANDING_ENABLED"
+BRANDING_APPROVAL = "enable_venue_branding"
+MEDIA_RUNTIME_FLAGS = ("STAFF_PHOTOS_R2_ENABLED", "VENUE_INFO_MEDIA_R2_ENABLED", PDF_FLAG)
 
 
 def check_media(values):
@@ -92,7 +95,7 @@ def candidate(path):
     return value
 
 
-def render(values, release, *, bind_directory=None):
+def render(values, release, *, bind_directory=None, venue_branding=False):
     # Compose interpolates the invoking shell before an env file. Pass only reviewed inputs.
     env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_CONFIG", "DOCKER_HOST") if k in os.environ}
     env.update(values, RELEASE_SHA=release["revision"], BACKEND_IMAGE=release["image"])
@@ -100,9 +103,14 @@ def render(values, release, *, bind_directory=None):
     if bind_directory is not None:
         args.extend(["--project-directory", str(bind_directory)])
     overlay = None
+    if venue_branding:
+        check_media(values)
+        require(values.get(MEDIA_FLAG) == "true", "venue branding requires the admitted private production R2")
     if values.get(MEDIA_FLAG) == "true":
         media = {k: values[k] for k in R2_CONNECTION_KEYS}
-        media.update(STAFF_PHOTOS_R2_ENABLED="true", VENUE_INFO_MEDIA_R2_ENABLED="true", VENUE_INFO_PDF_WORKER_ENABLED="true")
+        media.update(dict.fromkeys(MEDIA_RUNTIME_FLAGS, "true"))
+        if venue_branding:
+            media[BRANDING_FLAG] = "true"
         doc = {"services": {"backend": {"environment": media}}, "volumes": {}}
         add_pdf_worker(doc, release["image"], "linux/amd64")
         doc["services"]["pdf-worker"]["cgroup_parent"] = host.SLICE
@@ -124,6 +132,7 @@ PARTICIPATION_MANIFEST = "111a982031d430f7528f0c87c1b8d150680b5e307188430a630d44
 # Archive verification does not admit a schema for a serving production plan.
 MENU_ITEM_PHOTO_SCHEMA = 149
 VENUE_BRANDING_SCHEMA = 150
+BRANDING_TRANSITION = (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA)
 RESTORE_MANIFESTS = {
     148: "7882faeef2425d232f8dba0e543cacac22c3e52a513d75f2e52dc83cf383e915",
     MENU_ITEM_PHOTO_SCHEMA: "9ed6dee1ac62ff7731a7f1ebeb2a72c203eb24749e7ea9ee32b8c725ca9486df",
@@ -142,7 +151,7 @@ class StrictTransition:
 
 
 STRICT_TRANSITIONS = {
-    (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA): StrictTransition(
+    BRANDING_TRANSITION: StrictTransition(
         "participation-inventory.sql", "branding-pristine.sql"),
 }
 RECOVERY_PRISTINE = {
@@ -296,7 +305,7 @@ def verify_bot(values):
             and bot.get("username", "").lower() == "hookah_tootah_bot", "token does not belong to production bot")
 
 
-def verify_images(values, release, measurements=None, allocations=(), *, schema=147):
+def verify_images(values, release, measurements=None, allocations=(), *, schema=147, venue_branding=False):
     host.verify_slice()
     refs = (values["POSTGRES_IMAGE"], release["image"])
     missing = host.image_space(refs, measurements, allocations, reserve_release=True)
@@ -328,6 +337,10 @@ def verify_images(values, release, measurements=None, allocations=(), *, schema=
                     PRODUCTION_BUCKET.encode() in package.read(
                         "com/hookah/platform/backend/miniapp/venue/staff/StaffPhotoStorageKt.class"),
                     "image lacks the production R2 or PDF worker contract")
+        if venue_branding:
+            require(b"VENUE_BRANDING_ENABLED" in package.read("com/hookah/platform/backend/ApplicationKt.class")
+                    and "com/hookah/platform/backend/miniapp/venue/media/VenueBrandingService.class" in package.namelist(),
+                    "image lacks the venue branding runtime contract")
     require(manifest(jar) == source_manifest(
         historical=schema == 143, restore_schema=schema if schema > 147 else None), "packaged migration manifest differs")
 
@@ -341,11 +354,15 @@ def check_history(raw, allowed=(143,)):
     require(len(actual) in allowed and actual == expected[:len(actual)], "Flyway versions, scripts or checksums differ")
 
 
-def compare_update(previous, desired):
+def compare_update(previous, desired, *, enable_branding=False):
     old = json.loads(previous.read_bytes())
     new = json.loads(desired)
     previous_sha = old["services"]["backend"]["environment"]["APP_VERSION"]
     require(isinstance(previous_sha, str) and re.fullmatch("[0-9a-f]{40}", previous_sha), "invalid previous revision")
+    if enable_branding:
+        old_value, new_value = (doc["services"]["backend"]["environment"].pop(BRANDING_FLAG, "false")
+                                for doc in (old, new))
+        require(old_value == "false" and new_value == "true", "branding approval needs exactly one off-to-on change")
     for doc in (old, new):
         doc.pop("x-hookah-transition", None)
         doc.pop("x-hookah-schema", None)
@@ -369,8 +386,13 @@ def release_identity(doc):
 
 def confirm_transition(previous, desired, *, offline=False):
     old, new = json.loads(previous.read_bytes()), json.loads(desired)
-    compare_update(previous, desired)
     versions = plan_schema(old), plan_schema(new)
+    transition = new.get("x-hookah-transition", {})
+    enable_branding = BRANDING_APPROVAL in transition
+    if enable_branding:
+        require(offline and versions == BRANDING_TRANSITION and transition[BRANDING_APPROVAL] is True,
+                "branding approval is valid only for strict V149 to V150")
+    compare_update(previous, desired, enable_branding=enable_branding)
     if offline and versions == (147, 149):
         require(release_identity(old) == CUMULATIVE_SOURCE and release_identity(new) == CUMULATIVE_TARGET,
                 "offline V147 to V149 requires the exact approved releases")
@@ -383,8 +405,11 @@ def confirm_transition(previous, desired, *, offline=False):
         require(versions == (142, 143) or versions[0] == versions[1] in ORDINARY_SCHEMAS,
                 "production offline cutover required")
     predecessor, target = release_identity(old), release_identity(new)
+    expected = {"from": predecessor, "to": target}
+    if enable_branding:
+        expected[BRANDING_APPROVAL] = True
     require(predecessor["revision"] != target["revision"] and predecessor["image"] != target["image"]
-            and new.get("x-hookah-transition") == {"from": predecessor, "to": target}, "update lacks this admitted forward transition")
+            and transition == expected, "update lacks this admitted forward transition")
 
 
 def admission_pin(plan):
@@ -529,6 +554,10 @@ def verify_running(plan, *, database_only=False):
         else:
             if media:
                 ProductionWorker(plan).verify_backend_socket(data)
+            flags = [entry.split("=", 1)[1] for entry in data["Config"].get("Env", [])
+                     if entry.startswith(BRANDING_FLAG + "=")]
+            require(flags == ["true"] if branding_enabled(doc) else flags in ([], ["false"]),
+                    "running venue branding differs from the admitted plan")
             require(data["State"].get("Health", {}).get("Status", "healthy") == "healthy"
                     and nets == {f"{PRODUCTION_PROJECT}_database", f"{PRODUCTION_PROJECT}_outbound"}
                     and data["HostConfig"]["PortBindings"] == {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18080"}]},
@@ -543,6 +572,20 @@ def pg_query(cid, user, sql):
         input=sql, text=True).strip()
 
 
+def branding_enabled(document):
+    services = document.get("services", {})
+    env = services.get("backend", {}).get("environment", {})
+    flag = env.get(BRANDING_FLAG, "false")
+    require(flag in ("true", "false"), "invalid admitted branding flag")
+    if flag == "true":
+        schema = document.get("x-hookah-schema")
+        require(type(schema) is int and schema >= VENUE_BRANDING_SCHEMA and "pdf-worker" in services
+                and all(env.get(key) == "true" for key in MEDIA_RUNTIME_FLAGS),
+                "venue branding requires V150 and the admitted private production R2")
+        check_media({**env, MEDIA_FLAG: "true"})
+    return flag == "true"
+
+
 def plan_schema(document):
     version = document.get("x-hookah-schema", 142)
     require(type(version) is int and (version in (142, 143, 147) or
@@ -554,6 +597,7 @@ def plan_schema(document):
              document.get("x-hookah-sql-manifest") == RESTORE_MANIFESTS[version] and
              document.get("x-hookah-transition", {}).get("to") == release_identity(document))),
             "unapproved plan schema")
+    branding_enabled(document)
     return version
 
 
@@ -727,12 +771,19 @@ def execute(args):
     else:
         values = runtime(args.runtime)
         release = candidate(args.candidate)
-        document = render(values, release, bind_directory=getattr(args, "bind_directory", None))
+        schema = getattr(args, "schema", 147)
+        offline = getattr(args, "offline", False)
+        previous = json.loads(args.previous.read_bytes()) if args.action == "admit" and args.previous else None
+        old_schema = plan_schema(previous) if previous is not None else None
+        enable_branding = getattr(args, "enable_venue_branding", False)
+        require(not enable_branding or (args.action == "admit" and offline and (old_schema, schema) == BRANDING_TRANSITION),
+                "branding approval is valid only for strict V149 to V150")
+        # The serving plan owns this setting. Future ordinary releases inherit it without editing runtime.env.
+        venue_branding = enable_branding or (previous is not None and branding_enabled(previous))
+        branding_options = {"venue_branding": True} if venue_branding else {}
+        document = render(values, release, bind_directory=getattr(args, "bind_directory", None), **branding_options)
         if args.action == "admit":
             plan = json.loads(document)
-            schema = getattr(args, "schema", 147)
-            offline = getattr(args, "offline", False)
-            old_schema = plan_schema(json.loads(args.previous.read_bytes())) if args.previous else None
             historical = offline and (old_schema, schema) == (147, 149)
             if historical:
                 require(release == dict(CUMULATIVE_TARGET, ci_run=CUMULATIVE_RUN) and args.attempt == CUMULATIVE_ATTEMPT,
@@ -746,15 +797,13 @@ def execute(args):
             else:
                 require(schema in (143, 147), "unapproved admission schema")
             plan["x-hookah-schema"] = schema
-            document = json.dumps(plan).encode()
             if args.previous:
-                previous_sha = compare_update(args.previous, document)
-                verify_forward(previous_sha, release["revision"])
-                plan = json.loads(document)
-                plan["x-hookah-transition"] = {"from": release_identity(json.loads(args.previous.read_bytes())),
-                                              "to": release_identity(plan)}
-                document = json.dumps(plan).encode()
-                confirm_transition(args.previous, document, offline=offline)
+                predecessor = release_identity(previous)
+                plan["x-hookah-transition"] = {"from": predecessor, "to": release_identity(plan)}
+                if enable_branding:
+                    plan["x-hookah-transition"][BRANDING_APPROVAL] = True
+                confirm_transition(args.previous, json.dumps(plan).encode(), offline=offline)
+                verify_forward(predecessor["revision"], release["revision"])
             archive = getattr(args, "archive", None)
             if getattr(args, "candidate_zip", None):
                 require(args.candidate_zip.stat().st_size <= 4 * 1024**2, "candidate ZIP exceeds limit")
@@ -766,12 +815,11 @@ def execute(args):
                 host.image_space(host.plan_images(json.loads(args.previous.read_bytes())["services"]))
                 path, db, wal = host.database_space(verified_database(args.previous))
                 allocations.append((path, db + wal))
-            verify_images(values, release, args.image_sizes, allocations, schema=schema)
+            verify_images(values, release, args.image_sizes, allocations, schema=schema, **branding_options)
             if args.previous:
                 host.image_space(host.plan_images(json.loads(args.previous.read_bytes())["services"]))
             verify_bot(values)
             # Bind provenance to the private plan without placing runtime secrets in custody evidence.
-            plan = json.loads(document)
             plan["x-hookah-release-evidence"] = receipt
             document = json.dumps(plan).encode()
             # Publish a complete private plan once, after all checks; never overwrite a running plan.

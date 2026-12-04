@@ -164,6 +164,55 @@ class OrdinaryUpdateTest(Fixture):
         self.assertFalse(self.actions)
         self.systemctl.assert_not_called()
 
+    def test_strict_resume_and_existing_plan_require_the_same_branding_approval(self):
+        self.args.strict_transition = "149:150"
+        self.args.operator_sha = "c"*40
+        self.args.enable_venue_branding = True
+        operation = u.StrictCutover(self.args, u.flags(self.args))
+        self.assertIs(operation.key[p.BRANDING_APPROVAL], True)
+        u.atomic(operation.journal, {"key": operation.key, "phase": "closing", "old": str(self.old)})
+        self.args.enable_venue_branding = False
+        with self.assertRaisesRegex(u.Refused, "another update needs reconciliation"):
+            u.StrictCutover(self.args, u.flags(self.args))
+        self.args.enable_venue_branding = True
+        operation = u.StrictCutover(self.args, u.flags(self.args))
+        self.assertEqual(operation.record["phase"], "closing")
+        with patch.object(p, "confirm_transition"), self.assertRaisesRegex(u.Refused, "admitted branding approval differs"):
+            operation.plans()
+        del self.args.strict_transition
+        with self.assertRaisesRegex(u.Refused, "only for strict V149 to V150"):
+            u.flags(self.args)
+
+    def test_resumed_branding_fence_refreshes_admission_only_while_old_is_open(self):
+        self.args.strict_transition = "149:150"
+        self.args.operator_sha = "c"*40
+        self.args.enable_venue_branding = True
+        self.args.accept_jvm = None
+        operation = u.StrictCutover(self.args, u.flags(self.args))
+        record = {"key": operation.key, "phase": "closing", "old": str(self.old), "writers": ["backend", "pdf"]}
+        operation.record = record
+        u.atomic(operation.journal, record)
+        self.timer = False
+        with patch.object(operation, "plans"), patch.object(operation, "old_writers", return_value=record["writers"]), \
+                patch.object(operation, "fence", side_effect=KeyboardInterrupt) as fence:
+            self.backup.side_effect = u.Refused("expired outside point")
+            with self.assertRaisesRegex(u.Refused, "expired outside point"):
+                operation.run()
+            self.staging.assert_called_once_with(self.release, venue_branding=True)
+            fence.assert_not_called()
+            self.systemctl.assert_called_once_with(["systemctl", "start", u.TIMER], check=True)
+            self.assertTrue(self.timer)
+            self.assertFalse(operation.journal.exists())
+            self.assertTrue(self.gate.exists())
+        u.atomic(operation.journal, record)
+        resumed = u.StrictCutover(self.args, u.flags(self.args))
+        with patch.object(resumed, "plans"), patch.object(resumed, "fence", side_effect=KeyboardInterrupt) as fence:
+            self.gate.unlink()
+            with self.assertRaises(KeyboardInterrupt):
+                resumed.run()
+            fence.assert_called_once()
+            self.backup.assert_called_once()
+
     def test_failure_while_closed_restores_predecessor_and_timer(self):
         self.smoke.side_effect = [u.Refused("new failed"), None]
         def catchup(cmd, **kwargs):
@@ -593,6 +642,20 @@ class BoundariesTest(Fixture):
             with self.assertRaisesRegex(u.Refused, "strict procedure required"):
                 u.compatible_diff(OLD, NEW, operator)
 
+    def test_strict_candidate_can_precede_its_controller_but_packaging_stays_exact(self):
+        operator = "c"*40
+        with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as changes:
+            changes.return_value = b"scripts/production_update.py\0settings.gradle.kts\0"
+            runner.return_value.returncode = 0
+            u.compatible_diff(OLD, NEW, operator, migrating=True)
+            self.assertEqual(runner.call_args_list[1].args[0][-3:], ["--is-ancestor", NEW, operator])
+            self.assertEqual(runner.call_args.args[0][-1:], [":(literal)settings.gradle.kts"])
+            self.assertNotIn(":(literal)scripts/production_update.py", runner.call_args.args[0])
+            runner.return_value.returncode = 1
+            with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
+                u.compatible_diff(OLD, NEW, operator, migrating=True)
+            self.assertIn(":(literal)scripts/production_update.py", runner.call_args.args[0])
+
     def test_only_exact_running_staging_release(self):
         release = {"revision": NEW, "image": "backend@sha256:"+"b"*64, "ci_run": 3}
         self.replace(u, "private_json", return_value={"status":"SUCCESS", "target":release})
@@ -605,6 +668,20 @@ class BoundariesTest(Fixture):
                         u.staging(release)
         with self.assertRaisesRegex(u.Refused, "differs from successful"):
             u.staging(dict(release, ci_run=4))
+
+    def test_branding_requires_the_same_staging_image_with_its_private_media_enabled(self):
+        release = {"revision": NEW, "image": "backend@sha256:"+"b"*64, "ci_run": 3}
+        self.replace(u, "private_json", return_value={"status":"SUCCESS", "target":release})
+        values = [p.BRANDING_FLAG + "=true", "VENUE_INFO_MEDIA_R2_ENABLED=true",
+                  "STAFF_PHOTOS_R2_BUCKET=hookah-tootah-media-staging-eu"]
+        for env in (values, values[1:], values[:-1], [*values, p.BRANDING_FLAG + "=false"]):
+            with patch.object(u, "output", side_effect=["container", release["image"],
+                    json.dumps(dict(env="staging", version=NEW)), json.dumps(env)]):
+                if env == values:
+                    u.staging(release, venue_branding=True)
+                else:
+                    with self.assertRaisesRegex(u.Refused, "not enabled venue branding"):
+                        u.staging(release, venue_branding=True)
 
     def test_public_pages_reject_duplicates_truncation_and_mutating_result(self):
         rows = [{"id":i} for i in range(101)]

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import tempfile
 import textwrap
+from types import SimpleNamespace
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -226,6 +227,72 @@ class ProductionProfileTest(unittest.TestCase):
         new["services"]["postgres"]["volumes"] = []
         with self.assertRaises(p.Refused):
             p.compare_update(self.path, json.dumps(new))
+
+    def test_admitted_branding_is_the_only_strict_delta_and_survives_ordinary_v150(self):
+        self.write_values(PRODUCTION_MEDIA_ENABLED="true", STAFF_PHOTOS_R2_BUCKET=p.PRODUCTION_BUCKET,
+                          STAFF_PHOTOS_R2_REGION="auto", STAFF_PHOTOS_R2_JURISDICTION="eu",
+                          STAFF_PHOTOS_R2_ENDPOINT="https://" + "d"*32 + ".eu.r2.cloudflarestorage.com",
+                          STAFF_PHOTOS_R2_ACCESS_KEY="a"*32, STAFF_PHOTOS_R2_SECRET_KEY="b"*64)
+        runtime = self.path.read_bytes()
+        old = self.folder / "v149.json"
+        predecessor = json.loads(p.render(p.runtime(self.path), p.CUMULATIVE_TARGET))
+        predecessor.update({"x-hookah-schema": 149, "x-hookah-transition": {
+            "from": p.CUMULATIVE_SOURCE, "to": p.CUMULATIVE_TARGET}})
+        old.write_text(json.dumps(predecessor))
+        old_bytes = old.read_bytes()
+        target, successor = (self.folder / name for name in ("v150.json", "next-v150.json"))
+        candidate = self.folder / "candidate.json"
+        candidate.write_text(json.dumps(self.release))
+        args = SimpleNamespace(action="admit", runtime=self.path, candidate=candidate, output=target, previous=old,
+                               schema=150, offline=True, enable_venue_branding=True, attempt=1,
+                               evidence=None, evidence_sha256=None, image_sizes=None)
+        with contextlib.ExitStack() as stack:
+            for name in ("verify_forward", "verify_published", "verify_bot", "verified_database"):
+                stack.enter_context(patch.object(p, name, return_value={}))
+            stack.enter_context(patch.object(p.host, "image_space"))
+            stack.enter_context(patch.object(p.host, "database_space", return_value=(self.folder, 0, 0)))
+            images = stack.enter_context(patch.object(p, "verify_images"))
+            p.execute(args)
+            self.assertTrue(images.call_args.kwargs["venue_branding"])
+            p.verify_plan_pin(target)
+            admitted = json.loads(target.read_bytes())
+            self.assertTrue(p.branding_enabled(admitted))
+            self.assertIs(admitted["x-hookah-transition"][p.BRANDING_APPROVAL], True)
+            self.assertEqual(p.plan_schema(admitted), 150)
+            new_release = dict(self.release, revision="f"*40, image=p.CUMULATIVE_SOURCE["image"])
+            candidate.write_text(json.dumps(new_release))
+            args.previous, args.output, args.offline = target, successor, False
+            with self.assertRaisesRegex(p.Refused, "only for strict"):
+                p.execute(args)
+            args.enable_venue_branding = False
+            p.execute(args)
+            next_plan = json.loads(successor.read_bytes())
+            self.assertTrue(p.branding_enabled(next_plan))
+            self.assertNotIn(p.BRANDING_APPROVAL, next_plan["x-hookah-transition"])
+            self.assertTrue(images.call_args.kwargs["venue_branding"])
+        with self.assertRaisesRegex(p.Refused, "only for strict"):
+            p.confirm_transition(old, target.read_bytes())
+        changes = (
+            lambda doc: doc["x-hookah-transition"].pop(p.BRANDING_APPROVAL),
+            lambda doc: doc["services"]["backend"]["environment"].update(AI_ASSISTANT_ENABLED="true"),
+            lambda doc: doc["services"]["backend"]["environment"].update(BOOKING_REMINDER_WORKER_ENABLED="true"),
+            lambda doc: doc["services"]["backend"]["environment"].update(STAFF_PHOTOS_R2_ACCESS_KEY="c"*32),
+            lambda doc: doc["services"]["backend"]["environment"].update(VENUE_INFO_MEDIA_R2_ENABLED="false"),
+            lambda doc: doc["services"]["postgres"].pop("volumes"),
+        )
+        for change in changes:
+            changed = copy.deepcopy(admitted)
+            change(changed)
+            with self.assertRaises(p.Refused):
+                p.confirm_transition(old, json.dumps(changed), offline=True)
+        next_plan["services"]["backend"]["environment"].pop(p.BRANDING_FLAG)
+        with self.assertRaisesRegex(p.Refused, "only the backend digest"):
+            p.confirm_transition(target, json.dumps(next_plan))
+        self.assertEqual(old.read_bytes(), old_bytes)
+        self.assertEqual(self.path.read_bytes(), runtime)
+        self.assertNotIn(p.BRANDING_FLAG.encode(), runtime)
+        with self.assertRaisesRegex(p.Refused, "requires the admitted private production R2"):
+            p.render(self.values, self.release, venue_branding=True)
 
     def test_rejects_green_ci_for_other_branch_without_downloading(self):
         run = {"id": 10, "repository": {"full_name": p.REPO}, "head_repository": {"full_name": p.REPO},
