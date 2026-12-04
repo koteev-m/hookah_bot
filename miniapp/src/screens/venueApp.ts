@@ -77,6 +77,8 @@ type Route = {
   name: RouteName
   orderId: number | null
   threadId: number | null
+  linkedBookingId?: number
+  bookingVenue?: number
   previewOrigin?: 'settings' | 'venue'
   settingsSection?: VenueSettingsSection
   previewSection?: VenueSettingsSection
@@ -174,6 +176,8 @@ function resolveRoute(): Route {
     previewSection: SETTINGS_SECTIONS.includes(query.get('section') as VenueSettingsSection) ? query.get('section') as VenueSettingsSection : undefined,
     orderId: null,
     threadId: parsePositiveInt(query.get('threadId')) ?? null,
+    linkedBookingId: parsePositiveInt(query.get('bookingId')) ?? undefined,
+    bookingVenue: parsePositiveInt(query.get('bookingVenue')) ?? undefined,
     previewOrigin:
       route === 'guest-preview' && query.get('from') === 'settings'
         ? 'settings'
@@ -1015,7 +1019,8 @@ export function mountVenueApp(options: VenueAppOptions) {
           venueId,
           access,
           screenMode: 'bookingMessages',
-          initialThreadId: route.threadId,
+          initialThreadId: route.bookingVenue == null || route.bookingVenue === venueId ? route.threadId : null,
+          initialBookingId: route.bookingVenue === venueId ? route.linkedBookingId : undefined,
           onConversationUnreadChanged: () => void refreshConversationUnreadCount()
         })
       case 'guest-preview':
@@ -1276,6 +1281,12 @@ export function mountVenueApp(options: VenueAppOptions) {
     navigate,
     back: () => {
       if (currentSchedule?.controller.back()) return
+      if ((currentRoute.name === 'messages' || currentRoute.name === 'hall') &&
+        currentRoute.bookingVenue === selectedVenueId && currentRoute.linkedBookingId != null &&
+        canAccessRoute('bookings')) {
+        navigate(`#/bookings?bookingId=${currentRoute.linkedBookingId}&bookingVenue=${selectedVenueId}`)
+        return
+      }
       if (currentRoute.name === 'accounting') {
         const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
         if (query.has('sale') || query.has('view')) {

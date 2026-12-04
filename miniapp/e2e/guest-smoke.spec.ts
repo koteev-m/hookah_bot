@@ -595,6 +595,9 @@ type BillingOverviewFixture = {
 
 type VenueBookingFixture = {
   bookingId: number
+  tableId?: number | null
+  tableNumber?: number | null
+  canceledByRole?: string | null
   displayNumber?: number | null
   displayLabel?: string | null
   status: string
@@ -6934,9 +6937,12 @@ async function mockVenueBookingsApi(
         .split(',')
         .filter(Boolean)
       threadDetailRequests.push({ threadId, threadTypes: requestedThreadTypes })
+      const requestedBookingId = url.searchParams.get('bookingId')
       if (
-        requestedThreadTypes.length > 0 &&
-        !requestedThreadTypes.includes(thread.threadType ?? 'SUPPORT_TICKET')
+        (requestedThreadTypes.length > 0 &&
+          !requestedThreadTypes.includes(thread.threadType ?? 'SUPPORT_TICKET')) ||
+        (requestedBookingId != null &&
+          (thread.threadType !== 'BOOKING_THREAD' || String(thread.bookingId) !== requestedBookingId))
       ) {
         await route.fulfill(
           jsonResponse({ error: { code: 'SUPPORT_THREAD_NOT_FOUND', message: 'Переписка не найдена' } }, 404)
@@ -6970,7 +6976,16 @@ async function mockVenueBookingsApi(
     const url = new URL(request.url())
     if (url.pathname === '/api/venue/bookings' && request.method() === 'GET') {
       bookingListCalls += 1
-      await route.fulfill(jsonResponse({ items: activeBookings() }))
+      const history = url.searchParams.get('view') === 'history'
+      const target = url.searchParams.get('bookingId')
+      if (history && role === 'STAFF') {
+        await route.fulfill(jsonResponse({ error: { code: 'FORBIDDEN', message: 'Нет доступа' } }, 403))
+        return
+      }
+      const available = role === 'STAFF' ? activeBookings() : bookings
+      const items = target ? available.filter(booking => booking.bookingId === Number(target))
+        : history ? bookings.filter(booking => !activeBookings().includes(booking)) : activeBookings()
+      await route.fulfill(jsonResponse({ items }, target && items.length === 0 ? 404 : 200))
       return
     }
 
@@ -17788,7 +17803,7 @@ test('venue booking queue separates guest attendance from reminder delivery hist
   await expect(confirmedCard.getByRole('button', { name: 'Не пришёл' })).toBeVisible()
 
   const changedCard = page.locator('.venue-booking-card').filter({ hasText: 'Бронь №13' })
-  await expect(changedCard).toContainText('перенесена')
+  await expect(changedCard).toContainText('предложено другое время')
   await expect(changedCard).not.toContainText('Гость подтвердил визит')
   await expect(changedCard).toContainText('Гость пока не подтвердил визит.')
   await changedCard.getByText('Напоминание: В очереди на отправку', { exact: true }).click()
@@ -17889,7 +17904,71 @@ test('venue manager manages bookings queue lifecycle', async ({ page }) => {
   expect(api.getCancelReasons()).toEqual(['Гость попросил отменить'])
 })
 
-test('venue booking conversation discoverability keeps labels unread and exact thread identity authoritative', async ({ page }) => {
+test('venue booking mobile queue filters and returns from exact hall arrival', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installTelegramWebApp(page, 123456789)
+  await mockVenueBookingsApi(page, {
+    role: 'OWNER',
+    permissions: ['BOOKING_VIEW', 'BOOKING_MANAGE', 'BOOKING_ARRIVAL_UPDATE', 'BOOKING_MANUAL_CREATE', 'TABLE_VIEW'],
+    bookings: [
+      buildVenueBooking(),
+      buildVenueBooking({ bookingId: 702, displayNumber: 13, status: 'confirmed', tableId: 30, tableNumber: 3 }),
+      buildVenueBooking({ bookingId: 703, displayNumber: 14, status: 'confirmed', arrivalDeadlineAt: '2024-01-01T00:00:00Z' }),
+      buildVenueBooking({ bookingId: 704, displayNumber: 15, status: 'canceled', canceledByRole: 'GUEST' }),
+      buildVenueBooking({ bookingId: 705, displayNumber: 16, status: 'canceled', canceledByRole: 'MANAGER' })
+    ]
+  })
+  const hallBooking = {
+    tableId: 30, scheduledAt: '2030-01-10T18:30:00Z', agreedEndAt: '2030-01-10T20:30:00Z',
+    partySize: 4, status: 'CONFIRMED', source: 'GUEST', guestName: 'Алексей', revision: 1
+  }
+  await page.route('**/api/venue/1/hall', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', rules: { usePlan: false }, halls: [],
+    tables: [{ id: 30, number: 3, capacity: 4, active: true, state: 'FREE' }],
+    bookings: [{ id: 799, ...hallBooking }, { id: 702, displayNumber: 13, ...hallBooking }]
+  })))
+  const screenshot = async (name: string) => {
+    if (process.env.BOOKING_SCREENSHOTS && browserName === 'webkit') {
+      await page.screenshot({ path: `${process.env.BOOKING_SCREENSHOTS}/${name}.png`, scale: 'css' })
+    }
+  }
+  const booking = (id: number) => page.locator(`.venue-booking-card[data-booking-id="${id}"]`)
+  await page.goto('?mode=venue&venueId=1#/bookings')
+  await expect(booking(701)).toContainText('Стол не назначен')
+  await expect(booking(702)).toContainText('Стол №3')
+  await screenshot('01-queue')
+  await page.getByRole('button', { name: 'Требуют внимания', exact: true }).click()
+  await expect(booking(701)).toBeVisible()
+  await expect(booking(703)).toBeVisible()
+  await expect(booking(702)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Текущие', exact: true }).click()
+  await expect(booking(701)).toHaveCount(0)
+  await booking(702).getByRole('link', { name: 'Открыть посадку' }).click()
+  await expect(page).toHaveURL(/#\/hall\?bookingId=702&bookingVenue=1$/)
+  const hallTarget = page.locator('[data-hall-booking-id="702"]')
+  await expect(hallTarget).toHaveClass(/order-send-highlight/)
+  await expect(hallTarget.getByRole('heading')).toHaveText('Бронь №13 · 10.01.2030, 21:30')
+  await expect(page.locator('[data-hall-booking-id="799"]')).not.toHaveClass(/order-send-highlight/)
+  await hallTarget.getByRole('button', { name: 'Посадить по брони' }).click()
+  const arrivalTitle = page.getByRole('heading', { name: 'Посадка гостей' })
+  await expect(arrivalTitle).toBeVisible()
+  await expect(arrivalTitle).toBeFocused()
+  await expect(page.locator('.hall-editor')).toContainText('Бронь №13 · 10.01.2030, 21:30')
+  await expect(page.getByLabel('Стол для гостей')).toHaveValue('30')
+  await screenshot('02-arrival')
+  await page.getByRole('link', { name: 'Вернуться к брони' }).click()
+  await expect(booking(702)).toHaveAttribute('data-highlighted', 'true')
+  await page.getByRole('button', { name: 'Завершённые', exact: true }).click()
+  await expect(booking(704)).toContainText('отменена гостем')
+  await expect(booking(705)).toContainText('отменена заведением')
+  await expect(booking(704).getByRole('button', { name: 'Написать гостю' })).toHaveCount(0)
+  await screenshot('03-history')
+  await page.goto('?mode=venue&venueId=1#/bookings?bookingId=704&bookingVenue=1')
+  await expect(booking(704)).toHaveAttribute('data-highlighted', 'true')
+  await expect(page.getByRole('button', { name: 'Завершённые', exact: true })).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('venue booking conversation discoverability keeps labels unread and exact thread identity authoritative', async ({ page, browserName }) => {
   await installTelegramWebApp(page, 123456789)
   const firstLabel = 'Бронь №41 · 10.01.2030, 19:00'
   const secondLabel = 'Бронь №42 · 10.01.2030, 21:00'
@@ -18025,7 +18104,15 @@ test('venue booking conversation discoverability keeps labels unread and exact t
   await expect(secondBookingCard).toHaveAttribute('data-unread-count', '0')
   await expect(secondBookingCard.locator('.booking-unread-badge')).toHaveCount(0)
   await expect(messagesNav).toHaveAttribute('data-unread-count', '3')
+  await page.getByRole('button', { name: 'С непрочитанными', exact: true }).click()
+  await expect(firstBookingCard).toBeVisible()
+  await expect(secondBookingCard).toHaveCount(0)
 
+  await page.goto('?mode=venue#/messages?threadId=7410&bookingId=731&bookingVenue=1')
+  await expect(page.getByText('Не удалось загрузить сообщения.', { exact: false })).toBeVisible()
+  await expect(page.locator('.venue-messages-detail')).not.toContainText('Подтвердите, пожалуйста, стол у окна.')
+  await expect(messagesNav).toHaveAttribute('data-unread-count', '3')
+  await page.goto('?mode=venue#/bookings')
   await page.reload()
   await expect(firstBookingCard).toContainText(firstLabel)
   await expect(secondBookingCard).toContainText(secondLabel)
@@ -18059,19 +18146,24 @@ test('venue booking conversation discoverability keeps labels unread and exact t
 
   await openVenueSection(page, 'Брони')
   await secondBookingCard.getByRole('button', { name: 'Открыть переписку' }).click()
-  await expect(page).toHaveURL(/#\/messages\?threadId=7420$/)
+  await expect(page).toHaveURL(/#\/messages\?threadId=7420&bookingId=731&bookingVenue=1$/)
   await expect(page.locator('.venue-messages-detail').getByRole('heading', { name: secondLabel })).toBeVisible()
   await expect(page.locator('.venue-messages-detail')).toContainText('Вторая бронь остаётся без новых сообщений.')
   await expect(messagesNav).toHaveAttribute('data-unread-count', '3')
 
   await openVenueSection(page, 'Брони')
   await firstBookingCard.getByRole('button', { name: 'Открыть переписку' }).click()
-  await expect(page).toHaveURL(/#\/messages\?threadId=7410$/)
+  await expect(page).toHaveURL(/#\/messages\?threadId=7410&bookingId=730&bookingVenue=1$/)
   await expect(page.locator('.venue-messages-detail').getByRole('heading', { name: firstLabel })).toBeVisible()
   await expect(page.locator('.venue-messages-detail')).toContainText('Подтвердите, пожалуйста, стол у окна.')
   await expect(messagesNav).toHaveAttribute('data-unread-count', '1')
+  if (process.env.BOOKING_SCREENSHOTS && browserName === 'webkit') {
+    await page.screenshot({ path: `${process.env.BOOKING_SCREENSHOTS}/04-conversation.png`, scale: 'css' })
+  }
 
-  await openVenueSection(page, 'Брони')
+  await page.getByRole('link', { name: 'Вернуться к брони', exact: true }).click()
+  await expect(page).toHaveURL(/#\/bookings\?bookingId=730&bookingVenue=1$/)
+  await expect(firstBookingCard).toHaveAttribute('data-highlighted', 'true')
   await expect(firstBookingCard).toHaveAttribute('data-unread-count', '0')
   await expect(firstBookingCard.locator('.booking-unread-badge')).toHaveCount(0)
   await expect(secondBookingCard).toHaveAttribute('data-unread-count', '0')
@@ -18763,6 +18855,7 @@ test('venue staff sees booking arrival controls only', async ({ page }) => {
   await expect(page.getByText('Перенести бронь')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Гость пришёл' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Не пришёл' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Завершённые', exact: true })).toHaveCount(0)
 
   page.once('dialog', async (dialog) => {
     await dialog.accept()

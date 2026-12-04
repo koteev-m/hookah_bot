@@ -75,6 +75,7 @@ data class TableBookingDto(
     val comment: String?,
     val createdBy: Long?,
     val revision: Long,
+    val displayNumber: Int? = null,
 )
 
 @Serializable

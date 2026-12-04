@@ -1519,8 +1519,20 @@ class GuestBookingRepository(
     suspend fun listActiveByVenue(
         venueId: Long,
         limit: Int = 20,
+    ): List<BookingRecord> = listVenueBookings(venueId, limit, completed = false)
+
+    suspend fun listCompletedByVenue(venueId: Long): List<BookingRecord> =
+        listVenueBookings(venueId, limit = 50, completed = true)
+
+    private suspend fun listVenueBookings(
+        venueId: Long,
+        limit: Int,
+        completed: Boolean,
     ): List<BookingRecord> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
+        val statusFilter =
+            if (completed) "'CANCELED', 'EXPIRED', 'SEATED', 'NO_SHOW'" else "'PENDING', 'CONFIRMED', 'CHANGED'"
+        val order = if (completed) "b.updated_at DESC, b.id DESC" else "b.scheduled_at ASC, b.id DESC"
         try {
             return withContext(Dispatchers.IO) {
                 ds.connection.use { connection ->
@@ -1534,19 +1546,19 @@ class GuestBookingRepository(
                         FROM bookings b
                         LEFT JOIN users u ON u.telegram_user_id = b.user_id
                         WHERE b.venue_id = ?
-                          AND b.status IN ('PENDING', 'CONFIRMED', 'CHANGED')
-                        ORDER BY b.scheduled_at ASC, b.id DESC
+                          AND b.status IN ($statusFilter)
+                        ORDER BY $order
+                        LIMIT ?
                         """.trimIndent(),
                     ).use { statement ->
                         statement.setLong(1, venueId)
-                        val holdMinutes = getOrCreateHoldMinutes(connection, venueId)
+                        statement.setInt(2, limit)
                         statement.executeQuery().use { rs ->
-                            val now = Instant.now()
                             buildList {
                                 while (rs.next()) {
                                     add(mapBooking(rs))
                                 }
-                            }.take(limit)
+                            }
                         }
                     }
                 }

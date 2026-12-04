@@ -1393,6 +1393,7 @@ class SeatingRepository(
                 "offline_guest_phone",
             ),
             rs.getString("comment"), rs.longOrNull("created_by_user_id"), rs.getLong("seating_revision"),
+            rs.intOrNull("display_number"),
         )
 
     private fun currentSeatings(

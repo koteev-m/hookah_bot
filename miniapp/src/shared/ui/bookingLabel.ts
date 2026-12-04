@@ -32,3 +32,17 @@ export function bookingDisplayLabel(source: BookingLabelSource): string {
       : normalizedText(source.legacyLabel) ?? 'Бронь'
   return scheduledAt ? `${identity} · ${scheduledAt}` : identity
 }
+
+const venueStatusLabels: Record<string, string> = {
+  pending: 'ожидает подтверждения',
+  confirmed: 'подтверждена',
+  changed: 'предложено другое время',
+  canceled: 'отменена',
+  expired: 'истекла',
+  seated: 'гость пришёл',
+  no_show: 'не пришёл'
+}
+
+export function venueBookingStatusLabel(status?: string | null): string {
+  return venueStatusLabels[status?.toLowerCase() ?? ''] ?? 'статус неизвестен'
+}

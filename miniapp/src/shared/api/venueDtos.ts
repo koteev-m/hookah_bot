@@ -644,6 +644,7 @@ export type VenueBookingDto = {
   comment?: string | null
   guestDisplayName?: string | null
   lastGuestConfirmationAt?: string | null
+  canceledByRole?: string | null
   reminderHistory?: VenueBookingReminderDto[]
 }
 
