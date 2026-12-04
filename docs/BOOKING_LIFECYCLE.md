@@ -673,6 +673,11 @@ Privacy:
 - Staff booking access is operational and limited by RBAC; current docs allow view plus confirmed-only seated/no-show.
 - Platform Owner does not manage ordinary bookings by default.
 - Venue users cannot access another venue's bookings.
+- Venue booking mutation routes check current membership, including for a previously issued JWT.
+  The direct HTTP regression covers `change`, `cancel`, `seat` and `no-show`: a Manager can
+  execute the permitted actions before membership is removed. The same JWT then gets `403 FORBIDDEN`
+  for each action in that venue. Denial leaves the booking row unchanged and adds no audit, outbox
+  or visit records. The token still works in a venue where the Manager retains membership.
 - `booking_id` in callbacks must be an opaque/short pointer; callback handling must resolve and authorize server-side.
 - No raw PII in analytics or staff-chat notifications.
 - Reasons/comments visibility must be controlled by audience.

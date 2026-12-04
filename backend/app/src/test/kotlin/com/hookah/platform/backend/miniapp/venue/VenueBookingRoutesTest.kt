@@ -4,6 +4,7 @@ import com.hookah.platform.backend.api.ApiErrorCodes
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.module
+import com.hookah.platform.backend.test.assertApiErrorEnvelope
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
@@ -1664,6 +1665,120 @@ class VenueBookingRoutesTest {
         }
 
     @Test
+    fun `issued venue JWT cannot change cancel or mark arrival after membership is revoked`() =
+        testApplication {
+            val jdbcUrl =
+                "jdbc:h2:mem:venue-bookings-revoked-${UUID.randomUUID()};MODE=PostgreSQL;" +
+                    "DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"
+            val config = bookingTrafficPolicyConfig(jdbcUrl, GUEST_ID, MANAGER_ID)
+            environment { this.config = config }
+            application { module() }
+            assertEquals(HttpStatusCode.OK, client.get("/health").status)
+
+            val venueId = seedVenue(jdbcUrl)
+            val otherVenueId = seedVenue(jdbcUrl)
+            seedSubscription(jdbcUrl, venueId)
+            seedUser(jdbcUrl, GUEST_ID)
+            seedUser(jdbcUrl, MANAGER_ID)
+            seedVenueMember(jdbcUrl, venueId, MANAGER_ID, "MANAGER")
+            seedVenueMember(jdbcUrl, otherVenueId, MANAGER_ID, "MANAGER")
+            val guestToken = issueToken(config, GUEST_ID)
+            val managerToken = issueToken(config, MANAGER_ID)
+
+            suspend fun postAction(
+                bookingId: Long,
+                action: String,
+                body: String? = null,
+            ) = client.post("/api/venue/bookings/$bookingId/$action?venueId=$venueId") {
+                headers {
+                    append(HttpHeaders.Authorization, "Bearer $managerToken")
+                    if (body != null) append(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                }
+                if (body != null) setBody(body)
+            }
+
+            suspend fun assertAction(
+                bookingId: Long,
+                action: String,
+                expectedStatus: String,
+                body: String? = null,
+            ) {
+                val response = postAction(bookingId, action, body)
+                assertEquals(HttpStatusCode.OK, response.status, action)
+                assertEquals(
+                    expectedStatus,
+                    json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("status").jsonPrimitive.content,
+                    action,
+                )
+            }
+
+            suspend fun confirmedBooking(date: String): Long {
+                val response =
+                    client.post("/api/guest/booking/create") {
+                        headers {
+                            append(HttpHeaders.Authorization, "Bearer $guestToken")
+                            append(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        }
+                        setBody("""{"venueId":$venueId,"scheduledAt":"${date}T18:30:00Z","partySize":2}""")
+                    }
+                assertEquals(HttpStatusCode.OK, response.status)
+                val bookingId =
+                    json.parseToJsonElement(response.bodyAsText()).jsonObject
+                        .getValue("bookingId").jsonPrimitive.content.toLong()
+                assertAction(bookingId, "confirm", "confirmed")
+                return bookingId
+            }
+
+            val changeBody = """{"scheduledAt":"2030-01-10T19:30:00Z"}"""
+            val cancelBody = """{"reasonText":"не актуально"}"""
+            val changeAndCancelId = confirmedBooking("2030-01-10")
+            assertAction(changeAndCancelId, "change", "changed", changeBody)
+            assertEquals(
+                Instant.parse("2030-01-10T19:30:00Z"),
+                persistedVenueBooking(jdbcUrl, changeAndCancelId).scheduledAt,
+            )
+            assertAction(changeAndCancelId, "confirm", "confirmed")
+            assertAction(changeAndCancelId, "cancel", "canceled", cancelBody)
+            assertEquals("CANCELED", persistedVenueBooking(jdbcUrl, changeAndCancelId).status)
+            val seatedId = confirmedBooking("2030-01-11")
+            assertAction(seatedId, "seat", "seated")
+            assertEquals(listOf("BOOKING_SEATED"), visitSourcesForBooking(jdbcUrl, seatedId))
+            val noShowId = confirmedBooking("2030-01-12")
+            assertAction(noShowId, "no-show", "no_show")
+            assertEquals("NO_SHOW", persistedVenueBooking(jdbcUrl, noShowId).status)
+
+            val protectedId = confirmedBooking("2030-01-13")
+            assertEquals("CONFIRMED", persistedVenueBooking(jdbcUrl, protectedId).status)
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                val revokeMembership = "DELETE FROM venue_members WHERE venue_id = ? AND user_id = ?"
+                connection.prepareStatement(revokeMembership).use { statement ->
+                    statement.setLong(1, venueId)
+                    statement.setLong(2, MANAGER_ID)
+                    assertEquals(1, statement.executeUpdate())
+                }
+            }
+
+            val otherVenueResponse =
+                client.get("/api/venue/bookings?venueId=$otherVenueId") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $managerToken") }
+                }
+            assertEquals(HttpStatusCode.OK, otherVenueResponse.status)
+            val bookingBefore = bookingRowSnapshot(jdbcUrl, protectedId)
+            val auditBefore = auditRowCount(jdbcUrl)
+            val outboxBefore = tableRowCount(jdbcUrl, "telegram_outbox")
+            val attempts = listOf("change" to changeBody, "cancel" to cancelBody, "seat" to null, "no-show" to null)
+            for ((action, body) in attempts) {
+                val response = postAction(protectedId, action, body)
+                assertEquals(HttpStatusCode.Forbidden, response.status, action)
+                assertApiErrorEnvelope(response, ApiErrorCodes.FORBIDDEN)
+                assertEquals(bookingBefore, bookingRowSnapshot(jdbcUrl, protectedId), action)
+                assertEquals(auditBefore, auditRowCount(jdbcUrl), action)
+                assertEquals(outboxBefore, tableRowCount(jdbcUrl, "telegram_outbox"), action)
+                assertTrue(visitSourcesForBooking(jdbcUrl, protectedId).isEmpty(), action)
+            }
+        }
+
+    @Test
     fun `venue booking list is empty-safe and foreign venue access is denied`() =
         testApplication {
             val jdbcUrl =
@@ -2484,6 +2599,20 @@ class VenueBookingRoutesTest {
                             )
                         }
                     }
+                }
+            }
+        }
+
+    private fun bookingRowSnapshot(
+        jdbcUrl: String,
+        bookingId: Long,
+    ): List<String?> =
+        DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+            connection.prepareStatement("SELECT * FROM bookings WHERE id = ?").use { statement ->
+                statement.setLong(1, bookingId)
+                statement.executeQuery().use { row ->
+                    assertTrue(row.next())
+                    (1..row.metaData.columnCount).map { row.getString(it) }
                 }
             }
         }
