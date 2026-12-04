@@ -36,10 +36,7 @@ class BillingAdjustmentRepository(private val dataSource: DataSource?) {
         withConnection { connection ->
             connection.autoCommit = false
             try {
-                connection.prepareStatement("SELECT id FROM venues WHERE id = ? FOR UPDATE").use { lock ->
-                    lock.setLong(1, venueId)
-                    lock.executeQuery().use { if (!it.next()) throw NotFoundException() }
-                }
+                lockBillingVenue(connection, venueId)
                 block(connection).also { connection.commit() }
             } catch (failure: Throwable) {
                 connection.rollback()
@@ -275,5 +272,15 @@ class BillingAdjustmentRepository(private val dataSource: DataSource?) {
             actorUserId = rs.getLong("actor_user_id"),
             createdAt = rs.getTimestamp("created_at").toInstant(),
         )
+    }
+}
+
+internal fun lockBillingVenue(
+    connection: Connection,
+    venueId: Long,
+) {
+    connection.prepareStatement("SELECT id FROM venues WHERE id = ? FOR UPDATE").use { lock ->
+        lock.setLong(1, venueId)
+        lock.executeQuery().use { if (!it.next()) throw NotFoundException() }
     }
 }

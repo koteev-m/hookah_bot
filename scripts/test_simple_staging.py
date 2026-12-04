@@ -809,7 +809,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 151)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 152)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -855,6 +855,7 @@ class ContractTests(unittest.TestCase):
             'V148__venue_location_region.sql',
             'V149__menu_item_photos.sql',
             'V150__venue_branding.sql',
+            'V151__billing_invoice_corrections.sql',
         ])
 
         self.assertEqual(current[147], {
@@ -874,6 +875,12 @@ class ContractTests(unittest.TestCase):
             'checksum': -1062131183,
         })
 
+        self.assertEqual(current[150], {
+            'version': 151, 'script': 'V151__billing_invoice_corrections.sql',
+            'sha256': '625ec4ed8d380a3fcb841c81fffcfa1b60e707a08f8a6cf430f346e1db3c2917',
+            'checksum': 270021681,
+        })
+
         def reviewed(old, new):
             return dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
                         backward_compatible=True, reason='Synthetic exact compatibility fixture only.')
@@ -883,7 +890,12 @@ class ContractTests(unittest.TestCase):
         previous = current[:-1]
         with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
             s.compatibility(previous, current)
-        s.compatibility(previous, current, reviewed(previous, current))
+        strict_review = reviewed(previous, current)
+        strict_review['backward_compatible'] = False
+        strict_review['reason'] = 'V150 invoice writer relies on the exact-period constraint replaced by V151.'
+        with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
+            s.compatibility(previous, current, strict_review)
+        s.compatibility(previous[:-1], previous, reviewed(previous[:-1], previous))
 
         compatible = current[:143]
         review = reviewed(historical, compatible)

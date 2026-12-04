@@ -5,7 +5,9 @@ import com.hookah.platform.backend.billing.BillingInvoice
 import com.hookah.platform.backend.billing.BillingInvoiceRepository
 import com.hookah.platform.backend.billing.BillingNotificationKind
 import com.hookah.platform.backend.billing.BillingNotificationRepository
+import com.hookah.platform.backend.billing.BillingPeriodCoveredException
 import com.hookah.platform.backend.billing.BillingService
+import com.hookah.platform.backend.billing.InvoiceStatus
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
@@ -97,15 +99,20 @@ class SubscriptionBillingEngine(
             }
             val dueAt = periodStart.atStartOfDay(zone).toInstant()
             val description = SubscriptionBillingPeriodResolver.buildInvoiceDescription(periodStart, periodEnd, zone)
-            billingService.createDraftOrOpenInvoice(
-                venueId = venueId,
-                amountMinor = effectivePrice.priceMinor,
-                currency = effectivePrice.currency,
-                description = description,
-                periodStart = periodStart,
-                periodEnd = periodEnd,
-                dueAt = dueAt,
-            )
+            try {
+                billingService.createDraftOrOpenInvoice(
+                    venueId = venueId,
+                    amountMinor = effectivePrice.priceMinor,
+                    currency = effectivePrice.currency,
+                    description = description,
+                    periodStart = periodStart,
+                    periodEnd = periodEnd,
+                    dueAt = dueAt,
+                )
+            } catch (_: BillingPeriodCoveredException) {
+                // A courtesy adjustment changed the covered period after the worker read it.
+                continue
+            }
         }
     }
 
@@ -113,63 +120,73 @@ class SubscriptionBillingEngine(
         val reminderEnd = now.plus(config.reminderDays, ChronoUnit.DAYS)
         val invoices = invoiceRepository.listOpenInvoicesDueBetween(now, reminderEnd)
         for (invoice in invoices) {
-            val payload = buildReminderPayload(invoice, config.timeZone)
-            val payloadJson = json.encodeToString(JsonObject.serializer(), payload)
-            val inserted =
-                notificationRepository.insertNotificationIdempotent(
-                    invoiceId = invoice.id,
-                    kind = BillingNotificationKind.UPCOMING_DUE,
-                    sentAt = now,
-                    payloadJson = payloadJson,
+            invoiceRepository.withMutation(invoice.venueId) { connection ->
+                val current = invoiceRepository.loadInvoiceById(connection, invoice.id, forUpdate = true)
+                if (current?.status != InvoiceStatus.OPEN || current.dueAt < now || current.dueAt > reminderEnd) {
+                    return@withMutation
+                }
+                val payload = buildReminderPayload(current, config.timeZone)
+                val inserted =
+                    notificationRepository.insertNotification(
+                        connection = connection,
+                        invoiceId = current.id,
+                        kind = BillingNotificationKind.UPCOMING_DUE,
+                        sentAt = now,
+                        payloadJson = json.encodeToString(JsonObject.serializer(), payload),
+                    )
+                if (inserted == 0) return@withMutation
+                if (platformOwnerUserId == null) {
+                    logger.info(
+                        "Subscription reminder stored without audit log: invoiceId={} venueId={}",
+                        current.id,
+                        current.venueId,
+                    )
+                    return@withMutation
+                }
+                auditLogRepository.appendJson(
+                    connection = connection,
+                    actorUserId = platformOwnerUserId,
+                    action = "billing_invoice_reminder",
+                    entityType = "billing_invoice",
+                    entityId = current.id,
+                    payload = payload,
                 )
-            if (!inserted) {
-                continue
             }
-            if (platformOwnerUserId == null) {
-                logger.info(
-                    "Subscription reminder stored without audit log: invoiceId={} venueId={}",
-                    invoice.id,
-                    invoice.venueId,
-                )
-                continue
-            }
-            auditLogRepository.appendJson(
-                actorUserId = platformOwnerUserId,
-                action = "billing_invoice_reminder",
-                entityType = "billing_invoice",
-                entityId = invoice.id,
-                payload = payload,
-            )
         }
     }
 
     private suspend fun freezeOverdue(now: Instant) {
         val overdue = invoiceRepository.listOpenInvoicesDueBefore(now)
         for (invoice in overdue) {
-            val marked = invoiceRepository.markInvoicePastDue(invoice.id)
-            if (!marked) {
-                continue
+            invoiceRepository.withMutation(invoice.venueId) { connection ->
+                if (!invoiceRepository.markInvoicePastDue(connection, invoice.id)) return@withMutation
+                subscriptionRepository.updateStatusIfCurrentIn(
+                    connection = connection,
+                    venueId = invoice.venueId,
+                    allowedCurrentStatuses =
+                        setOf(
+                            SubscriptionStatus.TRIAL,
+                            SubscriptionStatus.ACTIVE,
+                            SubscriptionStatus.PAST_DUE,
+                        ),
+                    nextStatus = SubscriptionStatus.PAST_DUE,
+                )
             }
-            subscriptionRepository.updateStatusIfCurrentIn(
-                venueId = invoice.venueId,
-                allowedCurrentStatuses =
-                    setOf(
-                        SubscriptionStatus.TRIAL,
-                        SubscriptionStatus.ACTIVE,
-                        SubscriptionStatus.PAST_DUE,
-                    ),
-                nextStatus = SubscriptionStatus.PAST_DUE,
-            )
         }
 
         val suspendBefore = now.minus(config.graceDays, ChronoUnit.DAYS)
         val overduePastDue = invoiceRepository.listPastDueInvoicesDueBefore(suspendBefore)
         for (invoice in overduePastDue) {
-            subscriptionRepository.updateStatusIfCurrentIn(
-                venueId = invoice.venueId,
-                allowedCurrentStatuses = setOf(SubscriptionStatus.PAST_DUE),
-                nextStatus = SubscriptionStatus.SUSPENDED_BY_PLATFORM,
-            )
+            invoiceRepository.withMutation(invoice.venueId) { connection ->
+                val current = invoiceRepository.loadInvoiceById(connection, invoice.id, forUpdate = true)
+                if (current?.status != InvoiceStatus.PAST_DUE) return@withMutation
+                subscriptionRepository.updateStatusIfCurrentIn(
+                    connection = connection,
+                    venueId = invoice.venueId,
+                    allowedCurrentStatuses = setOf(SubscriptionStatus.PAST_DUE),
+                    nextStatus = SubscriptionStatus.SUSPENDED_BY_PLATFORM,
+                )
+            }
         }
     }
 

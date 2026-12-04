@@ -525,3 +525,47 @@ export async function platformUpdatePriceSchedule(
     deps
   )
 }
+
+export type InvoiceCorrectionTerms = {
+  periodStart: string
+  periodEnd: string
+  amountMinor: number
+  currency: string
+}
+
+export type InvoiceCorrectionPreview = {
+  invoiceId: number
+  invoiceStatus: string
+  original: InvoiceCorrectionTerms
+  replacement: InvoiceCorrectionTerms | null
+  courtesyUntil?: string | null
+}
+
+export type InvoiceCorrectionRequest = {
+  reason: string
+  expected: InvoiceCorrectionPreview
+  courtesyDays: number
+}
+
+export type InvoiceCorrectionResult = {
+  voidedInvoiceId: number
+  replacementInvoiceId?: number | null
+}
+
+export function platformPreviewInvoiceCorrection(
+  backendUrl: string, venueId: number, invoiceId: number, courtesyDays: number, deps: RequestDependencies
+) {
+  return requestApi<InvoiceCorrectionPreview>(
+    backendUrl, `/api/platform/venues/${venueId}/billing/invoices/${invoiceId}/correction?courtesyDays=${courtesyDays}`, {}, deps
+  )
+}
+
+export function platformCorrectInvoice(
+  backendUrl: string, venueId: number, invoiceId: number, body: InvoiceCorrectionRequest, key: string, deps: RequestDependencies
+) {
+  return requestApi<InvoiceCorrectionResult>(
+    backendUrl, `/api/platform/venues/${venueId}/billing/invoices/${invoiceId}/correction`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(body) },
+    deps
+  )
+}

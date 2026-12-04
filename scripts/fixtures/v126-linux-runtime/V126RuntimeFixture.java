@@ -23,12 +23,12 @@ public final class V126RuntimeFixture {
                 .locations("classpath:db/migration/postgresql").load();
             flyway.validate();
             MigrationInfoService info = flyway.info();
-            if (info.current() == null || !info.current().getVersion().toString().equals("150")
-                || info.applied().length != 150 || info.pending().length != 0
+            if (info.current() == null || !info.current().getVersion().toString().equals("151")
+                || info.applied().length != 151 || info.pending().length != 0
                 || Arrays.stream(info.all()).anyMatch(migration -> migration.getState().isFailed())) {
-                throw new IllegalStateException("Current runtime must have exact validated V150 head");
+                throw new IllegalStateException("Current runtime must have exact validated V151 head");
             }
-            System.out.println("FIXTURE_VALIDATED_CURRENT_150");
+            System.out.println("FIXTURE_VALIDATED_CURRENT_151");
         } else if (args.length == 2 && args[0].equals("identity")) {
             // Execute the production identity SQL unchanged through actual backend JDBC.
             try (Connection connection = DriverManager.getConnection(url, user, password);

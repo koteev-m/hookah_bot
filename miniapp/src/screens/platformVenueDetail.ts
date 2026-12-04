@@ -1,4 +1,5 @@
 import { getTelegramContext } from '../shared/telegram'
+import { mountPlatformInvoiceCorrection, pendingInvoiceCorrectionIds } from './platformInvoiceCorrection'
 import { mountVenuePublicLink } from './venuePublicLink'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
@@ -744,9 +745,31 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     refs.billingEnsureCheckoutButton.disabled = isLoading || isEnsuringCheckout || !canEnsureCheckout(currentBilling)
     refs.billingAddCourtesyButton.disabled = isLoading || isAddingCourtesyDays || !currentBilling.paidThrough
 
+    for (const id of pendingInvoiceCorrectionIds({ backendUrl, venueId, actor: courtesyActor })) {
+      append(refs.billingInvoices, correctionButton(id, true))
+    }
     renderBillingInvoices(refs.billingInvoices, currentBilling, renderBillingInvoiceRow, afterId =>
       platformGetBilling(backendUrl, venueId, deps, undefined, afterId))
     updateActionButtons()
+  }
+
+  const correctionButton = (invoiceId: number, pending: boolean) => {
+    const correction = {
+      backendUrl, venueId, invoiceId, actor: courtesyActor, deps,
+      isCurrent: () => !disposed,
+      onApplied: (result: { voidedInvoiceId: number; replacementInvoiceId?: number | null }) => {
+        showToast(result.replacementInvoiceId
+          ? `Счёт #${result.voidedInvoiceId} аннулирован. Новый счёт #${result.replacementInvoiceId}.`
+          : `Счёт #${result.voidedInvoiceId} аннулирован. Новый счёт не выставлен.`)
+        void loadBilling()
+      }
+    }
+    const button = el('button', {
+      className: 'button-small button-secondary',
+      text: pending ? `Проверить исход исправления счёта #${invoiceId}` : 'Исправить счёт'
+    }) as HTMLButtonElement
+    button.addEventListener('click', () => mountPlatformInvoiceCorrection(correction, button))
+    return button
   }
 
   const renderBillingInvoiceRow = (invoice: OwnerBillingInvoiceDto) => {
@@ -789,6 +812,10 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       markPaidButton.dataset.role = 'mark-paid'
       markPaidButton.addEventListener('click', () => void handleMarkInvoicePaid(invoice))
       append(actions, markPaidButton)
+    }
+    if (payable && currentBilling?.invoiceCorrectionAvailable === true &&
+      !pendingInvoiceCorrectionIds({ backendUrl, venueId, actor: courtesyActor }).includes(invoice.id)) {
+      append(info, correctionButton(invoice.id, false))
     }
     append(row, info, actions)
     return row

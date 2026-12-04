@@ -185,38 +185,14 @@ class SubscriptionRepository(
                 ds.connection.use { connection ->
                     connection.autoCommit = false
                     try {
-                        ensureRowExistsForVenue(connection, venueId)
-                        val previousStatus = loadStatusForUpdate(connection, venueId)
-                        if (previousStatus == null || previousStatus !in allowedCurrentStatuses) {
-                            connection.commit()
-                            return@use false
-                        }
-                        if (requireNoUnpaidOn != null &&
-                            hasUnpaidPeriod(connection, venueId, requireNoUnpaidOn)
-                        ) {
-                            connection.commit()
-                            return@use false
-                        }
-                        val shouldUpdate = previousStatus != nextStatus || paidStart != null
-                        if (!shouldUpdate) {
-                            connection.commit()
-                            return@use true
-                        }
-                        val updated =
-                            applyStatusUpdate(
-                                connection = connection,
-                                venueId = venueId,
-                                status = nextStatus,
-                                paidStart = paidStart,
-                            )
-                        appendStatusChangedEvent(
-                            connection = connection,
-                            venueId = venueId,
-                            previousStatus = previousStatus,
-                            nextStatus = nextStatus,
-                        )
-                        connection.commit()
-                        updated
+                        updateStatusIfCurrentIn(
+                            connection,
+                            venueId,
+                            allowedCurrentStatuses,
+                            nextStatus,
+                            paidStart,
+                            requireNoUnpaidOn,
+                        ).also { connection.commit() }
                     } catch (e: SQLException) {
                         runCatching { connection.rollback() }
                         throw e
@@ -228,6 +204,24 @@ class SubscriptionRepository(
                 throw DatabaseUnavailableException()
             }
         }
+    }
+
+    internal fun updateStatusIfCurrentIn(
+        connection: Connection,
+        venueId: Long,
+        allowedCurrentStatuses: Set<SubscriptionStatus>,
+        nextStatus: SubscriptionStatus,
+        paidStart: Instant? = null,
+        requireNoUnpaidOn: java.time.LocalDate? = null,
+    ): Boolean {
+        ensureRowExistsForVenue(connection, venueId)
+        val previousStatus = loadStatusForUpdate(connection, venueId)
+        if (previousStatus == null || previousStatus !in allowedCurrentStatuses) return false
+        if (requireNoUnpaidOn != null && hasUnpaidPeriod(connection, venueId, requireNoUnpaidOn)) return false
+        if (previousStatus == nextStatus && paidStart == null) return true
+        val updated = applyStatusUpdate(connection, venueId, nextStatus, paidStart)
+        appendStatusChangedEvent(connection, venueId, previousStatus, nextStatus)
+        return updated
     }
 
     internal fun resumeSuspended(

@@ -70,6 +70,7 @@ class SupportThreadReadCursorMigrationH2Test {
                     "149" to "V149__venue_location_region.sql",
                     "150" to "V150__menu_item_photos.sql",
                     "151" to "V151__venue_branding.sql",
+                    "152" to "V152__billing_invoice_corrections.sql",
                 ),
             ddlFailureContract = MigrationDdlFailureContract.NON_TRANSACTIONAL,
         )

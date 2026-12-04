@@ -126,13 +126,36 @@ Implemented or partial:
 - Courtesy/free days are stored in `billing_adjustments` with kind `COURTESY_DAYS`, require a reason, write `BILLING_COURTESY_DAYS_ADDED`, and do not mutate paid invoice history.
 - Checkout ensure audit uses `BILLING_CHECKOUT_ENSURE`.
 
+### Correcting an unpaid subscription invoice
+
+Platform Owner can open **Исправить счёт** from the Platform Mini App invoice list in manual
+billing. The server previews the original period and amount, the replacement at the tariff
+effective for its start, and any requested free days. For a future invoice that overlaps the
+requested courtesy period, the existing paid-through rules determine the shifted period.
+The operator confirms that calculation with a reason. A zero-price period produces no invoice.
+
+The confirmation moves an eligible unpaid invoice to `VOID`, preserves its original dates
+and amount, and commits the replacement, any courtesy adjustment, the operation receipt and
+`BILLING_INVOICE_CORRECTED` in one transaction. Only the existing courtesy rule for `PAST_DUE`
+applies when days are granted. Paid invoices, any invoice with a payment record and invoices
+with external checkout are ineligible. An overlapping second invoice or a changed preview
+requires a fresh decision. The same operation key and payload return the stored outcome after
+response loss. The Platform UI can recover the key even when the original invoice drops out of
+the current history page.
+
+PostgreSQL V151 and H2 V152 retain old invoice rows and reserve one active slot per exact venue
+and period. The previous PostgreSQL writer depends on the former unique constraint. A production
+transition requires the strict release procedure, writer drain and a qualified restore point.
+A binary-only rollback to the V150 writer on V151 is incompatible.
+
 Future or partial:
 
 - Real acquiring provider rollout is not closed by the manual/fake billing MVP.
 - `GenericHmacBillingProvider` exists as an integration base, but production provider secrets, webhook verification, idempotency and smoke are provider-specific work.
 - Telegram Stars is future unless a dedicated Stars flow is implemented and smoked.
 - Automatic recurring card payments are future.
-- Invoice void/reissue for courtesy conflicts with already-open future invoices is future.
+- A standalone void policy for a billable period, including how ordinary issuance should recover
+  afterward, requires separate agreement.
 - Distinguishing billing-created suspension from manual `SUSPENDED_BY_PLATFORM` is required before broad auto-reactivation.
 - Venue-facing payment UX is partial: Venue Owner can see subscription/payment state, but real self-serve provider payment depends on the provider rollout.
 - Payment/support issues should be raised as `SUPPORT_TICKET` and handled in Platform Support Center when platform-scoped.

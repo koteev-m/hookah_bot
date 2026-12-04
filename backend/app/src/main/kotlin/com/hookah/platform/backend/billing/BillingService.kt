@@ -1,6 +1,8 @@
 package com.hookah.platform.backend.billing
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.api.NotFoundException
 import kotlinx.coroutines.CancellationException
 import java.sql.SQLException
 import java.time.Instant
@@ -40,7 +42,9 @@ class BillingService(
                     actorUserId = null,
                 )
 
-            if (invoice.providerInvoiceId != null ||
+            if (invoice.status != InvoiceStatus.OPEN ||
+                invoice.periodStart != periodStart || invoice.periodEnd != periodEnd ||
+                invoice.providerInvoiceId != null ||
                 invoice.paymentUrl != null ||
                 invoice.providerRawPayload != null
             ) {
@@ -141,7 +145,7 @@ class BillingService(
         invoice: BillingInvoice,
         occurredAt: Instant,
         actorUserId: Long?,
-    ) {
+    ): InvoiceStatus {
         try {
             val event =
                 PaymentEvent.Paid(
@@ -153,25 +157,33 @@ class BillingService(
                     occurredAt = occurredAt,
                     rawPayload = null,
                 )
-            paymentRepository.insertPaymentEventIdempotent(
-                invoiceId = invoice.id,
-                provider = event.provider,
-                providerEventId = event.providerEventId,
-                amountMinor = event.amountMinor,
-                currency = event.currency,
-                status = PaymentStatus.SUCCEEDED,
-                occurredAt = event.occurredAt,
-                rawPayload = event.rawPayload,
-            )
-            val marked =
-                invoiceRepository.markInvoicePaid(
-                    invoiceId = invoice.id,
-                    paidAt = occurredAt,
-                    actorUserId = actorUserId,
-                )
-            if (marked) {
+            val previousStatus =
+                invoiceRepository.withMutation(invoice.venueId) { connection ->
+                    val current =
+                        invoiceRepository.loadInvoiceById(connection, invoice.id, forUpdate = true)
+                            ?: throw NotFoundException()
+                    if (current.status == InvoiceStatus.PAID) return@withMutation InvoiceStatus.PAID
+                    if (current.status != InvoiceStatus.OPEN && current.status != InvoiceStatus.PAST_DUE) {
+                        throw InvalidInputException("Счёт больше не доступен для оплаты.")
+                    }
+                    paymentRepository.insertPaymentEventIdempotent(
+                        connection = connection,
+                        invoiceId = current.id,
+                        provider = event.provider,
+                        providerEventId = event.providerEventId,
+                        amountMinor = event.amountMinor,
+                        currency = event.currency,
+                        status = PaymentStatus.SUCCEEDED,
+                        occurredAt = event.occurredAt,
+                        rawPayload = null,
+                    )
+                    check(invoiceRepository.markInvoicePaid(connection, current.id, occurredAt, actorUserId))
+                    current.status
+                }
+            if (previousStatus != InvoiceStatus.PAID) {
                 hooks.onInvoicePaid(invoice.copy(status = InvoiceStatus.PAID, paidAt = occurredAt), event)
             }
+            return previousStatus
         } catch (e: CancellationException) {
             throw e
         } catch (e: SQLException) {

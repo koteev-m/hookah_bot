@@ -44,7 +44,7 @@ class BillingNotificationRepository(private val dataSource: DataSource?) {
         }
     }
 
-    private fun insertNotification(
+    internal fun insertNotification(
         connection: Connection,
         invoiceId: Long,
         kind: BillingNotificationKind,

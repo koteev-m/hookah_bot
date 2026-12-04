@@ -101,8 +101,8 @@ class ProductionBillingPostgresTest {
             upgraded.validate()
             assertEquals(0, upgraded.migrate().migrationsExecuted)
             val current = flyway().load()
-            assertEquals(7, current.migrate().migrationsExecuted)
-            assertEquals("150", current.info().current().version.version)
+            assertEquals(8, current.migrate().migrationsExecuted)
+            assertEquals("151", current.info().current().version.version)
             current.validate()
             assertEquals(0, current.migrate().migrationsExecuted)
             assertEquals(3L, ds.number("SELECT sum(days) FROM billing_adjustments WHERE operation_key IS NULL"))
@@ -229,6 +229,224 @@ class ProductionBillingPostgresTest {
                 assertEquals(original, grant(key).bodyAsText())
                 assertEquals(6L, ds.number("SELECT SUM(days) FROM billing_adjustments WHERE venue_id=$v"))
                 assertEquals(2L, ds.number("SELECT count(*) FROM audit_log WHERE action='BILLING_COURTESY_DAYS_ADDED'"))
+            }
+        }
+
+    @Test
+    fun `invoice correction settles courtesy overlap atomically and replays the original receipt`() =
+        testApplication {
+            val database = PostgresTestEnv.createDatabase()
+            val config = PostgresTestEnv.buildConfig(database)
+            config.put("platform.ownerUserId", "7001")
+            config.put("billing.subscription.intervalSeconds", "0")
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+            val tokens = SessionTokenService(SessionTokenConfig.from(config, "test"))
+            val owner = tokens.issueToken(7001).token
+            PostgresTestEnv.createDataSource(database, migrate = false).use { ds ->
+                val venue = ds.venue()
+                val foreign = ds.venue()
+                ds.exec("INSERT INTO users(telegram_user_id) VALUES (7001),(7002)")
+                ds.exec(
+                    "INSERT INTO venue_subscription_settings(venue_id,paid_start_date,base_price_minor," +
+                        "currency,updated_by_user_id) VALUES ($venue,'2026-07-02',210,'RUB',7001)",
+                )
+                val paid = ds.invoice(venue, "2026-07-02", "2026-08-01", "PAID")
+                val open = ds.invoice(venue, "2026-08-02", "2026-09-01", "OPEN")
+                val path = "/api/platform/venues/$venue/billing/invoices/$open/correction"
+                val previewHttp = client.get("$path?courtesyDays=3") { bearerAuth(owner) }
+                assertEquals(200, previewHttp.status.value)
+                val preview = Json.decodeFromString<BillingInvoiceCorrectionPreview>(previewHttp.bodyAsText())
+                assertEquals("2026-08-04", preview.courtesyUntil)
+                assertEquals(BillingInvoiceCorrectionTerms("2026-08-05", "2026-09-04", 210, "RUB"), preview.replacement)
+                val key = UUID.randomUUID()
+                val command = BillingInvoiceCorrectionRequest("Service outage", preview, 3)
+
+                suspend fun postCorrection(
+                    request: BillingInvoiceCorrectionRequest = command,
+                    operation: UUID? = key,
+                    token: String = owner,
+                    target: String = path,
+                ) = client.post(target) {
+                    bearerAuth(token)
+                    contentType(ContentType.Application.Json)
+                    if (operation != null) header("Idempotency-Key", operation.toString())
+                    setBody(Json.encodeToString(BillingInvoiceCorrectionRequest.serializer(), request))
+                }
+                assertEquals(403, postCorrection(token = tokens.issueToken(7002).token).status.value)
+                assertEquals(
+                    404,
+                    postCorrection(target = path.replace("/venues/$venue/", "/venues/$foreign/")).status.value,
+                )
+                assertEquals(428, postCorrection(operation = null).status.value)
+                val paidPreview =
+                    client.get("/api/platform/venues/$venue/billing/invoices/$paid/correction") {
+                        bearerAuth(owner)
+                    }
+                assertEquals(409, paidPreview.status.value)
+                ds.exec("UPDATE venue_subscription_settings SET base_price_minor=211 WHERE venue_id=$venue")
+                assertEquals(409, postCorrection().status.value)
+                ds.exec("UPDATE venue_subscription_settings SET base_price_minor=210 WHERE venue_id=$venue")
+                ds.exec(
+                    "ALTER TABLE audit_log ADD CONSTRAINT refuse_invoice_correction " +
+                        "CHECK (action <> 'BILLING_INVOICE_CORRECTED')",
+                )
+                assertEquals(503, postCorrection().status.value)
+                assertEquals(1L, ds.number("SELECT count(*) FROM billing_invoices WHERE id=$open AND status='OPEN'"))
+                assertEquals(2L, ds.number("SELECT count(*) FROM billing_invoices"))
+                assertEquals(0L, ds.number("SELECT count(*) FROM billing_adjustments"))
+                assertEquals(0L, ds.number("SELECT count(*) FROM billing_invoice_corrections"))
+                assertEquals(0L, ds.number("SELECT count(*) FROM audit_log WHERE action='BILLING_COURTESY_DAYS_ADDED'"))
+                ds.exec("ALTER TABLE audit_log DROP CONSTRAINT refuse_invoice_correction")
+                val responses =
+                    coroutineScope {
+                        listOf(async { postCorrection() }, async { postCorrection() }).awaitAll()
+                    }
+                val successful = responses.filter { it.status.value == 200 }
+                assertEquals(2, successful.size)
+                assertEquals(409, postCorrection(operation = UUID.randomUUID()).status.value)
+                val original = successful.first().bodyAsText()
+                for (response in successful) assertEquals(original, response.bodyAsText())
+                assertEquals(original, postCorrection().bodyAsText())
+                assertEquals(409, postCorrection(request = command.copy(reason = "Changed reason")).status.value)
+                val receipt = Json.decodeFromString<BillingInvoiceCorrectionResult>(original)
+                val replacement = assertNotNull(receipt.replacementInvoiceId)
+                assertEquals(open, receipt.voidedInvoiceId)
+                assertEquals(
+                    1L,
+                    ds.number(
+                        "SELECT count(*) FROM billing_invoices WHERE id=$paid AND status='PAID' AND amount_minor=105",
+                    ),
+                )
+                assertEquals(
+                    1L,
+                    ds.number(
+                        "SELECT count(*) FROM billing_invoices WHERE id=$open AND status='VOID' AND amount_minor=105",
+                    ),
+                )
+                assertEquals(
+                    1L,
+                    ds.number(
+                        "SELECT count(*) FROM billing_invoices " +
+                            "WHERE id=$replacement AND status='OPEN' AND amount_minor=210",
+                    ),
+                )
+                assertEquals(1L, ds.number("SELECT count(*) FROM billing_adjustments"))
+                assertEquals(1L, ds.number("SELECT count(*) FROM billing_invoice_corrections"))
+                assertEquals(1L, ds.number("SELECT count(*) FROM audit_log WHERE action='BILLING_INVOICE_CORRECTED'"))
+                assertEquals(0L, ds.number("SELECT count(*) FROM billing_payments"))
+                val staleWriter =
+                    BillingInvoiceRepository(ds).createInvoice(
+                        venue, java.time.LocalDate.parse("2026-08-02"), java.time.LocalDate.parse("2026-09-01"),
+                        Instant.parse("2026-08-02T00:00:00Z"), 105, "RUB", "stale", "FAKE", null, null, null,
+                        InvoiceStatus.OPEN, null, null,
+                    )
+                val overlapWriter =
+                    BillingInvoiceRepository(ds).createInvoice(
+                        venue, java.time.LocalDate.parse("2026-08-06"), java.time.LocalDate.parse("2026-09-05"),
+                        Instant.parse("2026-08-06T00:00:00Z"), 210, "RUB", "stale overlap", "FAKE", null, null, null,
+                        InvoiceStatus.OPEN, null, null,
+                    )
+                kotlin.test.assertFailsWith<BillingPeriodCoveredException> {
+                    BillingInvoiceRepository(ds).createInvoice(
+                        venue, java.time.LocalDate.parse("2026-08-03"), java.time.LocalDate.parse("2026-08-04"),
+                        Instant.parse("2026-08-03T00:00:00Z"), 105, "RUB", "fully covered", "FAKE", null, null, null,
+                        InvoiceStatus.OPEN, null, null,
+                    )
+                }
+                assertEquals(replacement, overlapWriter.id)
+                assertEquals(InvoiceStatus.VOID, staleWriter.status)
+                assertEquals(3L, ds.number("SELECT count(*) FROM billing_invoices"))
+            }
+        }
+
+    @Test
+    fun `same-period correction and mark paid cannot both win`() =
+        testApplication {
+            val database = PostgresTestEnv.createDatabase()
+            val config = PostgresTestEnv.buildConfig(database)
+            config.put("platform.ownerUserId", "7001")
+            config.put("billing.subscription.intervalSeconds", "0")
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+            val owner = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(7001).token
+            PostgresTestEnv.createDataSource(database, migrate = false).use { ds ->
+                ds.exec("INSERT INTO users(telegram_user_id) VALUES (7001)")
+                repeat(3) { index ->
+                    val venue = ds.venue()
+                    ds.exec(
+                        "INSERT INTO venue_subscription_settings(venue_id,paid_start_date,base_price_minor," +
+                            "currency,updated_by_user_id) VALUES ($venue,'2026-08-01',210,'RUB',7001)",
+                    )
+                    val invoice = ds.invoice(venue, "2026-08-01", "2026-08-31", "OPEN")
+                    val path = "/api/platform/venues/$venue/billing/invoices/$invoice/correction"
+                    val preview =
+                        Json.decodeFromString<BillingInvoiceCorrectionPreview>(
+                            client.get(path) { bearerAuth(owner) }.bodyAsText(),
+                        )
+
+                    suspend fun correct() =
+                        client.post(path) {
+                            bearerAuth(owner)
+                            contentType(ContentType.Application.Json)
+                            header("Idempotency-Key", UUID.randomUUID().toString())
+                            setBody(
+                                Json.encodeToString(
+                                    BillingInvoiceCorrectionRequest.serializer(),
+                                    BillingInvoiceCorrectionRequest("Correction", preview),
+                                ),
+                            )
+                        }
+
+                    suspend fun pay() =
+                        client.post("/api/platform/invoices/$invoice/mark-paid") {
+                            bearerAuth(owner)
+                            contentType(ContentType.Application.Json)
+                            setBody("{}")
+                        }
+                    if (index == 0) {
+                        assertEquals(200, pay().status.value)
+                        assertEquals(409, correct().status.value)
+                        assertEquals(
+                            1L,
+                            ds.number("SELECT count(*) FROM billing_invoices WHERE venue_id=$venue AND status='PAID'"),
+                        )
+                    } else if (index == 1) {
+                        assertEquals(200, correct().status.value)
+                        assertEquals(400, pay().status.value)
+                        assertEquals(
+                            1L,
+                            ds.number("SELECT count(*) FROM billing_invoices WHERE venue_id=$venue AND status='OPEN'"),
+                        )
+                        assertEquals(
+                            1L,
+                            ds.number("SELECT count(*) FROM billing_invoices WHERE id=$invoice AND status='VOID'"),
+                        )
+                        assertEquals(0L, ds.number("SELECT count(*) FROM billing_payments WHERE invoice_id=$invoice"))
+                    } else {
+                        val (correction, payment) =
+                            coroutineScope {
+                                listOf(async { correct() }, async { pay() }).awaitAll()
+                            }
+                        val correctionWon = correction.status.value == 200
+                        if (correctionWon) {
+                            assertEquals(400, payment.status.value)
+                        } else {
+                            assertEquals(409, correction.status.value)
+                            assertEquals(200, payment.status.value)
+                        }
+                        assertEquals(
+                            if (correctionWon) 0L else 1L,
+                            ds.number("SELECT count(*) FROM billing_payments WHERE invoice_id=$invoice"),
+                        )
+                        assertEquals(
+                            if (correctionWon) 1L else 0L,
+                            ds.number("SELECT count(*) FROM billing_invoice_corrections WHERE invoice_id=$invoice"),
+                        )
+                    }
+                }
             }
         }
 
