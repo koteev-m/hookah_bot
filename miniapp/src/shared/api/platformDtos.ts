@@ -225,3 +225,28 @@ export type PlatformOperationalOwnerResponse = {
   owner: PlatformOperationalOwnerDto
   venues: PlatformOperationalOwnerVenueDto[]
 }
+
+export type PlatformVenueHistoryEntry = {
+  id: string
+  occurredAt: string
+  operation:
+    | 'VENUE_CREATE' | 'VENUE_OWNER_ASSIGN' | 'VENUE_OWNER_REVOKE'
+    | 'VENUE_OWNER_INVITE_CREATE' | 'VENUE_OWNER_INVITE_ACCEPT' | 'VENUE_STATUS_CHANGE' | 'VENUE_OWNER_ROLE_CHANGED'
+    | 'BILLING_INVOICE_CORRECTED'
+  actorUserId: string | null
+  targetUserId?: string | null
+  fromStatus?: string | null
+  toStatus?: string | null
+  inviteOutcome?: 'GRANTED' | 'ROLE_CHANGED' | 'UNCHANGED' | null
+  gainedOwnerAccess?: boolean | null
+  invoiceId?: string | null
+  previousInvoiceStatus?: string | null
+  invoiceStatus?: string | null
+  replacementInvoiceId?: string | null
+  replacementRecorded?: boolean | null
+}
+
+export type PlatformVenueHistoryResponse = {
+  entries: PlatformVenueHistoryEntry[]
+  nextBeforeId: string | null
+}

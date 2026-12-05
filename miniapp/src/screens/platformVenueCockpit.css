@@ -118,3 +118,9 @@
   align-content: center;
   cursor: pointer;
 }
+
+.platform-venue-history-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

@@ -133,6 +133,7 @@ expected_classes = [
     "com.hookah.platform.backend.miniapp.venue.staff.StaffInviteRepositoryTest",
     "com.hookah.platform.backend.miniapp.venue.staff.VenueStaffRepositoryTest",
     "com.hookah.platform.backend.platform.PlatformVenueRoutesTest",
+    "com.hookah.platform.backend.platform.PlatformVenueHistoryPostgresTest",
     "com.hookah.platform.backend.platform.PlatformRoutesTest",
     "com.hookah.platform.backend.platform.PlatformVenueRepositoryTest",
     "com.hookah.platform.backend.platform.PlatformVenueMemberRepositoryTest",
@@ -271,6 +272,7 @@ def verify(group=None):
         "com.hookah.platform.backend.miniapp.venue.VenueStaffRoutesTest": 34,
         "com.hookah.platform.backend.miniapp.venue.staff.StaffInviteRepositoryTest": 11,
         "com.hookah.platform.backend.platform.PlatformVenueRoutesTest": 16,
+        "com.hookah.platform.backend.platform.PlatformVenueHistoryPostgresTest": 1,
         "com.hookah.platform.backend.platform.PlatformRoutesTest": 9,
         "com.hookah.platform.backend.platform.PlatformVenueRepositoryTest": 1,
         "com.hookah.platform.backend.platform.PlatformVenueMemberRepositoryTest": 1,
@@ -460,6 +462,9 @@ def verify(group=None):
             "accept audit failure rolls back membership and invite use",
             "concurrent double accept commits one staff membership and one invite use",
             "accept versus revoke race has exactly one winner without partial membership",
+        },
+        "com.hookah.platform.backend.platform.PlatformVenueHistoryPostgresTest": {
+            "platform history scopes evidence by venue and continues by audit id after a new write",
         },
         "com.hookah.platform.backend.platform.PlatformVenueRoutesTest": {
             "owner invite acceptance audit failure rolls back owner assignment and invite use",

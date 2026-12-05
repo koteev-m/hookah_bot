@@ -1,6 +1,7 @@
 import './platformVenueCockpit.css'
 import { getTelegramContext } from '../shared/telegram'
 import { mountPlatformInvoiceCorrection, pendingInvoiceCorrectionIds } from './platformInvoiceCorrection'
+import { mountPlatformVenueHistory } from './platformVenueHistory'
 import { mountVenuePublicLink } from './venuePublicLink'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
@@ -56,7 +57,8 @@ const sectionLabels = {
   details: 'Основные сведения',
   access: 'Владельцы и доступ',
   billing: 'Подписка и счета',
-  publication: 'Публикация и гостевая ссылка'
+  publication: 'Публикация и гостевая ссылка',
+  history: 'История операций'
 }
 
 export type PlatformVenueSection = keyof typeof sectionLabels
@@ -161,7 +163,8 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
     ['billing', billingSubtext],
     ['details', null],
     ['access', accessSubtext],
-    ['publication', null]
+    ['publication', null],
+    ['history', null]
   ] as const
   for (const [section, subtitle] of labels) {
     const button = el('button', { className: 'button-secondary platform-venue-section-link' })
@@ -178,7 +181,8 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
     details: el('section', { className: 'platform-venue-stack' }),
     access: el('section', { className: 'platform-venue-stack' }),
     billing: el('section', { className: 'platform-venue-stack' }),
-    publication: el('section', { className: 'platform-venue-stack' })
+    publication: el('section', { className: 'platform-venue-stack' }),
+    history: el('section', { className: 'platform-venue-stack' })
   }
   const back = el('button', { className: 'button-small button-secondary platform-venue-back', text: '‹ Заведения' })
   const sectionTitle = el('h3', { className: 'platform-venue-section-title' })
@@ -612,11 +616,14 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
   const refs = buildDetailDom(root)
   const { dispose: disposePublicLink, refresh: refreshPublicLink } = mountVenuePublicLink(refs.panes.publication, backendUrl, isDebug, venueId, true)
   const deps = buildApiDeps(isDebug)
+  const history = mountPlatformVenueHistory(refs.panes.history, backendUrl, venueId, deps)
   let currentSection: PlatformVenueSection | undefined
   let sectionVisit = 0
   const showSection = (section?: PlatformVenueSection, focus = true) => {
     const previous = currentSection
     currentSection = section
+    if (previous === 'history' && section !== 'history') history.close()
+    if (section === 'history' && previous !== 'history') history.open()
     sectionVisit++
     refs.overview.hidden = !!section
     refs.sectionTitle.hidden = !section
@@ -1611,6 +1618,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
 
   return () => {
     disposePublicLink()
+    history.close()
     disposeNavigation.forEach((dispose) => dispose())
     disposed = true
     if (headingFocusFrame != null) window.cancelAnimationFrame(headingFocusFrame)
