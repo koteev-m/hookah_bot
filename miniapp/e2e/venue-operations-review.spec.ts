@@ -112,6 +112,7 @@ test('review F5 booking target stays highlighted after reconciliation without re
   await page.goto('review-booking#/bookings?bookingId=12')
   const target = page.locator('[data-booking-id="12"]')
   await expect(target).toHaveClass(/order-send-highlight/)
+  expect(await page.evaluate(() => (window as any).targetScrolls)).toEqual(['12'])
   await page.locator('#sentinel').focus()
   release(); blocked = null
   await expect(page.getByText('Сверяем переписку…')).toHaveCount(0)
@@ -128,6 +129,8 @@ test('review F5 booking target stays highlighted after reconciliation without re
   await expect(target).not.toHaveClass(/order-send-highlight/)
   await page.goBack(); await page.getByRole('button', { name: '🔄 Обновить', exact: true }).click()
   await expect(target).toHaveClass(/order-send-highlight/)
+  await expect(page.getByRole('button', { name: '🔄 Обновить', exact: true })).toBeEnabled()
+  expect(await page.evaluate(() => (window as any).targetScrolls)).toEqual(['12', '13', '12'])
   threadDenied = true; await page.getByRole('button', { name: '🔄 Обновить', exact: true }).click()
   await expect(page.locator('.order-send-highlight')).toHaveCount(0)
   threadDenied = false

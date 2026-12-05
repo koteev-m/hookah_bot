@@ -507,9 +507,13 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   const disposables: Array<() => void> = []
   let disposed = false
   let isLoading = false
-  const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
-  const scopedVenue = parsePositiveInt(query.get('bookingVenue'))
-  let targetId = (scopedVenue == null || scopedVenue === venueId) ? parsePositiveInt(query.get('bookingId')) : null
+  const readRouteTarget = () => {
+    const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
+    const scopedVenue = parsePositiveInt(query.get('bookingVenue'))
+    return scopedVenue == null || scopedVenue === venueId ? parsePositiveInt(query.get('bookingId')) : null
+  }
+  let routeTargetId = readRouteTarget()
+  let targetId = routeTargetId
   let highlightedTarget: number | null = null
   let filter: QueueFilter = 'active'
   let abortController: AbortController | null = null
@@ -575,10 +579,8 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
       const target = refs.list.querySelector<HTMLElement>(`[data-booking-id="${targetId}"]`)
       if (target) {
         target.dataset.highlighted = 'true'; target.classList.add('order-send-highlight')
-        if (!isLoading && highlightedTarget !== targetId) {
+        if (highlightedTarget !== targetId) {
           highlightedTarget = targetId
-          target.tabIndex = -1
-          target.focus({ preventScroll: true })
           target.scrollIntoView({ block: 'start' })
         }
       }
@@ -587,6 +589,16 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
 
   const loadBookings = async () => {
     if (isLoading) return
+    const nextTargetId = readRouteTarget()
+    if (nextTargetId !== routeTargetId) {
+      routeTargetId = nextTargetId
+      targetId = nextTargetId
+      highlightedTarget = null
+      if (targetId != null) {
+        if (filter === 'history') currentBookings = []
+        filter = 'active'
+      }
+    }
     abortController?.abort()
     const controller = new AbortController()
     abortController = controller

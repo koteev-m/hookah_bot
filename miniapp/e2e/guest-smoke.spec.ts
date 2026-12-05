@@ -7021,7 +7021,12 @@ async function mockVenueBookingsApi(
       booking.status = 'changed'
       booking.scheduledLocalDate = body.scheduledLocalDate ?? booking.scheduledLocalDate
       booking.scheduledLocalTime = body.scheduledLocalTime ?? booking.scheduledLocalTime
-      booking.scheduledAtDisplay = `${body.scheduledLocalDate ?? booking.scheduledLocalDate}, ${body.scheduledLocalTime ?? booking.scheduledLocalTime}`
+      if (booking.scheduledLocalDate && booking.scheduledLocalTime) {
+        const [year, month, day] = booking.scheduledLocalDate.split('-')
+        booking.scheduledAtDisplay = `${day}.${month}.${year}, ${booking.scheduledLocalTime}`
+        const number = booking.displayNumber == null ? `#${booking.bookingId}` : `№${booking.displayNumber}`
+        booking.displayLabel = `Бронь ${number} · ${booking.scheduledAtDisplay}`
+      }
     } else if (action === 'seat') {
       seatCalls += 1
       booking.status = 'seated'
@@ -17833,8 +17838,8 @@ test('venue manager manages bookings queue lifecycle', async ({ page }) => {
   await openVenueSection(page, 'Брони')
   await expect(page.getByRole('heading', { name: 'Брони' })).toBeVisible()
   const bookingCard = page.locator('.venue-booking-card[data-booking-id="701"]')
-  await expect(bookingCard.getByRole('heading', { name: 'Бронь №12 · 10.01.2030, 21:30' })).toBeVisible()
-  await expect(bookingCard.locator('.venue-order-meta')).toContainText('10.01.2030, 21:30')
+  await expect(bookingCard.getByRole('heading', { name: 'Бронь №12 · 10.01.2030, 21:30', exact: true })).toBeVisible()
+  await expect(bookingCard.locator('.venue-order-meta')).toContainText('ожидает подтверждения')
   await expect(page.getByText('Гость: Алексей')).toBeVisible()
   await expect(page.getByText('Держим до: 10.01.2030, 22:00')).toBeVisible()
   await expect(page.getByText('Гость подтвердил визит: 10.01.2030, 21:05')).toBeVisible()
@@ -17891,7 +17896,8 @@ test('venue manager manages bookings queue lifecycle', async ({ page }) => {
   await page.locator('.venue-booking-change input[type="date"]').fill('2030-01-11')
   await page.locator('.venue-booking-change input[type="time"]').fill('20:15')
   await page.locator('.venue-booking-change').getByRole('button', { name: 'Перенести' }).click()
-  await expect(page.locator('.venue-booking-card .venue-order-meta').filter({ hasText: 'перенесена' })).toBeVisible()
+  await expect(bookingCard.locator('.venue-order-meta')).toContainText('предложено другое время')
+  await expect(bookingCard.getByRole('heading', { name: /11\.01\.2030, 20:15$/ })).toBeVisible()
   expect(api.getChangeCalls()).toBe(1)
   expect(api.getChangeRequests()).toEqual([{ scheduledLocalDate: '2030-01-11', scheduledLocalTime: '20:15' }])
 
@@ -20299,12 +20305,20 @@ test('venue owner subscription screen separates refresh from checkout ensure', a
   expect(api.getSubscriptionGetCalls()).toBe(1)
   expect(api.getCheckoutPostCalls()).toBe(0)
 
-  await page.getByRole('button', { name: 'Проверить оплату' }).click()
+  const [refreshResponse] = await Promise.all([
+    page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/venue/1/subscription' && response.request().method() === 'GET'
+    ),
+    page.getByRole('button', { name: 'Проверить оплату' }).click()
+  ])
+  expect(refreshResponse.ok()).toBe(true)
+  await expect(page.getByRole('button', { name: 'Проверить оплату' })).toBeEnabled()
   expect(api.getSubscriptionGetCalls()).toBe(2)
   expect(api.getCheckoutPostCalls()).toBe(0)
 
   await page.getByRole('button', { name: 'Подготовить оплату' }).click()
   await expect(page.getByText('Можно перейти к оплате картой.')).toBeVisible()
+  expect(api.getSubscriptionGetCalls()).toBe(2)
   expect(api.getCheckoutPostCalls()).toBe(1)
 })
 
