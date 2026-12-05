@@ -35,6 +35,7 @@ import { renderCatalogScreen } from './catalog'
 import { renderCartScreen } from './cart'
 import type { GuestProfileDraft } from './guestProfile'
 import { renderGuestAccountScreen } from './guestAccount'
+import { mountGuestBookingSummary } from './guestBookingSummary'
 import { renderGuestBookingsScreen } from './guestBookings'
 import { renderGuestSupportThreadsScreen, type GuestConversationState } from './guestSupportThreads'
 import { renderGuestVenueScreen } from './guestVenue'
@@ -60,6 +61,8 @@ type Route = {
   name: RouteName
   venueId: number | null
   threadId: number | null
+  bookingId?: number
+  bookingListOnly?: boolean
   openStaffCall: boolean
   cartLineRef: string | null
 }
@@ -115,6 +118,8 @@ function resolveRoute(): Route {
       name: route,
       venueId: parsePositiveInt(params.get('venueId')) ?? parsePositiveInt(params.get('venue_id')) ?? null,
       threadId: parsePositiveInt(params.get('threadId')) ?? parsePositiveInt(params.get('thread_id')) ?? null,
+      bookingId: route === 'bookings' ? parsePositiveInt(params.get('bookingId')) ?? undefined : undefined,
+      bookingListOnly: route === 'bookings' && params.get('view') === 'active',
       openStaffCall: false,
       cartLineRef: null
     }
@@ -220,8 +225,11 @@ function renderRouteContent(
   container.replaceChildren(screenRoot)
 
   switch (route.name) {
-    case 'venue':
-      return renderGuestVenueScreen({
+    case 'venue': {
+      const summary = route.venueId
+        ? mountGuestBookingSummary({ backendUrl, isDebug, venueId: route.venueId, navigate })
+        : null
+      const disposeVenue = renderGuestVenueScreen({
         root: screenRoot,
         backendUrl,
         isDebug,
@@ -237,8 +245,14 @@ function renderRouteContent(
         },
         onAskVenue,
         navigate,
-        bindMenuItemRoute
+        bindMenuItemRoute,
+        bookingSummary: summary?.section
       })
+      return () => {
+        summary?.dispose()
+        disposeVenue()
+      }
+    }
     case 'cart':
       return renderCartScreen({
         root: screenRoot,
@@ -260,6 +274,8 @@ function renderRouteContent(
         backendUrl,
         isDebug,
         venueId: route.venueId,
+        bookingId: route.bookingId,
+        listOnly: route.bookingListOnly,
         onBack,
         navigate
       })
@@ -324,8 +340,8 @@ function renderRouteContent(
           ? onBack() : navigate('#/support', { replace: true })
       })
     case 'catalog':
-    default:
-      return renderCatalogScreen({
+    default: {
+      const disposeCatalog = renderCatalogScreen({
         root: screenRoot,
         backendUrl,
         isDebug,
@@ -336,6 +352,14 @@ function renderRouteContent(
         onAskVenue,
         navigate
       })
+      if (guestRouteHash() === '#/catalog/promotions') return disposeCatalog
+      const summary = mountGuestBookingSummary({ backendUrl, isDebug, navigate })
+      screenRoot.prepend(summary.section)
+      return () => {
+        summary.dispose()
+        disposeCatalog()
+      }
+    }
   }
 }
 
@@ -754,7 +778,11 @@ function mountGuestScreens(options: GuestAppOptions) {
       }
       return '#/account'
     }
-    if (currentRoute.name === 'messages' && (currentRoute.threadId || currentRoute.venueId)) return '#/messages'
+    if (currentRoute.name === 'messages' && (currentRoute.threadId || currentRoute.venueId)) {
+      const previous = navigation.previousHash()
+      if (previous?.startsWith('#/bookings?') && /[?&]bookingId=/.test(previous)) return previous
+      return '#/messages'
+    }
     if (currentRoute.name === 'support' && currentRoute.threadId) {
       const previous = navigation.previousHash()
       if (previous?.startsWith('#/support') && !/[?&](threadId|thread_id)=/.test(previous)) return previous

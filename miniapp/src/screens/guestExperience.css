@@ -273,3 +273,32 @@ body:has(.guest-shell) .toast { bottom: calc(4.5rem + max(env(safe-area-inset-bo
 .guest-application-current h2, .guest-application-row h3, .guest-application-row p { margin: 0; }
 .guest-application-row { display: grid; gap: .35rem; }
 .guest-application-row button { justify-self: start; }
+
+.guest-booking-summary {
+  display: grid;
+  gap: .375rem;
+  margin-block-end: .75rem;
+}
+
+.guest-booking-summary h2,
+.guest-booking-summary p {
+  margin: 0;
+}
+
+.guest-booking-summary h2 {
+  font-size: 1rem;
+}
+
+.guest-booking-summary-status:empty,
+.guest-booking-summary-content:empty {
+  display: none;
+}
+
+.guest-booking-summary-content {
+  display: grid;
+  gap: .375rem;
+}
+
+.guest-booking-summary-attention {
+  font-weight: 600;
+}

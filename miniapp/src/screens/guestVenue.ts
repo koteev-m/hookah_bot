@@ -85,6 +85,7 @@ type VenueScreenOptions = {
   navigate?: (hash: string, options?: { replace?: boolean; parent?: string }) => void
   bindMenuItemRoute?: (sync: () => void) => void
   readOnlyPreview?: boolean
+  bookingSummary?: HTMLElement
   onPreviewLoaded?: (
     preview: Pick<VenueGuestPreviewResponse, 'mode' | 'venueAvailabilityLabel'>
   ) => void
@@ -826,6 +827,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   const readOnlyPreview = options.readOnlyPreview === true
   let privateMedia = false
   const refs = buildVenueDom(root, readOnlyPreview)
+  if (!readOnlyPreview && options.bookingSummary) refs.header.after(options.bookingSummary)
   const routeParams = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
   const mediaKey = !readOnlyPreview ? routeParams.get('media') : null
   refs.bookingButton.disabled = !venueId

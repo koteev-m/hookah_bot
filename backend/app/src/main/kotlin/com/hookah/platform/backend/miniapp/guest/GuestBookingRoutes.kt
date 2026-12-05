@@ -37,8 +37,10 @@ import com.hookah.platform.backend.telegram.db.UserRepository
 import com.hookah.platform.backend.telegram.db.VenueBookingHoursRepository
 import com.hookah.platform.backend.telegram.db.VenueRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -76,6 +78,7 @@ fun Route.guestBookingRoutes(
     venueBookingHoursRepository: VenueBookingHoursRepository,
 ) {
     get("/bookings") {
+        call.response.header(HttpHeaders.CacheControl, "private, no-store")
         val userId = call.requireUserId()
         val bookings =
             guestBookingRepository
@@ -313,6 +316,7 @@ fun Route.guestBookingRoutes(
         }
 
         get {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
             val venueId = call.requireVenueId()
             ensureGuestActionAvailable(venueId, guestVenueRepository, subscriptionRepository)
             val userId = call.requireUserId()

@@ -10886,6 +10886,195 @@ test('guest opens my bookings from profile and manages booking actions', async (
   expect(api.getBookingCancelRequests()).toEqual([{ venueId: 1, bookingId: 501 }])
 })
 
+test.describe('guest booking visibility', () => {
+  test.use({ timezoneId: 'America/Los_Angeles' })
+
+  test('catalog and venue show the relevant booking, exact actions and return', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await installTelegramWebApp(page, 123456789)
+    const bookings = [
+      buildGuestBooking({ bookingId: 601, venueId: 2, venueName: 'Дым', status: 'pending',
+        scheduledAt: '2030-01-09T17:00:00Z', scheduledAtDisplay: '09.01.2030, 22:00' }),
+      buildGuestBooking({ bookingId: 602, status: 'changed', displayLabel: 'Бронь №2',
+        partySize: 4, comment: 'только в конкретной брони' }),
+      buildGuestBooking({ bookingId: 603, scheduledAt: '2030-01-11T17:00:00Z',
+        scheduledAtDisplay: '11.01.2030, 20:00' }),
+      buildGuestBooking({ bookingId: 604, status: 'canceled', scheduledAt: '2030-01-08T17:00:00Z' })
+    ]
+    const api = await mockGuestApi(page, { bookings, activeOrder: null })
+    const threads = await mockGuestBookingConversationApi(page, bookings)
+    const summary = page.getByRole('region', { name: 'Актуальная бронь' })
+    const capture = async (name: string) => {
+      const dir = process.env.GUEST_BOOKING_VISIBILITY_SCREENSHOTS
+      if (dir && testInfo.project.name === 'webkit') {
+        await page.screenshot({ path: `${dir}/${name}.png`, scale: 'css', animations: 'disabled' })
+      }
+    }
+
+    await page.goto('?mode=guest#/catalog')
+    await expect(summary).toContainText('Дым')
+    await expect(summary).toContainText('09.01.2030, 22:00')
+    await expect(summary).toContainText('Ожидает подтверждения заведения')
+    await expect(summary).not.toContainText('Микс')
+    await expect(summary.getByRole('button', { name: 'Все мои брони' })).toBeVisible()
+    await capture('catalog-booking-light')
+    await summary.getByRole('button', { name: 'Все мои брони' }).click()
+    await expect(page.locator('.guest-booking-card')).toHaveCount(3)
+    await page.getByRole('button', { name: '← Назад', exact: true }).click()
+    await expect(page).toHaveURL(/#\/catalog$/)
+
+    await summary.getByRole('button', { name: 'Открыть бронь' }).click()
+    await expect(page).toHaveURL(/#\/bookings\?bookingId=601$/)
+    await expect(page.locator('.guest-booking-card')).toHaveCount(1)
+    await expect(page.locator('[data-booking-id="601"]')).toBeVisible()
+    await clickTelegramBackButton(page)
+    await expect(page).toHaveURL(/#\/catalog$/)
+
+    await page.evaluate(() => { location.hash = '#/venue/1' })
+    await expect(page.getByRole('heading', { name: 'Микс', exact: true })).toBeVisible()
+    await expect(summary).toContainText('Предложено другое время. Нужен ваш ответ.')
+    await expect(summary).toContainText('10.01.2030, 21:00')
+    await expect(summary).toContainText('Гостей: 4')
+    await expect(summary).toContainText('Держим стол до 21:15')
+    await expect(summary).not.toContainText('только в конкретной брони')
+    await expect(summary).not.toContainText('Дым')
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await expect(page.locator('html')).toHaveAttribute('data-color-scheme', 'dark')
+    await capture('venue-proposed-time-dark')
+    await summary.getByRole('button', { name: 'Все мои брони' }).click()
+    await expect(page.locator('.guest-booking-card')).toHaveCount(2)
+    await expect(page.locator('[data-booking-id="601"]')).toHaveCount(0)
+    await page.goBack()
+    await expect(page).toHaveURL(/#\/venue\/1$/)
+    await summary.getByRole('button', { name: 'Открыть бронь' }).click()
+    await expect(page).toHaveURL(/#\/bookings\?venueId=1&bookingId=602$/)
+    const detail = page.locator('[data-booking-id="602"]')
+    await expect(detail).toBeVisible()
+    await expect(page.locator('.guest-booking-card')).toHaveCount(1)
+    await expect(page.getByRole('button', { name: 'Отправить заявку' })).toBeHidden()
+    await expect(detail.getByRole('button', { name: 'Перенести' })).toBeVisible()
+    await detail.getByRole('button', { name: '✅ Я приду' }).click()
+    await expect(detail).toContainText('Ваш ответ: придёте')
+    await detail.getByRole('button', { name: 'Открыть переписку' }).click()
+    await expect(page).toHaveURL(/#\/messages\?threadId=7200$/)
+    expect(threads.getOpenBookingIds()).toEqual([602])
+    await clickTelegramBackButton(page)
+    await expect(page).toHaveURL(/#\/bookings\?venueId=1&bookingId=602$/)
+    await expect(detail).toBeVisible()
+    await capture('booking-detail-dark')
+    page.once('dialog', dialog => dialog.accept())
+    await detail.getByRole('button', { name: 'Отменить бронь' }).click()
+    await expect(page.getByText('Эта бронь завершена или недоступна.')).toBeVisible()
+    expect(api.getBookingCancelRequests()).toEqual([{ venueId: 1, bookingId: 602 }])
+    await page.getByRole('button', { name: '← Назад', exact: true }).click()
+    await expect(page).toHaveURL(/#\/venue\/1$/)
+    await expect(summary).toContainText('Бронь подтверждена заведением')
+    await expect(summary).toContainText('11.01.2030, 20:00')
+    await expect(summary.getByRole('button', { name: 'Все мои брони' })).toBeHidden()
+    expect(api.getTableSessionEndRequests()).toEqual([])
+    expect(api.getAddBatchRequests()).toEqual([])
+    await expectNoHorizontalOverflow(page)
+  })
+
+  test('loading, error and absence are distinct, and resume refreshes the booking', async ({ page }) => {
+    await installTelegramWebApp(page, 123456789)
+    await mockGuestApi(page)
+    let seen = 0
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/guest/bookings', async route => {
+      if (++seen === 1) {
+        await pending
+        await route.fulfill(jsonResponse({ error: { code: 'DATABASE_UNAVAILABLE' } }, 503))
+      } else {
+        await route.fulfill(jsonResponse({ items: seen === 2 ? [] : [buildGuestBooking()] }))
+      }
+    })
+    await page.goto('?mode=guest#/catalog')
+    const summary = page.getByRole('region', { name: 'Актуальная бронь' })
+    await expect(summary.getByRole('status')).toHaveText('Загружаем вашу бронь…')
+    release()
+    await expect(summary.getByRole('status')).toHaveText('Не удалось загрузить брони.')
+    await summary.getByRole('button', { name: 'Повторить' }).click()
+    await expect(summary).toBeHidden()
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(summary).toContainText('Бронь подтверждена заведением')
+    expect(seen).toBe(3)
+  })
+
+  test('a late response is discarded across account, venue and guest mode changes', async ({ page }) => {
+    await installTelegramWebApp(page, 123456789)
+    await mockGuestApi(page, { isolateFavoriteUsers: true })
+    const requested: string[] = []
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/guest/bookings', async route => {
+      const token = route.request().headers().authorization ?? ''
+      requested.push(token)
+      if (token === 'Bearer favorite-user-123456789') {
+        await pending
+        try {
+          await route.fulfill(jsonResponse({ items: [buildGuestBooking({ venueName: 'Поздний ответ прежнего гостя' })] }))
+        } catch { /* Disposed screen aborted its request. */ }
+        return
+      }
+      await route.fulfill(jsonResponse({ items: [buildGuestBooking({ bookingId: 708, venueName: 'Бронь текущего гостя' })] }))
+    })
+
+    await page.goto('?mode=guest#/catalog')
+    const summary = page.getByRole('region', { name: 'Актуальная бронь' })
+    await expect(summary.getByRole('status')).toHaveText('Загружаем вашу бронь…')
+    await expect.poll(() => requested).toContain('Bearer favorite-user-123456789')
+    await page.evaluate(({ initData }) => {
+      const webApp = (window as any).Telegram.WebApp
+      webApp.initData = initData
+      webApp.initDataUnsafe.user.id = 987654321
+      window.dispatchEvent(new Event('focus'))
+    }, { initData: otherMockInitData })
+    await expect(summary).toContainText('Бронь текущего гостя')
+    release()
+    await expect(page.getByText('Поздний ответ прежнего гостя', { exact: true })).toHaveCount(0)
+
+    let releaseVenue!: () => void
+    const venuePending = new Promise<void>(resolve => { releaseVenue = resolve })
+    let venueRead = false
+    await page.route('**/api/guest/booking?venueId=1', async route => {
+      venueRead = true
+      await venuePending
+      try {
+        await route.fulfill(jsonResponse({ items: [buildGuestBooking({ scheduledAtDisplay: 'Позднее время первого заведения' })] }))
+      } catch { /* Disposed screen aborted its request. */ }
+    })
+    await page.route('**/api/guest/booking?venueId=2', route => route.fulfill(jsonResponse({ items: [
+      buildGuestBooking({ bookingId: 709, venueId: 2, scheduledAtDisplay: '12.01.2030, 18:00' }),
+      buildGuestBooking({ scheduledAtDisplay: 'Чужое заведение' })
+    ] })))
+    await page.evaluate(() => { location.hash = '#/venue/1' })
+    await expect.poll(() => venueRead).toBe(true)
+    await page.evaluate(() => { location.hash = '#/venue/2' })
+    await expect(summary).toContainText('12.01.2030, 18:00')
+    releaseVenue()
+    await expect(summary).not.toContainText('Чужое заведение')
+    await expect(summary).not.toContainText('Позднее время первого заведения')
+    let releaseMode!: () => void
+    const modePending = new Promise<void>(resolve => { releaseMode = resolve })
+    let modeRead = false
+    await page.route('**/api/guest/booking?venueId=2', async route => {
+      modeRead = true
+      await modePending
+      try {
+        await route.fulfill(jsonResponse({ items: [buildGuestBooking({ venueId: 2, scheduledAtDisplay: 'Ответ прошлого режима' })] }))
+      } catch { /* Navigation aborted the request. */ }
+    })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect.poll(() => modeRead).toBe(true)
+    await page.goto('?mode=home')
+    releaseMode()
+    await expect(summary).toHaveCount(0)
+    await expect(page.getByText('Ответ прошлого режима', { exact: true })).toHaveCount(0)
+  })
+})
+
 test('guest booking cancellation respects dismissal and keeps the booking after a rejected request', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   await mockGuestApi(page, { bookings: [buildGuestBooking({ venueId: 1, bookingId: 501 })] })
@@ -17074,6 +17263,7 @@ test('venue guest preview ignores table cart and order context and uses GET-only
   await expect(preview.getByText(/вы за столом/i)).toHaveCount(0)
   await expect(preview.getByText(/корзин/i)).toHaveCount(0)
   await expect(preview.getByText(/этот гостевой заказ/i)).toHaveCount(0)
+  await expect(preview.getByRole('region', { name: 'Актуальная бронь' })).toHaveCount(0)
 
   await expect.poll(() => api.getPreviewRequests().length).toBe(1)
   const previewTraffic = api
@@ -17085,7 +17275,7 @@ test('venue guest preview ignores table cart and order context and uses GET-only
   ])
   expect(
     api.getTraffic().filter((request) =>
-      /\/api\/guest\/(?:table|cart|order|tabs|staff-call|shift-extension)/.test(request.path)
+      /\/api\/guest\/(?:table|cart|order|tabs|staff-call|shift-extension|bookings?)/.test(request.path)
     )
   ).toEqual([])
 })

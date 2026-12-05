@@ -198,7 +198,7 @@ export async function guestGetBookings(
   return requestApi<GuestBookingListResponse>(
     backendUrl,
     `/api/guest/booking?${search.toString()}`,
-    { signal },
+    { signal, cache: 'no-store' },
     deps
   )
 }
@@ -211,7 +211,7 @@ export async function guestGetActiveBookings(
   return requestApi<GuestBookingListResponse>(
     backendUrl,
     '/api/guest/bookings',
-    { signal },
+    { signal, cache: 'no-store' },
     deps
   )
 }
