@@ -6,6 +6,7 @@ import { statsResponse } from './fixtures/venue-stats'
 import { readFileSync } from 'node:fs'
 import { expect, type BrowserContext, type Locator, type Page, type Route, test } from '@playwright/test'
 import tableQrFixture from './fixtures/table-qr.json' with { type: 'json' }
+import seatingFixture from './fixtures/seating-http.json' with { type: 'json' }
 
 const giftDecisionExpiresAtEpochSeconds = 4_102_444_800
 const tableToken = 'TABLE-SMOKE-1'
@@ -30586,6 +30587,16 @@ async function mockUnifiedWorkRole(page: Page, role: 'OWNER' | 'MANAGER' | 'STAF
     await mockVenueMenuApi(page, { role, permissions })
     await mockVenueStaffCallsApi(page, { role, permissions })
     await mockVenueShiftExtensionApi(page, { role, permissions })
+    await page.route('**/api/venue/1/hall', route => route.fulfill(jsonResponse(seatingFixture.empty)))
+    if (role !== 'OWNER') {
+      await page.route('**/api/venue/1/dashboard?monitoringVersion=3', route => route.fulfill(jsonResponse({
+        venueId: 1, userId: 123456789, role, permissions, venueStatus: 'PUBLISHED',
+        monitoringVersion: 3, eventCapacity: 256, attentionComplete: true, attentionTotalAtLeast: 0,
+        attention: [], activeOrders: 0, callsInWork: 0, bookingsPending: 0, occupiedTables: 0,
+        activeTables: seatingFixture.empty.tables.length, unavailableItems: 0, unavailableOptions: 0,
+        accountingOpenedAt: null, staffChatLinked: null, subscriptionStatus: null, refreshedAt: '2030-01-01T00:00:00Z'
+      })))
+    }
     if (role !== 'STAFF') {
       await mockDirectVenueInfoMedia(page)
       await page.route('**/api/venue/1/support/unread-count', route => route.fulfill(jsonResponse({ unreadCount: 3 })))
@@ -30628,6 +30639,9 @@ for (const role of ['GUEST', 'OWNER', 'MANAGER', 'STAFF', 'PLATFORM'] as const) 
           await expect(page.locator(role === 'GUEST' ? '.guest-shell' : role === 'PLATFORM' ? '.platform-shell' : '.venue-shell')).toBeVisible()
           await expect(page.locator('.app-content,.venue-content')).not.toBeEmpty()
           await expect(page.locator('.app-content,.venue-content')).not.toContainText(/Загрузка\.\.\.|Загружаем|Проверяем доступ/)
+          if (route === 'dashboard') {
+            await expect(page.locator('.venue-home-tables').getByRole('link', { name: 'Стол №3', exact: true })).toBeVisible()
+          }
           if (route === 'catalog') {
             const open = page.locator('.catalog-item').first().getByRole('button', { name: 'Открыть', exact: true })
             expect(await open.evaluate(el => { const range = document.createRange(); range.selectNodeContents(el); return range.getClientRects().length })).toBe(1)

@@ -15,10 +15,10 @@ function empty(venueId = 1, role = 'OWNER', userId = 103): DashboardSnapshot {
     accountingOpenedAt: null, staffChatLinked: role === 'STAFF' ? null : true, venueStatus: 'PUBLISHED',
     subscriptionStatus: role === 'OWNER' ? 'PAST_DUE' : null, refreshedAt: '2026-11-09T08:00:00Z' }
 }
-async function fixture(page: Page, initial = empty(), initialHall?: HallState) {
+async function fixture(page: Page, initial = empty(), initialHall?: HallState, initialFailure = 0) {
   let snapshot = initial
   let hall = initialHall
-  let fail = 0
+  let fail = initialFailure
   let requests = 0
   let mutations = 0
   let delay: Promise<void> | null = null
@@ -79,7 +79,9 @@ async function fixture(page: Page, initial = empty(), initialHall?: HallState) {
     return route.fulfill({ json: { items: [], unreadCount: 0 } })
   })
   await page.goto('dashboard-test?venueId=1#/dashboard')
-  await expect(page.getByRole('button', { includeHidden: true, name: /Требуют внимания: \d/ })).toBeVisible()
+  if (!initialFailure) {
+    await expect(page.getByRole('button', { includeHidden: true, name: /Требуют внимания: \d/ })).toBeVisible()
+  }
   return { set(value: DashboardSnapshot) { snapshot = value }, setHall(value: HallState) { hall = value }, fail(status: number) { fail = status }, requests: () => requests,
     mutations: () => mutations, hold(promise: Promise<void> | null) { delay = promise },
     holdMe(promise: Promise<void> | null) { meDelay = promise }, meRequests: () => meRequests }
@@ -955,5 +957,34 @@ test('venue home marks partial and stale data and retains focus while recovering
   await expect(page.locator('[data-home-table="40"]')).toBeVisible()
   await expect(table).toHaveCount(0)
   await expect(page.locator('.venue-home-unassigned')).toBeHidden()
+  expect(api.mutations()).toBe(0)
+})
+
+test('venue home shows table loading only during an actual request and recovers from the first dashboard failure', async ({ page }) => {
+  const hallRequests: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path === '/api/venue/1/hall') hallRequests.push(path)
+  })
+  const api = await fixture(page, homeSnapshot, homeHall, 503)
+  const tables = page.locator('.venue-home-tables')
+  await expect(tables.getByRole('status')).toHaveText('Данные залов и столов недоступны. Обновите обзор.')
+  expect(hallRequests).toHaveLength(0)
+  let releaseHall!: () => void
+  const pendingHall = new Promise<void>(resolve => { releaseHall = resolve })
+  await page.route('**/api/venue/1/hall', async route => {
+    await pendingHall
+    await route.fulfill({ json: homeHall })
+  })
+  api.fail(0)
+  try {
+    await page.getByRole('button', { name: 'Обновить обзор', exact: true }).click()
+    await expect.poll(() => hallRequests.length).toBe(1)
+    await expect(tables.getByRole('status')).toHaveText('Загружаем состояние залов и столов…')
+  } finally {
+    releaseHall()
+  }
+  await expect(tables.getByRole('link', { name: 'Стол №3', exact: true })).toBeVisible()
+  await expect(tables.getByText('Загружаем состояние залов и столов…')).toHaveCount(0)
   expect(api.mutations()).toBe(0)
 })

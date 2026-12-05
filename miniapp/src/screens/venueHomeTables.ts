@@ -152,7 +152,6 @@ export function buildVenueHomeTables(options: Options) {
   if (canViewHall) append(area, el('h2', { text: 'Столы' }), status, controls, map, empty, grid, unassigned)
   area.append(loose)
   controls.hidden = map.hidden = empty.hidden = unassigned.hidden = loose.hidden = true
-  status.textContent = 'Загружаем состояние залов и столов…'
 
   const paintCards = stableList(grid)
   const paintUnassigned = stableList(unassignedList)
@@ -212,7 +211,9 @@ export function buildVenueHomeTables(options: Options) {
   function display() {
     const state = hall
     const sampled = snapshotStale || !snapshot?.attentionComplete || Boolean(hallStatus)
-    const message = hallStatus || (state ? '' : 'Загружаем состояние залов и столов…')
+    const message = !state && request ? 'Загружаем состояние залов и столов…'
+      : hallStatus || (state ? '' : snapshotStale ? 'Данные залов и столов недоступны. Обновите обзор.'
+        : 'Залы и столы появятся после обновления обзора.')
     if (status.textContent !== message) status.textContent = message
     status.hidden = !message
     controls.hidden = !state
@@ -389,16 +390,23 @@ export function buildVenueHomeTables(options: Options) {
         request?.abort()
         request = null
         hall = null
+        hallStatus = ''
+        lastSnapshot = null
+        initialHallReady = false
       }
-      display()
-      if (!canViewHall || !next || stale || next === lastSnapshot) return
+      if (!canViewHall || !next || stale || next === lastSnapshot) {
+        display()
+        return
+      }
       lastSnapshot = next
       request?.abort()
       const controller = new AbortController()
       request = controller
+      display()
       const timer = window.setTimeout(() => controller.abort(), 8000)
       void hallRead(base, venueId, controller.signal).then(result => {
         if (disposed || request !== controller) return
+        request = null
         initialHallReady = true
         if (result.ok && hallResponseValid(result.data, venueId)) {
           hall = result.data
