@@ -3992,6 +3992,40 @@ input[type="number"] {
 .order-send-highlight { outline: 3px solid var(--app-accent); outline-offset: 3px; }
 .order-send-group { display: grid; gap: .75rem; min-width: 0; }
 .venue-dashboard-card:focus-visible, .venue-alerts a:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.venue-home-overview, .venue-home-tables, .venue-home-events {
+  display: grid;
+  gap: .65rem;
+  min-width: 0;
+}
+.venue-home-overview, .venue-home-tables { margin-block: .85rem; }
+.venue-home-tables:empty { display: none; }
+.venue-home-overview-heading, .venue-home-hall-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .65rem;
+  justify-content: space-between;
+}
+.venue-home-overview h2, .venue-home-tables h2, .venue-home-table h3, .venue-home-table p,
+.venue-home-overview p, .venue-home-tables .status { margin: 0; }
+.venue-home-overview .venue-dashboard-card { margin: 0; padding: .65rem .75rem; gap: .3rem; }
+.venue-home-overview .venue-dashboard-card > span { font-size: 1.25rem; font-weight: 700; }
+.venue-home-status { color: var(--app-muted); font-size: .875rem; line-height: 1.35; min-block-size: 2.7em; }
+.venue-home-hall-controls select { flex: 1; min-width: 8rem; }
+.venue-home-table-grid { display: grid; gap: .65rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.venue-home-table { display: grid; align-content: start; gap: .45rem; min-width: 0; }
+.venue-home-table-state { font-weight: 600; }
+.venue-home-tables a { display: flex; align-items: center; min-height: 44px; color: var(--app-accent); overflow-wrap: anywhere; }
+.venue-home-events { gap: 0; }
+.venue-home-events > a + a { border-top: 1px solid var(--app-border); }
+.venue-home-plan .hall-marker-label { white-space: pre-line; }
+.venue-home-plan .hall-marker:hover, .venue-home-plan .hall-marker:active {
+  color: var(--app-text);
+  background: var(--app-surface);
+  outline: 2px solid var(--app-accent);
+}
+.venue-home-plan .hall-plan-message { min-block-size: 1.5em; }
+.venue-home-plan .hall-plan-canvas { background: var(--app-surface); }
 .venue-has-alerts .venue-content :is(input, select, textarea, button, a) { scroll-margin-top: calc(1rem + var(--app-safe-top, 0px)); }
 
 .menu-item-description, .menu-item-description-full {

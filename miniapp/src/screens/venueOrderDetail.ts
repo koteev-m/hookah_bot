@@ -57,6 +57,7 @@ type OrderDetailOptions = {
   orderId: number | null
   access: VenueAccessDto
   onBack: () => void
+  backLabel?: string
 }
 
 type OrderDetailRefs = {
@@ -101,7 +102,7 @@ function renderErrorActions(container: HTMLElement, actions: ApiErrorAction[]) {
   })
 }
 
-function buildOrderDetailDom(root: HTMLDivElement): OrderDetailRefs {
+function buildOrderDetailDom(root: HTMLDivElement, backLabel: string): OrderDetailRefs {
   const wrapper = el('div', { className: 'venue-order-detail' })
   const header = el('div', { className: 'card' })
   const title = el('h2', { text: 'Заказ' })
@@ -151,7 +152,7 @@ function buildOrderDetailDom(root: HTMLDivElement): OrderDetailRefs {
   const rejectButton = el('button', { text: 'Отклонить заказ' }) as HTMLButtonElement
   append(rejectCard, rejectTitle, rejectReasonLabel, rejectReason, rejectTextLabel, rejectText, rejectButton)
 
-  const backButton = el('button', { className: 'button-secondary', text: 'Назад к очереди' }) as HTMLButtonElement
+  const backButton = el('button', { className: 'button-secondary', text: backLabel }) as HTMLButtonElement
   const batches = el('div', { className: 'order-batches' })
 
   const error = el('div', { className: 'error-card' })
@@ -514,7 +515,7 @@ function renderBatches(
 export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   const { root, backendUrl, isDebug, venueId, orderId, access, onBack } = options
   if (!root) return () => undefined
-  const refs = buildOrderDetailDom(root)
+  const refs = buildOrderDetailDom(root, options.backLabel ?? 'Назад к очереди')
   const deps = buildApiDeps(isDebug)
 
   let disposed = false

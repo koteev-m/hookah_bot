@@ -8964,7 +8964,7 @@ async function mockOwnerUx(page: Page, status = 'DRAFT', permissions = ownerUxPe
   await page.route('**/api/venue/*/staff-chat', (route) => route.fulfill(jsonResponse({ isLinked: true })))
   await page.route('**/api/venue/*/dashboard?monitoringVersion=3', route => route.fulfill(jsonResponse({
     venueId: Number(new URL(route.request().url()).pathname.split('/')[3]), userId: 123456789, role: 'OWNER', permissions,
-    monitoringVersion: 2, eventCapacity: 256, attentionComplete: true, attentionTotalAtLeast: 1, attention: [{ id: 'call:1', kind: 'STAFF_CALL_CREATED', createdAt: '2030-01-01T00:00:00Z', callId: 1, orderId: null, tableNumber: 1 }],
+    monitoringVersion: 3, eventCapacity: 256, attentionComplete: true, attentionTotalAtLeast: 1, attention: [{ id: 'call:1', kind: 'STAFF_CALL_CREATED', createdAt: '2030-01-01T00:00:00Z', callId: 1, orderId: null, tableNumber: 1 }],
     activeOrders: 0, callsInWork: 1, bookingsPending: 0, occupiedTables: 0, activeTables: 4, unavailableItems: 0,
     unavailableOptions: 0, accountingOpenedAt: null, staffChatLinked: true, venueStatus: status, subscriptionStatus: null, refreshedAt: '2030-01-01T00:00:00Z'
   })))
@@ -9016,7 +9016,7 @@ test('owner UX published metrics, unread badge, switching and portfolio history'
   await expect(page.locator('.venue-header')).toContainText('Москва · Опубликовано')
   await expect(page.locator('.venue-dashboard-card').filter({ hasText: 'Новые вызовы:' })).toHaveText('Новые вызовы:1')
   await expect(page.locator('.venue-dashboard-card').filter({ hasText: 'Вызовы в работе' })).toHaveText('Вызовы в работе1')
-  await expect(page.locator('.venue-dashboard-cards')).toContainText('Чат персонала:привязан')
+  await expect(page.locator('.venue-dashboard-extras .venue-dashboard-card').filter({ hasText: 'Чат персонала:' })).toHaveText('Чат персонала:привязан')
   await expect(page.locator('.venue-owner-actions a')).toHaveText(['ЗаказыОчередь заказов', 'Учёт сменыПродажи и внешние оплаты', 'Бронирования', 'Вызовы гостей', 'Переписки3', 'Запросы продления', 'График смен', 'Стоп-лист и меню'])
   await expect(page.getByRole('link', { name: 'Переписки, непрочитанных: 3', exact: true })).toBeVisible()
   await expect(page.locator('[data-owner-messages] .nav-unread-badge')).toHaveCSS('color', await page.locator(':root').evaluate(el => getComputedStyle(el).getPropertyValue('--app-on-danger').trim()))

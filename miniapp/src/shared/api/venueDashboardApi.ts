@@ -12,6 +12,7 @@ export type AttentionEvent = {
   threadId?: number | null
   scheduledAt?: string | null
   billRequest?: boolean
+  tableId?: number | null
   tableNumber: number
 }
 
