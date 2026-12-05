@@ -35,6 +35,35 @@ const eventLabels = {
   BOOKING_MESSAGE: 'Сообщение по брони'
 }
 
+const activityTypes = {
+  orders: { short: 'З', label: 'Отправки заказов' },
+  calls: { short: 'В', label: 'Вызовы' },
+  bills: { short: 'С', label: 'Запросы счёта' },
+  bookings: { short: 'Б', label: 'Брони ждут решения' },
+  messages: { short: 'П', label: 'Переписка по броням' }
+}
+const activityTypeByEvent = {
+  ORDER_CREATED: 'orders', BATCH_ADDED: 'orders', ORDER_SEND_UNKNOWN: 'orders',
+  STAFF_CALL_CREATED: 'calls', BOOKING_PENDING: 'bookings', BOOKING_MESSAGE: 'messages'
+} satisfies Record<AttentionEvent['kind'], keyof typeof activityTypes>
+const plural = new Intl.PluralRules('ru')
+
+function hallActions(count: number, sampled: boolean): string {
+  const form = plural.select(count)
+  const noun = form === 'one' ? 'действие' : form === 'few' ? 'действия' : 'действий'
+  if (sampled) return `${count} ${noun} в выборке`
+  return `${count} ${noun} ${form === 'one' ? 'ждёт' : 'ждут'}`
+}
+
+function activityMarks(events: AttentionEvent[]) {
+  const counts = { orders: 0, calls: 0, bills: 0, bookings: 0, messages: 0 }
+  for (const event of events) {
+    counts[event.kind === 'STAFF_CALL_CREATED' && event.billRequest ? 'bills' : activityTypeByEvent[event.kind]]++
+  }
+  return (Object.keys(activityTypes) as Array<keyof typeof activityTypes>).flatMap(key =>
+    counts[key] ? [{ ...activityTypes[key], count: counts[key] }] : [])
+}
+
 function stableList(root: HTMLElement) {
   const entries = new Map<string, { node: HTMLElement; signature: string }>()
   return (rows: Array<{ key: string; signature: string; build: () => HTMLElement }>) => {
@@ -132,6 +161,7 @@ export function buildVenueHomeTables(options: Options) {
   let hall: HallState | null = null
   let events: AttentionEvent[] = []
   let snapshot: DashboardSnapshot | null = null
+  let snapshotStale = false
   let lastSnapshot: DashboardSnapshot | null = null
   let request: AbortController | null = null
   let disposed = false
@@ -181,6 +211,7 @@ export function buildVenueHomeTables(options: Options) {
 
   function display() {
     const state = hall
+    const sampled = snapshotStale || !snapshot?.attentionComplete || Boolean(hallStatus)
     const message = hallStatus || (state ? '' : 'Загружаем состояние залов и столов…')
     if (status.textContent !== message) status.textContent = message
     status.hidden = !message
@@ -230,8 +261,8 @@ export function buildVenueHomeTables(options: Options) {
         selector.replaceChildren(...choices.map(([key, name]) => new Option(name, key)))
       }
       for (const [index, [key, name]] of choices.entries()) {
-        const count = activityByHall.get(key)
-        const label = count ? `${name} · ${count} в списке` : name
+        const count = activityByHall.get(key) ?? 0
+        const label = `${name} · ${hallActions(count, sampled)}`
         if (selector.options[index].textContent !== label) selector.options[index].textContent = label
       }
       if (!choices.some(([key]) => key === position.hall)) {
@@ -244,7 +275,7 @@ export function buildVenueHomeTables(options: Options) {
       hasPlan = planned != null
       scheme.hidden = !planned
       scheme.setAttribute('aria-pressed', String(Boolean(planned && position.plan)))
-      scheme.textContent = position.plan ? 'Скрыть схему' : 'Схема'
+      scheme.setAttribute('aria-label', position.plan ? 'Скрыть схему' : 'Схема')
       const nextPlanKey = planned && position.plan ? `${planned.id}:${planned.planId}` : ''
       map.hidden = !nextPlanKey
       planTables.splice(0, planTables.length, ...displayed)
@@ -254,11 +285,13 @@ export function buildVenueHomeTables(options: Options) {
         disposePlan = null
         map.replaceChildren()
         if (nextPlanKey && planned) {
+          const legend = el('p', { className: 'venue-home-plan-legend', text: Object.values(activityTypes)
+            .map(type => `${type.short} — ${type.label.toLowerCase()}`).join(' · ') })
+          map.append(legend)
           disposePlan = renderHallPlan(map, {
             base, venue: venueId, hall: planned, tables: planTables,
             activity(table) {
-              const count = byTable.get(table.id)?.length ?? 0
-              return count ? `${count} в списке действий` : ''
+              return { marks: activityMarks(byTable.get(table.id) ?? []), sampled: snapshotStale || !snapshot?.attentionComplete || Boolean(hallStatus) }
             },
             onSelect(table) {
               const card = grid.querySelector<HTMLElement>(`[data-home-table="${table.id}"]`)
@@ -350,6 +383,7 @@ export function buildVenueHomeTables(options: Options) {
     area,
     update(next: DashboardSnapshot | null, stale: boolean) {
       snapshot = next
+      snapshotStale = stale
       events = next?.attention.filter(allow) ?? []
       if (!next) {
         request?.abort()

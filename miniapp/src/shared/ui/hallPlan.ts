@@ -9,10 +9,15 @@ type PlanEditor = {
   onReady: (ready: boolean) => void
 }
 
+type PlanActivity = {
+  marks: Array<{ short: string; label: string; count: number }>
+  sampled: boolean
+}
+
 export function renderHallPlan(root: HTMLElement, options: {
   base: string; venue: number; hall: Hall; tables: HallTable[]; guest?: boolean
   selected?: number; onSelect: (table: HallTable) => void; editor?: PlanEditor
-  activity?: (table: HallTable) => string
+  activity?: (table: HallTable) => PlanActivity
 }) {
   const { hall, tables } = options
   const controller = new AbortController()
@@ -112,10 +117,23 @@ ${tableStateLabel(table.state)}` })
       const label = marker.firstElementChild as HTMLElement
       if (options.activity) {
         const status = tableStateLabel(table.state)
-        const activity = options.activity(table)
+        const { marks, sampled } = options.activity(table)
         marker.className = `hall-marker hall-marker-${table.state.toLowerCase()}`
-        label.textContent = [table.number, status, activity].filter(Boolean).join('\n')
-        marker.setAttribute('aria-label', [`Стол №${table.number}`, status, activity].filter(Boolean).join(', '))
+        const accessible = [`Стол №${table.number}`, status, ...marks.map(mark => `${mark.label}: ${mark.count}`)]
+        if (sampled) accessible.push('Действия в полученной выборке')
+        const description = accessible.join(', ')
+        if (marker.getAttribute('aria-label') !== description) {
+          marker.setAttribute('aria-label', description)
+          const badges = el('span', { className: 'hall-marker-activity' })
+          for (const mark of marks) {
+            const badge = el('span', { text: mark.short })
+            badge.append(el('span', { className: 'hall-marker-count', text: String(mark.count) }))
+            badges.append(badge)
+          }
+          badges.setAttribute('aria-hidden', 'true')
+          label.replaceChildren(el('span', { text: String(table.number) }),
+            el('span', { className: 'hall-marker-state', text: status }), badges)
+        }
       }
       label.style.transform = `rotate(${-layout.rotation}deg)`
     }

@@ -67,6 +67,9 @@ export function mountVenueEventMonitor(options: {
   const connection = el('p', { className: 'venue-alert-status', text: 'Обновление событий…' })
   connection.setAttribute('role', 'status')
   const soundState = el('p')
+  soundState.className = 'venue-alert-sound'
+  const dialogConnection = el('p', { className: 'venue-alert-help' })
+  const dialogSound = el('p', { className: 'venue-alert-help' })
   const soundButton = el('button', { text: 'Включить звук' })
   const testButton = el('button', { className: 'button-secondary', text: 'Проверить звук' })
   const volumeInput = el('input')
@@ -94,9 +97,10 @@ export function mountVenueEventMonitor(options: {
   const close = el('button', { className: 'button-secondary', text: 'Закрыть задачи' })
   close.onclick = () => dialog.close()
   const dialogBody = el('div', { className: 'venue-alert-dialog-body' })
-  append(dialogBody, el('h2', { text: 'Задачи заведения' }), close, controls, details, recent, settings,
+  append(dialogBody, el('h2', { text: 'Задачи заведения' }), close, dialogConnection, dialogSound, controls, details, recent, settings,
     el('p', { className: 'venue-alert-help', text: 'Счётчик отражает задачи: дозаказ и вызов одного стола — две задачи. Список показывает рабочие задачи независимо от отправки в чат персонала. Открытие и приглушение не принимают заказ. После действия состояние обновляется при следующей синхронизации, обычно до 15 секунд. Фоновый звук закрытого Mini App не гарантируется.' }))
   dialog.append(dialogBody)
+  dialogConnection.textContent = connection.textContent
   heading.onclick = () => { if (!dialog.open) dialog.showModal() }
   list.addEventListener('click', event => { if ((event.target as Element).closest('a')) dialog.close() })
   append(panel, heading, soundState, connection, dialog)
@@ -115,6 +119,9 @@ export function mountVenueEventMonitor(options: {
         : audio?.state === 'running' ? 'включён' : 'приостановлен — нужно разрешить звук'
     soundState.textContent = `Звук на этом устройстве: ${state}.`
     soundState.title = audioMessage
+    soundState.dataset.normal = String(hasLocks && !coordinationProblem && !audioProblem &&
+      (!sound || volume === 0 || audio?.state === 'running'))
+    dialogSound.textContent = soundState.textContent
   }
   const foreground = () => active && !document.hidden && navigator.onLine
   const currentIdentity = () => getTelegramContext().telegramUserId === telegram.telegramUserId
@@ -185,8 +192,10 @@ export function mountVenueEventMonitor(options: {
     } catch { notifications.textContent = 'Системные уведомления недоступны' }
   }
   const notify = () => listeners.forEach(listener => listener(snapshot, uncertain))
-  const status = (message: string) => {
+  const status = (message: string, normal = false) => {
     connection.textContent = `${message} Последнее успешное обновление: ${lastSuccess ? new Date(lastSuccess).toLocaleTimeString('ru-RU') : 'ещё не было'}.`
+    connection.dataset.normal = String(normal)
+    dialogConnection.textContent = connection.textContent
   }
   let lastListSignature = ''
   const paintList = () => {
@@ -310,7 +319,7 @@ export function mountVenueEventMonitor(options: {
         if (!foreground()) return
         await consume(next)
         if (disposed) return
-        snapshot = next; uncertain = false; lastSuccess = Date.now(); paintList(); notify(); status(monitoringProblem ? `Связь есть. Мониторинг ограничен: ${monitoringProblem}` : 'Связь есть.')
+        snapshot = next; uncertain = false; lastSuccess = Date.now(); paintList(); notify(); status(monitoringProblem ? `Связь есть. Мониторинг ограничен: ${monitoringProblem}` : 'Связь есть.', !monitoringProblem && next.attentionComplete)
       } catch (error) {
         if (!disposed) {
           uncertain = true; paintList(); notify()

@@ -73,7 +73,10 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     const key = JSON.stringify([status, availability, billing])
     if (key === renderedVenueState) return
     renderedVenueState = key
-    venueFacts.replaceChildren(publicationRow(status), ...guestAvailabilityRows(availability, status, billing))
+    const publication = status?.trim().toUpperCase() === access.venueStatus?.trim().toUpperCase()
+      ? [] : [publicationRow(status)]
+    venueFacts.replaceChildren(...publication, ...guestAvailabilityRows(availability, status, billing))
+    venueFacts.hidden = !venueFacts.childElementCount
   }
   renderVenueState(null)
   if (!operational) {
