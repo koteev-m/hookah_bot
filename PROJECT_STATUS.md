@@ -1,5 +1,34 @@
 # Project Status
 
+## 5 декабря 2026 — HT70 и гостевая видимость брони
+
+`HT-PLATFORM-VENUE-ONBOARDING-001`: HT70, обычная операция
+`eca4acb8d25944c499dd02975fb3dadc` завершена в `SUCCESS`.
+Переход с `504cdafab4d499aaae830b2a1d24cf33867f007e` на
+`59648fff98ef4c565df10fea90f2e18431c6451e`, CI `47470890300/1`,
+оригинальный артефакт `15911709205`, digest
+`sha256:01037de26a9ccd5db60d40900a5900c18d158c252066fd308a81132dfdbc9002`.
+SQL-манифест и история Flyway V151 совпали. PostgreSQL, DB binding и runtime
+сохранены. HTTPS, health, DB health, Mini App и PDF worker прошли технический
+smoke. Telegram long polling активен по runtime, настройка команд прошла,
+ошибок polling при старте не найдено. Доказательства в `/private/tmp/ht320-staging.d8lOhY`.
+Ручной путь onboarding в Telegram открыт. Production этим поручением не обновлялся.
+
+Основной сценарий очереди бронирований после PR #319 принят владельцем в
+проверенном объёме. Draft PR #321, `HT-VENUE-HOME-ACTIVITY-UX-001`, ведёт
+HT-2. Приёмка нового обзора в реальном Telegram открыта. Выпуск #319/#320
+не зависит от нового обзора или гостевого блока.
+
+`HT-GUEST-BOOKING-VISIBILITY-001`, HT-1: отдельная ветка
+`codex/ht-guest-booking-visibility-001` от `59648fff98ef4c565df10fea90f2e18431c6451e`.
+Реализован блок ближайшей актуальной брони и переход к конкретной записи.
+Персональное чтение использует существующие API и `private, no-store`.
+Локально прошли 10 регрессий Ktor в UTC, ktlint, сборка Mini App и 92 проверки
+Chromium и WebKit. Мобильные снимки сделаны в WebKit на тестовых данных.
+Следующий шаг после CI и отдельного допуска к staging — проверить блок в
+Telegram на двух гостевых аккаунтах. Развёртывание гостевого изменения и
+ручная приёмка ещё не проводились.
+
 ## HT-PLATFORM-VENUE-ONBOARDING-001 — путь от заявки до гостевой ссылки
 
 5 декабря 2026. Ветка `codex/ht-platform-venue-onboarding-001` от проверенного

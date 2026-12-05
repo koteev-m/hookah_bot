@@ -578,6 +578,7 @@ class GuestBookingRoutesTest {
                 }
 
             assertEquals(HttpStatusCode.OK, response.status)
+            assertEquals("private, no-store", response.headers[HttpHeaders.CacheControl])
             val items = json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("items").jsonArray
             assertEquals(2, items.size)
             val first = items[0].jsonObject
@@ -594,6 +595,17 @@ class GuestBookingRoutesTest {
             assertEquals("21:30", second.getValue("arrivalDeadlineTimeDisplay").jsonPrimitive.content)
             assertEquals("true", second.getValue("canChange").jsonPrimitive.content)
             assertEquals("true", second.getValue("canCancel").jsonPrimitive.content)
+
+            val venueResponse =
+                client.get("/api/guest/booking?venueId=$firstVenueId") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $guestToken") }
+                }
+            assertEquals(HttpStatusCode.OK, venueResponse.status)
+            assertEquals("private, no-store", venueResponse.headers[HttpHeaders.CacheControl])
+            val venueItems = json.parseToJsonElement(venueResponse.bodyAsText()).jsonObject.getValue("items").jsonArray
+            val onlyVenueBooking = venueItems.single().jsonObject
+            assertEquals(laterBookingId.toString(), onlyVenueBooking.getValue("bookingId").jsonPrimitive.content)
+            assertEquals(HttpStatusCode.Unauthorized, client.get("/api/guest/bookings").status)
         }
 
     @Test
