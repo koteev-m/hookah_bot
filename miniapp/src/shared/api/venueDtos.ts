@@ -619,6 +619,26 @@ export type VenueStaffCallsResponse = {
   items: VenueStaffCallDto[]
 }
 
+export type VenueStaffCallHistoryItem = {
+  id: number
+  tableNumber: number
+  reasonLabel: string
+  status: 'DONE' | 'CANCELLED'
+  statusLabel: string
+  createdAt: string
+  acknowledgedAt?: string | null
+  completedAt?: string | null
+  cancelledAt?: string | null
+  finishKind?: 'OPERATOR' | 'ORDER_CLOSED' | null
+  acknowledgedBy?: string | null
+  completedBy?: string | null
+}
+
+export type VenueStaffCallHistoryResponse = {
+  items: VenueStaffCallHistoryItem[]
+  nextCursor?: string | null
+}
+
 export type VenueStaffCallActionResponse = {
   call: VenueStaffCallDto
   applied: boolean

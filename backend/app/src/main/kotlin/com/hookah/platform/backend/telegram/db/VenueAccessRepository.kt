@@ -161,38 +161,7 @@ class VenueAccessRepository(private val dataSource: DataSource?) {
     ): VenueMembership? {
         val ds = dataSource ?: return null
         return withContext(Dispatchers.IO) {
-            ds.connection.use { connection ->
-                val deletedFilter = if (includeDeleted) "" else "AND COALESCE(v.status, 'DRAFT') <> 'DELETED'"
-                connection.prepareStatement(
-                    """
-                    SELECT vm.venue_id,
-                           vm.role,
-                           v.name AS venue_name,
-                           v.city AS venue_city,
-                           v.status AS venue_status
-                    FROM venue_members vm
-                    JOIN venues v ON v.id = vm.venue_id
-                    WHERE vm.user_id = ? AND vm.venue_id = ?
-                      $deletedFilter
-                    LIMIT 1
-                    """.trimIndent(),
-                ).use { statement ->
-                    statement.setLong(1, userId)
-                    statement.setLong(2, venueId)
-                    statement.executeQuery().use { rs ->
-                        if (!rs.next()) {
-                            return@withContext null
-                        }
-                        VenueMembership(
-                            venueId = rs.getLong("venue_id"),
-                            role = rs.getString("role"),
-                            venueName = rs.getString("venue_name"),
-                            venueCity = rs.getString("venue_city"),
-                            venueStatus = rs.getString("venue_status"),
-                        )
-                    }
-                }
-            }
+            ds.connection.use { connection -> findVenueMembership(connection, userId, venueId, includeDeleted) }
         }
     }
 
@@ -237,6 +206,44 @@ class VenueAccessRepository(private val dataSource: DataSource?) {
                         }
                         result
                     }
+                }
+            }
+        }
+    }
+
+    companion object {
+        internal fun findVenueMembership(
+            connection: Connection,
+            userId: Long,
+            venueId: Long,
+            includeDeleted: Boolean = false,
+        ): VenueMembership? {
+            val deletedFilter = if (includeDeleted) "" else "AND COALESCE(v.status, 'DRAFT') <> 'DELETED'"
+            return connection.prepareStatement(
+                """
+                SELECT vm.venue_id,
+                       vm.role,
+                       v.name AS venue_name,
+                       v.city AS venue_city,
+                       v.status AS venue_status
+                FROM venue_members vm
+                JOIN venues v ON v.id = vm.venue_id
+                WHERE vm.user_id = ? AND vm.venue_id = ?
+                  $deletedFilter
+                LIMIT 1
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setLong(1, userId)
+                statement.setLong(2, venueId)
+                statement.executeQuery().use { rs ->
+                    if (!rs.next()) return null
+                    VenueMembership(
+                        venueId = rs.getLong("venue_id"),
+                        role = rs.getString("role"),
+                        venueName = rs.getString("venue_name"),
+                        venueCity = rs.getString("venue_city"),
+                        venueStatus = rs.getString("venue_status"),
+                    )
                 }
             }
         }

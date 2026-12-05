@@ -2,7 +2,12 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.analytics.AnalyticsChannel
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.miniapp.venue.VenuePermission
+import com.hookah.platform.backend.miniapp.venue.VenuePermissions
+import com.hookah.platform.backend.miniapp.venue.VenueRole
+import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
 import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingVenue
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.telegram.BillPaymentMethod
@@ -30,6 +35,38 @@ class StaffCallRepository(
     private val checkpoint: (String, Connection) -> Unit = { _, _ -> },
     private val clock: Clock = Clock.systemUTC(),
 ) {
+    suspend fun listHistory(
+        venueId: Long,
+        userId: Long,
+        limit: Int,
+        before: StaffCallHistoryCursor?,
+    ): StaffCallHistoryPage {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return withContext(Dispatchers.IO) {
+            try {
+                ds.connection.use { connection ->
+                    connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
+                    connection.isReadOnly = true
+                    connection.autoCommit = false
+                    try {
+                        val membership = VenueAccessRepository.findVenueMembership(connection, userId, venueId)
+                        val role = VenueRoleMapping.fromDb(membership?.role)
+                        if ((role != VenueRole.OWNER && role != VenueRole.MANAGER) ||
+                            VenuePermission.ORDER_QUEUE_VIEW !in VenuePermissions.forRole(role)
+                        ) {
+                            throw ForbiddenException()
+                        }
+                        connection.readStaffCallHistory(venueId, clock.instant(), limit, before)
+                    } finally {
+                        connection.rollback()
+                    }
+                }
+            } catch (e: SQLException) {
+                throw DatabaseUnavailableException()
+            }
+        }
+    }
+
     suspend fun listActiveByVenue(
         venueId: Long,
         limit: Int,

@@ -5,12 +5,15 @@ import com.hookah.platform.backend.miniapp.venue.orders.OrderActionActor
 import com.hookah.platform.backend.miniapp.venue.orders.OrderBatchStatus
 import com.hookah.platform.backend.miniapp.venue.orders.OrderWorkflowStatus
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
+import com.hookah.platform.backend.telegram.db.StaffCallFinishKind
 import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.flywaydb.core.Flyway
 import org.h2.jdbcx.JdbcDataSource
 import java.sql.Connection
@@ -132,12 +135,77 @@ class AnalyticsFoundationPostgresTest : AnalyticsFoundationContract(true) {
             )
             assertEquals("ORDER_CLOSED", f.string("SELECT completion_kind FROM staff_calls WHERE id = $bill"))
             assertEquals("ORDER_CLOSED", f.string("SELECT cancellation_kind FROM staff_calls WHERE id = $call"))
+            f.addManagerForHistory()
+            val history = runBlocking { StaffCallRepository(f.ds, clock = clock).listHistory(f.venue, 7, 20, null) }
+            val completed = history.items.single { it.id == bill }
+            assertEquals(now, completed.completedAt)
+            assertEquals(StaffCallFinishKind.ORDER_CLOSED, completed.finishKind)
+            assertNull(completed.completedBy)
+            val cancelled = history.items.single { it.id == call }
+            assertEquals(now, cancelled.acknowledgedAt)
+            assertEquals(now, cancelled.cancelledAt)
+            assertEquals(StaffCallFinishKind.ORDER_CLOSED, cancelled.finishKind)
             assertEquals(
                 2L,
                 f.number("SELECT count(*) FROM analytics_events WHERE event_type = 'batch_status_changed'"),
             )
         }
     }
+
+    @Test
+    fun `real PostgreSQL call history attributes only a matching unambiguous transition`() =
+        fixture { f ->
+            val call = f.call("BILL", "ACK")
+            val repo = StaffCallRepository(f.ds, clock = clock)
+            runBlocking { repo.doneStaffCall(f.venue, call, 7, AnalyticsChannel.TELEGRAM) }
+            val foreign = f.insert("INSERT INTO venues(name, status) VALUES ('Other venue', 'PUBLISHED')")
+            f.ds.connection.use { c ->
+                c.createStatement().use {
+                    it.executeUpdate("UPDATE users SET first_name = 'Operator' WHERE telegram_user_id = 7")
+                }
+            }
+
+            fun audit(
+                venueId: Long,
+                source: String,
+            ) {
+                f.ds.connection.use { c ->
+                    c.prepareStatement(
+                        """
+                        INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, payload_json, created_at)
+                        VALUES (7, 'STAFF_CALL_DONE', 'venue', ?, ?, CAST(? AS TIMESTAMP))
+                        """.trimIndent(),
+                    ).use {
+                        it.setLong(1, venueId)
+                        it.setString(
+                            2,
+                            buildJsonObject {
+                                put("venueId", venueId)
+                                put("staffCallId", call)
+                                put("fromStatus", "ACK")
+                                put("toStatus", "DONE")
+                                put("source", source)
+                            }.toString(),
+                        )
+                        it.setObject(3, now.atOffset(ZoneOffset.UTC))
+                        it.executeUpdate()
+                    }
+                }
+            }
+
+            f.addManagerForHistory()
+
+            fun history() = runBlocking { repo.listHistory(f.venue, 7, 1, null).items.single() }
+
+            audit(foreign, "telegram_staff_chat")
+            audit(f.venue, "venue_miniapp")
+            assertEquals(StaffCallFinishKind.OPERATOR, history().finishKind)
+            assertNull(history().completedBy)
+            audit(f.venue, "telegram_staff_chat")
+            assertEquals("Operator", history().completedBy)
+            audit(f.venue, "telegram_staff_chat")
+            assertNull(history().completedBy)
+        }
 
     @Test
     fun `real PostgreSQL operator call completion races automatic resolution`() {
@@ -528,6 +596,17 @@ abstract class AnalyticsFoundationContract(private val postgres: Boolean) {
 
         init {
             ds.connection.use { it.createStatement().executeUpdate("INSERT INTO users(telegram_user_id) VALUES (7)") }
+        }
+
+        fun addManagerForHistory() {
+            ds.connection.use { connection ->
+                connection.prepareStatement(
+                    "INSERT INTO venue_members(venue_id, user_id, role) VALUES (?, 7, 'MANAGER')",
+                ).use {
+                    it.setLong(1, venue)
+                    it.executeUpdate()
+                }
+            }
         }
 
         fun flyway(): Flyway = Flyway.configure().dataSource(ds).locations(location).load()

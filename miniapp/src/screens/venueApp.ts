@@ -80,6 +80,7 @@ type Route = {
   linkedBookingId?: number
   bookingVenue?: number
   homeVenue?: number
+  callId?: number
   previewOrigin?: 'settings' | 'venue'
   settingsSection?: VenueSettingsSection
   previewSection?: VenueSettingsSection
@@ -181,6 +182,7 @@ function resolveRoute(): Route {
     linkedBookingId: parsePositiveInt(query.get('bookingId')) ?? undefined,
     bookingVenue: parsePositiveInt(query.get('bookingVenue')) ?? undefined,
     homeVenue,
+    callId: route === 'calls' ? parsePositiveInt(query.get('callId')) ?? undefined : undefined,
     previewOrigin:
       route === 'guest-preview' && query.get('from') === 'settings'
         ? 'settings'
@@ -1001,7 +1003,11 @@ export function mountVenueApp(options: VenueAppOptions) {
           backLabel: route.homeVenue === venueId ? 'Назад к обзору' : undefined
         })
       case 'calls':
-        return renderVenueCallsScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
+        return renderVenueCallsScreen({
+          root: screenRoot, backendUrl, isDebug, venueId, access,
+          callId: route.homeVenue == null || route.homeVenue === venueId ? route.callId : undefined,
+          onProcessed: () => eventMonitor?.refreshAfterChange()
+        })
       case 'extensions':
         return renderVenueShiftExtensionsScreen({
           root: screenRoot,

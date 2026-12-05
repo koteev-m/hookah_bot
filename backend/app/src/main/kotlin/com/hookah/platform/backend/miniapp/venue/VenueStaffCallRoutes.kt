@@ -6,12 +6,16 @@ import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.telegram.StaffCallReason
 import com.hookah.platform.backend.telegram.billPaymentMethodLabel
+import com.hookah.platform.backend.telegram.db.StaffCallHistoryCursor
+import com.hookah.platform.backend.telegram.db.StaffCallHistoryItem
 import com.hookah.platform.backend.telegram.db.StaffCallQueueItem
 import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.StaffCallStatus
 import com.hookah.platform.backend.telegram.db.StaffCallStatusUpdateResult
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.call
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -50,6 +54,28 @@ data class VenueStaffCallsResponse(
 )
 
 @kotlinx.serialization.Serializable
+data class VenueStaffCallHistoryResponse(
+    val items: List<VenueStaffCallHistoryDto>,
+    val nextCursor: String?,
+)
+
+@kotlinx.serialization.Serializable
+data class VenueStaffCallHistoryDto(
+    val id: Long,
+    val tableNumber: Int,
+    val reasonLabel: String,
+    val status: String,
+    val statusLabel: String,
+    val createdAt: String,
+    val acknowledgedAt: String?,
+    val completedAt: String?,
+    val cancelledAt: String?,
+    val finishKind: String?,
+    val acknowledgedBy: String?,
+    val completedBy: String?,
+)
+
+@kotlinx.serialization.Serializable
 data class VenueStaffCallActionResponse(
     val call: VenueStaffCallDto,
     val applied: Boolean,
@@ -80,6 +106,23 @@ fun Route.venueStaffCallRoutes(
                 }
             val calls = staffCallRepository.listActiveByVenue(venueId = venueId, limit = limit, callId = callId)
             call.respond(VenueStaffCallsResponse(items = calls.map { it.toDto() }))
+        }
+
+        get("/{venueId}/staff-calls/history") {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
+            val venueId = call.requireVenueId()
+            val userId = call.requireUserId()
+            val limit =
+                call.request.queryParameters["limit"]?.let {
+                    it.toIntOrNull()?.takeIf { count -> count in 1..MAX_STAFF_CALL_LIMIT }
+                        ?: throw InvalidInputException("limit must be between 1 and $MAX_STAFF_CALL_LIMIT")
+                } ?: DEFAULT_STAFF_CALL_LIMIT
+            val before =
+                call.request.queryParameters["before"]?.let {
+                    StaffCallHistoryCursor.parse(it) ?: throw InvalidInputException("invalid history cursor")
+                }
+            val page = staffCallRepository.listHistory(venueId, userId, limit, before)
+            call.respond(VenueStaffCallHistoryResponse(page.items.map { it.toDto() }, page.nextCursor?.toString()))
         }
 
         post("/{venueId}/staff-calls/{staffCallId}/ack") {
@@ -167,6 +210,22 @@ private suspend fun ensureStaffCallAccess(
         throw ForbiddenException()
     }
 }
+
+private fun StaffCallHistoryItem.toDto(): VenueStaffCallHistoryDto =
+    VenueStaffCallHistoryDto(
+        id = id,
+        tableNumber = tableNumber,
+        reasonLabel = staffCallReasonLabel(reason),
+        status = status,
+        statusLabel = staffCallStatusLabel(status),
+        createdAt = createdAt.toString(),
+        acknowledgedAt = acknowledgedAt?.toString(),
+        completedAt = completedAt?.toString(),
+        cancelledAt = cancelledAt?.toString(),
+        finishKind = finishKind?.name,
+        acknowledgedBy = acknowledgedBy,
+        completedBy = completedBy,
+    )
 
 private fun StaffCallQueueItem.toDto(): VenueStaffCallDto =
     VenueStaffCallDto(
