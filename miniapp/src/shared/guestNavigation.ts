@@ -25,7 +25,7 @@ const key = 'hookahGuestNavigation'
 const routeParams: Record<string, readonly string[]> = {
   venue: ['id', 'staff', 'cartLineRef', 'browseMenu', 'media', 'favoriteItemId', 'menuItemId'],
   cart: ['focusLineRef'],
-  bookings: ['venueId', 'venue_id'],
+  bookings: ['venueId', 'venue_id', 'bookingId', 'view'],
   messages: ['venueId', 'venue_id', 'threadId', 'thread_id'],
   support: ['venueId', 'venue_id', 'threadId', 'thread_id'],
   'account/history': ['kind', 'visit']

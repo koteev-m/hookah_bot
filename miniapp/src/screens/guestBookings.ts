@@ -19,21 +19,23 @@ import {
   reconcileBookingThreadItems,
   type BookingThreadReconciliationState
 } from '../shared/bookingThreadReconciliation'
+import {
+  bookingDateValue, bookingTimeValue, displayBookingTime, guestBookingStatusText, isActiveBooking, shouldShowHoldDeadline
+} from '../shared/ui/guestBookingPresentation'
+import { guestBookingScope, matchesGuestBookingScope, onGuestBookingResume } from '../shared/guestBookingScope'
 import { bookingDisplayLabel } from '../shared/ui/bookingLabel'
 import { append, el, on } from '../shared/ui/dom'
 import { guestTableChoice } from '../shared/ui/guestTableChoice'
 import { showToast } from '../shared/ui/toast'
 
 const MAX_COMMENT_LENGTH = 500
-const ACTIVE_BOOKING_PAST_GRACE_MS = 2 * 60 * 60 * 1000
-const ACTIVE_BOOKING_STATUSES = new Set(['pending', 'confirmed', 'changed'])
-const HOLD_STATUS_SET = new Set(['confirmed', 'changed'])
-
 type GuestBookingsOptions = {
   root: HTMLDivElement | null
   backendUrl: string
   isDebug: boolean
   venueId: number | null
+  bookingId?: number
+  listOnly?: boolean
   onBack: () => void
   navigate: (hash: string) => void
 }
@@ -57,76 +59,12 @@ type GuestBookingRefs = {
   backButton: HTMLButtonElement
 }
 
-function buildApiDeps(isDebug: boolean) {
-  return { isDebug, getAccessToken, clearSession }
-}
-
-function bookingStatusLabel(status: string): string {
-  switch (status.toLowerCase()) {
-    case 'pending':
-      return 'ожидает подтверждения'
-    case 'confirmed':
-      return 'подтверждена'
-    case 'changed':
-      return 'предложено другое время'
-    case 'canceled':
-      return 'отменена'
-    case 'expired':
-      return 'истекла'
-    case 'seated':
-      return 'гость пришёл'
-    case 'no_show':
-      return 'не пришёл'
-    default:
-      return status
-  }
-}
-
-function displayBookingTime(booking: GuestBookingResponse): string {
-  if (booking.scheduledAtDisplay) return booking.scheduledAtDisplay
-  const [year, month, day] = bookingDateValue(booking).split('-')
-  return day ? `${day}.${month}.${year}, ${bookingTimeValue(booking)}` : booking.scheduledAt
-}
-
-function displayBookingStatus(booking: GuestBookingResponse): string {
-  return booking.statusLabel || bookingStatusLabel(booking.status)
-}
-
-function isActiveBooking(booking: GuestBookingResponse): boolean {
-  if (!ACTIVE_BOOKING_STATUSES.has(booking.status.toLowerCase())) {
-    return false
-  }
-  if (booking.arrivalDeadlineAt) {
-    const deadlineMs = new Date(booking.arrivalDeadlineAt).getTime()
-    if (!Number.isNaN(deadlineMs)) {
-      return deadlineMs >= Date.now()
-    }
-  }
-  const scheduledAtMs = new Date(booking.scheduledAt).getTime()
-  if (Number.isNaN(scheduledAtMs)) {
-    return true
-  }
-  return scheduledAtMs + ACTIVE_BOOKING_PAST_GRACE_MS >= Date.now()
-}
-
 function canChangeBooking(booking: GuestBookingResponse): boolean {
   return booking.canChange ?? isActiveBooking(booking)
 }
 
 function canCancelBooking(booking: GuestBookingResponse): boolean {
   return booking.canCancel ?? isActiveBooking(booking)
-}
-
-function shouldShowHoldDeadline(booking: GuestBookingResponse): boolean {
-  return HOLD_STATUS_SET.has(booking.status.toLowerCase()) && Boolean(booking.arrivalDeadlineTimeDisplay)
-}
-
-function bookingDateValue(booking: GuestBookingResponse): string {
-  return booking.scheduledLocalDate || booking.scheduledAt.slice(0, 10)
-}
-
-function bookingTimeValue(booking: GuestBookingResponse): string {
-  return booking.scheduledLocalTime || booking.scheduledAt.slice(11, 16)
 }
 
 type BookingChange = { scheduledLocalDate: string; scheduledLocalTime: string; partySize: number; comment: string | null }
@@ -140,20 +78,7 @@ function canConfirmAttendance(booking: GuestBookingResponse): boolean {
   return (status === 'confirmed' || status === 'changed') && !booking.lastGuestConfirmationAt
 }
 
-function guestBookingStatusText(booking: GuestBookingResponse): string {
-  switch (booking.status.toLowerCase()) {
-    case 'confirmed':
-      return '✅ Бронь подтверждена заведением'
-    case 'changed':
-      return '🔄 Бронь перенесена заведением'
-    case 'pending':
-      return '⏳ Ожидает подтверждения заведения'
-    default:
-      return `Статус: ${displayBookingStatus(booking)}`
-  }
-}
-
-function buildDom(root: HTMLDivElement, venueId: number | null): GuestBookingRefs {
+function buildDom(root: HTMLDivElement, venueId: number | null, listOnly: boolean): GuestBookingRefs {
   const wrapper = el('div', { className: 'guest-bookings-screen' })
   const card = el('section', { className: 'card' })
   const title = el('h2', { text: venueId ? 'Бронирование' : 'Мои брони' })
@@ -223,9 +148,18 @@ function buildDom(root: HTMLDivElement, venueId: number | null): GuestBookingRef
   const list = el('div', { className: 'guest-bookings-list' })
   append(wrapper, card, successCard, list)
   root.replaceChildren(wrapper)
-  if (!venueId) {
+  if (listOnly || !venueId) {
     card.hidden = true
     list.before(status)
+  }
+  if (listOnly) {
+    const back = el('button', { className: 'button-small button-secondary', text: '← Назад' })
+    back.addEventListener('click', () => backButton.click())
+    const heading = el('h2', { text: 'Бронирование' })
+    heading.tabIndex = -1
+    status.before(back, heading)
+    heading.focus({ preventScroll: true })
+    status.setAttribute('role', 'status')
   }
 
   return {
@@ -296,12 +230,13 @@ function renderBookings(
     button: HTMLButtonElement,
     status: HTMLParagraphElement
   ) => void,
-  onRefresh: () => void
+  onRefresh: () => void,
+  bookingId?: number
 ) {
   list.replaceChildren()
   const section = el('section', { className: 'card' })
   const header = el('div', { className: 'venue-order-header' })
-  header.appendChild(el('h3', { text: 'Мои брони' }))
+  header.appendChild(el('h3', { text: bookingId ? 'Выбранная бронь' : 'Мои брони' }))
   const refreshButton = el('button', { className: 'button-small button-secondary', text: '🔄 Обновить' }) as HTMLButtonElement
   refreshButton.addEventListener('click', onRefresh)
   header.appendChild(refreshButton)
@@ -309,7 +244,7 @@ function renderBookings(
 
   const activeBookings = bookings.filter(isActiveBooking)
   if (!activeBookings.length) {
-    section.appendChild(el('p', { className: 'venue-empty', text: 'Активных броней пока нет.' }))
+    section.appendChild(el('p', { className: 'venue-empty', text: bookingId ? 'Эта бронь завершена или недоступна.' : 'Активных броней пока нет.' }))
     list.appendChild(section)
     return
   }
@@ -491,14 +426,17 @@ function renderBookings(
 }
 
 export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
-  const { root, backendUrl, isDebug, venueId, onBack } = options
+  const { root, backendUrl, isDebug, venueId, bookingId, onBack } = options
+  const listOnly = Boolean(bookingId || options.listOnly)
   if (!root) return () => undefined
 
-  const refs = buildDom(root, venueId)
-  const tableChoice = venueId ? guestTableChoice(backendUrl, venueId, refs) : null
-  const deps = buildApiDeps(isDebug)
+  const refs = buildDom(root, venueId, listOnly)
+  const tableChoice = venueId && !listOnly ? guestTableChoice(backendUrl, venueId, refs) : null
+  const launch = guestBookingScope()
+  const sameGuest = () => matchesGuestBookingScope(launch)
   const disposables: Array<() => void> = []
   let disposed = false
+  const deps = { isDebug, getAccessToken, clearSession: () => { if (!disposed && sameGuest()) clearSession() } }
   let isLoading = false
   let openingConversationBookingId: number | null = null
   let abortController: AbortController | null = null
@@ -542,7 +480,8 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   }
 
   const loadBookings = async () => {
-    if (isLoading || openingConversationBookingId !== null) return
+    if (isLoading || openingConversationBookingId !== null || !sameGuest()) return
+    if (listOnly && !currentBookings.length) refs.status.textContent = 'Загружаем бронирование…'
     abortController?.abort()
     const controller = new AbortController()
     abortController = controller
@@ -557,18 +496,24 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
         (booking) => void confirmBooking(booking),
         (booking, payload) => void changeBooking(booking, payload),
         (booking, button, status) => void openBookingConversation(booking, button, status),
-        () => void loadBookings()
+        () => void loadBookings(),
+        bookingId
       )
     }
     const result = venueId
       ? await guestGetBookings(backendUrl, venueId, deps, controller.signal)
       : await guestGetActiveBookings(backendUrl, deps, controller.signal)
-    if (disposed || abortController !== controller) return
+    if (disposed || abortController !== controller || !sameGuest()) return
     if (!result.ok) {
       abortController = null
       setLoading(false)
       bookingThreadReconciliation = bookingThreadStates(currentBookings.map((booking) => booking.bookingId), 'ERROR')
       renderApiError(refs.status, result.error, isDebug)
+      if (listOnly && !currentBookings.length) {
+        const retry = el('button', { className: 'button-small button-secondary', text: 'Повторить' })
+        retry.addEventListener('click', () => void loadBookings())
+        refs.status.append(' ', retry)
+      }
       if (currentBookings.length) {
         renderBookings(
           refs.list,
@@ -578,7 +523,8 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
           (booking) => void confirmBooking(booking),
           (booking, payload) => void changeBooking(booking, payload),
           (booking, button, status) => void openBookingConversation(booking, button, status),
-          () => void loadBookings()
+          () => void loadBookings(),
+          bookingId
         )
       }
       return
@@ -590,7 +536,10 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
         refs.dateInput.dispatchEvent(new Event('change'))
       }
     }
-    currentBookings = result.data.items
+    currentBookings = bookingId
+      ? result.data.items.filter(booking => booking.bookingId === bookingId &&
+        (venueId === null || booking.venueId === venueId) && isActiveBooking(booking))
+      : result.data.items
     bookingThreadReconciliation = bookingThreadStates(currentBookings.map((booking) => booking.bookingId), 'LOADING')
     renderBookings(
       refs.list,
@@ -600,7 +549,8 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       (booking) => void confirmBooking(booking),
       (booking, payload) => void changeBooking(booking, payload),
       (booking, button, status) => void openBookingConversation(booking, button, status),
-      () => void loadBookings()
+      () => void loadBookings(),
+      bookingId
     )
     try {
       const bookingIds = currentBookings.map((booking) => booking.bookingId)
@@ -613,7 +563,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
           deps,
           controller.signal
         )
-        if (disposed || abortController !== controller) return
+        if (disposed || abortController !== controller || !sameGuest()) return
         if (!reconciliationResult.ok) {
           throw new Error('Booking thread reconciliation request failed')
         }
@@ -651,7 +601,8 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
         (booking) => void confirmBooking(booking),
         (booking, payload) => void changeBooking(booking, payload),
         (booking, button, status) => void openBookingConversation(booking, button, status),
-        () => void loadBookings()
+        () => void loadBookings(),
+        bookingId
       )
       return
     }
@@ -666,7 +617,8 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       (booking) => void confirmBooking(booking),
       (booking, payload) => void changeBooking(booking, payload),
       (booking, button, status) => void openBookingConversation(booking, button, status),
-      () => void loadBookings()
+      () => void loadBookings(),
+      bookingId
     )
   }
 
@@ -675,7 +627,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
     button: HTMLButtonElement,
     status: HTMLParagraphElement
   ) => {
-    if (isLoading || openingConversationBookingId !== null) return
+    if (isLoading || openingConversationBookingId !== null || !sameGuest()) return
     const reconciliation = bookingThreadReconciliation.get(booking.bookingId)
     if (!reconciliation || reconciliation.status === 'LOADING' || reconciliation.status === 'ERROR') return
     if (reconciliation.status === 'READY_WITH_THREAD') {
@@ -691,7 +643,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
     status.hidden = false
     status.textContent = 'Открываем переписку…'
     const result = await guestOpenBookingThread(backendUrl, booking.bookingId, deps, controller.signal)
-    if (disposed || abortController !== controller) return
+    if (disposed || abortController !== controller || !sameGuest()) return
     abortController = null
     openingConversationBookingId = null
     setConversationLoading(null)
@@ -712,7 +664,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   }
 
   const submitBooking = async () => {
-    if (!venueId || isLoading || openingConversationBookingId !== null) return
+    if (!venueId || listOnly || isLoading || openingConversationBookingId !== null || !sameGuest()) return
     if (tableChoice) {
       setLoading(true)
       const outcome = await tableChoice.submit()
@@ -743,7 +695,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       deps,
       controller.signal
     )
-    if (disposed || abortController !== controller) return
+    if (disposed || abortController !== controller || !sameGuest()) return
     abortController = null
     setLoading(false)
     if (!result.ok) {
@@ -758,7 +710,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   }
 
   const cancelBooking = async (booking: GuestBookingResponse) => {
-    if (isLoading || openingConversationBookingId !== null) return
+    if (isLoading || openingConversationBookingId !== null || !sameGuest()) return
     const confirmed = window.confirm('Отменить бронь?')
     if (!confirmed) return
     abortController?.abort()
@@ -772,7 +724,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       deps,
       controller.signal
     )
-    if (disposed || abortController !== controller) return
+    if (disposed || abortController !== controller || !sameGuest()) return
     abortController = null
     setLoading(false)
     if (!result.ok) {
@@ -784,7 +736,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   }
 
   const confirmBooking = async (booking: GuestBookingResponse) => {
-    if (isLoading || openingConversationBookingId !== null) return
+    if (isLoading || openingConversationBookingId !== null || !sameGuest()) return
     abortController?.abort()
     const controller = new AbortController()
     abortController = controller
@@ -799,7 +751,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       deps,
       controller.signal
     )
-    if (disposed || abortController !== controller) return
+    if (disposed || abortController !== controller || !sameGuest()) return
     abortController = null
     setLoading(false)
     if (!result.ok) {
@@ -814,7 +766,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
     booking: GuestBookingResponse,
     payload: BookingChange
   ) => {
-    if (isLoading || openingConversationBookingId !== null) return
+    if (isLoading || openingConversationBookingId !== null || !sameGuest()) return
     abortController?.abort()
     const controller = new AbortController()
     abortController = controller
@@ -826,7 +778,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       deps,
       controller.signal
     )
-    if (disposed || abortController !== controller) return
+    if (disposed || abortController !== controller || !sameGuest()) return
     abortController = null
     setLoading(false)
     if (!result.ok) {
@@ -856,6 +808,17 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   )
 
   setLoading(false)
+  if (listOnly) {
+    disposables.push(onGuestBookingResume(() => {
+      if (!sameGuest()) {
+        abortController?.abort()
+        refs.list.replaceChildren()
+        refs.status.textContent = 'Откройте бронь из своего текущего профиля.'
+        return
+      }
+      void loadBookings()
+    }))
+  }
   void loadBookings()
 
   return () => {
