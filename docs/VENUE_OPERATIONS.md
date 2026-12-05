@@ -362,7 +362,7 @@ are in the [offline catalogue](../backend/app/src/main/resources/venue-geography
 | Orders | Queue of active order batches by table/order. | Venue order queue and order detail exist; display order number and Russian labels are smoke-closed. | Queue may group by table, but detail must preserve `table_session`, batches and tabs. |
 | Order detail | Chronological batch and item workspace. | Full bill, display labels and selected options are documented as smoke-closed for current paths. | Status history/audit, force-close reason and all modifier variants need verification. |
 | Tabs / bill | Operational bill by personal/shared tabs. | Guest/Venue/Bot bill parity is smoke-closed; bill request/payment method is smoke-closed. | Tab reopen and force-close audit remain future/partial. |
-| Staff calls | Live operational requests from table context. | M5 lifecycle, ACK/DONE audit hardening and guest-visible terminal `CANCELLED` status are staging-smoked. | Manual cancel UI, quick replies and row-level actor/timestamps remain future. |
+| Staff calls | Live operational requests from table context. | M5 lifecycle, ACK/DONE audit hardening and guest-visible terminal `CANCELLED` status are staging-smoked. | Seven-day history for Owner/Manager uses existing transition facts. Manual cancel UI and quick replies remain future. |
 | Bookings | Venue booking queue and lifecycle. | Booking queue/lifecycle, hold settings, confirmed-only arrival actions, state-aware staff-chat booking buttons, reminders and attendance indicators are partially/smoke-closed. | Broader lifecycle automation/preorder/reminder rollout remains partial/future. |
 | Menu | Structured order menu management. | Structured selected-option parity and OWNER/MANAGER atomic pre-shift availability review are staging-smoke-passed. Menu constructor broader status is partial. | Descriptions/manual recommendations are local/review pending; see `docs/MENU_OPTIONS_STOPLIST.md`. Broader media remains open. |
 | Stop-list | Fast operational availability toggles. | Item/option availability parity is documented for current Staff/Manager/Owner paths; shift-check mass changes use an OWNER/MANAGER-only local draft and one batch confirmation. | Per-venue `staff_stoplist_enabled` and audit completeness outside shift check remain future/partial. |
@@ -719,7 +719,27 @@ Current vs target:
 - Staff-call lifecycle is CLOSED / staging smoke passed for `NEW` -> `ACK` -> `DONE` plus guest-visible terminal `CANCELLED`.
 - Guest staff-call status includes `NEW`, `ACK`, `DONE` and `CANCELLED` only for the current guest and current `tableSessionId`; `CANCELLED` uses copy `Вызов отменён`.
 - Venue active queue remains active-only `NEW` / `ACK`; `DONE` and `CANCELLED` are terminal history/status, not active work.
-- Manual cancel UI, row-level `acked_by` / `done_by` / timestamps and quick replies remain future/partial.
+- `Вызовы персонала → История за 7 дней` reads `GET /api/venue/{venueId}/staff-calls/history`.
+  The server checks current Owner/Manager membership and `ORDER_QUEUE_VIEW` for the selected venue.
+  Staff retains the active queue and existing exact-call access. History responses are `private, no-store`
+  and omit guest details, comments, payment details and audit payloads.
+- History shows `DONE` and `CANCELLED`, newest terminal transition first, with a time-and-ID cursor.
+  When an old row lacks a terminal timestamp, its creation time determines inclusion and ordering.
+  The UI shows that the terminal time is unknown. The table reflects the stored table binding.
+- A stored operator transition is shown as manual. A terminal transition caused by order closure
+  is shown as automatic, including cancellations. A staff name requires one matching audit event
+  for the same venue, call, transition and channel. Missing or ambiguous evidence leaves the actor
+  unknown. No new actor writes, manual cancellation or quick replies are included.
+- Opening an event from the work overview prioritizes the call ID, including a bill request with
+  a linked order. `К обзору` restores the same venue, room and scroll position. Processing the
+  call refreshes the existing overview monitor.
+
+Manual iPhone acceptance remains open. Extend the existing PR #321 overview check on an isolated
+staging venue. As Staff, open a call and a linked bill request from the table overview. Process one
+call and return to the same hall and scroll position. As Owner or Manager, open `История за 7 дней`
+and verify one manual closure and one automatic result after closing a test order. Check that Staff
+can still operate the queue and has no history section. Use existing test visits and settle or close
+test orders through the normal workflow.
 
 Staff-chat:
 - staff-call notifications may go to staff-chat according to existing operational policy;
@@ -1485,7 +1505,7 @@ UI is LOCAL IMPLEMENTED / INDEPENDENT REVIEW PASS and has no hosted/staging/devi
 | Order queue | Exists for venue roles. | Exists and smoke-closed for core queue/detail. | Notifications/activity-card. | Venue Mode remains source of truth; SLA timers future. | Regression |
 | Order status | Exists. | Exists. | Callback shortcuts where implemented. | Callbacks must verify role/scope; status history/audit needs verification. | Regression |
 | Full bill | Staff full bill exists. | Management bill parity smoke-closed. | Bill context in activity-card. | Tab reopen/paid state machine partial. | Regression |
-| Staff calls | Bot/staff-chat callbacks exist. | M5 queue/lifecycle and guest-visible `CANCELLED` smoke-closed. | Notifications and ACK/DONE callbacks. | Manual cancel UI, quick replies and row-level actors future. | Regression/P2 |
+| Staff calls | Bot/staff-chat callbacks exist. | M5 queue/lifecycle and guest-visible `CANCELLED` smoke-closed. | Notifications and ACK/DONE callbacks. | Seven-day management history available in the candidate. Manual cancel UI and quick replies remain future. | Regression/P2 |
 | Bookings | Bot and venue booking flows exist. | Queue/lifecycle/hold settings smoke-closed. | Operational notifications where policy allows. | Broader automation/preorder/reminder rollout future. | Regression/P2 |
 | Menu manage | Bot owner/manager flows exist; no Phase 1 shift-check UI. | Options/flavors parity and OWNER/MANAGER shift check are staging-smoke-passed; broader constructor partial. | No source-of-truth edits. | Follow `docs/MENU_OPTIONS_STOPLIST.md`; keep the UX, atomic batch/stale/audit contract in regression. | Regression/P2 |
 | Stop-list | Existing immediate Bot paths remain unchanged. | Item/option parity documented/smoked; shift-check draft/mass confirmation is OWNER/MANAGER-only. | Callback shortcuts only if role-checked. | Per-venue Staff stop-list flag future. | Regression/P2 |
@@ -1498,7 +1518,7 @@ UI is LOCAL IMPLEMENTED / INDEPENDENT REVIEW PASS and has no hosted/staging/devi
 
 ## Current Known Gaps
 
-- Staff-call ACK/DONE and guest-visible `CANCELLED` are smoke-closed; manual cancel UI, row-level actor/timestamps and quick replies remain future.
+- Staff-call ACK/DONE and guest-visible `CANCELLED` are smoke-closed. The candidate adds seven-day history with evidence-based attribution. Manual cancel UI and quick replies remain future.
 - Booking queue/lifecycle is smoke-closed for MVP; automatic expiry/no-show policy, preorder and broad reminder rollout remain future.
 - Full bill/display/order snapshots are smoke-closed for current paths; tab reopen, force-close reason/audit and all modifier variants need verification.
 - Settings are `PARTIAL`: closed slices are backend-backed, including Owner-only public review URL and the unified read-only Guest Preview with a no-auto-save dirty-form guard, while the local draft publication flow awaits live acceptance and versioned snapshots remain future. Direct information-media authoring is deployed under the selected staging R2 contract above.
@@ -1521,7 +1541,7 @@ UI is LOCAL IMPLEMENTED / INDEPENDENT REVIEW PASS and has no hosted/staging/devi
 
 - Venue Mode operational spec: `UPDATED`.
 - Venue operations implementation: `PARTIAL / DONE-POLISH by slice`; core orders/bill/staff-call/bookings/staff-chat/menu-options settings slices are smoke-closed, but a complete operating cockpit still has future/partial areas.
-- Staff-call lifecycle: `CLOSED for NEW/ACK/DONE MVP plus guest-visible CANCELLED`, `PARTIAL` for manual cancel UI, quick replies and row-level actors.
+- Staff-call lifecycle: `CLOSED for NEW/ACK/DONE MVP plus guest-visible CANCELLED`, `PARTIAL` for manual cancel UI and quick replies. General actor capture remains future.
 - Booking queue: `CLOSED for MVP`, `PARTIAL` for automation/preorder/reminder rollout.
 - Post-Visit Feedback: `DONE / MVP / STAGING-SMOKE-PASSED`, including manual `5/5` public review CTA and low-rating `VENUE_CHAT` follow-up.
 - Settings: `PARTIAL`, with several backend-backed slices closed, including Owner-only `Ссылка для отзывов` shared by Bot/Mini App.

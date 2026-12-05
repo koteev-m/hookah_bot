@@ -234,7 +234,7 @@ test('real HTTP capture renders all cockpit cards and retained first batch plus 
   await expect(page.locator('.venue-dashboard-card').filter({ hasText: 'Чат персонала:' })).toContainText('не привязан')
   await expect(page.getByRole('link', { includeHidden: true, name: /Первый заказ · стол 1/ })).toHaveAttribute('href', '#/orders/1')
   await expect(page.getByRole('link', { includeHidden: true, name: /Дозаказ · новые позиции · стол 1/ })).toHaveAttribute('href', '#/orders/1')
-  await expect(page.getByRole('link', { includeHidden: true, name: /Вызов персонала · стол 1/ })).toHaveAttribute('href', '#/calls?callId=1')
+  await expect(page.getByRole('link', { includeHidden: true, name: /Вызов персонала · стол 1/ })).toHaveAttribute('href', '#/calls?callId=1&homeVenue=1')
   await page.setViewportSize({ width: 390, height: 844 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath('dashboard-mobile.png'), fullPage: true })
@@ -895,6 +895,109 @@ test('venue home shows separate table facts and returns to the same overview aft
   await expect(table).toBeFocused()
   await expect(table.locator('[data-home-event]')).toHaveCount(6)
   expect(detailRequests).toEqual([])
+  expect(api.mutations()).toBe(0)
+})
+
+for (const role of ['MANAGER', 'STAFF'] as const) {
+  test(`staff calls open exact bill request and return to the same hall for ${role}`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 680 })
+    const bill = { ...homeSnapshot.attention.find(event => event.callId === 8)!, orderId: 10 }
+    const snapshot = { ...homeSnapshot, role, attention: homeSnapshot.attention.map(event => event.callId === 8 ? bill : event) }
+    const api = await fixture(page, snapshot, homeHall)
+    let done = false
+    await page.route('**/api/venue/1/staff-calls?*', route => route.fulfill({ json: {
+      items: [{
+        id: 8, tableNumber: 3, reason: 'BILL', reasonLabel: 'Запрос счёта', status: done ? 'DONE' : 'ACK',
+        statusLabel: done ? 'Выполнен' : 'В работе', createdAt: snapshot.refreshedAt, orderId: 10
+      }]
+    } }))
+    await page.route('**/api/venue/1/staff-calls/8/done', async route => {
+      expect(route.request().method()).toBe('POST')
+      done = true
+      api.set({ ...snapshot, attention: snapshot.attention.filter(event => event.callId !== 8) })
+      await route.fulfill({ json: { applied: true } })
+    })
+    const hall = page.getByRole('combobox', { name: 'Зал для обзора' })
+    await hall.selectOption('2')
+    let releasePending: (() => void) | undefined
+    if (role === 'STAFF') {
+      api.hold(new Promise(resolve => { releasePending = resolve }))
+      const initialRequests = api.requests()
+      await page.getByRole('button', { name: 'Обновить обзор' }).click()
+      await expect.poll(api.requests).toBe(initialRequests + 1)
+    }
+    const link = page.locator('[data-home-event="call:8"]')
+    await expect(link).toHaveAttribute('href', '#/calls?callId=8&homeVenue=1')
+    await link.scrollIntoViewIfNeeded()
+    const scroll = await page.evaluate(() => scrollY)
+    expect(scroll).toBeGreaterThan(0)
+    const exactRead = page.waitForRequest(req => new URL(req.url()).searchParams.get('callId') === '8')
+    await link.click()
+    await exactRead
+    await expect(page.locator('.venue-call-card')).toHaveCount(1)
+    await expect(page.locator('.venue-call-card')).toContainText('Стол №3')
+    await expect(page.getByText('История за 7 дней', { exact: true })).toHaveCount(role === 'MANAGER' ? 1 : 0)
+    expect(api.mutations()).toBe(0)
+    const requestsBeforeCompletion = api.requests()
+    await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+    await expect(page.locator('.venue-call-card')).toContainText('Выполнен')
+    if (releasePending) {
+      api.hold(null)
+      releasePending()
+    }
+    await expect.poll(api.requests).toBe(requestsBeforeCompletion + 1)
+    await page.getByRole('button', { name: '← К обзору' }).click()
+    await expect(hall).toHaveValue('2')
+    await expect(link).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(scroll)
+    await expect(page.locator('[data-home-event="call:7"]')).toBeVisible()
+  })
+}
+
+test('staff call history on mobile separates terminal facts, paginates and clears on denial', async ({ page, browserName }, testInfo) => {
+  await page.setViewportSize({ width: 360, height: 680 })
+  const api = await fixture(page, { ...homeSnapshot, role: 'MANAGER' }, homeHall)
+  let historyReads = 0
+  const seenCursors: Array<string | null> = []
+  const day = '2030-08-10T16:00:00Z'
+  const base = { tableNumber: 3, reasonLabel: 'Запрос счёта', createdAt: day }
+  await page.route('**/api/venue/1/staff-calls/history*', route => {
+    const cursor = new URL(route.request().url()).searchParams.get('before')
+    historyReads++
+    seenCursors.push(cursor)
+    if (historyReads === 1) return route.fulfill({ status: 503, json: { error: { code: 'UNAVAILABLE' } } })
+    if (historyReads === 4) return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
+    return route.fulfill({ json: cursor ? { items: [
+      { ...base, id: 9, status: 'CANCELLED', statusLabel: 'Отменён' }
+    ], nextCursor: null } : { items: [
+      { ...base, id: 11, status: 'DONE', statusLabel: 'Выполнен', completedAt: day, acknowledgedAt: day,
+        acknowledgedBy: 'Анна Смирнова', completedBy: 'Анна Смирнова', finishKind: 'OPERATOR' },
+      { ...base, id: 10, status: 'DONE', statusLabel: 'Выполнен', completedAt: day, finishKind: 'ORDER_CLOSED' }
+    ], nextCursor: `${day}|10` } })
+  })
+  await page.locator('.venue-home-overview').getByRole('link', { name: 'Новые вызовы: 1' }).click()
+  expect(historyReads).toBe(0)
+  const archive = page.locator('.venue-call-history')
+  await archive.getByText('История за 7 дней', { exact: true }).click()
+  await expect(archive.getByRole('status')).toContainText('Не удалось загрузить историю')
+  await archive.getByRole('button', { name: 'Обновить историю' }).click()
+  const manual = archive.locator('article').filter({ hasText: 'вызов №11' })
+  await expect(manual).toContainText('Вручную сотрудником')
+  await expect(manual).toContainText('Завершил: Анна Смирнова')
+  const automatic = archive.locator('article').filter({ hasText: 'вызов №10' })
+  await expect(automatic).toContainText('Автоматически при закрытии заказа')
+  await expect(automatic.getByText('Завершил:', { exact: false })).toHaveCount(0)
+  await archive.getByRole('button', { name: 'Показать ещё' }).click()
+  await expect(archive.locator('article')).toHaveCount(3)
+  await expect(archive.locator('article').last()).toContainText('Отменён: нет данных')
+  await expect(archive.locator('article').last()).toContainText('Способ: неизвестно')
+  await expect(archive.getByRole('button', { name: 'Показать ещё' })).toBeHidden()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  if (browserName === 'webkit') await archive.screenshot({ path: testInfo.outputPath('staff-call-history-mobile.png'), scale: 'css' })
+  await archive.getByRole('button', { name: 'Обновить историю' }).click()
+  await expect(archive.getByRole('status')).toContainText('Доступ к истории вызовов недоступен')
+  await expect(archive.locator('article')).toHaveCount(0)
+  expect(seenCursors).toEqual([null, null, `${day}|10`, null])
   expect(api.mutations()).toBe(0)
 })
 

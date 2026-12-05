@@ -1390,6 +1390,100 @@ class VenueRbacRoutesTest {
         }
 
     @Test
+    fun `staff call history is private to current venue managers and preserves transition facts`() =
+        testApplication {
+            val jdbcUrl = buildJdbcUrl("venue-staff-call-history")
+            val platformOnly = 8050L
+            val guest = 8051L
+            val config = buildConfig(jdbcUrl).apply { put("platform.ownerUserId", platformOnly.toString()) }
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+
+            val venue = seedVenueMembership(jdbcUrl, TELEGRAM_USER_ID, "OWNER")
+            val foreign = seedVenueMembership(jdbcUrl, 8052L, "OWNER")
+            seedUser(jdbcUrl, platformOnly)
+            seedUser(jdbcUrl, guest)
+            val legacyTime = Instant.ofEpochSecond(Instant.now().epochSecond - 3600)
+            val legacy = seedStaffCall(jdbcUrl, venue, "CANCELLED", legacyTime, tableNumber = 13)
+            val legacyWithSameTime = seedStaffCall(jdbcUrl, venue, "DONE", legacyTime, tableNumber = 14)
+            seedStaffCall(jdbcUrl, venue, "DONE", Instant.now().minusSeconds(8 * 86400), tableNumber = 15)
+            val active = seedStaffCall(jdbcUrl, venue, "NEW", tableNumber = 16)
+            val operated = seedStaffCall(jdbcUrl, venue, "NEW", tableNumber = 17)
+            seedStaffCall(jdbcUrl, foreign, "DONE", tableNumber = 17)
+            val token = issueToken(config)
+            val path = "/api/venue/$venue/staff-calls/history"
+
+            suspend fun read(
+                url: String = path,
+                bearer: String = token,
+            ) = client.get(url) { headers { append(HttpHeaders.Authorization, "Bearer $bearer") } }
+
+            suspend fun transition(action: String) =
+                client.post("/api/venue/$venue/staff-calls/$operated/$action") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                }
+
+            assertEquals(HttpStatusCode.OK, transition("ack").status)
+            assertEquals(HttpStatusCode.OK, transition("done").status)
+            val first = read("$path?limit=1")
+            assertEquals(HttpStatusCode.OK, first.status)
+            assertEquals("private, no-store", first.headers[HttpHeaders.CacheControl])
+            val raw = first.bodyAsText()
+            val page = json.decodeFromString<VenueStaffCallHistoryResponse>(raw)
+            val operatorCall = page.items.single()
+            assertEquals(operated, operatorCall.id)
+            assertEquals("OPERATOR", operatorCall.finishKind)
+            assertEquals("Test User", operatorCall.acknowledgedBy)
+            assertEquals("Test User", operatorCall.completedBy)
+            assertTrue(Instant.parse(operatorCall.acknowledgedAt!!) <= Instant.parse(operatorCall.completedAt!!))
+            assertTrue(
+                listOf("comment", "guestDisplayName", "payload", "actorUserId", "Нужна помощь").none { it in raw },
+            )
+
+            val repeated = json.decodeFromString<VenueStaffCallActionResponse>(transition("done").bodyAsText())
+            assertFalse(repeated.applied)
+            val afterRepeat = json.decodeFromString<VenueStaffCallHistoryResponse>(read("$path?limit=1").bodyAsText())
+            assertEquals(page, afterRepeat)
+
+            val middle = read("$path?limit=1&before=${page.nextCursor}")
+            val middlePage = json.decodeFromString<VenueStaffCallHistoryResponse>(middle.bodyAsText())
+            assertEquals(legacyWithSameTime, middlePage.items.single().id)
+            assertNull(middlePage.items.single().completedAt)
+            assertNull(middlePage.items.single().finishKind)
+            val last = read("$path?limit=1&before=${middlePage.nextCursor}")
+            val lastPage = json.decodeFromString<VenueStaffCallHistoryResponse>(last.bodyAsText())
+            assertEquals(legacy, lastPage.items.single().id)
+            assertNull(lastPage.items.single().cancelledAt)
+            assertNull(lastPage.nextCursor)
+
+            assertEquals(HttpStatusCode.BadRequest, read("$path?before=invalid").status)
+            assertEquals(HttpStatusCode.Forbidden, read("/api/venue/$foreign/staff-calls/history").status)
+            assertEquals(HttpStatusCode.Unauthorized, client.get(path).status)
+            assertEquals(HttpStatusCode.Forbidden, read(bearer = issueToken(config, guest)).status)
+            assertEquals(HttpStatusCode.Forbidden, read(bearer = issueToken(config, platformOnly)).status)
+
+            updateVenueMemberRole(jdbcUrl, venue, TELEGRAM_USER_ID, "MANAGER")
+            assertEquals(HttpStatusCode.OK, read().status)
+            updateVenueMemberRole(jdbcUrl, venue, TELEGRAM_USER_ID, "STAFF")
+            assertEquals(HttpStatusCode.Forbidden, read().status)
+            val queue =
+                json.decodeFromString<VenueStaffCallsResponse>(
+                    read("/api/venue/$venue/staff-calls").bodyAsText(),
+                )
+            assertEquals(listOf(active), queue.items.map { it.id })
+
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.prepareStatement("DELETE FROM venue_members WHERE venue_id = ? AND user_id = ?").use {
+                    it.setLong(1, venue)
+                    it.setLong(2, TELEGRAM_USER_ID)
+                    assertEquals(1, it.executeUpdate())
+                }
+            }
+            assertEquals(HttpStatusCode.Forbidden, read().status)
+        }
+
+    @Test
     fun `staff can list acknowledge and close staff calls`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("venue-staff-calls")

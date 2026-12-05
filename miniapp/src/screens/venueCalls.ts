@@ -1,8 +1,8 @@
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
-import { venueAckStaffCall, venueDoneStaffCall, venueGetStaffCalls } from '../shared/api/venueApi'
-import type { VenueAccessDto, VenueStaffCallDto } from '../shared/api/venueDtos'
+import { venueAckStaffCall, venueDoneStaffCall, venueGetStaffCallHistory, venueGetStaffCalls } from '../shared/api/venueApi'
+import type { VenueAccessDto, VenueStaffCallDto, VenueStaffCallHistoryItem } from '../shared/api/venueDtos'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
@@ -15,6 +15,8 @@ export type VenueCallsOptions = {
   isDebug: boolean
   venueId: number
   access: VenueAccessDto
+  callId?: number
+  onProcessed?: () => void
 }
 
 type CallsRefs = {
@@ -26,6 +28,7 @@ type CallsRefs = {
   errorActions: HTMLDivElement
   errorDetails: HTMLDivElement
   list: HTMLDivElement
+  wrapper: HTMLDivElement
 }
 
 function buildApiDeps(isDebug: boolean) {
@@ -45,11 +48,11 @@ function renderErrorActions(container: HTMLElement, actions: ApiErrorAction[]) {
   })
 }
 
-function formatTime(value?: string | null) {
+function formatTime(value?: string | null, locale?: string) {
   if (!value) return '—'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString()
+  return date.toLocaleString(locale)
 }
 
 function appendBillRequestContext(meta: HTMLElement, call: VenueStaffCallDto) {
@@ -99,7 +102,8 @@ function buildCallsDom(root: HTMLDivElement): CallsRefs {
     errorMessage,
     errorActions,
     errorDetails,
-    list
+    list,
+    wrapper
   }
 }
 
@@ -144,8 +148,104 @@ function renderCallCard(
   return card
 }
 
+function renderHistoryCard(call: VenueStaffCallHistoryItem) {
+  const card = el('article', { className: 'card venue-call-card' })
+  const header = el('div', { className: 'card-header' })
+  append(header, el('h3', { text: `Стол №${call.tableNumber} · вызов №${call.id}` }),
+    el('span', { className: 'menu-item-badge', text: call.statusLabel }))
+  const meta = el('div', { className: 'venue-order-meta' })
+  const fact = (label: string, value: string) => meta.append(el('span', { text: `${label}: ${value}` }))
+  const unknownTime = 'нет данных'
+  fact('Вид', call.reasonLabel)
+  fact('Создан', formatTime(call.createdAt, 'ru-RU'))
+  fact('Принят', call.acknowledgedAt ? formatTime(call.acknowledgedAt, 'ru-RU') : unknownTime)
+  if (call.acknowledgedAt) fact('Принял', call.acknowledgedBy ?? 'неизвестно')
+  if (call.status === 'DONE') {
+    fact('Завершён', call.completedAt ? formatTime(call.completedAt, 'ru-RU') : unknownTime)
+  } else {
+    fact('Отменён', call.cancelledAt ? formatTime(call.cancelledAt, 'ru-RU') : unknownTime)
+  }
+  if (call.finishKind === 'ORDER_CLOSED') fact('Способ', 'Автоматически при закрытии заказа')
+  else if (call.finishKind === 'OPERATOR') {
+    fact('Способ', 'Вручную сотрудником')
+    fact('Завершил', call.completedBy ?? 'неизвестно')
+  } else {
+    fact('Способ', 'неизвестно')
+    if (call.status === 'DONE') fact('Завершил', 'неизвестно')
+  }
+  append(card, header, meta)
+  return card
+}
+
+function mountHistory(wrapper: HTMLElement, options: VenueCallsOptions) {
+  const panel = el('details', { className: 'card venue-call-history' })
+  const list = el('div', { className: 'venue-calls-list' })
+  const status = el('p', { className: 'status' })
+  status.setAttribute('role', 'status')
+  const next = el('button', { className: 'button-secondary', text: 'Показать ещё' })
+  const refresh = el('button', { className: 'button-secondary', text: 'Обновить историю' })
+  next.hidden = true
+  append(panel, el('summary', { text: 'История за 7 дней' }),
+    el('p', { className: 'venue-order-sub', text: 'Время указано по настройкам устройства.' }),
+    refresh, status, list, next)
+  wrapper.append(panel)
+
+  const deps = buildApiDeps(options.isDebug)
+  let controller: AbortController | null = null
+  let before: string | null = null
+  let loaded = false
+  let disposed = false
+  const load = async (cursor: string | null) => {
+    controller?.abort()
+    const request = new AbortController()
+    controller = request
+    status.textContent = 'Загружаем историю…'
+    const focusOnNext = document.activeElement === next
+    next.disabled = true
+    refresh.disabled = true
+    const result = await venueGetStaffCallHistory(options.backendUrl, options.venueId, cursor, deps, request.signal)
+    if (disposed || controller !== request) return
+    controller = null
+    next.disabled = false
+    refresh.disabled = false
+    if (!result.ok) {
+      const code = normalizeErrorCode(result.error)
+      if (code === ApiErrorCodes.FORBIDDEN || code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
+        list.replaceChildren()
+        before = null
+        next.hidden = true
+        loaded = false
+        if (code !== ApiErrorCodes.FORBIDDEN) clearSession()
+        status.textContent = 'Доступ к истории вызовов недоступен. Обновите доступ к заведению.'
+      } else {
+        status.textContent = list.childElementCount
+          ? 'Историю не удалось обновить. Показаны ранее загруженные записи.'
+          : 'Не удалось загрузить историю. Нажмите «Обновить историю», чтобы повторить.'
+      }
+      return
+    }
+    loaded = true
+    before = result.data.nextCursor ?? null
+    if (!cursor) list.replaceChildren()
+    list.append(...result.data.items.map(renderHistoryCard))
+    next.hidden = !before
+    status.textContent = list.childElementCount ? '' : 'Завершённых или отменённых вызовов за 7 дней нет.'
+    // Keep a focused pagination control usable when the final page removes it.
+    if (focusOnNext && (document.activeElement === document.body || document.activeElement === next)) {
+      (next.hidden ? refresh : next).focus({ preventScroll: true })
+    }
+  }
+  refresh.onclick = () => void load(null)
+  next.onclick = () => { if (before) void load(before) }
+  panel.ontoggle = () => { if (panel.open && !loaded && !controller) void load(null) }
+  return {
+    refresh: () => { if (panel.open) void load(null) },
+    dispose: () => { disposed = true; controller?.abort(); panel.ontoggle = null }
+  }
+}
+
 export function renderVenueCallsScreen(options: VenueCallsOptions) {
-  const { root, backendUrl, isDebug, venueId, access } = options
+  const { root, backendUrl, isDebug, venueId, access, callId, onProcessed } = options
   if (!root) return () => undefined
   const refs = buildCallsDom(root)
   const deps = buildApiDeps(isDebug)
@@ -155,6 +255,8 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   let actionAbort: AbortController | null = null
   let loadSeq = 0
   const canAct = access.permissions.includes('ORDER_STATUS_UPDATE')
+  const canReadHistory = (access.role === 'OWNER' || access.role === 'MANAGER') && access.permissions.includes('ORDER_QUEUE_VIEW')
+  const history = canReadHistory ? mountHistory(refs.wrapper, options) : undefined
 
   const setStatus = (text: string) => {
     refs.status.textContent = text
@@ -186,7 +288,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   const renderCalls = (items: VenueStaffCallDto[]) => {
     refs.list.replaceChildren()
     if (!items.length) {
-      refs.list.appendChild(el('p', { className: 'venue-empty', text: 'Активных вызовов пока нет.' }))
+      refs.list.appendChild(el('p', { className: 'venue-empty', text: callId ? 'Вызов не найден в этом заведении.' : 'Активных вызовов пока нет.' }))
       return
     }
     items.forEach((call) => {
@@ -203,8 +305,6 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
     const controller = new AbortController()
     loadAbort = controller
     const seq = ++loadSeq
-    const targetId = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('callId')
-    const callId = targetId && /^\d+$/.test(targetId) && Number(targetId) > 0 ? Number(targetId) : undefined
     const result = await venueGetStaffCalls(backendUrl, { venueId, limit: 50, callId }, deps, controller.signal)
     if (disposed || loadSeq !== seq) return
     loadAbort = null
@@ -231,6 +331,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
       return
     }
     showToast(result.data.applied ? 'Вызов принят' : 'Вызов уже обработан')
+    onProcessed?.()
     void loadCalls()
   }
 
@@ -247,6 +348,8 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
       return
     }
     showToast(result.data.applied ? 'Вызов закрыт' : 'Вызов уже обработан')
+    history?.refresh()
+    onProcessed?.()
     void loadCalls()
   }
 
@@ -259,6 +362,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
     disposed = true
     loadAbort?.abort()
     actionAbort?.abort()
+    history?.dispose()
     disposables.forEach((dispose) => dispose())
   }
 }

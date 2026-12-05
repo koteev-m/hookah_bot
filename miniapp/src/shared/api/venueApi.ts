@@ -73,6 +73,7 @@ import type {
   StaffChatTestResponse,
   VenueStaffCallActionResponse,
   VenueStaffCallsResponse,
+  VenueStaffCallHistoryResponse,
   VenueMeResponse,
   VenueOwnershipResponse,
   VenueConnectionApplicationWriteRequest,
@@ -1424,6 +1425,19 @@ export async function venueGetStaffCalls(
     `/api/venue/${params.venueId}/staff-calls${suffix}`,
     { signal },
     deps
+  )
+}
+
+export function venueGetStaffCallHistory(
+  backendUrl: string,
+  venueId: number,
+  before: string | null,
+  deps: RequestDependencies,
+  signal: AbortSignal
+) {
+  const suffix = before ? `?${new URLSearchParams({ before })}` : ''
+  return requestApi<VenueStaffCallHistoryResponse>(
+    backendUrl, `/api/venue/${venueId}/staff-calls/history${suffix}`, { signal }, deps
   )
 }
 

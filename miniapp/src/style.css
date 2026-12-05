@@ -4270,3 +4270,20 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 .venue-accounting details > summary:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
 .venue-accounting [data-accounting-section="entries"] { min-width: 0; }
 .accounting-list-count { font-variant-numeric: tabular-nums; }
+
+.venue-call-history summary {
+  display: list-item;
+  align-content: center;
+  min-height: 44px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.venue-call-history .menu-item-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.venue-call-history .venue-order-meta {
+  overflow-wrap: anywhere;
+}
