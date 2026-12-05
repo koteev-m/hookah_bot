@@ -23,6 +23,8 @@ import java.util.Locale
 import javax.sql.DataSource
 
 class PlatformVenueRepository(private val dataSource: DataSource?) {
+    internal val history = PlatformVenueHistoryRepository(dataSource)
+
     suspend fun createVenue(
         name: String,
         city: String?,

@@ -19833,6 +19833,73 @@ async function openPlatformVenueBilling(page: Page) {
   await page.getByRole('button', { name: /^Подписка и счета/ }).click()
 }
 
+test('platform venue audit history loads privately, retries and returns to its venue', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await installTelegramWebApp(page, 123456789)
+  await mockPlatformBillingApi(page)
+  const requests: (string | null)[] = []
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  let failNextPage = true
+  let empty = false
+  await page.route(/\/api\/platform\/venues\/1\/history(?:\?|$)/, async route => {
+    const before = new URL(route.request().url()).searchParams.get('beforeId')
+    requests.push(before)
+    expect(route.request().headers().authorization).toBe('Bearer e2e-platform-token')
+    if (requests.length === 1) await blocked
+    if (before && failNextPage) {
+      failNextPage = false
+      await route.fulfill({ ...jsonResponse({ error: { code: 'DB_UNAVAILABLE' } }), status: 503 })
+      return
+    }
+    const common = { occurredAt: '2026-12-05T07:20:00Z', actorUserId: '1001' }
+    const response = empty
+      ? { entries: [], nextBeforeId: null }
+      : before
+        ? { entries: [{ ...common, id: '8', operation: 'BILLING_INVOICE_CORRECTED', invoiceId: '70',
+          previousInvoiceStatus: 'OPEN', invoiceStatus: 'VOID', replacementInvoiceId: '73', replacementRecorded: true }],
+        nextBeforeId: null }
+        : { entries: [{ ...common, id: '9007199254740995', operation: 'VENUE_OWNER_ASSIGN', targetUserId: '1002' },
+          { ...common, id: '9007199254740993', operation: 'VENUE_OWNER_INVITE_ACCEPT', actorUserId: null }],
+        nextBeforeId: '9007199254740993' }
+    await route.fulfill(jsonResponse(response))
+  })
+  await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await page.getByRole('button', { name: 'Открыть', exact: true }).click()
+  const historyLink = page.getByRole('button', { name: 'История операций' })
+  await expect(historyLink).toBeVisible()
+  expect(requests).toEqual([])
+  await historyLink.click()
+  const history = page.getByRole('region', { name: 'История операций' })
+  await expect(history.getByRole('status')).toHaveText('Загрузка истории…')
+  release()
+  await expect(history.getByRole('heading', { name: 'Назначение владельца' })).toBeVisible()
+  await expect(history.getByText('Исполнитель: пользователь №1001')).toBeVisible()
+  await expect(history.getByText('Затронутый пользователь: пользователь №1002')).toBeVisible()
+  await expect(history.getByText('Исполнитель: неизвестен')).toBeVisible()
+  await expect(history.locator('time').first()).toHaveAttribute('datetime', '2026-12-05T07:20:00Z')
+  await history.getByRole('button', { name: 'Показать ещё' }).click()
+  await expect(history.getByRole('status')).toHaveText('Не удалось загрузить следующие операции.')
+  await expect(history.getByRole('listitem')).toHaveCount(2)
+  await history.getByRole('button', { name: 'Повторить' }).click()
+  await expect(history.getByText('Счёт №70 · Открыт → Аннулирован')).toBeVisible()
+  await expect(history.getByText('Выставлен новый счёт №73')).toBeVisible()
+  expect(requests).toEqual([null, '9007199254740993', '9007199254740993'])
+  await clickTelegramBackButton(page)
+  await expect(historyLink).toBeFocused()
+  await expect(page.getByRole('heading', { name: 'Микс' })).toBeVisible()
+  empty = true
+  await page.emulateMedia({ colorScheme: 'light' })
+  await historyLink.click()
+  await expect(history.getByRole('status')).toHaveText('Для этого заведения пока нет операций в истории.')
+  await expect(history.getByRole('listitem')).toHaveCount(0)
+  await page.getByRole('button', { name: '‹ Обзор' }).click()
+  await expect(historyLink).toBeFocused()
+  await page.getByRole('button', { name: '‹ Заведения' }).click()
+  await expect(page.getByRole('button', { name: 'Открыть', exact: true })).toBeVisible()
+})
+
 test('platform venue cockpit has discoverable sections, returns to filtered list and preserves form input', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await installTelegramWebApp(page, 123456789)

@@ -11,8 +11,10 @@ import com.hookah.platform.backend.miniapp.venue.staff.StaffInviteConfig
 import com.hookah.platform.backend.miniapp.venue.staff.StaffInviteCreateResult
 import com.hookah.platform.backend.miniapp.venue.staff.StaffInviteRepository
 import com.hookah.platform.backend.telegram.buildTelegramStartUrl
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -321,6 +323,21 @@ internal fun Route.platformVenueRoutes(
                     subscriptionSummary = subscriptionSummary?.toDto(),
                 ),
             )
+        }
+
+        get("/{venueId}/history") {
+            call.requirePlatformOwner(platformConfig)
+            val venueId =
+                call.parameters["venueId"]?.toLongOrNull()?.takeIf { it > 0 }
+                    ?: throw InvalidInputException("venueId must be a positive number")
+            val beforeId =
+                call.request.queryParameters["beforeId"]?.let {
+                    it.toLongOrNull()?.takeIf { id -> id > 0 }
+                        ?: throw InvalidInputException("beforeId must be a positive number")
+                }
+            venueRepository.getVenueDetail(venueId) ?: throw NotFoundException()
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
+            call.respond(venueRepository.history.list(venueId, beforeId))
         }
 
         get("/{venueId}/subscription") {

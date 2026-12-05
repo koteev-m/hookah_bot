@@ -1,9 +1,11 @@
 package com.hookah.platform.backend.billing
 
+import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.LocalDate
 import java.util.Locale
 
+@Serializable
 enum class InvoiceStatus(val dbValue: String) {
     DRAFT("DRAFT"),
     OPEN("OPEN"),

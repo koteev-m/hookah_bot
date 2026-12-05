@@ -1,7 +1,9 @@
 package com.hookah.platform.backend.miniapp.venue
 
+import kotlinx.serialization.Serializable
 import java.util.Locale
 
+@Serializable
 enum class VenueStatus(val dbValue: String) {
     DRAFT("DRAFT"),
     PUBLISHED("PUBLISHED"),

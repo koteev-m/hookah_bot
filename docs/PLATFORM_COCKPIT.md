@@ -237,6 +237,32 @@ Current audit/event foundation is partial and operational:
 - Order audit exists for several venue order mutations.
 - Controlled Guest QR confirmation writes `PLATFORM_GUEST_QR_TEST_CONFIRMED` before atomic Guest context activation, using the standard actor field plus safe `venueId`, `tableId` and `source=TELEGRAM_QR_TEST` only. It records the confirmation decision only and is not `GUEST_CONTEXT_APPLIED`; activation may subsequently roll back without making that truthful audit invalid.
 
+### Venue operation history
+
+`PLATFORM-AUDIT-VIEWER-001` adds **История операций** to the selected venue card
+in Platform Mini App. `GET /api/platform/venues/{venueId}/history` requires
+Platform Owner and returns private, non-cacheable pages of up to 20 entries.
+The opaque-to-the-client `beforeId` cursor continues below the last returned
+audit ID in descending order. The UI keeps the selected venue on return.
+
+The first commercial slice reads existing audit evidence for:
+
+- Venue creation and changes in publication or lifecycle status.
+- Owner assignment, revocation and role changes that grant or remove OWNER access.
+- Owner invitation creation and acceptance. The acceptance result distinguishes
+  access granted, role changed and access unchanged where both flags are recorded.
+- Unpaid subscription invoice correction. The original invoice binds the event
+  to the venue. A replacement number is shown when both the audit entry and the
+  recorded financial operation establish the same in-venue link.
+
+The projection uses separate actor and affected-user IDs, audit time, and
+typed operation outcomes. Unverified details are shown as unknown. Statuses
+describe the recorded operation, including for an invoice later paid or
+reissued again. Free-text reasons, invite identifiers, contact details,
+conversation data and raw audit payloads are excluded. Existing gaps in
+historical writes remain gaps. Broader audit coverage and export have no
+approval in this slice.
+
 Needed Platform cockpit reporting:
 
 - WAAV: weekly active accepted venues.

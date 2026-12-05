@@ -30,6 +30,7 @@ import type {
   PlatformUserListResponse,
   PlatformVenueCreateRequest,
   PlatformVenueDetailResponse,
+  PlatformVenueHistoryResponse,
   PlatformVenueListResponse,
   PlatformVenueResponse,
   PlatformVenueStatusChangeRequest
@@ -567,5 +568,19 @@ export function platformCorrectInvoice(
     backendUrl, `/api/platform/venues/${venueId}/billing/invoices/${invoiceId}/correction`,
     { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(body) },
     deps
+  )
+}
+
+
+export function platformGetVenueHistory(
+  backendUrl: string,
+  venueId: number,
+  beforeId: string | undefined,
+  deps: RequestDependencies,
+  signal: AbortSignal
+) {
+  const query = beforeId ? `?${new URLSearchParams({ beforeId })}` : ''
+  return requestApi<PlatformVenueHistoryResponse>(
+    backendUrl, `/api/platform/venues/${venueId}/history${query}`, { signal, cache: 'no-store' }, deps
   )
 }
