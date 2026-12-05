@@ -540,11 +540,13 @@ export async function venueCompleteMenuShiftCheck(
 
 export async function venueGetBookings(
   backendUrl: string,
-  params: { venueId: number },
+  params: { venueId: number; view?: 'history'; bookingId?: number },
   deps: RequestDependencies,
   signal?: AbortSignal
 ) {
   const search = new URLSearchParams({ venueId: String(params.venueId) })
+  if (params.view) search.set('view', params.view)
+  if (params.bookingId != null) search.set('bookingId', String(params.bookingId))
   return requestApi<VenueBookingListResponse>(
     backendUrl,
     `/api/venue/bookings?${search.toString()}`,
@@ -1026,7 +1028,7 @@ export async function venueGetBookingThreadReconciliation(
 
 export async function venueGetSupportThread(
   backendUrl: string,
-  params: { venueId: number; threadId: number; threadTypes?: SupportThreadType[] },
+  params: { venueId: number; threadId: number; threadTypes?: SupportThreadType[]; bookingId?: number },
   deps: RequestDependencies,
   signal?: AbortSignal
 ) {
@@ -1034,6 +1036,7 @@ export async function venueGetSupportThread(
   if (params.threadTypes?.length) {
     search.set('threadTypes', params.threadTypes.join(','))
   }
+  if (params.bookingId != null) search.set('bookingId', String(params.bookingId))
   const suffix = search.toString() ? `?${search.toString()}` : ''
   return requestApi<SupportThreadDetailResponse>(
     backendUrl,

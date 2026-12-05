@@ -572,12 +572,17 @@ fun Route.venueSupportRoutes(
                     threadType = call.request.queryParameters["threadType"],
                     threadTypes = call.request.queryParameters["threadTypes"],
                 )
+            val bookingId =
+                call.request.queryParameters["bookingId"]?.let {
+                    it.toLongOrNull()?.takeIf { id -> id > 0 } ?: throw InvalidInputException("Invalid bookingId")
+                }
             val detail =
                 supportThreadRepository.getVenueThreadAndMarkRead(
                     venueId = venueId,
                     threadId = threadId,
                     viewerUserId = userId,
                     allowedThreadTypes = threadTypes,
+                    expectedBookingId = bookingId,
                 ) ?: throw NotFoundException()
             call.respond(detail.toResponse(unreadCountOverride = 0))
         }

@@ -1051,11 +1051,13 @@ open class SupportThreadRepository(
         threadId: Long,
         viewerUserId: Long,
         allowedThreadTypes: Set<SupportThreadType>? = null,
+        expectedBookingId: Long? = null,
     ): SupportThreadDetailRecord? =
         getThreadAndMarkRead(
             threadId = threadId,
             access = SupportThreadReadAccess.Venue(userId = viewerUserId, venueId = venueId),
             allowedThreadTypes = allowedThreadTypes,
+            expectedBookingId = expectedBookingId,
         )
 
     open suspend fun getGuestThreadAndMarkRead(
@@ -1107,6 +1109,7 @@ open class SupportThreadRepository(
         threadId: Long,
         access: SupportThreadReadAccess,
         allowedThreadTypes: Set<SupportThreadType>?,
+        expectedBookingId: Long? = null,
     ): SupportThreadDetailRecord? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
@@ -1117,6 +1120,7 @@ open class SupportThreadRepository(
                         threadId = threadId,
                         access = access,
                         allowedThreadTypes = allowedThreadTypes,
+                        expectedBookingId = expectedBookingId,
                     )
                 }
             }
@@ -1128,6 +1132,7 @@ open class SupportThreadRepository(
         threadId: Long,
         access: SupportThreadReadAccess,
         allowedThreadTypes: Set<SupportThreadType>?,
+        expectedBookingId: Long? = null,
         lockedThreadValidator: (SupportThreadWriteContext) -> Unit = {},
     ): SupportThreadDetailRecord? {
         if (access is SupportThreadReadAccess.Guest) {
@@ -1140,6 +1145,7 @@ open class SupportThreadRepository(
                 access = access,
                 bookingReadAllowed = true,
                 allowedThreadTypes = allowedThreadTypes,
+                expectedBookingId = expectedBookingId,
                 lockedThreadValidator = lockedThreadValidator,
             )
         if (readResult != SupportThreadReadResult.MARKED) return null
@@ -1245,6 +1251,7 @@ open class SupportThreadRepository(
         access: SupportThreadReadAccess,
         bookingReadAllowed: Boolean,
         allowedThreadTypes: Set<SupportThreadType>? = null,
+        expectedBookingId: Long? = null,
         lockedThreadValidator: (SupportThreadWriteContext) -> Unit = {},
     ): SupportThreadReadResult {
         val preauthorization = preauthorizeThreadRead(connection, access)
@@ -1271,6 +1278,11 @@ open class SupportThreadRepository(
         val lockedThreadType =
             thread.threadType?.let { runCatching { SupportThreadType.valueOf(it) }.getOrNull() }
                 ?: return SupportThreadReadResult.NOT_FOUND
+        if (expectedBookingId != null &&
+            (lockedThreadType != SupportThreadType.BOOKING_THREAD || thread.bookingId != expectedBookingId)
+        ) {
+            return SupportThreadReadResult.NOT_FOUND
+        }
         if (allowedThreadTypes != null && lockedThreadType !in allowedThreadTypes) {
             return SupportThreadReadResult.NOT_FOUND
         }

@@ -447,10 +447,17 @@ class BookingConversationRoutesTest {
             assertEquals(listOf(secondThreadId, firstThreadId, thirdThreadId), deterministicTieThreadIds)
 
             val readsBeforeOpen = tableCount(jdbcUrl, "support_thread_reads")
+            val wrongBooking =
+                client.get("/api/venue/$venueA/support/threads/$firstThreadId?bookingId=$secondBookingId") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $managerAToken") }
+                }
+            assertEquals(HttpStatusCode.NotFound, wrongBooking.status, wrongBooking.bodyAsText())
+            assertEquals(readsBeforeOpen, tableCount(jdbcUrl, "support_thread_reads"))
+            assertEquals(2, unreadCount("/api/venue/$venueA/support/unread-count", managerAToken).second)
             val openExact =
                 client.get(
                     "/api/venue/$venueA/support/threads/$firstThreadId" +
-                        "?threadTypes=BOOKING_THREAD,VENUE_CHAT",
+                        "?threadTypes=BOOKING_THREAD,VENUE_CHAT&bookingId=$firstBookingId",
                 ) {
                     headers { append(HttpHeaders.Authorization, "Bearer $managerAToken") }
                 }

@@ -261,13 +261,11 @@ Visibility:
 - Staff: visibility/actions follow RBAC; current docs allow booking view plus confirmed-only arrival/no-show.
 - Platform: no ordinary booking operations workspace by default.
 
-Queue filters:
-- pending;
-- confirmed;
-- proposed time / changed;
-- today;
-- overdue / needs action;
-- no-show / seated history.
+В Mini App «Все активные» показывает до 20 ближайших броней в двух группах. В «Требуют внимания» попадают ожидающие решения заявки, просроченные подтверждённые брони и брони с подтверждёнными сервером непрочитанными сообщениями. Остальные активные брони показаны в «Текущих». Просрочка в интерфейсе не меняет статус брони.
+
+«С непрочитанными» использует счётчики именно переписки брони. Счётчик уменьшается после чтения в этой переписке. Для Owner/Manager с правом управления «Завершённые» показывает до 50 последних отменённых и истёкших броней, посадок и неявок по времени обновления. Staff сохраняет доступ к активной очереди.
+
+Ссылка из брони открывает точную переписку или подсвечивает бронь в зале. Сервер сверяет пару «бронь → переписка» перед отметкой прочтения. Посадка начинается отдельным действием. Обратная ссылка ведёт к той же брони в текущем заведении. В истории доступны существующие переписки в пределах действующих прав.
 
 Card fields:
 - the same authoritative booking display label used by Guest, conversations and Telegram;
@@ -276,6 +274,7 @@ Card fields:
 - party size;
 - guest comment where safe;
 - status;
+- назначенный стол или отметка «Стол не назначен»;
 - arrival deadline;
 - last booking-chat message preview where implemented;
 - attendance/reminder response where implemented.

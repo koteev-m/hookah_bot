@@ -3,15 +3,29 @@ import { requestApi } from '../shared/api/request'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { append, el } from '../shared/ui/dom'
 import { renderHallPlan } from '../shared/ui/hallPlan'
+import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/bookingLabel'
+import { parsePositiveInt } from '../shared/parse'
 
 type Options = { root: HTMLDivElement | null; backendUrl: string; venueId: number; access: VenueAccessDto; userId: number | null; mode?: 'work' | 'settings' | 'rules' | 'bookings' }
 type Draft = { values: Record<string, string>; attempt?: SeatingCommand; selected?: number; form?: string; revision?: string; conflict?: string }
+
+function hallBookingLabel(booking: TableBooking, timezone: string) {
+  return bookingDisplayLabel({
+    bookingId: booking.id,
+    displayNumber: booking.displayNumber,
+    scheduledAtDisplay: venueDate(booking.scheduledAt, timezone)
+  })
+}
 
 export function renderVenueHall(options: Options) {
   const { root, backendUrl, venueId, access, userId } = options
   if (!root) return () => undefined
   root.replaceChildren()
   const mode = options.mode ?? 'work'
+  const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
+  const bookingTarget = mode === 'work' && parsePositiveInt(query.get('bookingVenue')) === venueId
+    ? parsePositiveInt(query.get('bookingId')) : null
+  let bookingFocused = false
   const manages = access.role === 'OWNER' || access.role === 'MANAGER'
   const key = userId ? `hookah:hall:${userId}:${venueId}:${mode}` : null
   let draft: Draft = { values: {} }
@@ -50,6 +64,11 @@ export function renderVenueHall(options: Options) {
     append(root, header, status, conflictNotice, content)
   } else {
     append(header, el('h2', { text: title }), status)
+    if (bookingTarget != null && access.permissions.includes('BOOKING_VIEW')) {
+      const back = el('a', { className: 'button-secondary', text: 'Вернуться к брони' })
+      back.href = `#/bookings?bookingId=${bookingTarget}&bookingVenue=${venueId}`
+      header.append(back)
+    }
     append(root, header, content, form)
   }
   const refresh = button('Обновить доступность', () => void load())
@@ -201,7 +220,7 @@ export function renderVenueHall(options: Options) {
     if (mode === 'settings') { renderSettings(state); return }
     content.append(el('p', { text: `Время заведения: ${state.timezone}. Будущая бронь не означает занятость сейчас.` }))
     if (mode === 'rules') { if (manages && !form.childElementCount) rulesForm(); return }
-    content.append(button('Добавить бронь', () => bookingForm()))
+    if (access.permissions.includes('BOOKING_MANUAL_CREATE')) content.append(button('Добавить бронь', () => bookingForm()))
     if (state.unresolvedBookings) content.append(el('p', { text: `Без назначенного стола: ${state.unresolvedBookings}. Перед включением выбора стола назначьте места действующим броням.` }))
     const switches = el('div', { className: 'button-row' }); append(switches, button('Список', () => { view = 'list'; render() }))
     if (state.rules.usePlan) switches.append(button('Схема', () => { view = 'plan'; render() }))
@@ -223,13 +242,42 @@ export function renderVenueHall(options: Options) {
       if (table.nextBooking) row.append(el('p', { text: `Ближайшая бронь: ${venueDate(table.nextBooking.scheduledAt, state.timezone)} — ${venueDate(table.nextBooking.agreedEndAt, state.timezone)}` }))
       row.append(button('Действия со столом', () => tableCard(table))); content.append(row)
     }
-    for (const booking of state.bookings.filter(b => b.status !== 'SEATED')) {
-      const row = el('section', { className: 'card' }); append(row, el('h3', { text: `Бронь #${booking.id} · ${booking.source === 'STAFF' ? 'Создана сотрудником' : 'Гостевая заявка'}` }), el('p', { text: `${booking.guestName ?? 'Гость'} · ${booking.partySize ?? '—'} гостей · ${booking.status}` }), el('p', { text: `${venueDate(booking.scheduledAt, state.timezone)} — ${venueDate(booking.agreedEndAt, state.timezone)}` }))
+    const activeBookings = state.bookings.filter(b => b.status !== 'SEATED')
+    if (bookingTarget != null && !activeBookings.some(booking => booking.id === bookingTarget)) {
+      content.prepend(el('p', { className: 'card', text: 'Эта бронь больше не ожидает посадки в зале.' }))
+    }
+    for (const booking of activeBookings) {
+      const row = el('section', { className: 'card' })
+      append(row,
+        el('h3', { text: hallBookingLabel(booking, state.timezone) }),
+        el('p', { text: `${booking.guestName ?? 'Гость'} · гостей: ${booking.partySize ?? '—'} · ${venueBookingStatusLabel(booking.status)}` }),
+        el('p', { text: booking.source === 'STAFF' ? 'Создана сотрудником' : 'Гостевая заявка' })
+      )
+      if (booking.agreedEndAt) row.append(el('p', { text: `Согласовано до: ${venueDate(booking.agreedEndAt, state.timezone)}` }))
+      row.dataset.hallBookingId = String(booking.id)
       if (booking.phone) row.append(el('p', { text: booking.phone }))
       if (booking.comment) row.append(el('p', { text: booking.comment }))
-      if (booking.status === 'CONFIRMED') row.append(button('Посадить по брони', () => bookingForm(undefined, booking, true)))
+      if (booking.status === 'CONFIRMED') row.append(button('Посадить по брони', () => {
+        bookingForm(undefined, booking, true)
+        if (draft.form !== 'seat-booking' || draft.selected !== booking.id) return
+        const heading = form.querySelector('h3')
+        if (heading) {
+          heading.tabIndex = -1
+          heading.focus({ preventScroll: true })
+          heading.scrollIntoView({ block: 'start' })
+        }
+      }))
       if (manages) row.append(button('Назначить или изменить стол', () => bookingForm(undefined, booking)))
-      content.append(row)
+      if (booking.id === bookingTarget) {
+        row.classList.add('order-send-highlight')
+        content.prepend(row)
+        if (!bookingFocused) {
+          bookingFocused = true
+          row.tabIndex = -1
+          row.focus({ preventScroll: true })
+          row.scrollIntoView({ block: 'start' })
+        }
+      } else content.append(row)
     }
     if (draft.form && !form.childElementCount && !draft.attempt) restoreForm()
   }
@@ -715,6 +763,7 @@ export function renderVenueHall(options: Options) {
   function bookingForm(table?: HallTable, booking?: TableBooking, seating = false) {
     if (!state || !begin(seating ? (booking ? 'seat-booking' : 'seat') : booking ? 'assign' : 'booking', booking?.id ?? table?.id, booking ? String(booking.revision) : undefined)) return
     form.append(el('h3', { text: seating ? 'Посадка гостей' : booking ? 'Назначение стола' : 'Добавить согласованную бронь' }))
+    if (booking) form.append(el('p', { text: hallBookingLabel(booking, state.timezone) }))
     const tableSelect = select('Стол для гостей', 'tableId', [['', 'Без гарантии конкретного стола'], ...state.tables.filter(t => t.active).map(t => [String(t.id), `№${t.number}, мест: ${t.capacity ?? 'неизвестно'}`] as [string, string])], String(booking?.tableId ?? table?.id ?? ''))
     const local = (v: string | null) => v ? new Intl.DateTimeFormat('sv-SE', { timeZone: state!.timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(v)).replace(' ', 'T') : ''
     const start = seating ? null : input('Начало (время заведения)', 'localStart', local(booking?.scheduledAt ?? null), 'datetime-local')

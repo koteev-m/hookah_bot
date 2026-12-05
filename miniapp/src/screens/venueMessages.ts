@@ -17,7 +17,7 @@ import {
   bookingThreadLoading,
   type BookingThreadReconciliationState
 } from '../shared/bookingThreadReconciliation'
-import { bookingDisplayLabel } from '../shared/ui/bookingLabel'
+import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/bookingLabel'
 import { append, el, on } from '../shared/ui/dom'
 import { showToast } from '../shared/ui/toast'
 
@@ -29,6 +29,7 @@ type VenueMessagesOptions = {
   access: VenueAccessDto
   screenMode: 'bookingMessages' | 'supportTickets'
   initialThreadId?: number | null
+  initialBookingId?: number
   onConversationUnreadChanged?: () => void
 }
 
@@ -225,6 +226,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     access,
     screenMode,
     initialThreadId,
+    initialBookingId,
     onConversationUnreadChanged
   } = options
   if (!root) return () => undefined
@@ -447,7 +449,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     }
     const result = await venueGetSupportThread(
       backendUrl,
-      { venueId, threadId, threadTypes: copy.threadTypes },
+      { venueId, threadId, threadTypes: copy.threadTypes, bookingId: canLoadExactInitialTarget ? initialBookingId : undefined },
       deps,
       controller.signal
     )
@@ -468,6 +470,8 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     if (
       exactThread.threadId !== threadId ||
       exactThread.venueId !== venueId ||
+      (canLoadExactInitialTarget && initialBookingId != null &&
+        (exactThread.threadType !== 'BOOKING_THREAD' || exactThread.bookingId !== initialBookingId)) ||
       !copy.threadTypes.some((threadType) => threadType === exactThread.threadType) ||
       (exactThread.threadType === 'BOOKING_THREAD' &&
         (!Number.isSafeInteger(exactThread.bookingId) || (exactThread.bookingId ?? 0) <= 0)) ||
@@ -521,7 +525,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     const meta = el('p', {
       className: 'venue-order-sub',
       text: thread.booking
-        ? `${guestDisplay(thread)} · ${formatDateTime(thread.booking.scheduledAt)} · гостей: ${thread.booking.partySize ?? '—'} · ${thread.booking.status ?? ''}`
+        ? `${guestDisplay(thread)} · гостей: ${thread.booking.partySize ?? '—'} · ${venueBookingStatusLabel(thread.booking.status)}`
         : `${guestDisplay(thread)} · ${thread.tableLabel ?? thread.orderDisplayLabel ?? thread.title} · ${thread.assigneeScope === 'PLATFORM' ? 'Передано платформе' : 'В работе заведения'}`
     })
     const resolved = isResolvedThread(thread)
@@ -572,6 +576,14 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
       append(actions, reopenButton)
     }
     append(card, title, meta, messagesList, lifecycleBanner, textarea, status, transferConfirm, actions)
+    if (bookingMessage && thread.bookingId != null && access.permissions.includes('BOOKING_VIEW')) {
+      const bookingLink = el('a', {
+        className: 'button-small button-secondary venue-booking-link',
+        text: thread.bookingId === initialBookingId ? 'Вернуться к брони' : 'Открыть бронь'
+      })
+      bookingLink.href = `#/bookings?bookingId=${thread.bookingId}&bookingVenue=${venueId}`
+      meta.after(bookingLink)
+    }
     refs.detail.replaceChildren(card)
 
     submitButton.hidden = !canReply || resolved || closed || platformScoped

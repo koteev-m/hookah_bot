@@ -1662,6 +1662,32 @@ class VenueBookingRoutesTest {
                     noShowResponse.bodyAsText(),
                 ).jsonObject.getValue("status").jsonPrimitive.content,
             )
+
+            suspend fun readBookings(
+                query: String,
+                token: String,
+                targetVenueId: Long = venueId,
+            ) = client.get("/api/venue/bookings?venueId=$targetVenueId&$query") {
+                headers { append(HttpHeaders.Authorization, "Bearer $token") }
+            }
+
+            val history = readBookings("view=history", managerToken)
+            assertEquals(HttpStatusCode.OK, history.status)
+            assertEquals(
+                setOf(seatedId.toString(), noShowId.toString()),
+                json.parseToJsonElement(history.bodyAsText()).jsonObject.getValue("items").jsonArray.map {
+                    it.jsonObject.getValue("bookingId").jsonPrimitive.content
+                }.toSet(),
+            )
+            assertEquals(HttpStatusCode.Forbidden, readBookings("view=history", staffToken).status)
+            assertEquals(HttpStatusCode.NotFound, readBookings("bookingId=$seatedId", staffToken).status)
+            assertEquals(HttpStatusCode.OK, readBookings("bookingId=$bookingId", staffToken).status)
+            assertEquals(HttpStatusCode.OK, readBookings("bookingId=$seatedId", managerToken).status)
+
+            val otherVenueId = seedVenue(jdbcUrl)
+            seedVenueMember(jdbcUrl, otherVenueId, MANAGER_ID, "MANAGER")
+            val foreignBooking = readBookings("bookingId=$seatedId", managerToken, otherVenueId)
+            assertEquals(HttpStatusCode.NotFound, foreignBooking.status)
         }
 
     @Test

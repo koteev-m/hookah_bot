@@ -133,6 +133,7 @@ private data class VenueBookingDto(
     val comment: String? = null,
     val guestDisplayName: String? = null,
     val lastGuestConfirmationAt: String? = null,
+    val canceledByRole: String? = null,
     val reminderHistory: List<VenueBookingReminderDto> = emptyList(),
 )
 
@@ -180,7 +181,32 @@ fun Route.venueBookingRoutes(
             if (!permissions.contains(VenuePermission.BOOKING_VIEW)) {
                 throw ForbiddenException()
             }
-            val bookings = guestBookingRepository.listActiveByVenue(venueId = venueId)
+            val query = call.request.queryParameters
+            val canManage = VenuePermission.BOOKING_MANAGE in permissions
+            val history =
+                when (query["view"]) {
+                    null -> false
+                    "history" -> true
+                    else -> throw InvalidInputException("Invalid booking view")
+                }
+            if (history && !canManage) throw ForbiddenException()
+            val bookingId =
+                query["bookingId"]?.let {
+                    it.toLongOrNull()?.takeIf { id -> id > 0 } ?: throw InvalidInputException("Invalid bookingId")
+                }
+            val bookings =
+                when {
+                    bookingId != null -> {
+                        val booking =
+                            guestBookingRepository.findByVenue(bookingId, venueId) ?: throw NotFoundException()
+                        if (!canManage && booking.status !in GuestBookingRepository.ACTIVE_STATUSES) {
+                            throw NotFoundException()
+                        }
+                        listOf(booking)
+                    }
+                    history -> guestBookingRepository.listCompletedByVenue(venueId)
+                    else -> guestBookingRepository.listActiveByVenue(venueId)
+                }
             val reminders = guestBookingRepository.listReminderHistory(venueId, bookings.map { it.id })
             val zoneId = venueSettingsRepository.resolveZoneId(venueId, defaultBookingDisplayZoneId())
             val holdMinutes = guestBookingRepository.getHoldMinutes(venueId)
@@ -487,6 +513,7 @@ private fun BookingRecord.toVenueBookingDto(
         comment = comment,
         guestDisplayName = guestDisplayName,
         lastGuestConfirmationAt = lastGuestConfirmationAt?.let { formatBookingNotificationTime(it, zoneId) },
+        canceledByRole = canceledByRole?.takeIf { status == BookingStatus.CANCELED },
         reminderHistory =
             reminderHistory.map {
                 VenueBookingReminderDto(

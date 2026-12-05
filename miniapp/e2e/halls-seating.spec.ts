@@ -576,7 +576,7 @@ test('hall conflict draft survives real Venue router Telegram BackButton and rel
   await page.route('**/api/**', r => {
     const path = new URL(r.request().url()).pathname
     if (!path.startsWith('/api/')) return r.fallback()
-    if (path === '/api/venue/me') return r.fulfill({ json: { userId: 1001, venues: [{ venueId: 1, venueName: 'Synthetic', venueStatus: 'PUBLISHED', role: 'OWNER', permissions: ['TABLE_VIEW', 'TABLE_MANAGE', 'BOOKING_VIEW'] }] } })
+    if (path === '/api/venue/me') return r.fulfill({ json: { userId: 1001, venues: [{ venueId: 1, venueName: 'Synthetic', venueStatus: 'PUBLISHED', role: 'OWNER', permissions: ['TABLE_VIEW', 'TABLE_MANAGE', 'BOOKING_VIEW', 'BOOKING_MANUAL_CREATE'] }] } })
     if (path === '/api/venue/1/hall') return r.fulfill({ json: state })
     if (path === '/api/venue/1/hall/commands') { posts++; return r.fulfill({ status: 409, json: { error: { message: 'Стол зарезервирован.' } } }) }
     return r.fulfill({ json: { unreadCount: 0, calls: [], items: [], linked: false } })
