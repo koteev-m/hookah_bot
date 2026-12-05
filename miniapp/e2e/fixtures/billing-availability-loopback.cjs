@@ -43,7 +43,7 @@ async function run() {
     await withRole(browser, fixtureOwner, async page => {
       for (const id of [101, 102, 103]) {
         await page.goto(venueUrl(id, 'dashboard'))
-        await expect(page.getByText(published).first()).toBeVisible()
+        await expect(page.locator('.venue-header .app-subtitle')).toHaveText(/Опубликовано$/)
         await expect(page.getByText(available).first()).toBeVisible()
       }
       for (const id of [104, 106, 107, 108]) {
@@ -51,7 +51,7 @@ async function run() {
         await expect(page.getByText(unavailable).first()).toBeVisible()
       }
       await page.goto(venueUrl(105, 'dashboard'))
-      await expect(page.getByText(published).first()).toBeVisible()
+      await expect(page.locator('.venue-header .app-subtitle')).toHaveText(/Опубликовано$/)
       await expect(page.getByText('Доступность для гостей: Не подтверждена', { exact: true })).toBeVisible()
       await page.goto(venueUrl(104, 'subscription'))
       await expect(page.getByText(published).first()).toBeVisible()

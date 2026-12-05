@@ -1,8 +1,9 @@
 import type { DashboardSnapshot } from '../shared/api/venueDashboardApi'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
-import { venueAttentionHref, type VenueMonitor } from '../shared/venueEventMonitor'
+import type { VenueMonitor } from '../shared/venueEventMonitor'
 import { append, el } from '../shared/ui/dom'
 import { guestAvailabilityRows, publicationRow } from '../shared/ui/venueAvailability'
+import { buildVenueHomeTables, venueHomeHref, type VenueHomePosition } from './venueHomeTables'
 
 export type VenueDashboardOptions = {
   root: HTMLDivElement | null
@@ -11,6 +12,7 @@ export type VenueDashboardOptions = {
   venueId: number
   access: VenueAccessDto
   monitor?: VenueMonitor | null
+  position?: VenueHomePosition
   canAccessRoute: (route: 'hall' | 'settings' | 'menu' | 'tables' | 'staff' | 'guest-preview' | 'orders' | 'bookings' | 'calls' | 'messages' | 'extensions' | 'shifts' | 'chat' | 'accounting' | 'subscription') => boolean
 }
 
@@ -51,9 +53,8 @@ function buildVenueHome(options: VenueDashboardOptions, venueState: HTMLElement)
 }
 
 export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
-  const { root, access, monitor, canAccessRoute } = options
+  const { root, access, monitor, canAccessRoute, venueId, backendUrl, position = {} } = options
   if (!root) return () => undefined
-  const summary = el('div', { className: 'venue-dashboard-cards' })
   const venueState = el('div', { className: 'venue-owner-context' })
   const venueFacts = el('div', { className: 'venue-availability' })
   venueState.append(venueFacts)
@@ -72,66 +73,81 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     const key = JSON.stringify([status, availability, billing])
     if (key === renderedVenueState) return
     renderedVenueState = key
-    venueFacts.replaceChildren(publicationRow(status), ...guestAvailabilityRows(availability, status, billing))
+    const publication = status?.trim().toUpperCase() === access.venueStatus?.trim().toUpperCase()
+      ? [] : [publicationRow(status)]
+    venueFacts.replaceChildren(...publication, ...guestAvailabilityRows(availability, status, billing))
+    venueFacts.hidden = !venueFacts.childElementCount
   }
   renderVenueState(null)
-  root.replaceChildren(...(access.venueStatus === 'DRAFT' ? [home, summary] : [summary, home]))
   if (!operational) {
+    root.replaceChildren(home)
     return monitor?.subscribe(renderVenueState) ?? (() => undefined)
   }
-  const refresh = el('button', { className: 'button-secondary', text: 'Обновить обзор' })
+  const overview = el('section', { className: 'venue-home-overview' })
+  const summary = el('div', { className: 'venue-dashboard-cards' })
+  const status = el('p', { className: 'venue-home-status' })
+  status.setAttribute('role', 'status')
+  const refresh = el('button', { className: 'button-secondary button-small', text: 'Обновить обзор' })
+  refresh.type = 'button'
   refresh.onclick = () => monitor?.refresh()
-  root.append(refresh)
-  if (!monitor) { summary.append(el('p', { text: 'Оперативные данные пока недоступны.' })); return () => undefined }
-  let extrasOpen = false
-  let renderedSnapshotKey: string | undefined
-  return monitor.subscribe(snapshot => {
-    const key = JSON.stringify(snapshot ? { ...snapshot, refreshedAt: '' } : null)
-    if (key === renderedSnapshotKey) return
-    renderedSnapshotKey = key
-    renderVenueState(snapshot)
-    const focused = document.activeElement instanceof HTMLElement && summary.contains(document.activeElement)
-      ? document.activeElement : null
-    const focusedKey = focused?.closest('a')?.dataset.dashboardKey
-    const focusedHref = focused?.closest('a')?.getAttribute('href')
-    const focusedExtras = focused?.tagName === 'SUMMARY'
-    summary.replaceChildren()
-    let cardCount = 0
-    const extras = el('details', { className: 'venue-dashboard-extras' }); extras.open = extrasOpen
-    extras.append(el('summary', { text: 'Остальные показатели заведения' }))
-    extras.ontoggle = () => { extrasOpen = extras.open }
-    const card = (route: Parameters<typeof canAccessRoute>[0], title: string, value: string) => {
-      if (!canAccessRoute(route)) return
-      const link = el('a', { className: 'card venue-dashboard-card' }); link.href = `#/${route}`; link.dataset.dashboardKey = title
-      append(link, el('strong', { text: title }), el('span', { text: value })); (cardCount++ < 3 ? summary : extras).append(link)
-    }
-    const count = (value: number | null | undefined) => value == null ? 'Нет подтверждённых данных' : String(value)
-    card('orders', 'Новые заказы и дозаказы', snapshot ? `${snapshot.attention.filter(e => e.orderId != null).length}${snapshot.attentionComplete ? '' : ' в неполном списке — мониторинг ограничен'}` : '—')
-    card('calls', 'Новые вызовы:', snapshot ? `${snapshot.attention.filter(e => e.callId != null).length}${snapshot.attentionComplete ? '' : ' в неполном списке — мониторинг ограничен'}` : '—')
-    card('bookings', 'Бронирования, ожидающие ответа', count(snapshot?.bookingsPending))
-    card('orders', 'Активные заказы', count(snapshot?.activeOrders))
-    card('calls', 'Вызовы в работе', count(snapshot?.callsInWork))
-    if (snapshot?.bookingsUpcoming != null) card('bookings', 'Подтверждённые будущие брони · отдельно от срочных задач', String(snapshot.bookingsUpcoming))
-    card('hall', 'Посадка за столами', snapshot && snapshot.occupiedTables != null && snapshot.activeTables != null
-      ? `Занято: ${snapshot.occupiedTables}. Активных столов: ${snapshot.activeTables}. Физическая посадка, без предположений по заказам.` : 'Нет подтверждённых данных')
-    card('accounting', 'Учётная смена', !snapshot ? '—' : snapshot.accountingOpenedAt
-      ? snapshot.accountingOpenedAtDisplay ? `Открыта ${snapshot.accountingOpenedAtDisplay}` : 'Смена открыта' : 'Нет открытой учётной смены. Первая реальная операция откроет её автоматически.')
-    card('menu', 'Стоп-лист', snapshot && snapshot.unavailableItems != null && snapshot.unavailableOptions != null
-      ? `Недоступно позиций: ${snapshot.unavailableItems}; вариантов: ${snapshot.unavailableOptions}` : 'Нет подтверждённых данных')
-    if (access.permissions.includes('STAFF_CHAT_LINK')) card('chat', 'Чат персонала:', !snapshot || snapshot.staffChatLinked == null ? 'Нет подтверждённых данных' : snapshot.staffChatLinked ? 'привязан' : 'не привязан — откройте настройки чата')
-    if (snapshot?.attention.length) {
-      const preview = el('section', { className: 'card venue-task-preview' }); preview.append(el('h3', { text: 'Ближайшие задачи' }))
-      snapshot.attention.slice(0, 3).forEach(task => {
-        const link = el('a', { text: task.kind === 'BOOKING_PENDING' ? 'Бронь ожидает решения' : task.kind === 'BOOKING_MESSAGE' ? 'Сообщение по брони' : task.kind === 'ORDER_SEND_UNKNOWN' ? 'Новые позиции · счёт не определён' : task.kind === 'BATCH_ADDED' ? 'Дозаказ · новые позиции' : task.callId ? 'Вызов гостя' : 'Первый заказ' })
-        link.dataset.dashboardKey = task.id
-        const href = venueAttentionHref(task)
-        if (href) link.href = href; else link.setAttribute('aria-disabled', 'true')
-        preview.append(link)
-      }); summary.prepend(preview)
-    }
-    if (extras.children.length > 1) summary.append(extras)
-    if (focusedHref) Array.from(summary.querySelectorAll<HTMLAnchorElement>('a')).find(link => focusedKey ? link.dataset.dashboardKey === focusedKey : link.getAttribute('href') === focusedHref)?.focus({ preventScroll: true })
-    else if (focusedExtras) extras.querySelector('summary')?.focus({ preventScroll: true })
-    extras.append(el('p', { className: 'venue-alert-help' , text: 'Учётная смена, стоимость выполненных заказов и внешние оплаты имеют разные основания. Денежные показатели открываются в соответствующих разделах.' }))
+  const top = el('div', { className: 'venue-home-overview-heading' })
+  append(top, el('h2', { text: 'Ожидают действия' }), refresh)
+  append(overview, top, summary, status)
+  const tables = buildVenueHomeTables({
+    base: backendUrl, venueId, position,
+    canViewHall: canAccessRoute('hall'), canViewBookings: canAccessRoute('bookings'),
+    canViewMessages: canAccessRoute('messages'), canViewCalls: canAccessRoute('calls'), canViewOrders: canAccessRoute('orders')
   })
+  const extras = el('details', { className: 'venue-dashboard-extras' })
+  extras.append(el('summary', { text: 'Остальные показатели заведения' }))
+  type Counter = (snapshot: DashboardSnapshot | null) => string
+  const indicators: Array<{ value: HTMLElement; counter: Counter }> = []
+  const card = (target: HTMLElement, route: Parameters<typeof canAccessRoute>[0], title: string, counter: Counter) => {
+    if (!canAccessRoute(route)) return
+    const link = el('a', { className: 'card venue-dashboard-card' })
+    link.href = venueHomeHref(`#/${route}`, venueId)
+    const value = el('span')
+    append(link, el('strong', { text: title }), value)
+    target.append(link)
+    indicators.push({ value, counter })
+  }
+  const count = (value: number | null | undefined) => value == null ? '—' : String(value)
+  const sampledCount = (snapshot: DashboardSnapshot | null, total: number) =>
+    !snapshot || !snapshot.attentionComplete && total === 0 ? '—' : snapshot.attentionComplete ? String(total) : `${total} в списке`
+  card(summary, 'orders', 'Новые заказы и дозаказы', s => sampledCount(s, s?.attention.filter(e => e.orderId != null).length ?? 0))
+  card(summary, 'bookings', 'Брони ждут решения', s => count(s?.bookingsPending))
+  card(summary, 'calls', 'Новые вызовы:', s => s?.monitoringVersion === 3
+    ? sampledCount(s, s.attention.filter(e => e.callId != null && !e.billRequest).length) : '—')
+  card(summary, 'calls', 'Запросы счёта', s => s?.monitoringVersion === 3
+    ? sampledCount(s, s.attention.filter(e => e.callId != null && e.billRequest).length) : '—')
+  card(extras, 'orders', 'Активные заказы', s => count(s?.activeOrders))
+  card(extras, 'calls', 'Вызовы в работе', s => count(s?.callsInWork))
+  card(extras, 'bookings', 'Подтверждённые будущие брони · отдельно от срочных задач', s => count(s?.bookingsUpcoming))
+  card(extras, 'hall', 'Посадка за столами', s => s?.occupiedTables != null && s.activeTables != null
+    ? `Занято: ${s.occupiedTables}. Активных столов: ${s.activeTables}.` : '—')
+  card(extras, 'accounting', 'Учётная смена', snapshot => !snapshot ? '—' : snapshot.accountingOpenedAt
+      ? snapshot.accountingOpenedAtDisplay ? `Открыта ${snapshot.accountingOpenedAtDisplay}` : 'Смена открыта' : 'Нет открытой учётной смены. Первая реальная операция откроет её автоматически.')
+  card(extras, 'menu', 'Стоп-лист', s => s?.unavailableItems != null && s.unavailableOptions != null
+    ? `Недоступно позиций: ${s.unavailableItems}; вариантов: ${s.unavailableOptions}` : '—')
+  if (access.permissions.includes('STAFF_CHAT_LINK')) card(extras, 'chat', 'Чат персонала:', s => s?.staffChatLinked == null
+    ? '—' : s.staffChatLinked ? 'привязан' : 'не привязан — откройте настройки чата')
+  extras.hidden = extras.children.length === 1
+  root.replaceChildren(...(access.venueStatus === 'DRAFT'
+    ? [home, overview, tables.area, extras] : [overview, tables.area, home, extras]))
+  const update = (snapshot: DashboardSnapshot | null, stale: boolean) => {
+    renderVenueState(snapshot)
+    for (const { value, counter } of indicators) {
+      const text = counter(stale ? null : snapshot)
+      if (value.textContent !== text) value.textContent = text
+    }
+    const message = stale ? 'Обзор событий устарел. Обновите данные.'
+      : !snapshot ? 'Оперативные данные пока недоступны.'
+        : !snapshot.attentionComplete ? 'Список событий неполный. Откройте очередь.'
+          : 'Заказы считаются по отправкам. Запросы счёта показаны отдельно от вызовов.'
+    if (status.textContent !== message) status.textContent = message
+    tables.update(snapshot, stale)
+  }
+  update(null, false)
+  const unsubscribe = monitor?.subscribe(update)
+  return () => { unsubscribe?.(); tables.dispose() }
 }

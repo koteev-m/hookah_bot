@@ -113,10 +113,15 @@ class VenueDashboardRoutesTest {
                     assertEquals(3, current.monitoringVersion)
                     assertEquals("ORDER_CREATED", current.attention.single { it.id == "batch:$personal" }.kind)
                     assertEquals("BATCH_ADDED", current.attention.single { it.id == "batch:$extra" }.kind)
+                    assertEquals(setOf(first, extra, personal), current.attention.mapNotNull { it.batchId }.toSet())
+                    assertTrue(current.attention.filter { it.batchId != null }.all { it.tableId == tables[0] })
                     assertEquals(listOf(booking), current.attention.mapNotNull { it.bookingId })
+                    assertEquals(null, current.attention.single { it.bookingId == booking }.tableId)
                     assertTrue(repo.snapshot(venue, STAFF, 3).attention.none { it.bookingId != null })
                     assertTrue(
-                        repo.snapshot(venue, OWNER).attention.none { it.bookingId != null || it.batchId != null },
+                        repo.snapshot(venue, OWNER).attention.none {
+                            it.bookingId != null || it.batchId != null || it.tableId != null
+                        },
                     )
                     c.write("UPDATE bookings SET status='CONFIRMED' WHERE id=?", booking)
                     assertTrue(repo.snapshot(venue, OWNER, 3).attention.none { it.bookingId == booking })
@@ -157,10 +162,9 @@ class VenueDashboardRoutesTest {
                     assertTrue(repo.snapshot(venue, OWNER, 3).attention.none { it.kind == "BOOKING_MESSAGE" })
                     val bill = c.dashboardCall(venue, tables[0])
                     c.write("UPDATE staff_calls SET reason='BILL' WHERE id=?", bill)
-                    assertEquals(
-                        true,
-                        repo.snapshot(venue, OWNER, 3).attention.single { it.callId == bill }.billRequest,
-                    )
+                    val billEvent = repo.snapshot(venue, OWNER, 3).attention.single { it.callId == bill }
+                    assertTrue(billEvent.billRequest)
+                    assertEquals(tables[0], billEvent.tableId)
                 }
             }
         }
@@ -269,6 +273,7 @@ class VenueDashboardRoutesTest {
                     val upgraded = Json.decodeFromString<VenueDashboardSnapshot>(upgradedResponse.bodyAsText())
                     assertEquals(3, upgraded.monitoringVersion)
                     assertEquals(2, upgraded.attention.count { it.batchId != null })
+                    assertTrue(upgraded.attention.all { it.tableId == tables[0] })
                     assertTrue(upgraded.attention.filter { it.batchId != null }.all { it.kind == "ORDER_SEND_UNKNOWN" })
                     assertEquals(
                         HttpStatusCode.BadRequest,

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { DashboardSnapshot } from '../src/shared/api/venueDashboardApi'
+import type { HallState, HallTable, TableBooking } from '../src/shared/api/seating'
 import httpContract from './fixtures/venue-dashboard-http.json' with { type: 'json' }
 import { writeFileSync } from 'node:fs'
 
@@ -14,8 +15,9 @@ function empty(venueId = 1, role = 'OWNER', userId = 103): DashboardSnapshot {
     accountingOpenedAt: null, staffChatLinked: role === 'STAFF' ? null : true, venueStatus: 'PUBLISHED',
     subscriptionStatus: role === 'OWNER' ? 'PAST_DUE' : null, refreshedAt: '2026-11-09T08:00:00Z' }
 }
-async function fixture(page: Page, initial = empty()) {
+async function fixture(page: Page, initial = empty(), initialHall?: HallState) {
   let snapshot = initial
+  let hall = initialHall
   let fail = 0
   let requests = 0
   let mutations = 0
@@ -57,10 +59,11 @@ async function fixture(page: Page, initial = empty()) {
     if (path === '/api/venue/me') {
       meRequests++
       const body = { userId: snapshot.userId, venues: [1, 2].map(venueId => ({ venueId, role: snapshot.role,
-        permissions: snapshot.role === 'STAFF' ? permissions.filter(p => p !== 'STAFF_CHAT_LINK') : permissions, venueName: `Заведение ${venueId}`, venueStatus: 'PUBLISHED' })) }
+        permissions: snapshot.role === 'STAFF' ? snapshot.permissions.filter(p => p !== 'STAFF_CHAT_LINK') : snapshot.permissions, venueName: `Заведение ${venueId}`, venueStatus: 'PUBLISHED' })) }
       if (meDelay) await meDelay
       return route.fulfill({ json: body })
     }
+    if (/\/hall$/.test(path) && hall) return route.fulfill({ json: hall })
     if (/\/dashboard$/.test(path)) {
       requests++
       const captured = structuredClone(snapshot)
@@ -77,7 +80,7 @@ async function fixture(page: Page, initial = empty()) {
   })
   await page.goto('dashboard-test?venueId=1#/dashboard')
   await expect(page.getByRole('button', { includeHidden: true, name: /Требуют внимания: \d/ })).toBeVisible()
-  return { set(value: DashboardSnapshot) { snapshot = value }, fail(status: number) { fail = status }, requests: () => requests,
+  return { set(value: DashboardSnapshot) { snapshot = value }, setHall(value: HallState) { hall = value }, fail(status: number) { fail = status }, requests: () => requests,
     mutations: () => mutations, hold(promise: Promise<void> | null) { delay = promise },
     holdMe(promise: Promise<void> | null) { meDelay = promise }, meRequests: () => meRequests }
 }
@@ -110,7 +113,8 @@ for (const role of ['MANAGER', 'STAFF'] as const) {
       guestAvailability: { available: false, reason: 'GUEST_ACCESS_RESTRICTED' }
     })
     const facts = page.locator('.venue-availability')
-    await expect(facts.getByText('Публикация: Опубликовано')).toBeVisible()
+    await expect(page.locator('.venue-header .app-subtitle')).toHaveText(/Опубликовано$/)
+    await expect(facts.getByText('Публикация: Опубликовано')).toHaveCount(0)
     await expect(facts.getByText('Доступность для гостей: Недоступно')).toBeVisible()
     await expect(facts.getByText('Причина: Доступ для гостей ограничен. Обратитесь к владельцу заведения.')).toBeVisible()
     await expect(page.getByText(/Статус подписки|Оплачено до|Счёт #/)).toHaveCount(0)
@@ -129,7 +133,7 @@ test('first connection is silent, first batch and append of one order plus calls
     attention: [event('batch:1'), event('batch:2', 'BATCH_ADDED'), { ...event('batch:3'), orderId: 20 }, event('call:7', 'STAFF_CALL_CREATED'), event('call:8', 'STAFF_CALL_CREATED')], activeOrders: 2 }
   api.set(next); await refresh(page)
   await expect(page.getByRole('button', { includeHidden: true, name: 'Требуют внимания: 5', exact: true })).toBeVisible()
-  await expect(page.getByRole('link', { includeHidden: true, name: /Первый заказ/ }).last()).toHaveAttribute('href', '#/orders/20')
+  await expect(page.locator('.venue-alert-dialog [data-event-id="batch:3"]').getByRole('link', { includeHidden: true, name: /Первый заказ/ })).toHaveAttribute('href', '#/orders/20')
   await expect.poll(() => tones(page)).toBe(2)
   await refresh(page); await expect.poll(() => tones(page)).toBe(2)
   await openTasks(page); await page.locator('.venue-alert-dialog').getByRole('link', { includeHidden: true, name: /Дозаказ/ }).first().click()
@@ -695,4 +699,261 @@ for (const width of [360, 390, 1440]) test(`operations compact alerts and single
     expect(compatibility.pending).toBeNull()
     expect(compatibility.complete.bookingReceipts['booking:900'].sounds).toBe(1)
   }
+})
+
+const homeBooking = (id: number, tableId: number | null, status: string): TableBooking => ({
+  id, tableId, displayNumber: id - 50, status, scheduledAt: '2030-08-10T18:00:00Z', agreedEndAt: null,
+  partySize: 2, source: 'GUEST', guestName: null, phone: null, comment: null, createdBy: null, revision: 1
+})
+const homeTable = (id: number, hallId: number, number: number, state = 'FREE'): HallTable => ({
+  id, number, hallId, capacity: 4, active: true, revision: 1, state, layout: null, reason: null, nextBooking: null, seating: null
+})
+const homeHall: HallState = {
+  venueId: 1, timezone: 'Europe/Moscow',
+  rules: { revision: 1, usePlan: true, guestTableChoice: false, limitDuration: false, durationMinutes: 120, bufferMinutes: 0 },
+  halls: [
+    { id: 1, name: 'Основной зал', active: true, revision: 1, planId: null, planWidth: null, planHeight: null },
+    { id: 2, name: 'Терраса', active: true, revision: 1, planId: 'plan', planWidth: 600, planHeight: 330 }
+  ],
+  tables: [
+    homeTable(11, 1, 3, 'OCCUPIED'),
+    { ...homeTable(12, 2, 3), layout: { x: .5, y: .5, width: .65, height: .55, shape: 'RECTANGLE', rotation: 0 } },
+    homeTable(13, 2, 7)
+  ],
+  bookings: [homeBooking(53, 12, 'CONFIRMED'), homeBooking(54, null, 'PENDING')],
+  unresolvedBookings: 1, imageUploadAvailable: false
+}
+const homeSnapshot: DashboardSnapshot = {
+  ...empty(), permissions: [...permissions, 'BOOKING_MANAGE', 'SUPPORT_MANAGE'],
+  monitoringVersion: 3, refreshedAt: '2030-08-10T16:00:00Z', bookingsPending: 1,
+  attention: [
+    { ...event('batch:21', 'BATCH_ADDED'), batchId: 21, tableId: 12 },
+    { ...event('batch:22', 'BATCH_ADDED'), batchId: 22, tableId: 12 },
+    { ...event('call:7', 'STAFF_CALL_CREATED'), tableId: 12 },
+    { ...event('call:8', 'STAFF_CALL_CREATED'), tableId: 12, billRequest: true },
+    { id: 'booking:54', kind: 'BOOKING_PENDING', bookingId: 54, orderId: null, callId: null, tableNumber: 0,
+      scheduledAt: '2030-08-10T18:00:00Z', createdAt: '2030-08-10T15:00:00Z' }
+  ]
+}
+
+test('venue home shows separate table facts and returns to the same overview after exact operations', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const api = await fixture(page, homeSnapshot, homeHall)
+  let planGate: Promise<void> | null = null
+  const plan = async (failed: boolean) => {
+    await page.route('**/api/venue/1/hall/2/plans/plan', async route => {
+      if (planGate) await planGate
+      return failed ? route.fulfill({ status: 503 })
+        : route.fulfill({ contentType: 'image/png',
+            body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64') })
+    })
+  }
+  await plan(false)
+  await page.route('**/api/venue/orders/10?*', route => route.fulfill({ json: { order: {
+    orderId: 10, tableNumber: 3, createdAt: homeSnapshot.refreshedAt, status: 'new',
+    bill: { currency: 'RUB', grossTotalMinor: 0, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
+      loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 0, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] },
+    batches: [21, 22].map(batchId => ({ batchId, status: 'new', tabId: batchId + 100,
+      tabDisplayLabel: `Личный счёт №${batchId + 100}`, items: [], promotionDiscounts: [] }))
+  } } }))
+  await page.route('**/api/venue/1/staff-calls?*', route => route.fulfill({ json: { items: [{
+    id: 8, tableId: 12, tableNumber: 3, reason: 'BILL', status: 'NEW', createdAt: homeSnapshot.refreshedAt
+  }] } }))
+  await page.route('**/api/venue/bookings?*', route => route.fulfill({ json: { items: [{
+    bookingId: 54, venueId: 1, status: 'pending', scheduledAt: '2030-08-10T18:00:00Z',
+    scheduledAtDisplay: '10.08.2030, 21:00', displayNumber: 4, partySize: 2
+  }] } }))
+  await page.route('**/api/venue/1/support/booking-threads?*', route => route.fulfill({
+    json: { items: [{ bookingId: 54, status: 'NO_THREAD' }] }
+  }))
+  const screenshot = async (name: string) => {
+    if (browserName === 'webkit' && process.env.VENUE_HOME_SCREENSHOTS) {
+      await page.screenshot({ path: `${process.env.VENUE_HOME_SCREENSHOTS}/${name}.png`, scale: 'css' })
+    }
+  }
+  const overview = page.locator('.venue-home-overview')
+  await expect(overview.getByRole('link', { name: 'Новые заказы и дозаказы 2' })).toBeVisible()
+  await expect(overview.getByRole('link', { name: 'Брони ждут решения 1' })).toBeVisible()
+  await expect(overview.getByRole('link', { name: 'Новые вызовы: 1' })).toBeVisible()
+  await expect(overview.getByRole('link', { name: 'Запросы счёта 1' })).toBeVisible()
+  const halls = page.getByRole('combobox', { name: 'Зал для обзора' })
+  const table = page.locator('[data-home-table="12"]')
+  await expect(halls).toHaveValue('2')
+  await expect(halls.locator('option:checked')).toHaveText('Терраса · 4 действия ждут')
+  await expect(page.locator('.venue-alerts > .venue-alert-status')).toBeHidden()
+  await expect(page.locator('.venue-alerts > .venue-alert-sound')).toBeHidden()
+  await openTasks(page)
+  await expect(page.locator('.venue-alert-dialog').getByText(/Связь есть.*Последнее успешное обновление/)).toBeVisible()
+  await expect(page.locator('.venue-alert-dialog').getByText('Звук на этом устройстве: выключен.')).toBeVisible()
+  await page.keyboard.press('Escape')
+  for (const touchTarget of await overview.locator('a, button').all()) {
+    expect((await touchTarget.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+  }
+  await page.setViewportSize({ width: 360, height: 680 })
+  await expect(halls).toBeInViewport()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await halls.selectOption('1')
+  await expect(page.locator('[data-home-table="11"]')).toContainText('Занят')
+  await expect(page.locator('[data-home-table="11"] [data-home-event]')).toHaveCount(0)
+  await halls.selectOption('2')
+  await expect(table).toContainText('Свободен сейчас')
+  await expect(table).toContainText('Ближайшая бронь · Бронь №3 · 10.08.2030, 21:00')
+  await expect(table.locator('[data-home-event]')).toHaveCount(4)
+  await expect(page.locator('.venue-home-unassigned')).toContainText('Бронь №4')
+  await expect(page.locator('.venue-home-loose')).toBeHidden()
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await screenshot('01-overview')
+  await page.getByRole('button', { name: 'Схема', exact: true }).click()
+  const marker = page.getByRole('button', { name: 'Стол №3, Свободен сейчас, Отправки заказов: 2, Вызовы: 1, Запросы счёта: 1' })
+  await expect(marker).toBeVisible()
+  await expect(marker.locator('.hall-marker-activity > span')).toHaveText(['З2', 'В1', 'С1'])
+  await expect(page.locator('[data-home-table="13"]')).toContainText('Стол не размещён на схеме')
+  await page.locator('.venue-home-plan').scrollIntoViewIfNeeded()
+  await screenshot('02-plan')
+  await marker.click()
+  await expect(table).toBeFocused()
+  const batch = table.getByRole('link', { name: /отправка №22/ })
+  await batch.scrollIntoViewIfNeeded()
+  const from = await page.evaluate(() => window.scrollY)
+  expect(from).toBeGreaterThan(100)
+  await screenshot('03-table')
+  await batch.click()
+  await expect(page.getByRole('heading', { name: 'Заказ №10' })).toBeVisible()
+  await expect(page.locator('[data-batch-id="22"]')).toHaveClass(/order-send-highlight/)
+  await expect(page.locator('[data-batch-id="22"]')).toContainText('Личный счёт №122')
+  await expect(page.locator('[data-batch-id="21"]')).toContainText('Личный счёт №121')
+  await expect(page.locator('[data-batch-id="21"]')).not.toHaveClass(/order-send-highlight/)
+  let releasePlan!: () => void
+  planGate = new Promise(resolve => { releasePlan = resolve })
+  await page.getByRole('button', { name: 'Назад к обзору' }).click()
+  await expect(halls).toHaveValue('2')
+  await expect(page.getByText('Загружаем схему…')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(from)
+  planGate = null
+  releasePlan()
+  await expect(marker).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(from)
+  const bill = table.getByRole('link', { name: 'Запрос счёта · №8' })
+  const call = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/staff-calls') && new URL(req.url()).searchParams.get('callId') === '8')
+  await bill.click()
+  await call
+  await page.getByRole('button', { name: '← К обзору' }).click()
+  await expect(halls).toHaveValue('2')
+  await page.locator('.venue-home-unassigned').getByRole('link').click()
+  await expect(page.locator('[data-booking-id="54"]')).toHaveClass(/order-send-highlight/)
+  await page.getByRole('button', { name: '← К обзору' }).click()
+  await table.getByRole('link', { name: 'Стол №3' }).click()
+  await expect(page.locator('[data-hall-table-id="12"]')).toHaveClass(/order-send-highlight/)
+  await expect(page.locator('[data-hall-table-id="11"]')).not.toHaveClass(/order-send-highlight/)
+  await page.getByRole('button', { name: '← К обзору' }).click()
+  await expect(marker).toBeVisible()
+  await plan(true)
+  await page.getByRole('button', { name: 'Скрыть схему' }).click()
+  await page.getByRole('button', { name: 'Схема', exact: true }).click()
+  await expect(page.getByText('Не удалось загрузить схему.', { exact: false })).toBeVisible()
+  await expect(table).toBeVisible()
+  const pending = { ...homeSnapshot.attention.find(event => event.bookingId === 54)!, tableId: 13, tableNumber: 7 }
+  const detailRequests: string[] = []
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname
+    if (/\/support\/threads\/\d+$/.test(path)) detailRequests.push(path)
+  })
+  api.set({ ...homeSnapshot, attention: [...homeSnapshot.attention.filter(event => event.bookingId !== 54), pending,
+    { id: 'bookingMessage:75', bookingId: 53, threadId: 71, kind: 'BOOKING_MESSAGE', tableId: 12,
+      tableNumber: 3, orderId: null, callId: null, createdAt: homeSnapshot.refreshedAt }] })
+  api.setHall({ ...homeHall, timezone: 'Invalid/Zone' })
+  const refreshOverview = page.getByRole('button', { name: 'Обновить обзор' })
+  await refreshOverview.click()
+  await expect(page.getByText('Данные столов устарели.', { exact: false })).toBeVisible()
+  await expect(page.locator('.venue-home-unassigned')).toContainText('Бронь №4')
+  await expect(page.locator('[data-home-event="booking:54"]')).toHaveCount(0)
+  api.setHall({ ...homeHall, bookings: [homeHall.bookings[0], { ...homeHall.bookings[1], tableId: 13 }] })
+  await refreshOverview.click()
+  await expect(page.locator('.venue-home-unassigned')).toBeHidden()
+  await expect(page.locator('[data-home-table="13"]')).toContainText('Ближайшая бронь · Бронь №4')
+  await expect(table.locator('[data-home-event="bookingMessage:75"]')).toHaveAttribute('href', '#/messages?threadId=71&bookingId=53&bookingVenue=1&homeVenue=1')
+  await plan(false)
+  await page.getByRole('button', { name: 'Повторить', exact: true }).click()
+  const smallLayout = { x: .5, y: .5, width: .14, height: .22, shape: 'RECTANGLE' as const, rotation: 0 }
+  api.setHall({ ...homeHall,
+    tables: homeHall.tables.map(item => item.id === 12 ? { ...item, layout: smallLayout } : item),
+    bookings: [homeHall.bookings[0], { ...homeHall.bookings[1], tableId: 12 }]
+  })
+  await refreshOverview.click()
+  const small = page.getByRole('button', { name: /Стол №3, Свободен сейчас, Отправки заказов: 2, Вызовы: 1, Запросы счёта: 1, Брони ждут решения: 1, Переписка по броням: 1/ })
+  await expect(small.locator('.hall-marker-activity > span')).toHaveCount(5)
+  await expect(small.locator('.hall-marker-count').first()).toBeHidden()
+  const smallMarker = (await small.boundingBox())!
+  const smallMarks = (await small.locator('.hall-marker-activity').boundingBox())!
+  expect(smallMarks.x).toBeGreaterThan(smallMarker.x)
+  expect(smallMarks.x + smallMarks.width).toBeLessThan(smallMarker.x + smallMarker.width)
+  await small.scrollIntoViewIfNeeded()
+  await screenshot('05-small-marker')
+  await small.click()
+  await expect(table).toBeFocused()
+  await expect(table.locator('[data-home-event]')).toHaveCount(6)
+  expect(detailRequests).toEqual([])
+  expect(api.mutations()).toBe(0)
+})
+
+test('venue home marks partial and stale data and retains focus while recovering or switching scope', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const staff = { ...homeSnapshot, role: 'STAFF', permissions: ['ORDER_QUEUE_VIEW', 'TABLE_VIEW', 'BOOKING_VIEW'],
+    attention: homeSnapshot.attention.filter(event => event.kind !== 'BOOKING_PENDING') }
+  const api = await fixture(page, staff, { ...homeHall, rules: { ...homeHall.rules, usePlan: false } })
+  const halls = page.getByRole('combobox', { name: 'Зал для обзора' })
+  await halls.selectOption('2')
+  const table = page.locator('[data-home-table="12"]')
+  const batch = table.getByRole('link', { name: /отправка №22/ })
+  await expect(batch).toBeVisible()
+  await page.evaluate(() => window.scrollTo(0, 340))
+  await batch.focus()
+  const viewportOffset = () => batch.evaluate(node => node.getBoundingClientRect().top)
+  const offset = await viewportOffset()
+  const repaint = () => page.evaluate(() => document.querySelector<HTMLButtonElement>('.venue-home-overview button')!.click())
+  api.fail(503)
+  await repaint()
+  await expect(page.getByText('Обзор событий устарел.', { exact: false })).toBeVisible()
+  await expect(page.locator('.venue-alerts > .venue-alert-status')).toBeVisible()
+  await expect(page.locator('.venue-home-overview').getByRole('link', { name: 'Новые заказы и дозаказы —' })).toBeVisible()
+  await expect(batch).toBeFocused()
+  expect(Math.abs(await viewportOffset() - offset)).toBeLessThan(1)
+  api.fail(0)
+  const attention = Array.from({ length: 256 }, (_, i) => ({
+    ...event(`batch:${i + 22}`, 'BATCH_ADDED'), batchId: i + 22, tableId: i === 0 ? 12 : 13
+  }))
+  api.set({ ...staff, attentionComplete: false, attention })
+  await repaint()
+  await expect(page.getByText('Список событий неполный.', { exact: false })).toBeVisible()
+  await expect(halls.locator('option:checked')).toHaveText('Терраса · 256 действий в выборке')
+  await expect(page.locator('.venue-alerts > .venue-alert-status')).toContainText('Мониторинг ограничен')
+  await expect(page.locator('.venue-home-overview').getByRole('link', { name: 'Запросы счёта —' })).toBeVisible()
+  await expect(batch).toBeFocused()
+  if (browserName === 'webkit' && process.env.VENUE_HOME_SCREENSHOTS) {
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await page.screenshot({ path: `${process.env.VENUE_HOME_SCREENSHOTS}/04-partial.png`, scale: 'css' })
+  }
+  api.set(staff)
+  await repaint()
+  await expect(page.getByText('Список событий неполный.', { exact: false })).toHaveCount(0)
+  await expect(table.locator('[data-home-event]')).toHaveCount(4)
+  await expect(page.getByRole('link', { name: 'Сведения о подписке' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Переписки', exact: true })).toHaveCount(0)
+  api.setHall({ ...homeHall, timezone: 'Invalid/Zone', tables: [null as unknown as HallTable] })
+  await repaint()
+  await expect(page.getByText('Данные столов устарели.', { exact: false })).toBeVisible()
+  await expect(table).toBeVisible()
+  api.setHall({ ...homeHall, tables: homeHall.tables.map(item => item.id === 12 ? { ...item, state: 'OCCUPIED' } : item) })
+  await table.focus()
+  await repaint()
+  await expect(table).toContainText('Занят')
+  await expect(table).toBeFocused()
+  await expect(page.getByText('Данные столов устарели.', { exact: false })).toHaveCount(0)
+  api.set({ ...staff, venueId: 2, attention: [] })
+  api.setHall({ ...homeHall, venueId: 2, tables: [homeTable(40, 1, 9)], bookings: [] })
+  await page.getByRole('combobox', { name: 'Выбрать заведение' }).selectOption('2')
+  await expect(page.locator('[data-home-table="40"]')).toBeVisible()
+  await expect(table).toHaveCount(0)
+  await expect(page.locator('.venue-home-unassigned')).toBeHidden()
+  expect(api.mutations()).toBe(0)
 })

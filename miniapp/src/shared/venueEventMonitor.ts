@@ -7,7 +7,7 @@ import { EVENT_CAPACITY, VenueEventLedger, VenueLedgerBusyError, VenueLedgerCapa
 
 const POLL_MS = 15000
 export type VenueMonitor = {
-  subscribe: (listener: (snapshot: DashboardSnapshot | null) => void) => () => void
+  subscribe: (listener: (snapshot: DashboardSnapshot | null, stale: boolean) => void) => () => void
   refresh: () => void
   dispose: () => void
 }
@@ -37,7 +37,7 @@ export function mountVenueEventMonitor(options: {
   let uncertain = false
   const audioKey = `hookah:venue-audio:v1:${JSON.stringify([backendUrl, userId])}`
   const telegram = getTelegramContext()
-  const listeners = new Set<(snapshot: DashboardSnapshot | null) => void>()
+  const listeners = new Set<(snapshot: DashboardSnapshot | null, stale: boolean) => void>()
   let snapshot: DashboardSnapshot | null = null
   let disposed = false
   let denied = false
@@ -67,6 +67,9 @@ export function mountVenueEventMonitor(options: {
   const connection = el('p', { className: 'venue-alert-status', text: 'Обновление событий…' })
   connection.setAttribute('role', 'status')
   const soundState = el('p')
+  soundState.className = 'venue-alert-sound'
+  const dialogConnection = el('p', { className: 'venue-alert-help' })
+  const dialogSound = el('p', { className: 'venue-alert-help' })
   const soundButton = el('button', { text: 'Включить звук' })
   const testButton = el('button', { className: 'button-secondary', text: 'Проверить звук' })
   const volumeInput = el('input')
@@ -94,9 +97,10 @@ export function mountVenueEventMonitor(options: {
   const close = el('button', { className: 'button-secondary', text: 'Закрыть задачи' })
   close.onclick = () => dialog.close()
   const dialogBody = el('div', { className: 'venue-alert-dialog-body' })
-  append(dialogBody, el('h2', { text: 'Задачи заведения' }), close, controls, details, recent, settings,
+  append(dialogBody, el('h2', { text: 'Задачи заведения' }), close, dialogConnection, dialogSound, controls, details, recent, settings,
     el('p', { className: 'venue-alert-help', text: 'Счётчик отражает задачи: дозаказ и вызов одного стола — две задачи. Список показывает рабочие задачи независимо от отправки в чат персонала. Открытие и приглушение не принимают заказ. После действия состояние обновляется при следующей синхронизации, обычно до 15 секунд. Фоновый звук закрытого Mini App не гарантируется.' }))
   dialog.append(dialogBody)
+  dialogConnection.textContent = connection.textContent
   heading.onclick = () => { if (!dialog.open) dialog.showModal() }
   list.addEventListener('click', event => { if ((event.target as Element).closest('a')) dialog.close() })
   append(panel, heading, soundState, connection, dialog)
@@ -115,6 +119,9 @@ export function mountVenueEventMonitor(options: {
         : audio?.state === 'running' ? 'включён' : 'приостановлен — нужно разрешить звук'
     soundState.textContent = `Звук на этом устройстве: ${state}.`
     soundState.title = audioMessage
+    soundState.dataset.normal = String(hasLocks && !coordinationProblem && !audioProblem &&
+      (!sound || volume === 0 || audio?.state === 'running'))
+    dialogSound.textContent = soundState.textContent
   }
   const foreground = () => active && !document.hidden && navigator.onLine
   const currentIdentity = () => getTelegramContext().telegramUserId === telegram.telegramUserId
@@ -184,9 +191,11 @@ export function mountVenueEventMonitor(options: {
       notifications.textContent = desktop ? 'Выключить системные уведомления' : 'Системные уведомления запрещены'
     } catch { notifications.textContent = 'Системные уведомления недоступны' }
   }
-  const notify = () => listeners.forEach(listener => listener(snapshot))
-  const status = (message: string) => {
+  const notify = () => listeners.forEach(listener => listener(snapshot, uncertain))
+  const status = (message: string, normal = false) => {
     connection.textContent = `${message} Последнее успешное обновление: ${lastSuccess ? new Date(lastSuccess).toLocaleTimeString('ru-RU') : 'ещё не было'}.`
+    connection.dataset.normal = String(normal)
+    dialogConnection.textContent = connection.textContent
   }
   let lastListSignature = ''
   const paintList = () => {
@@ -285,13 +294,17 @@ export function mountVenueEventMonitor(options: {
           new Promise<null>(resolve => { timeout = window.setTimeout(() => { request.abort(); resolve(null) }, 10000) })
         ])
         if (disposed || controller !== request || !currentIdentity()) return
-        if (!response) { uncertain = true; paintList(); status('Нет связи: превышено время ожидания. Повторим автоматически.'); return }
+        if (!response) { uncertain = true; paintList(); notify(); status('Нет связи: превышено время ожидания. Повторим автоматически.'); return }
         if (!response.ok) {
           if (response.error.status === 401 || response.error.status === 403) {
             denied = true; sound = false; desktop = false; clearSnapshot(); paintAudio()
             status('Доступ потерян. Откройте выбор заведения или войдите заново.'); options.onAccessChanged('denied')
-          } else if (response.error.code === 'MONITORING_CAPACITY') { uncertain = true; paintList(); status('Мониторинг ограничен: ответ превышает 128 КиБ. Данные устарели; откройте очередь или обновите Mini App.') }
-          else { uncertain = true; paintList(); status('Нет связи: данные могут быть устаревшими. Повторим обновление автоматически.') }
+          } else {
+            uncertain = true; paintList(); notify()
+            status(response.error.code === 'MONITORING_CAPACITY'
+              ? 'Мониторинг ограничен: ответ превышает 128 КиБ. Данные устарели; откройте очередь или обновите Mini App.'
+              : 'Нет связи: данные могут быть устаревшими. Повторим обновление автоматически.')
+          }
           return
         }
         const next = response.data
@@ -306,10 +319,10 @@ export function mountVenueEventMonitor(options: {
         if (!foreground()) return
         await consume(next)
         if (disposed) return
-        snapshot = next; uncertain = false; lastSuccess = Date.now(); paintList(); notify(); status(monitoringProblem ? `Связь есть. Мониторинг ограничен: ${monitoringProblem}` : 'Связь есть.')
+        snapshot = next; uncertain = false; lastSuccess = Date.now(); paintList(); notify(); status(monitoringProblem ? `Связь есть. Мониторинг ограничен: ${monitoringProblem}` : 'Связь есть.', !monitoringProblem && next.attentionComplete)
       } catch (error) {
         if (!disposed) {
-          if (error instanceof VenueLedgerCapacityError) { uncertain = true; paintList() }
+          uncertain = true; paintList(); notify()
           status(error instanceof VenueLedgerCapacityError ? `Мониторинг ограничен: ${error.message}` : 'Нет связи: обновление не завершено. Повторим автоматически.')
         }
       }
@@ -328,6 +341,7 @@ export function mountVenueEventMonitor(options: {
       cancelTones.forEach(cancel => cancel())
       pendingLeases.forEach(lease => { void ledger.release(lease).catch(() => undefined) })
       window.clearTimeout(timer); controller?.abort(); controller = null; refresh.disabled = false
+      uncertain = true; notify()
       status(navigator.onLine ? 'Mini App неактивен: обновление и звук приостановлены.' : 'Нет связи: устройство offline. Данные могут быть устаревшими.')
     } else refreshNow()
   }
@@ -363,7 +377,7 @@ export function mountVenueEventMonitor(options: {
   }
   activeDispose = dispose
   return {
-    subscribe(listener) { listeners.add(listener); listener(snapshot); return () => { listeners.delete(listener) } },
+    subscribe(listener) { listeners.add(listener); listener(snapshot, uncertain); return () => { listeners.delete(listener) } },
     refresh: refreshNow, dispose
   }
 }
