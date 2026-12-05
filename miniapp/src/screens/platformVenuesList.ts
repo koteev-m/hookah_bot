@@ -1,3 +1,4 @@
+import { formatBillingDate } from '../shared/ui/billingDates'
 import './platformVenueCockpit.css'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
@@ -155,6 +156,7 @@ function renderVenueRow(venue: PlatformVenueSummaryDto, onOpen: (id: number) => 
       text: [`#${venue.id}`, venue.city?.trim()].filter(Boolean).join(' · ')
     }),
     publicationRow(venue.status),
+    ...subscriptionFacts(venue).map(text => el('p', { className: 'venue-order-sub', text })),
     el('p', { className: 'venue-order-sub', text: formatOwnerSummary(venue) })
   )
 
@@ -167,6 +169,20 @@ function renderVenueRow(venue: PlatformVenueSummaryDto, onOpen: (id: number) => 
 
   append(row, meta, actions)
   return row
+}
+
+function subscriptionFacts(venue: PlatformVenueSummaryDto): string[] {
+  const subscription = venue.subscriptionSummary
+  if (!subscription) return []
+  const facts: string[] = []
+  if (subscription.isPaid === true) facts.push('Подписка: активна')
+  if (subscription.trialEndDate) {
+    facts.push(`Дата окончания пробного периода: ${formatBillingDate(subscription.trialEndDate)}`)
+  }
+  if (subscription.paidStartDate) {
+    facts.push(`Начало платного периода: ${formatBillingDate(subscription.paidStartDate)}`)
+  }
+  return facts
 }
 
 function formatOwnerSummary(venue: PlatformVenueSummaryDto) {

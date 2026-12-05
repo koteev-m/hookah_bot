@@ -225,6 +225,7 @@ import com.hookah.platform.backend.telegram.db.UnlinkResult
 import com.hookah.platform.backend.telegram.db.UserActiveOrderItemSummary
 import com.hookah.platform.backend.telegram.db.UserRepository
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
+import com.hookah.platform.backend.telegram.db.VenueApplicationConfirmation
 import com.hookah.platform.backend.telegram.db.VenueBookingHours
 import com.hookah.platform.backend.telegram.db.VenueBookingHoursRepository
 import com.hookah.platform.backend.telegram.db.VenueConnectionRequestCreateLinkResult
@@ -1059,7 +1060,7 @@ class TelegramBotRouter internal constructor(
                 return
             }
         }
-        if (command != null && isVenueConnectionDialogState(state.state)) {
+        if (command != null && isVenueConnectionDialog(state)) {
             dialogStateRepository.clear(chatId)
         }
         if (command != null && isOwnerVenueTermsDialogState(state.state)) {
@@ -1094,7 +1095,7 @@ class TelegramBotRouter internal constructor(
         }
         if (
             !text.isNullOrBlank() &&
-            isVenueConnectionDialogState(state.state) &&
+            isVenueConnectionDialog(state) &&
             isVenueConnectionInterruptAction(text)
         ) {
             dialogStateRepository.clear(chatId)
@@ -1275,6 +1276,8 @@ class TelegramBotRouter internal constructor(
                 proceedVenueConnectionAdditionalContact(chatId, text, state)
             state.state == DialogStateType.VENUE_CONNECT_WAIT_COMMENT && !text.isNullOrBlank() ->
                 proceedVenueConnectionComment(chatId, from, text, state)
+            isVenueConnectionConfirmation(state) && !text.isNullOrBlank() && !isVenueConnectionInterruptAction(text) ->
+                enqueueMessage(chatId, "На карточке проверки нажмите «Отправить заявку» или «Отмена».")
             state.state == DialogStateType.OWNER_VENUE_TERMS_WAIT_TRIAL_CUSTOM_DATE && !text.isNullOrBlank() ->
                 proceedOwnerVenueTermsCustomTrialDate(chatId, from, text, state)
             state.state == DialogStateType.OWNER_VENUE_TERMS_WAIT_CURRENT_PRICE && !text.isNullOrBlank() ->
@@ -2067,6 +2070,9 @@ class TelegramBotRouter internal constructor(
             data?.startsWith("bot_catalog_venue_about_section:") == true -> showBotVenueAboutSection(chatId, data)
             data?.startsWith("bot_catalog_venue_about:") == true -> showBotVenueAbout(chatId, data)
             data?.startsWith("bot_catalog_venue_address:") == true -> showBotVenueAddress(chatId, data)
+            sourceChatType == "private" && data != null &&
+                (data.startsWith("vc_send:") || data.startsWith("vc_cancel:")) ->
+                handleVenueConnectionConfirmation(chatId, callbackQuery.from.id, data)
             data == "venue_connect_contact_use_username" -> proceedVenueConnectionUseUsername(chatId)
             data == "venue_connect_contact_additional" -> promptVenueConnectionAdditionalContact(chatId)
             data?.startsWith("venue_connect_pending_edit:") == true ->
@@ -14380,36 +14386,80 @@ class TelegramBotRouter internal constructor(
             }
             return
         }
-        val submitted =
-            try {
+        val token = UUID.randomUUID().toString()
+        dialogStateRepository.set(
+            chatId,
+            DialogState(
+                // NONE keeps persisted drafts readable and inert after a binary rollback.
+                DialogStateType.NONE,
+                payload =
+                    buildMap {
+                        put("venue_name", venueName)
+                        put("city", city)
+                        put("contact", contact)
+                        put("confirmation_token", token)
+                        put("applicant_id", userId.toString())
+                        comment?.let { put("comment", it) }
+                    },
+            ),
+        )
+        val review =
+            buildString {
+                appendLine("Проверьте заявку перед отправкой.")
+                appendLine("Название: $venueName")
+                appendLine("Город: $city")
+                appendLine("Контакт: $contact")
+                if (comment != null) appendLine("Комментарий: $comment")
+            }
+        enqueueMessage(chatId, review.trimEnd(), TelegramKeyboards.inlineVenueConnectionConfirmation(token))
+    }
+
+    private suspend fun handleVenueConnectionConfirmation(
+        chatId: Long,
+        userId: Long,
+        data: String,
+    ) {
+        val confirmation = VenueApplicationConfirmation(chatId, data.substringAfter(':'))
+        val stale =
+            "Это подтверждение уже обработано или устарело. Проверьте свои заявки в Mini App, раздел «Для заведений»."
+        try {
+            if (data.startsWith("vc_cancel:")) {
+                val cancelled = venueOnboardingService.cancelTelegramConfirmation(userId, confirmation)
+                enqueueMessage(chatId, if (cancelled) "Заявка не отправлена." else stale)
+                return
+            }
+            val state = dialogStateRepository.get(chatId)
+            if (
+                !isVenueConnectionConfirmation(state) ||
+                state.payload["confirmation_token"] != confirmation.token ||
+                state.payload["applicant_id"] != userId.toString()
+            ) {
+                enqueueMessage(chatId, stale)
+                return
+            }
+            val submitted =
                 venueOnboardingService.submitApplication(
                     applicantUserId = userId,
-                    venueName = venueName,
-                    city = city,
-                    contact = contact,
-                    comment = comment,
+                    venueName = state.payload.getValue("venue_name"),
+                    city = state.payload.getValue("city"),
+                    contact = state.payload.getValue("contact"),
+                    comment = state.payload["comment"],
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = confirmation,
                 )
-            } catch (error: InvalidInputException) {
-                restartVenueConnectionLocation(chatId, state, error)
-                return
-            } catch (e: DatabaseUnavailableException) {
-                enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                return
-            }
-        dialogStateRepository.clear(chatId)
-        when (submitted) {
-            is VenueConnectionRequestSubmitResult.Success -> {
-                if (submitted.created) {
-                    enqueueMessage(chatId, "✅ Заявка отправлена. Мы свяжемся с вами.")
+            when (submitted) {
+                is VenueConnectionRequestSubmitResult.Success -> {
+                    if (submitted.created) enqueueMessage(chatId, "✅ Заявка отправлена. Мы свяжемся с вами.")
+                    showApplicantActiveVenueConnectionRequest(chatId, submitted.request)
                 }
-                showApplicantActiveVenueConnectionRequest(chatId, submitted.request)
+                VenueConnectionRequestSubmitResult.StaleConfirmation -> enqueueMessage(chatId, stale)
+                VenueConnectionRequestSubmitResult.ApplicantNotOperationalOwner ->
+                    enqueueMessage(chatId, "Не удалось подтвердить право на отправку. Откройте /start.")
             }
-            VenueConnectionRequestSubmitResult.ApplicantNotOperationalOwner ->
-                enqueueMessage(
-                    chatId,
-                    "Не удалось подтвердить право на отправку заявки. Нажмите /start и попробуйте снова.",
-                )
+        } catch (e: InvalidInputException) {
+            enqueueMessage(chatId, "Проверьте данные заявки и заполните её заново. ${VenueGeography.INPUT_HINT}")
+        } catch (e: DatabaseUnavailableException) {
+            enqueueMessage(chatId, "Не удалось подтвердить отправку. Повторите действие на той же карточке.")
         }
     }
 
@@ -14522,7 +14572,11 @@ class TelegramBotRouter internal constructor(
                 return
             }
         if (result !is VenueConnectionRequestMutationResult.Success) {
-            enqueueMessage(chatId, "Заявка уже обработана или не найдена.")
+            if (result is VenueConnectionRequestMutationResult.InvalidState) {
+                showCurrentPlatformApplicationState(chatId, result.request)
+            } else {
+                enqueueMessage(chatId, "Не удалось подтвердить решение. Обновите список заявок.")
+            }
             return
         }
         if (approved) {
@@ -14566,7 +14620,7 @@ class TelegramBotRouter internal constructor(
             !request.status.equals(VenueConnectionRequestRepository.STATUS_APPROVED, ignoreCase = true) ||
             request.linkedVenueId != null
         ) {
-            enqueueMessage(chatId, "Закрыть без создания можно только принятую заявку без созданного заведения.")
+            showCurrentPlatformApplicationState(chatId, request)
             return
         }
         val result =
@@ -14581,7 +14635,11 @@ class TelegramBotRouter internal constructor(
                 return
             }
         if (result !is VenueConnectionRequestMutationResult.Success) {
-            enqueueMessage(chatId, "Заявка уже обработана или не найдена.")
+            if (result is VenueConnectionRequestMutationResult.InvalidState) {
+                showCurrentPlatformApplicationState(chatId, result.request)
+            } else {
+                enqueueMessage(chatId, "Не удалось подтвердить решение. Обновите список заявок.")
+            }
             return
         }
         enqueueMessage(chatId, "✅ Заявка #$requestId закрыта без создания заведения.")
@@ -14590,6 +14648,22 @@ class TelegramBotRouter internal constructor(
             "Заявка «${request.venueName}» закрыта без создания заведения. Если нужно, отправьте новую заявку.",
         )
         showOwnerVenueConnectionRequests(chatId)
+    }
+
+    private suspend fun showCurrentPlatformApplicationState(
+        chatId: Long,
+        request: VenueConnectionRequestRecord,
+    ) {
+        val state =
+            request.linkedVenueId?.let { "Кабинет #$it уже создан" }
+                ?: humanizeVenueConnectionRequestStatus(request.status)
+        val next =
+            if (request.status == VenueConnectionRequestRepository.STATUS_APPROVED && request.linkedVenueId == null) {
+                TelegramKeyboards.inlineOwnerVenueConnectionApprovedActions(request.id)
+            } else {
+                null
+            }
+        enqueueMessage(chatId, "Текущее состояние заявки #${request.id}: $state.", next)
     }
 
     private suspend fun startOwnerVenueCommercialTerms(
@@ -28073,13 +28147,20 @@ class TelegramBotRouter internal constructor(
         return !date.isBefore(today) && !date.isAfter(maxDate)
     }
 
-    private fun isVenueConnectionDialogState(state: DialogStateType): Boolean =
-        state == DialogStateType.VENUE_CONNECT_WAIT_NAME ||
-            state == DialogStateType.VENUE_CONNECT_WAIT_CITY ||
-            state == DialogStateType.VENUE_CONNECT_WAIT_CONTACT_CHOICE ||
-            state == DialogStateType.VENUE_CONNECT_WAIT_CONTACT ||
-            state == DialogStateType.VENUE_CONNECT_WAIT_CONTACT_EXTRA ||
-            state == DialogStateType.VENUE_CONNECT_WAIT_COMMENT
+    private fun isVenueConnectionConfirmation(state: DialogState): Boolean =
+        state.state == DialogStateType.NONE && "confirmation_token" in state.payload
+
+    private fun isVenueConnectionDialog(state: DialogState): Boolean =
+        when (state.state) {
+            DialogStateType.VENUE_CONNECT_WAIT_NAME,
+            DialogStateType.VENUE_CONNECT_WAIT_CITY,
+            DialogStateType.VENUE_CONNECT_WAIT_CONTACT_CHOICE,
+            DialogStateType.VENUE_CONNECT_WAIT_CONTACT,
+            DialogStateType.VENUE_CONNECT_WAIT_CONTACT_EXTRA,
+            DialogStateType.VENUE_CONNECT_WAIT_COMMENT,
+            -> true
+            else -> isVenueConnectionConfirmation(state)
+        }
 
     private fun isOwnerVenueTermsDialogState(state: DialogStateType): Boolean =
         state == DialogStateType.OWNER_VENUE_TERMS_WAIT_TRIAL_CUSTOM_DATE ||

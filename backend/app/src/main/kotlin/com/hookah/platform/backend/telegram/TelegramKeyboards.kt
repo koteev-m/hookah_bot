@@ -609,6 +609,17 @@ object TelegramKeyboards {
                     ),
         )
 
+    fun inlineVenueConnectionConfirmation(token: String): InlineKeyboardMarkup =
+        InlineKeyboardMarkup(
+            inlineKeyboard =
+                listOf(
+                    listOf(
+                        InlineKeyboardButton(text = "Отправить заявку", callbackData = "vc_send:$token"),
+                        InlineKeyboardButton(text = "Отмена", callbackData = "vc_cancel:$token"),
+                    ),
+                ),
+        )
+
     fun inlineVenueMarketingTopRequestActions(venueId: Long): InlineKeyboardMarkup =
         InlineKeyboardMarkup(
             inlineKeyboard =

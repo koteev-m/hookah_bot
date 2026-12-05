@@ -1,12 +1,16 @@
 package com.hookah.platform.backend.telegram.db
 
+import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.onboarding.VenueOnboardingService
+import com.hookah.platform.backend.telegram.DialogState
+import com.hookah.platform.backend.telegram.DialogStateType
 import com.hookah.platform.backend.test.PostgresTestDatabase
 import com.hookah.platform.backend.test.PostgresTestEnv
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -15,17 +19,80 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import java.sql.Connection
+import java.sql.SQLException
 import java.sql.Statement
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
 import javax.sql.DataSource
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class VenueOnboardingConcurrencyPostgresTest {
+    @Test
+    fun `confirmation is bound to the current applicant and draft and rolls back with the audit`() =
+        runBlocking {
+            withFirstApplicantFixture { fixture ->
+                val dialogState = DialogStateRepository(fixture.dataSource, Json)
+                val chatId = APPLICANT_ID
+                val first = VenueApplicationConfirmation(chatId, "first")
+                val current = VenueApplicationConfirmation(chatId, "current")
+
+                suspend fun draft(confirmation: VenueApplicationConfirmation) =
+                    dialogState.set(
+                        chatId,
+                        DialogState(
+                            DialogStateType.NONE,
+                            mapOf(
+                                "confirmation_token" to confirmation.token,
+                                "applicant_id" to APPLICANT_ID.toString(),
+                            ),
+                        ),
+                    )
+
+                suspend fun submit(
+                    confirmation: VenueApplicationConfirmation,
+                    service: VenueOnboardingService = fixture.service,
+                ) = service.submitApplication(
+                    applicantUserId = APPLICANT_ID,
+                    venueName = "Confirmed venue",
+                    city = "Москва",
+                    contact = "@owner",
+                    comment = null,
+                    source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = confirmation,
+                )
+
+                draft(first)
+                assertFalse(fixture.service.cancelTelegramConfirmation(PLATFORM_OWNER_ID, first))
+                assertTrue(fixture.service.cancelTelegramConfirmation(APPLICANT_ID, first))
+                draft(current)
+                assertIs<VenueConnectionRequestSubmitResult.StaleConfirmation>(submit(first))
+                assertEquals(0, fixture.count("venue_connection_requests"))
+
+                val failedAudit =
+                    VenueOnboardingService(
+                        VenueConnectionRequestRepository(fixture.dataSource) { _, _, _, _, _, _ ->
+                            throw SQLException("Synthetic audit failure")
+                        },
+                    )
+                assertFailsWith<DatabaseUnavailableException> { submit(current, failedAudit) }
+                assertEquals(0, fixture.count("venue_connection_requests"))
+                assertEquals(current.token, dialogState.get(chatId).payload["confirmation_token"])
+
+                val results = List(2) { async { submit(current) } }.awaitAll()
+                val accepted = results.filterIsInstance<VenueConnectionRequestSubmitResult.Success>().single()
+                assertTrue(accepted.created)
+                assertEquals(1, results.count { it == VenueConnectionRequestSubmitResult.StaleConfirmation })
+                assertEquals(1, fixture.count("venue_connection_requests"))
+                assertEquals(1, fixture.countAudit(VenueConnectionRequestRepository.AUDIT_SUBMITTED))
+                assertEquals(DialogState(DialogStateType.NONE), dialogState.get(chatId))
+            }
+        }
+
     @Test
     fun `same canonical Telegram and Mini App submit commits one logical request and one audit`() =
         runBlocking {

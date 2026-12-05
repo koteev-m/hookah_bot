@@ -9988,13 +9988,46 @@ test('ownership onboarding: platform retries a lost create-link result as an ide
   await expect(heading).toHaveText('Дымный берег')
   await expect(heading).toHaveAccessibleName('Дымный берег')
   await expect(heading).toBeFocused()
-  await expect(page.getByText('Заявка уже связана с существующим результатом.')).toBeVisible()
+  await expect(page.getByText('Кабинет уже создан. Открываем заведение из заявки.')).toBeVisible()
   expect(api.getCreateLinkCalls()).toBe(2)
   expect(api.getCreateLinkCreatedResults()).toEqual([true, false])
   expect(api.getMutations()).toEqual([
     { method: 'POST', path: '/api/platform/onboarding/requests/701/create-and-link' },
     { method: 'POST', path: '/api/platform/onboarding/requests/701/create-and-link' }
   ])
+})
+
+test('ownership onboarding: lost approval recovers authoritative status without another write', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockPlatformOwnershipApi(page)
+  let approvalWrites = 0
+  await page.route('**/api/platform/onboarding/requests/701/approve', async route => {
+    approvalWrites++
+    if (approvalWrites === 1) {
+      await route.abort('failed')
+      return
+    }
+    api.setRequest({ status: 'APPROVED' })
+    await route.abort('failed')
+  })
+
+  await openPlatformApplication(page)
+  await page.getByRole('button', { name: 'Одобрить', exact: true }).click()
+  await expect(page.getByText('Результат решения пока не подтверждён. Повторите то же действие.')).toBeVisible()
+  expect(api.getRequest().status).toBe('PENDING')
+  await page.getByRole('button', { name: 'Повторить' }).click()
+  const status = page.locator('.ownership-workspace > .status')
+  await expect(status).toHaveText('Текущее состояние заявки #701: Одобрена · ожидает создания.')
+  await expect(status).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Одобрить', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Создать кабинет кальянной' })).toBeDisabled()
+  expect(approvalWrites).toBe(2)
+
+  const screenshotDir = process.env.MINIAPP_COCKPIT_SCREENSHOTS
+  if (screenshotDir && testInfo.project.name === 'webkit') {
+    await page.screenshot({ path: `${screenshotDir}/onboarding-decision-light.png`, animations: 'disabled' })
+  }
 })
 
 test('ownership onboarding: non-platform account is denied before request facts', async ({ page }) => {
@@ -19635,6 +19668,19 @@ test('platform venue cockpit has discoverable sections, returns to filtered list
     guestAvailable, guestUnavailableReason: guestAvailable ? null : 'PUBLICATION',
     telegramUrl: 'https://t.me/h_t_stage_bot?startapp=venue_1'
   })))
+  const inviteRequests: unknown[] = []
+  await page.route('**/api/platform/venues/1/owner-invite', async route => {
+    inviteRequests.push(route.request().postDataJSON())
+    if (inviteRequests.length === 2) {
+      await route.abort('failed')
+      return
+    }
+    await route.fulfill(jsonResponse({
+      code: 'TEST-OWNER', expiresAt: '2030-01-02T15:00:00Z',
+      deepLink: 'https://t.me/hookah_test_bot?start=owner_qa',
+      instructions: 'Отправьте ссылку будущему владельцу.'
+    }))
+  })
   const screenshotDir = process.env.MINIAPP_COCKPIT_SCREENSHOTS
   const capture = async (name: string) => {
     if (screenshotDir && testInfo.project.name === 'webkit') {
@@ -19645,6 +19691,8 @@ test('platform venue cockpit has discoverable sections, returns to filtered list
   await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   const search = page.getByRole('textbox', { name: 'Поиск по названию' })
   await expect(page.getByRole('button', { name: 'Открыть', exact: true })).toBeVisible()
+  await expect(page.getByText('Начало платного периода: 01.07.2026')).toBeVisible()
+  await expect(page.getByText(/Подписка: просрочена|задолженности нет/i)).toHaveCount(0)
   await capture('venues-light')
   await search.fill('Микс')
   await page.getByRole('combobox', { name: 'Фильтр публикации' }).selectOption('PUBLISHED')
@@ -19681,12 +19729,32 @@ test('platform venue cockpit has discoverable sections, returns to filtered list
   await capture('venue-overview-dark')
   await page.getByRole('button', { name: /^Владельцы и доступ/ }).click()
   await expect(page.getByRole('button', { name: 'Назначить владельца' })).toBeVisible()
+  await page.getByRole('combobox', { name: 'Срок действия приглашения' }).selectOption({ label: '1 день' })
+  await page.getByRole('button', { name: 'Создать приглашение', exact: true }).click()
+  await expect(page.getByText('Отправьте ссылку будущему владельцу.')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'https://t.me/hookah_test_bot?start=owner_qa' })).toBeVisible()
+  expect(inviteRequests).toEqual([{ ttlSeconds: 86400 }])
   await capture('venue-access-dark')
+  await page.getByRole('heading', { name: 'Приглашение владельца' }).scrollIntoViewIfNeeded()
+  await capture('onboarding-invitation-dark')
+  await page.getByRole('button', { name: 'Создать приглашение', exact: true }).click()
+  await expect(page.getByText('Результат создания неизвестен. Кнопка «Создать приглашение» выпустит новое приглашение.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Повторить', exact: true })).toBeHidden()
+  expect(inviteRequests).toHaveLength(2)
   await clickTelegramBackButton(page)
   const publicationLink = page.getByRole('button', { name: 'Публикация и гостевая ссылка', exact: true })
   await publicationLink.click()
   await expect(page.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeEnabled()
   await capture('venue-publication-dark')
+  const deleteVenue = page.getByRole('button', { name: 'Удалить', exact: true })
+  await expect(deleteVenue).toBeHidden()
+  const dangerous = page.getByText('Опасные действия', { exact: true })
+  await dangerous.click()
+  await expect(deleteVenue).toBeVisible()
+  await dangerous.scrollIntoViewIfNeeded()
+  await capture('onboarding-dangerous-actions-dark')
+  await dangerous.click()
+  await expect(deleteVenue).toBeHidden()
   const hide = page.getByRole('button', { name: 'Скрыть', exact: true })
   page.once('dialog', dialog => dialog.dismiss())
   await hide.click()
@@ -19705,6 +19773,55 @@ test('platform venue cockpit has discoverable sections, returns to filtered list
   expect(api.getCheckoutPostCalls()).toBe(0)
   expect(api.getBillingGetCalls()).toBe(2)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+test('platform venue cockpit reconciles owner assignment after a lost response without assigning a new selection', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockPlatformBillingApi(page, { manualOnly: true })
+  let ownerAssigned = false
+  const attempts: unknown[] = []
+  let reads = 0
+  const readsBeforeWrites: number[] = []
+  await page.route('**/api/platform/users?**', route => route.fulfill(jsonResponse({
+    users: [
+      { userId: 502, displayName: 'Анна QA', username: 'anna_qa' },
+      { userId: 503, displayName: 'Борис QA', username: 'boris_qa' }
+    ]
+  })))
+  await page.route('**/api/platform/venues/1', route => {
+    reads++
+    return route.fulfill(jsonResponse({
+      venue: { id: 1, name: 'Микс', status: 'PUBLISHED' },
+      owners: ownerAssigned ? [{ userId: 502, role: 'OWNER', firstName: 'Анна QA' }] : [],
+      subscriptionSummary: null
+    }))
+  })
+  await page.route('**/api/platform/venues/1/owners', async route => {
+    readsBeforeWrites.push(reads)
+    attempts.push(route.request().postDataJSON())
+    if (attempts.length === 2) ownerAssigned = true
+    await route.abort('failed')
+  })
+  await page.goto(`?mode=platform#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await page.getByRole('button', { name: 'Открыть', exact: true }).click()
+  await page.getByRole('button', { name: /^Владельцы и доступ/ }).click()
+  await page.getByLabel('Поиск пользователя').fill('QA')
+  const choose = (name: string) => page.locator('.venue-staff-row')
+    .filter({ hasText: name }).getByRole('button', { name: 'Выбрать', exact: true })
+  const assign = page.getByRole('button', { name: 'Назначить владельца', exact: true })
+  await choose('Анна QA').click()
+  await assign.click()
+  await expect(page.getByText(/Назначение Анна QA пока не подтверждено/)).toBeVisible()
+  const recoveryReads = reads
+  await choose('Борис QA').click()
+  await expect(page.getByRole('button', { name: 'Повторить', exact: true })).toBeHidden()
+  expect(attempts).toEqual([{ userId: 502, role: 'OWNER' }])
+  await choose('Анна QA').click()
+  await assign.click()
+  await expect(page.getByText('Назначение владельца подтверждено: Анна QA', { exact: true })).toBeVisible()
+  await expect(page.getByText('User #502 · OWNER', { exact: true })).toBeVisible()
+  expect(attempts).toEqual([{ userId: 502, role: 'OWNER' }, { userId: 502, role: 'OWNER' }])
+  expect(readsBeforeWrites[1]).toBe(recoveryReads + 1)
 })
 
 test('platform venue cockpit retries subscription loading and ignores a deferred invoice preview after Back', async ({ page }) => {
@@ -29600,6 +29717,12 @@ test('venue publication mobile owner checks saved data previews confirms and ref
   })
   await page.goto('?mode=venue&venueId=1#/settings')
   await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
+  const screenshotDir = process.env.MINIAPP_COCKPIT_SCREENSHOTS
+  const capture = async (name: string) => {
+    if (screenshotDir && testInfo.project.name === 'webkit') {
+      await page.screenshot({ path: `${screenshotDir}/${name}.png`, animations: 'disabled' })
+    }
+  }
   const block = page.getByTestId('venue-publication')
   const check = block.getByRole('button', { name: 'Проверить готовность' })
   const publish = block.getByRole('button', { name: 'Опубликовать заведение' })
@@ -29609,6 +29732,7 @@ test('venue publication mobile owner checks saved data previews confirms and ref
   await expect(page).toHaveURL(/#\/guest-preview\?from=settings&section=card$/)
   await expect(page.getByText('Гости пока не видят эту карточку.', { exact: false })).toBeVisible()
   expect(previews).toEqual(['GET'])
+  await capture('onboarding-private-preview-light')
   await clickTelegramBackButton(page)
   await expect(page).toHaveURL(/#\/settings\/card$/)
 
@@ -29655,6 +29779,7 @@ test('venue publication mobile owner checks saved data previews confirms and ref
   await expect(link.getByRole('button', { name: 'Скопировать ссылку' })).toBeEnabled()
   await expect(link.getByLabel('Персональная ссылка в Telegram')).toHaveValue('https://t.me/hookah_tootah_bot?startapp=venue_1')
   await expect(page).toHaveURL(/#\/settings\/card$/)
+  await capture('onboarding-published-light')
   expect(posts).toEqual([{ confirmed: true }])
   expect(checks).toEqual(['GET', 'GET', 'GET'])
   expect(cardApi.getUpdatePublicCardSettingsCalls()).toBe(1)

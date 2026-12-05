@@ -106,3 +106,15 @@
 .platform-venue-cockpit .venue-staff-row {
   flex-wrap: wrap;
 }
+
+.platform-dangerous-actions {
+  flex-basis: 100%;
+  padding-block-start: .5rem;
+  border-top: 1px solid var(--app-control-border);
+}
+
+.platform-dangerous-actions summary {
+  min-height: 2.75rem;
+  align-content: center;
+  cursor: pointer;
+}

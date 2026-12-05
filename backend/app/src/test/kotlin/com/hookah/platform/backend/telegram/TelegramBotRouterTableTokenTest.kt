@@ -241,6 +241,7 @@ import com.hookah.platform.backend.telegram.db.UserActiveOrderItemSummary
 import com.hookah.platform.backend.telegram.db.UserActiveOrderSummary
 import com.hookah.platform.backend.telegram.db.UserRepository
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
+import com.hookah.platform.backend.telegram.db.VenueApplicationConfirmation
 import com.hookah.platform.backend.telegram.db.VenueBookingHours
 import com.hookah.platform.backend.telegram.db.VenueBookingHoursRepository
 import com.hookah.platform.backend.telegram.db.VenueConnectionRequestRecord
@@ -9884,8 +9885,12 @@ class TelegramBotRouterTableTokenTest {
                     contact = any(),
                     comment = any(),
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             } answers {
+                val confirmation = arg<VenueApplicationConfirmation>(6)
+                // The repository consumes the draft in its successful submit transaction.
+                states.remove(confirmation.chatId)
                 val applicantUserId = firstArg<Long>()
                 val venueName = secondArg<String>()
                 VenueConnectionRequestSubmitResult.Success(
@@ -9914,7 +9919,24 @@ class TelegramBotRouterTableTokenTest {
             legacyStates.forEachIndexed { index, legacyState ->
                 val chatId = 810L + index
                 val userId = 910L + index
+                val chat = Chat(id = chatId, type = "private")
+                val user = User(id = userId)
                 var updateId = 81_000L + (index * 10L)
+                val venueName = "Новая кальянная ${index + 1}"
+                val contact = "+7 900 000-00-0${index + 1}"
+                val review = slot<InlineKeyboardMarkup>()
+                coEvery {
+                    outboxEnqueuer.enqueueSendMessage(
+                        chatId,
+                        match {
+                            it.contains("Проверьте заявку перед отправкой.") &&
+                                it.contains("Название: $venueName") &&
+                                it.contains("Город: Москва") &&
+                                it.contains("Контакт: $contact")
+                        },
+                        capture(review),
+                    )
+                } returns TelegramOutboxEnqueueOutcome.ENQUEUED
                 states[chatId] = DialogState(legacyState, payload = mapOf("legacy" to "persisted"))
 
                 suspend fun dispatch(text: String) {
@@ -9924,8 +9946,8 @@ class TelegramBotRouterTableTokenTest {
                             message =
                                 Message(
                                     messageId = updateId++,
-                                    chat = Chat(id = chatId, type = "private"),
-                                    fromUser = User(id = userId),
+                                    chat = chat,
+                                    fromUser = user,
                                     text = text,
                                 ),
                         ),
@@ -9935,12 +9957,67 @@ class TelegramBotRouterTableTokenTest {
                 dispatch("Старое значение")
                 assertEquals(DialogStateType.VENUE_CONNECT_WAIT_NAME, states[chatId]?.state)
 
-                dispatch("Новая кальянная ${index + 1}")
+                dispatch(venueName)
                 dispatch("Москва")
-                dispatch("+7 900 000-00-0${index + 1}")
+                dispatch(contact)
                 dispatch("-")
 
-                assertEquals(null, states[chatId])
+                coVerify(exactly = index) {
+                    venueConnectionRequestRepository.createOrReturnActive(
+                        telegramUserId = any(),
+                        venueName = any(),
+                        city = any(),
+                        contact = any(),
+                        comment = any(),
+                        source = any(),
+                        confirmation = any(),
+                    )
+                }
+                val confirmationToken = states.getValue(chatId).payload.getValue("confirmation_token")
+                val buttons = review.captured.inlineKeyboard.flatten()
+                val sendButton = buttons.single { it.text == "Отправить заявку" }
+                val confirm = requireNotNull(sendButton.callbackData)
+                assertEquals("vc_send:$confirmationToken", confirm)
+                assertEquals("vc_cancel:$confirmationToken", buttons.single { it.text == "Отмена" }.callbackData)
+
+                repeat(2) {
+                    val callbackUpdateId = updateId++
+                    router.process(
+                        TelegramUpdate(
+                            updateId = callbackUpdateId,
+                            callbackQuery =
+                                CallbackQuery(
+                                    id = "legacy-application-$callbackUpdateId",
+                                    from = user,
+                                    message = Message(messageId = callbackUpdateId, chat = chat),
+                                    data = confirm,
+                                ),
+                        ),
+                    )
+                }
+
+                assertNull(states[chatId])
+                coVerify(exactly = 1) {
+                    venueConnectionRequestRepository.createOrReturnActive(
+                        telegramUserId = userId,
+                        venueName = venueName,
+                        city = "Москва",
+                        contact = contact,
+                        comment = null,
+                        source = VenueOnboardingSource.TELEGRAM_BOT,
+                        confirmation = VenueApplicationConfirmation(chatId, confirmationToken),
+                    )
+                }
+                coVerify(exactly = 1) {
+                    outboxEnqueuer.enqueueSendMessage(
+                        chatId,
+                        match {
+                            it.contains("Заявка #${10_000L + userId}") &&
+                                it.contains("Название: $venueName")
+                        },
+                        any(),
+                    )
+                }
             }
 
             coVerify(exactly = 3) {
@@ -9951,6 +10028,7 @@ class TelegramBotRouterTableTokenTest {
                     contact = any(),
                     comment = null,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             }
             coVerify(exactly = 0) {

@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.onboarding
 
+import com.hookah.platform.backend.telegram.db.VenueApplicationConfirmation
 import com.hookah.platform.backend.telegram.db.VenueConnectionRequestApplicantRecord
 import com.hookah.platform.backend.telegram.db.VenueConnectionRequestCreateLinkResult
 import com.hookah.platform.backend.telegram.db.VenueConnectionRequestMutationResult
@@ -19,6 +20,7 @@ class VenueOnboardingService(
         contact: String,
         comment: String?,
         source: VenueOnboardingSource,
+        confirmation: VenueApplicationConfirmation? = null,
     ): VenueConnectionRequestSubmitResult =
         requestRepository.createOrReturnActive(
             telegramUserId = applicantUserId,
@@ -27,7 +29,13 @@ class VenueOnboardingService(
             contact = contact,
             comment = comment,
             source = source,
+            confirmation = confirmation,
         )
+
+    suspend fun cancelTelegramConfirmation(
+        applicantUserId: Long,
+        confirmation: VenueApplicationConfirmation,
+    ): Boolean = requestRepository.cancelConfirmation(applicantUserId, confirmation)
 
     suspend fun listOwnApplications(applicantUserId: Long): List<VenueConnectionRequestRecord> =
         requestRepository.listByApplicant(applicantUserId)

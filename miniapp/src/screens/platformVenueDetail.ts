@@ -89,7 +89,7 @@ type DetailRefs = {
   userResults: HTMLDivElement
   selectedUserLabel: HTMLParagraphElement
   assignButton: HTMLButtonElement
-  inviteTtlInput: HTMLInputElement
+  inviteDuration: HTMLSelectElement
   inviteButton: HTMLButtonElement
   inviteResult: HTMLDivElement
   inviteCode: HTMLSpanElement
@@ -224,14 +224,24 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
   const inviteCard = el('div', { className: 'card' })
   const inviteTitle = el('h4', { text: 'Приглашение владельца' })
   const inviteRow = el('div', { className: 'venue-form-row' })
-  const inviteTtlInput = document.createElement('input')
-  inviteTtlInput.className = 'venue-input'
-  inviteTtlInput.type = 'number'
-  inviteTtlInput.min = '60'
-  inviteTtlInput.placeholder = 'От 60 секунд'
-  inviteTtlInput.setAttribute('aria-label', 'Срок действия приглашения, секунды')
+  const durationField = el('div', { className: 'ownership-field' })
+  const inviteDuration = el('select', { className: 'venue-input' })
+  inviteDuration.setAttribute('aria-label', 'Срок действия приглашения')
+  const durations = [
+    { label: 'По умолчанию', value: '' },
+    { label: '1 час', value: '3600' },
+    { label: '1 день', value: '86400' },
+    { label: '3 дня', value: '259200' },
+    { label: '7 дней', value: '604800' },
+    { label: '30 дней', value: '2592000' }
+  ]
+  for (const { label, value } of durations) inviteDuration.add(new Option(label, value))
+  const durationLabel = el('label', { className: 'field-label', text: 'Срок действия' })
+  inviteDuration.id = 'platform-owner-invite-duration'
+  durationLabel.htmlFor = inviteDuration.id
   const inviteButton = el('button', { text: 'Создать приглашение' }) as HTMLButtonElement
-  append(inviteRow, inviteTtlInput, inviteButton)
+  append(durationField, durationLabel, inviteDuration)
+  append(inviteRow, durationField, inviteButton)
   const inviteResult = el('div', { className: 'venue-invite-result' })
   inviteResult.hidden = true
   const inviteCode = el('span')
@@ -391,7 +401,7 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
     userResults,
     selectedUserLabel,
     assignButton,
-    inviteTtlInput,
+    inviteDuration,
     inviteButton,
     inviteResult,
     inviteCode,
@@ -426,6 +436,10 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
 function toDateInputValue(value: string | null | undefined) {
   if (!value) return ''
   return value.split('T')[0]
+}
+
+function mutationOutcomeUncertain(error: ApiErrorInfo) {
+  return error.status === 0 || error.status === 408 || error.status >= 500
 }
 
 function formatDateTime(value: string) {
@@ -640,6 +654,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
   let scheduleItems: PlatformPriceScheduleItemDto[] = []
   let isLoading = false
   let isAssigning = false
+  const unconfirmedAssignments = new Set<number>()
   let isUpdatingSettings = false
   let isUpdatingSchedule = false
   let isUpdatingStatus = false
@@ -673,7 +688,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     refs.error.hidden = true
   }
 
-  const showError = (error: ApiErrorInfo, retry: () => void) => {
+  const showError = (error: ApiErrorInfo, retry?: () => void, hint?: string) => {
     const normalized = normalizeErrorCode(error)
     if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
       clearSession()
@@ -681,14 +696,16 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.error.dataset.severity = presentation.severity
     refs.errorTitle.textContent = presentation.title
-    refs.errorMessage.textContent = presentation.message
+    refs.errorMessage.textContent = hint ?? presentation.message
     const retryFromError = () => {
       hideError()
-      void retry()
+      void retry?.()
     }
-    const actions: ApiErrorAction[] = presentation.actions.length
-      ? presentation.actions.map((action) => (action.label === 'Повторить' ? { ...action, onClick: retryFromError } : action))
-      : [{ label: 'Повторить', kind: 'primary' as const, onClick: retryFromError }]
+    const actions: ApiErrorAction[] = retry
+      ? presentation.actions.length
+        ? presentation.actions.map((action) => (action.label === 'Повторить' ? { ...action, onClick: retryFromError } : action))
+        : [{ label: 'Повторить', kind: 'primary', onClick: retryFromError }]
+      : presentation.actions.filter(action => action.label !== 'Повторить')
     renderErrorActions(refs.errorActions, actions)
     renderErrorDetails(refs.errorDetails, error, { isDebug })
     refs.error.hidden = false
@@ -770,7 +787,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
         )
         const actions = el('div', { className: 'venue-staff-actions' })
         const revokeButton = el('button', {
-          className: 'button-small button-secondary',
+          className: 'button-small button-danger',
           text: 'Отозвать'
         }) as HTMLButtonElement
         revokeButton.dataset.role = 'owner-revoke'
@@ -990,11 +1007,20 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       ...(status !== 'ARCHIVED' ? [{ action: 'archive', label: 'Архивировать', confirm: true }] : []),
       { action: 'delete', label: 'Удалить', confirm: true }
     ]
+    const dangerousActions = el('details', { className: 'platform-dangerous-actions' })
+    const dangerousButtons = el('div', { className: 'venue-inline-actions' })
+    append(dangerousActions, el('summary', { text: 'Опасные действия' }), dangerousButtons)
     actions.forEach((item) => {
-      const button = el('button', { className: 'button-small', text: item.label }) as HTMLButtonElement
+      const dangerous = item.action === 'suspend' || item.action === 'archive' || item.action === 'delete'
+      const button = el('button', {
+        className: dangerous ? 'button-small button-danger' : 'button-small button-secondary',
+        text: item.label
+      })
       button.addEventListener('click', () => void handleStatusChange(item.action, item.confirm, item.label))
-      refs.statusButtons.appendChild(button)
+      const group = dangerous ? dangerousButtons : refs.statusButtons
+      group.appendChild(button)
     })
+    refs.statusButtons.appendChild(dangerousActions)
   }
 
   const loadVenue = async () => {
@@ -1107,6 +1133,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       const actions = el('div', { className: 'venue-staff-actions' })
       const selectButton = el('button', { className: 'button-small', text: 'Выбрать' }) as HTMLButtonElement
       selectButton.addEventListener('click', () => {
+        if (selectedUser?.userId !== user.userId) hideError()
         selectedUser = user
         refs.selectedUserLabel.textContent = `Выбран: ${user.displayName} (#${user.userId})`
         refs.assignButton.disabled = isLoading || isAssigning
@@ -1143,28 +1170,55 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     renderUserResults(result.data.users, query)
   }
 
-  const handleAssignOwner = async () => {
-    if (!selectedUser || isAssigning) return
+  const handleAssignOwner = async (user = selectedUser) => {
+    if (!user || user.userId !== selectedUser?.userId || isAssigning) return
     isAssigning = true
     refs.assignButton.disabled = true
-    const result = await platformAssignOwner(
-      backendUrl,
-      venueId,
-      {
-        userId: selectedUser.userId,
-        role: 'OWNER'
-      },
-      deps
-    )
-    isAssigning = false
-    refs.assignButton.disabled = isLoading || !selectedUser
-    if (disposed) return
-    if (!result.ok) {
-      showError(result.error, handleAssignOwner)
-      return
+    hideError()
+    const checkAssignment = () => platformGetVenue(backendUrl, venueId, deps)
+    try {
+      if (unconfirmedAssignments.has(user.userId)) {
+        const current = await checkAssignment()
+        if (disposed || selectedUser?.userId !== user.userId) return
+        if (!current.ok) {
+          showError(current.error, () => void handleAssignOwner(user))
+          return
+        }
+        if (current.data.owners.some(owner => owner.userId === user.userId)) {
+          unconfirmedAssignments.delete(user.userId)
+          showToast(`${user.displayName} уже владелец заведения`)
+          await loadVenue()
+          return
+        }
+      }
+      const result = await platformAssignOwner(backendUrl, venueId, { userId: user.userId, role: 'OWNER' }, deps)
+      if (disposed) return
+      if (!result.ok) {
+        const uncertain = mutationOutcomeUncertain(result.error)
+        if (uncertain) {
+          unconfirmedAssignments.add(user.userId)
+          const current = await checkAssignment()
+          if (disposed) return
+          if (current.ok && current.data.owners.some(owner => owner.userId === user.userId)) {
+            unconfirmedAssignments.delete(user.userId)
+            showToast(`Назначение владельца подтверждено: ${user.displayName}`)
+            await loadVenue()
+            return
+          }
+        }
+        if (selectedUser?.userId !== user.userId) return
+        showError(result.error, () => void handleAssignOwner(user), uncertain
+          ? `Назначение ${user.displayName} пока не подтверждено. При повторе сначала проверим список владельцев.`
+          : undefined)
+        return
+      }
+      unconfirmedAssignments.delete(user.userId)
+      showToast(result.data.alreadyMember ? `${user.displayName} уже владелец заведения` : `Владелец назначен: ${user.displayName}`)
+      await loadVenue()
+    } finally {
+      isAssigning = false
+      refs.assignButton.disabled = isLoading || !selectedUser
     }
-    showToast(result.data.alreadyMember ? 'Владелец уже назначен' : 'Владелец назначен')
-    await loadVenue()
   }
 
   const handleRevokeOwner = async (owner: PlatformVenueDetailResponse['owners'][number]) => {
@@ -1192,30 +1246,31 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
 
   const handleInvite = async () => {
     if (isInviting) return
-    const ttlValue = refs.inviteTtlInput.value.trim()
-    const ttl = ttlValue ? Number(ttlValue) : null
-    if (ttlValue && (ttl === null || !Number.isFinite(ttl) || ttl < 60)) {
-      showToast('TTL должен быть числом >= 60')
-      return
-    }
+    const ttl = refs.inviteDuration.value ? Number(refs.inviteDuration.value) : null
     isInviting = true
     refs.inviteButton.disabled = true
+    hideError()
     const result = await platformCreateOwnerInvite(
       backendUrl,
       venueId,
-      { ttlSeconds: ttl ?? null },
+      { ttlSeconds: ttl },
       deps
     )
     isInviting = false
     refs.inviteButton.disabled = isLoading
     if (disposed) return
     if (!result.ok) {
-      showError(result.error, handleInvite)
+      const hint = mutationOutcomeUncertain(result.error)
+        ? 'Результат создания неизвестен. Кнопка «Создать приглашение» выпустит новое приглашение.'
+        : result.error.message?.startsWith('ttlSeconds must be <=')
+          ? 'Этот срок превышает лимит. Выберите более короткий срок или «По умолчанию».'
+          : undefined
+      showError(result.error, undefined, hint)
       return
     }
     currentInvite = result.data
     renderInvite()
-    showToast('Инвайт создан')
+    showToast('Приглашение владельца создано')
   }
 
   const handleCopyInvite = async () => {
