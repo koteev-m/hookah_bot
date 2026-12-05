@@ -79,6 +79,7 @@ type Route = {
   threadId: number | null
   linkedBookingId?: number
   bookingVenue?: number
+  homeVenue?: number
   previewOrigin?: 'settings' | 'venue'
   settingsSection?: VenueSettingsSection
   previewSection?: VenueSettingsSection
@@ -165,9 +166,10 @@ function resolveRoute(): Route {
     return { name: 'dashboard', orderId: null, threadId: null }
   }
   const query = new URLSearchParams(queryPart)
-  if (route === 'order') {
+  const homeVenue = parsePositiveInt(query.get('homeVenue')) ?? undefined
+  if (route === 'order' || route === 'orders' && segments.length === 2 && parsePositiveInt(segments[1])) {
     const orderId = parsePositiveInt(segments[1])
-    return { name: 'order', orderId: orderId ?? null, threadId: null }
+    return { name: 'order', orderId: orderId ?? null, threadId: null, homeVenue }
   }
   return {
     name: route,
@@ -178,6 +180,7 @@ function resolveRoute(): Route {
     threadId: parsePositiveInt(query.get('threadId')) ?? null,
     linkedBookingId: parsePositiveInt(query.get('bookingId')) ?? undefined,
     bookingVenue: parsePositiveInt(query.get('bookingVenue')) ?? undefined,
+    homeVenue,
     previewOrigin:
       route === 'guest-preview' && query.get('from') === 'settings'
         ? 'settings'
@@ -433,6 +436,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   let currentRole: VenueAccessDto['role'] | null = null
   let currentPermissions: string[] = []
   let currentUserId: number | null = null
+  const homePositions = new Map<string, NonNullable<Parameters<typeof renderVenueDashboardScreen>[0]['position']>>()
   let eventMonitor: VenueMonitor | null = null
   let eventMonitorKey = ''
   let deniedEventScope = ''
@@ -970,8 +974,12 @@ export function mountVenueApp(options: VenueAppOptions) {
         screenRoot.appendChild(links)
         return () => undefined
       }
-      case 'dashboard':
-        return renderVenueDashboardScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, canAccessRoute, monitor: eventMonitor })
+      case 'dashboard': {
+        const key = accessContextKey(currentUserId ?? 0, access)
+        const position = homePositions.get(key) ?? {}
+        homePositions.set(key, position)
+        return renderVenueDashboardScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, canAccessRoute, monitor: eventMonitor, position })
+      }
       case 'orders':
         return renderVenueOrdersScreen({
           root: screenRoot,
@@ -989,7 +997,8 @@ export function mountVenueApp(options: VenueAppOptions) {
           venueId,
           orderId: route.orderId,
           access,
-          onBack: () => navigate('#/orders')
+          onBack: () => navigate(route.homeVenue === venueId ? '#/dashboard' : '#/orders'),
+          backLabel: route.homeVenue === venueId ? 'Назад к обзору' : undefined
         })
       case 'calls':
         return renderVenueCallsScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
@@ -1281,6 +1290,10 @@ export function mountVenueApp(options: VenueAppOptions) {
     navigate,
     back: () => {
       if (currentSchedule?.controller.back()) return
+      if (currentRoute.homeVenue != null && currentRoute.homeVenue === selectedVenueId) {
+        navigate('#/dashboard')
+        return
+      }
       if ((currentRoute.name === 'messages' || currentRoute.name === 'hall') &&
         currentRoute.bookingVenue === selectedVenueId && currentRoute.linkedBookingId != null &&
         canAccessRoute('bookings')) {
@@ -1395,8 +1408,9 @@ export function mountVenueApp(options: VenueAppOptions) {
     currentDispose = renderRouteContent(route)
     updateDraftNotice()
     setConversationUnreadCount(conversationUnreadCount)
-    if (owner && !['dashboard', 'orders', 'order', 'more', 'ownership', 'guest-preview', 'hall-settings'].includes(route.name) && (route.name !== 'settings' || route.settingsSection)) {
-      const back = el('button', { className: 'button-secondary', text: route.name === 'settings' && route.settingsSection && canAccessRoute('settings') ? '← Настройки' : '← Назад' })
+    const showOverviewBack = route.homeVenue != null && route.homeVenue === selectedVenueId && route.name !== 'order'
+    if (owner && (showOverviewBack || !['dashboard', 'orders', 'order', 'more', 'ownership', 'guest-preview', 'hall-settings'].includes(route.name) && (route.name !== 'settings' || route.settingsSection))) {
+      const back = el('button', { className: 'button-secondary', text: showOverviewBack ? '← К обзору' : route.name === 'settings' && route.settingsSection && canAccessRoute('settings') ? '← Настройки' : '← Назад' })
       back.addEventListener('click', () => router.back())
       refs.content.prepend(back)
     }

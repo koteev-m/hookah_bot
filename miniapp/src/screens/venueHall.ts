@@ -25,7 +25,10 @@ export function renderVenueHall(options: Options) {
   const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
   const bookingTarget = mode === 'work' && parsePositiveInt(query.get('bookingVenue')) === venueId
     ? parsePositiveInt(query.get('bookingId')) : null
+  const tableTarget = mode === 'work' && parsePositiveInt(query.get('tableVenue')) === venueId
+    ? parsePositiveInt(query.get('tableId')) : null
   let bookingFocused = false
+  let tableShown = false
   const manages = access.role === 'OWNER' || access.role === 'MANAGER'
   const key = userId ? `hookah:hall:${userId}:${venueId}:${mode}` : null
   let draft: Draft = { values: {} }
@@ -237,10 +240,21 @@ export function renderVenueHall(options: Options) {
     for (const table of state.tables) {
       const hall = state.halls.find(h => h.id === table.hallId)?.name ?? 'Без зала'
       const row = el('section', { className: 'card hall-table' }); append(row, el('h3', { text: `Стол №${table.number} · ${hall}` }), el('p', { text: `Мест: ${table.capacity ?? 'неизвестно'} · ${tableStateLabel(table.state)}` }))
+      row.dataset.hallTableId = String(table.id)
       if (table.reason) row.append(el('p', { text: table.reason }))
       if (table.seating) row.append(el('p', { text: `Посадка: ${venueDate(table.seating.startedAt, state.timezone)}. До: ${venueDate(table.seating.agreedEndAt, state.timezone)}` }))
       if (table.nextBooking) row.append(el('p', { text: `Ближайшая бронь: ${venueDate(table.nextBooking.scheduledAt, state.timezone)} — ${venueDate(table.nextBooking.agreedEndAt, state.timezone)}` }))
       row.append(button('Действия со столом', () => tableCard(table))); content.append(row)
+      if (table.id === tableTarget) {
+        row.classList.add('order-send-highlight')
+        if (!tableShown) {
+          tableShown = true
+          row.scrollIntoView({ block: 'nearest' })
+        }
+      }
+    }
+    if (tableTarget != null && !state.tables.some(table => table.id === tableTarget)) {
+      content.prepend(el('p', { className: 'card', text: 'Этот стол больше недоступен в зале.' }))
     }
     const activeBookings = state.bookings.filter(b => b.status !== 'SEATED')
     if (bookingTarget != null && !activeBookings.some(booking => booking.id === bookingTarget)) {

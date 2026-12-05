@@ -9,9 +9,15 @@ type PlanEditor = {
   onReady: (ready: boolean) => void
 }
 
+type PlanActivity = {
+  marks: Array<{ short: string; label: string; count: number }>
+  sampled: boolean
+}
+
 export function renderHallPlan(root: HTMLElement, options: {
   base: string; venue: number; hall: Hall; tables: HallTable[]; guest?: boolean
   selected?: number; onSelect: (table: HallTable) => void; editor?: PlanEditor
+  activity?: (table: HallTable) => PlanActivity
 }) {
   const { hall, tables } = options
   const controller = new AbortController()
@@ -25,10 +31,11 @@ export function renderHallPlan(root: HTMLElement, options: {
   const canvas = el('div', { className: 'hall-plan-canvas' })
   canvas.style.aspectRatio = `${hall.planWidth ?? 1} / ${hall.planHeight ?? 1}`
   const img = document.createElement('img'); img.alt = `Схема: ${hall.name}`; img.draggable = false
+  img.hidden = Boolean(options.activity)
   canvas.append(img)
   const editor = options.editor
   const markers = new Map<number, HTMLButtonElement>()
-  let ready = !editor
+  let ready = !editor && !options.activity
   const point = (event: PointerEvent | MouseEvent) => {
     const rect = canvas.getBoundingClientRect()
     const clamp = (value: number) => Math.min(1, Math.max(0, value))
@@ -77,6 +84,14 @@ ${tableStateLabel(table.state)}` })
   }
 
   function refresh() {
+    if (options.activity) {
+      const visible = new Set(tables.filter(table => table.hallId === hall.id).map(table => table.id))
+      for (const [id, marker] of markers) {
+        if (visible.has(id)) continue
+        marker.remove()
+        markers.delete(id)
+      }
+    }
     for (const table of tables) {
       if (table.hallId !== hall.id) continue
       const layout = editor ? editor.layout(table) : table.layout
@@ -100,6 +115,26 @@ ${tableStateLabel(table.state)}` })
       marker.style.borderRadius = layout.shape === 'ELLIPSE' ? '50%' : '8px'
       marker.style.transform = `translate(-50%, -50%) rotate(${layout.rotation}deg)`
       const label = marker.firstElementChild as HTMLElement
+      if (options.activity) {
+        const status = tableStateLabel(table.state)
+        const { marks, sampled } = options.activity(table)
+        marker.className = `hall-marker hall-marker-${table.state.toLowerCase()}`
+        const accessible = [`Стол №${table.number}`, status, ...marks.map(mark => `${mark.label}: ${mark.count}`)]
+        if (sampled) accessible.push('Действия в полученной выборке')
+        const description = accessible.join(', ')
+        if (marker.getAttribute('aria-label') !== description) {
+          marker.setAttribute('aria-label', description)
+          const badges = el('span', { className: 'hall-marker-activity' })
+          for (const mark of marks) {
+            const badge = el('span', { text: mark.short })
+            badge.append(el('span', { className: 'hall-marker-count', text: String(mark.count) }))
+            badges.append(badge)
+          }
+          badges.setAttribute('aria-hidden', 'true')
+          label.replaceChildren(el('span', { text: String(table.number) }),
+            el('span', { className: 'hall-marker-state', text: status }), badges)
+        }
+      }
       label.style.transform = `rotate(${-layout.rotation}deg)`
     }
   }
@@ -135,14 +170,14 @@ ${tableStateLabel(table.state)}` })
   fit.addEventListener('click', () => { zoom.value = '1'; canvas.style.width = '100%'; scroll.scrollTo(0, 0) })
   if (editor) controls.classList.add('hall-zoom')
   append(scroll, canvas)
-  append(root, controls, editor ? message : null, scroll, editor ? el('span', { text: 'Перетащите выбранный стол в нужное место.' }) : null)
+  append(root, controls, editor || options.activity ? message : null, scroll, editor ? el('span', { text: 'Перетащите выбранный стол в нужное место.' }) : null)
   refresh()
 
   function showImageError() {
     if (disposed) return
-    if (!editor) { img.alt = 'Не удалось загрузить схему. Используйте список или обновите данные.'; return }
+    if (!editor && !options.activity) { img.alt = 'Не удалось загрузить схему. Используйте список или обновите данные.'; return }
     ready = false
-    editor.onReady(false)
+    editor?.onReady(false)
     refresh()
     scroll.hidden = true
     const retry = el('button', { text: 'Повторить', className: 'button-secondary hall-compact' })
@@ -151,18 +186,19 @@ ${tableStateLabel(table.state)}` })
     message.replaceChildren('Не удалось загрузить схему. ', retry)
   }
   img.addEventListener('load', () => {
-    if (!editor || disposed) return
+    if ((!editor && !options.activity) || disposed) return
     ready = true
     message.replaceChildren()
     scroll.hidden = false
-    editor.onReady(true)
+    img.hidden = false
+    editor?.onReady(true)
     refresh()
   })
   img.addEventListener('error', showImageError)
   async function loadImage() {
-    if (editor) {
+    if (editor || options.activity) {
       message.textContent = 'Загружаем схему…'
-      scroll.hidden = true
+      scroll.hidden = Boolean(editor)
     }
     const result = await hallPlan(options.base, options.venue, hall, Boolean(options.guest), controller.signal)
     if (disposed) return
