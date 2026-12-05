@@ -102,6 +102,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "@smoke_owner",
                     comment = null,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             } returns
                 VenueConnectionRequestSubmitResult.Success(
@@ -202,6 +203,27 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     message = Message(messageId = 5, chat = Chat(chatId, "private"), fromUser = from, text = "-"),
                 ),
             )
+            coVerify(exactly = 0) {
+                venueConnectionRequestRepository.createOrReturnActive(any(), any(), any(), any(), any(), any(), any())
+            }
+            val draft = states.getValue(chatId)
+            val token = draft.payload.getValue("confirmation_token")
+            coVerify {
+                outboxEnqueuer.enqueueSendMessage(
+                    chatId,
+                    match { it.contains("Проверьте заявку перед отправкой.") && it.contains("Дым и Лёд") },
+                    match {
+                        it is InlineKeyboardMarkup &&
+                            it.inlineKeyboard.flatten().map(InlineKeyboardButton::callbackData) ==
+                            listOf("vc_send:$token", "vc_cancel:$token")
+                    },
+                )
+            }
+            confirmDraft(router, draft, chatId, User(id = 502L), 50L)
+            coVerify(exactly = 0) {
+                venueConnectionRequestRepository.createOrReturnActive(any(), any(), any(), any(), any(), any(), any())
+            }
+            confirmDraft(router, draft, chatId, from, 51L)
 
             coVerify {
                 venueConnectionRequestRepository.createOrReturnActive(
@@ -211,6 +233,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "@smoke_owner",
                     comment = null,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             }
             coVerify(exactly = 0) { venueAccessRepository.listVenueMemberships(501L) }
@@ -285,6 +308,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "@ownerx",
                     comment = null,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             } returns
                 VenueConnectionRequestSubmitResult.Success(
@@ -399,6 +423,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     message = Message(messageId = 24, chat = Chat(chatId, "private"), fromUser = from, text = "-"),
                 ),
             )
+            confirmDraft(router, states.getValue(chatId), chatId, from, 25L)
 
             coVerify {
                 venueConnectionRequestRepository.createOrReturnActive(
@@ -408,6 +433,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "@ownerx",
                     comment = null,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             }
         }
@@ -460,6 +486,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "@owner_y | +7 999 000-00-00",
                     comment = null,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             } returns
                 VenueConnectionRequestSubmitResult.Success(
@@ -572,6 +599,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     message = Message(messageId = 35, chat = Chat(chatId, "private"), fromUser = from, text = "-"),
                 ),
             )
+            confirmDraft(router, states.getValue(chatId), chatId, from, 36L)
 
             coVerify {
                 venueConnectionRequestRepository.createOrReturnActive(
@@ -581,6 +609,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "@owner_y | +7 999 000-00-00",
                     comment = null,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             }
         }
@@ -641,6 +670,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "@owner7010",
                     comment = null,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             } returns
                 VenueConnectionRequestSubmitResult.Success(existing, created = false)
@@ -652,6 +682,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "+7 900 000-00-01",
                     comment = "Вторая точка",
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             } returns
                 VenueConnectionRequestSubmitResult.Success(
@@ -734,6 +765,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             sendText(42, " Москва ")
             sendText(43, "@owner7010")
             sendText(44, "-")
+            confirmDraft(router, states.getValue(chatId), chatId, from, 144L)
 
             coVerify(exactly = 0) { venueConnectionRequestRepository.findActiveUnlinkedByUser(any()) }
             coVerify {
@@ -744,6 +776,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "@owner7010",
                     comment = null,
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             }
             coVerify {
@@ -770,6 +803,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             sendText(47, "Казань")
             sendText(48, "+7 900 000-00-01")
             sendText(49, "Вторая точка")
+            confirmDraft(router, states.getValue(chatId), chatId, from, 149L)
 
             coVerify {
                 venueConnectionRequestRepository.createOrReturnActive(
@@ -779,6 +813,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     contact = "+7 900 000-00-01",
                     comment = "Вторая точка",
                     source = VenueOnboardingSource.TELEGRAM_BOT,
+                    confirmation = any(),
                 )
             }
             coVerify { outboxEnqueuer.enqueueSendMessage(chatId, "✅ Заявка отправлена. Мы свяжемся с вами.", any()) }
@@ -2635,6 +2670,27 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                 )
             }
         }
+
+    private suspend fun confirmDraft(
+        router: TelegramBotRouter,
+        draft: DialogState,
+        chatId: Long,
+        from: User,
+        updateId: Long,
+    ) {
+        router.process(
+            TelegramUpdate(
+                updateId = updateId,
+                callbackQuery =
+                    CallbackQuery(
+                        id = "confirm-$updateId",
+                        from = from,
+                        message = Message(messageId = updateId, chat = Chat(chatId, "private")),
+                        data = "vc_send:${draft.payload.getValue("confirmation_token")}",
+                    ),
+            ),
+        )
+    }
 
     private fun buildPlatformSubscriptionTestRouter(
         apiClient: TelegramApiClient,

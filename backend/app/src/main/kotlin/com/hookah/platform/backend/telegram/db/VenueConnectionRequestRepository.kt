@@ -5,6 +5,7 @@ import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.location.VenueGeography
 import com.hookah.platform.backend.location.initializeVenueLocality
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
+import com.hookah.platform.backend.telegram.DialogStateType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
@@ -84,6 +85,8 @@ enum class VenueOnboardingSource {
     PLATFORM_MINI_APP,
 }
 
+data class VenueApplicationConfirmation(val chatId: Long, val token: String)
+
 sealed interface VenueConnectionRequestSubmitResult {
     data class Success(
         val request: VenueConnectionRequestRecord,
@@ -91,6 +94,8 @@ sealed interface VenueConnectionRequestSubmitResult {
     ) : VenueConnectionRequestSubmitResult
 
     data object ApplicantNotOperationalOwner : VenueConnectionRequestSubmitResult
+
+    data object StaleConfirmation : VenueConnectionRequestSubmitResult
 }
 
 sealed interface VenueConnectionRequestMutationResult {
@@ -162,11 +167,16 @@ class VenueConnectionRequestRepository(
         contact: String,
         comment: String?,
         source: VenueOnboardingSource,
+        confirmation: VenueApplicationConfirmation? = null,
     ): VenueConnectionRequestSubmitResult {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             transaction(ds) { connection ->
                 lockApplicant(connection, telegramUserId)
+                // Consume the confirmed draft in the same transaction as the request and audit.
+                if (confirmation != null && !consumeConfirmation(connection, telegramUserId, confirmation)) {
+                    return@transaction VenueConnectionRequestSubmitResult.StaleConfirmation
+                }
                 val submittedTuple =
                     canonicalVenueConnectionApplicationTuple(
                         venueName = venueName,
@@ -222,6 +232,35 @@ class VenueConnectionRequestRepository(
             }
         }
     }
+
+    suspend fun cancelConfirmation(
+        telegramUserId: Long,
+        confirmation: VenueApplicationConfirmation,
+    ): Boolean {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return withContext(Dispatchers.IO) {
+            transaction(ds) { connection -> consumeConfirmation(connection, telegramUserId, confirmation) }
+        }
+    }
+
+    private fun consumeConfirmation(
+        connection: Connection,
+        telegramUserId: Long,
+        confirmation: VenueApplicationConfirmation,
+    ): Boolean =
+        connection.prepareStatement(
+            """
+            DELETE FROM telegram_dialog_state
+            WHERE chat_id = ? AND state = ?
+              AND payload ->> 'confirmation_token' = ? AND payload ->> 'applicant_id' = ?
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setLong(1, confirmation.chatId)
+            statement.setString(2, DialogStateType.NONE.name)
+            statement.setString(3, confirmation.token)
+            statement.setString(4, telegramUserId.toString())
+            statement.executeUpdate() == 1
+        }
 
     suspend fun listByApplicant(telegramUserId: Long): List<VenueConnectionRequestRecord> {
         val ds = dataSource ?: throw DatabaseUnavailableException()

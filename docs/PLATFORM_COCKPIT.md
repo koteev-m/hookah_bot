@@ -299,6 +299,26 @@ the already-recorded terms; it does not invent a new default quota or account po
 `owner_quota_create_start` and persisted legacy direct-create dialogs only enter the application
 flow and perform no direct venue/member/link/selection writes.
 
+### Application, access and publication UX
+
+Telegram shows the new application before submission. Confirm and cancel act only on
+the current draft for that chat and applicant. The database consumes confirmation
+in the same transaction as the application and its audit. Platform Mini App reads the
+current request after an unknown or conflicting decision and shows its actual state.
+A create/link replay opens the same cabinet.
+
+Platform access uses the existing assignment and invitation operations. If assignment
+loses its response, re-read the venue's owners before retrying for the same person.
+An invitation is issued for the selected duration or the server default and displays
+its expiration. Another issue request after an unknown result creates another link.
+The venue list exposes only the existing subscription flag and dates. The finance
+section is the source for subscription states and invoices.
+
+Venue Card guides the Owner through saved-card preview, readiness, publication and
+the existing link section. Guest availability and the configuration of a shareable
+Telegram entry are checked independently. Platform hides exceptional lifecycle
+actions behind a separate disclosure and keeps their confirmations.
+
 ### Independent review closure evidence
 
 Five bounded review findings were closed before release without expanding the product scope:

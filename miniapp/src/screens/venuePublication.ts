@@ -90,7 +90,10 @@ export function mountVenuePublication(options: {
       ? 'Из этого статуса публикация в настройках недоступна. Обратитесь в поддержку платформы.'
       : ''
     message.textContent = feedback || blockingMessage || [
-      ready ? 'Заведение готово к публикации.' : '', guidance, statusGuidance
+      ready ? 'Заведение готово к публикации.' : '',
+      isDraft ? 'Проверьте сохранённую карточку через «Предпросмотр для гостя».' : '',
+      data?.guestAccess === 'AVAILABLE' ? 'Проверьте адрес в блоке «Ссылка заведения» перед отправкой гостям.' : '',
+      guidance, statusGuidance
     ].filter(Boolean).join(' ')
     message.hidden = !message.textContent
     issues.replaceChildren(...(missing ?? []).flatMap(key => {

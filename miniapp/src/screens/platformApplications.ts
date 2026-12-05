@@ -62,6 +62,10 @@ function statusCopy(request: PlatformOnboardingRequestDto) {
   return request.linkedVenueId ? 'Кабинет создан' : 'Одобрена · ожидает создания'
 }
 
+function outcomeUncertain(error: ApiErrorInfo) {
+  return error.status === 0 || error.status === 408 || error.status >= 500
+}
+
 function commercialTermsReady(request: PlatformOnboardingRequestDto) {
   if (!request.trialConfigured || request.currentPriceRub == null || request.currentPriceRub < 0) return false
   const hasFuturePrice = request.futurePriceRub != null
@@ -98,7 +102,8 @@ function showError(
   container: HTMLDivElement,
   error: ApiErrorInfo,
   isDebug: boolean,
-  retry?: () => void
+  retry?: () => void,
+  recoveryHint?: string
 ) {
   const presentation = presentApiError(error, { isDebug, scope: 'generic' })
   if (normalizeErrorCode(error) === ApiErrorCodes.INVALID_INPUT) {
@@ -123,6 +128,7 @@ function showError(
   container.replaceChildren(
     el('h3', { text: presentation.title }),
     el('p', { text: presentation.message }),
+    ...(recoveryHint ? [el('p', { text: recoveryHint })] : []),
     actions
   )
   container.focus({ preventScroll: true })
@@ -292,9 +298,30 @@ export function renderPlatformApplicationDetailScreen(options: PlatformApplicati
     const result = await platformDecideOnboardingRequest(backendUrl, requestId, action, requestDeps)
     if (disposed) return
     if (!result.ok) {
+      const uncertain = outcomeUncertain(result.error)
+      if (uncertain || normalizeErrorCode(result.error) === ApiErrorCodes.INVALID_INPUT) {
+        const current = await platformGetOnboardingRequest(backendUrl, requestId, requestDeps)
+        if (disposed) return
+        if (current.ok) {
+          const request = current.data.request
+          const decisionStillAvailable = action === 'close'
+            ? request.status === 'APPROVED' && !request.linkedVenueId
+            : request.status === 'PENDING'
+          if (!decisionStillAvailable) {
+            detailFresh = true
+            status.textContent = `Текущее состояние заявки #${request.id}: ${statusCopy(request)}.`
+            render(request)
+            setMutationPending(false)
+            status.focus({ preventScroll: true })
+            return
+          }
+        }
+      }
       status.textContent = ''
       setMutationPending(false)
-      showError(error, result.error, isDebug, () => void mutate(action, confirmation))
+      showError(error, result.error, isDebug, () => void mutate(action, confirmation), uncertain
+        ? 'Результат решения пока не подтверждён. Повторите то же действие.'
+        : undefined)
       return
     }
     const announcement =
@@ -350,10 +377,12 @@ export function renderPlatformApplicationDetailScreen(options: PlatformApplicati
     if (!result.ok) {
       status.textContent = ''
       setMutationPending(false)
-      showError(error, result.error, isDebug, () => void createAndLink(request))
+      showError(error, result.error, isDebug, () => void createAndLink(request), outcomeUncertain(result.error)
+        ? 'Результат создания пока не подтверждён. Повторите операцию, чтобы открыть кабинет этой заявки.'
+        : undefined)
       return
     }
-    showToast(result.data.created ? 'Кабинет кальянной создан.' : 'Заявка уже связана с существующим результатом.')
+    showToast(result.data.created ? 'Кабинет кальянной создан.' : 'Кабинет уже создан. Открываем заведение из заявки.')
     onNavigate(`#/venue/${result.data.venueId}`)
   }
 
@@ -610,7 +639,10 @@ export function renderPlatformApplicationDetailScreen(options: PlatformApplicati
       if (request.linkedVenueId) {
         const open = el('button', { text: 'Открыть кабинет кальянной' })
         open.addEventListener('click', () => onNavigate(`#/venue/${request.linkedVenueId}`))
-        details.appendChild(open)
+        append(details, el('p', {
+          className: 'application-hint',
+          text: 'В кабинете можно проверить доступ владельца, статус публикации и гостевую ссылку.'
+        }), open)
       }
     }
     mutationControls = nextMutationControls

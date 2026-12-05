@@ -1076,6 +1076,8 @@ internal suspend fun VenueOnboardingService.submitFromMiniApp(
         is VenueConnectionRequestSubmitResult.Success ->
             VenueConnectionApplicationWriteResponse(result.request.toVenueApplicationDto(), created = result.created)
         VenueConnectionRequestSubmitResult.ApplicantNotOperationalOwner -> throw ForbiddenException()
+        VenueConnectionRequestSubmitResult.StaleConfirmation ->
+            throw InvalidInputException("Подтверждение заявки устарело.")
     }
 }
 
