@@ -8,7 +8,7 @@ export function subscriptionStatusLabel(status?: string | null): string {
     case 'past_due': return 'Просрочена'
     case 'canceled': return 'Отменена'
     case 'suspended': return 'Приостановлена'
-    case 'suspended_by_platform': return 'Заблокирована платформой'
+    case 'suspended_by_platform': return 'Доступ ограничен'
     case 'unknown': return 'Не подтверждена'
     default: return 'Не подтверждена'
   }

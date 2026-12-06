@@ -6,6 +6,8 @@ import com.hookah.platform.backend.analytics.analyticsCorrelationPayload
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.SubscriptionResumeConflictException
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
+import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
@@ -26,7 +28,39 @@ data class VenueSubscriptionState(
     val trialEnd: Instant?,
     val paidStart: Instant?,
     val updatedAt: Instant?,
+    val suspensionSource: SuspensionSource? = null,
 )
+
+internal data class VenueGuestAvailabilityState(
+    val publication: VenueStatus,
+    val publicationSource: SuspensionSource?,
+    val rawSubscriptionStatus: String?,
+    val subscriptionSource: SuspensionSource?,
+) {
+    val subscription: SubscriptionStatus?
+        get() = rawSubscriptionStatus?.let(SubscriptionStatus::fromDb)
+}
+
+internal fun Connection.loadVenueGuestAvailabilityState(venueId: Long): VenueGuestAvailabilityState? =
+    prepareStatement(
+        """
+        SELECT v.status, v.suspension_source, s.status, s.suspension_source
+        FROM venues v LEFT JOIN venue_subscriptions s ON s.venue_id = v.id
+        WHERE v.id = ?
+        """.trimIndent(),
+    ).use { statement ->
+        statement.setLong(1, venueId)
+        statement.executeQuery().use { rows ->
+            if (!rows.next()) return null
+            val status = VenueStatus.fromDb(rows.getString(1)) ?: return null
+            VenueGuestAvailabilityState(
+                status,
+                SuspensionSource.fromDb(rows.getString(2)),
+                rows.getString(3),
+                SuspensionSource.fromDb(rows.getString(4)),
+            )
+        }
+    }
 
 internal enum class ResumeBasis(val status: SubscriptionStatus) {
     PAID(SubscriptionStatus.ACTIVE),
@@ -51,6 +85,17 @@ class SubscriptionRepository(
         }
     }
 
+    internal suspend fun findGuestAvailabilityState(venueId: Long): VenueGuestAvailabilityState? {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return withContext(Dispatchers.IO) {
+            try {
+                ds.connection.use { it.loadVenueGuestAvailabilityState(venueId) }
+            } catch (e: SQLException) {
+                throw DatabaseUnavailableException()
+            }
+        }
+    }
+
     internal fun findSubscriptionState(
         connection: Connection,
         venueId: Long,
@@ -59,7 +104,7 @@ class SubscriptionRepository(
         val lock = if (forUpdate) " FOR UPDATE" else ""
         return connection.prepareStatement(
             """
-            SELECT venue_id, status, trial_end, paid_start, updated_at
+            SELECT venue_id, status, trial_end, paid_start, updated_at, suspension_source
             FROM venue_subscriptions
             WHERE venue_id = ?$lock
             """.trimIndent(),
@@ -75,6 +120,7 @@ class SubscriptionRepository(
                     trialEnd = rs.getTimestamp("trial_end")?.toInstant(),
                     paidStart = rs.getTimestamp("paid_start")?.toInstant(),
                     updatedAt = rs.getTimestamp("updated_at")?.toInstant(),
+                    suspensionSource = SuspensionSource.fromDb(rs.getString("suspension_source")),
                 )
             }
         }
@@ -213,13 +259,14 @@ class SubscriptionRepository(
         nextStatus: SubscriptionStatus,
         paidStart: Instant? = null,
         requireNoUnpaidOn: java.time.LocalDate? = null,
+        suspensionSource: SuspensionSource? = null,
     ): Boolean {
         ensureRowExistsForVenue(connection, venueId)
         val previousStatus = loadStatusForUpdate(connection, venueId)
         if (previousStatus == null || previousStatus !in allowedCurrentStatuses) return false
         if (requireNoUnpaidOn != null && hasUnpaidPeriod(connection, venueId, requireNoUnpaidOn)) return false
         if (previousStatus == nextStatus && paidStart == null) return true
-        val updated = applyStatusUpdate(connection, venueId, nextStatus, paidStart)
+        val updated = applyStatusUpdate(connection, venueId, nextStatus, paidStart, suspensionSource)
         appendStatusChangedEvent(connection, venueId, previousStatus, nextStatus)
         return updated
     }
@@ -232,7 +279,7 @@ class SubscriptionRepository(
     ): ResumeBasis {
         val state = findSubscriptionState(connection, venueId, forUpdate = true)
         if (state?.status != SubscriptionStatus.SUSPENDED_BY_PLATFORM) {
-            throw SubscriptionResumeConflictException("Подписка не находится под административной блокировкой.")
+            throw SubscriptionResumeConflictException("У подписки нет ограничения для этого действия.")
         }
         if (state.updatedAt != expectedUpdatedAt) {
             throw SubscriptionResumeConflictException("Блокировка изменилась. Обновите данные и подтвердите заново.")
@@ -332,12 +379,16 @@ class SubscriptionRepository(
         venueId: Long,
         status: SubscriptionStatus,
         paidStart: Instant?,
+        suspensionSource: SuspensionSource? = null,
     ): Boolean {
+        val billingSuspension = status == SubscriptionStatus.SUSPENDED_BY_PLATFORM
+        require(suspensionSource == null || (suspensionSource == SuspensionSource.BILLING_RULES && billingSuspension))
         return connection.prepareStatement(
             """
             UPDATE venue_subscriptions
             SET status = ?,
                 paid_start = COALESCE(?, paid_start),
+                suspension_source = COALESCE(?, CASE WHEN UPPER(status) = ? THEN suspension_source END),
                 updated_at = CURRENT_TIMESTAMP
             WHERE venue_id = ?
             """.trimIndent(),
@@ -348,7 +399,9 @@ class SubscriptionRepository(
             } else {
                 statement.setTimestamp(2, Timestamp.from(paidStart))
             }
-            statement.setLong(3, venueId)
+            statement.setString(3, suspensionSource?.name)
+            statement.setString(4, status.name)
+            statement.setLong(5, venueId)
             statement.executeUpdate() > 0
         }
     }

@@ -17,7 +17,33 @@ class VenueAvailabilityResolverTest {
                 includeSubscriptionReason = false,
                 maintenanceActive = true,
             )
-        assertEquals(GuestAvailabilityDisplay(false, "MAINTENANCE"), availability)
+        assertEquals(
+            GuestAvailabilityDisplay(false, "MAINTENANCE", listOf(GuestAvailabilityRestriction.MAINTENANCE)),
+            availability,
+        )
+    }
+
+    @Test
+    fun `management displays coexistence and leaves unproven causes unknown`() {
+        fun state(includeSubscription: Boolean) =
+            resolveGuestAvailabilityDisplay(
+                VenueStatus.SUSPENDED,
+                SubscriptionStatus.SUSPENDED_BY_PLATFORM,
+                includeSubscriptionReason = includeSubscription,
+                maintenanceActive = true,
+                subscriptionSource = SuspensionSource.BILLING_RULES,
+            )
+
+        val operational = state(false)
+        assertEquals(
+            listOf(
+                GuestAvailabilityRestriction.MAINTENANCE,
+                GuestAvailabilityRestriction.PUBLICATION_SUSPENSION_UNKNOWN,
+                GuestAvailabilityRestriction.GUEST_ACCESS_RESTRICTED,
+            ),
+            operational?.restrictions,
+        )
+        assertEquals(GuestAvailabilityRestriction.SUBSCRIPTION_BILLING_RULES, state(true)?.restrictions?.last())
     }
 
     @Test

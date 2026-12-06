@@ -492,12 +492,15 @@ function onlinePaymentStateLabel(overview: OwnerBillingOverviewResponse) {
 }
 
 function billingNextStep(overview: OwnerBillingOverviewResponse) {
+  const publicationSuspended = overview.venueStatus?.toUpperCase() === 'SUSPENDED'
   if (overview.subscriptionStatus.toLowerCase() === 'suspended_by_platform') {
-    return 'Проверьте счета и основание ограничения. Для восстановления используйте «Снять блокировку подписки».'
+    const step = 'Проверьте счета и основание ограничения. Для восстановления используйте «Снять блокировку подписки».'
+    return publicationSuspended ? `${step} Ограничение публикации проверяется отдельно в разделе «Публикация и гостевая ссылка».` : step
   }
   if (subscriptionBlocksGuest(overview)) {
     return 'Проверьте настройки подписки и состояние счетов перед восстановлением доступа.'
   }
+  if (publicationSuspended) return 'Проверьте доступные действия в разделе «Публикация и гостевая ссылка».'
   const free = freePeriodGuidance(overview)
   if (free) return free
   if (overview.priceMinor == null) {
@@ -746,9 +749,11 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     })
   }
 
+  const publicationStatus = () => currentBilling?.venueStatus ?? currentVenue?.venue.status
+
   const renderOverview = () => {
     if (!currentVenue) return
-    const status = currentVenue.venue.status
+    const status = publicationStatus()
     const availability = guestAvailabilityRows(currentBilling?.guestAvailability, status, currentBilling ?? undefined)
     const publication = [publicationRow(status), ...availability]
     refs.publicationFacts.replaceChildren(...publication)
@@ -847,6 +852,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
 
   const renderBilling = () => {
     renderOverview()
+    renderStatusButtons()
     refs.resumeForm.hidden = currentBilling?.subscriptionStatus !== 'suspended_by_platform'
     refs.billingEnsureCheckoutButton.hidden = currentBilling?.priceMinor === 0
     refs.billingOpenCheckoutButton.hidden = !safeCheckoutUrl(currentBilling?.checkoutUrl) &&
@@ -988,9 +994,12 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     })
   }
 
+  let renderedPublicationStatus: string | null | undefined
   const renderStatusButtons = () => {
+    const status = publicationStatus()?.toUpperCase() ?? null
+    if (renderedPublicationStatus === status) return
+    renderedPublicationStatus = status
     refs.statusButtons.replaceChildren()
-    const status = currentVenue?.venue.status.toUpperCase()
     if (!status || status === 'DELETED') {
       refs.statusButtons.appendChild(
         el('p', {
@@ -1028,6 +1037,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       group.appendChild(button)
     })
     refs.statusButtons.appendChild(dangerousActions)
+    updateActionButtons()
   }
 
   const loadVenue = async () => {
@@ -1111,12 +1121,11 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     }
     showToast('Статус обновлён')
     currentVenue = { ...currentVenue!, venue: result.data.venue }
-    renderSummary()
-    renderStatusButtons()
     if (currentBilling) {
       currentBilling = { ...currentBilling, venueStatus: result.data.venue.status, guestAvailability: undefined }
-      renderBilling()
     }
+    renderSummary()
+    renderBilling()
     updateActionButtons()
     await Promise.all([loadBilling(), refreshPublicLink()])
   }
@@ -1439,7 +1448,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
       refs.resumeReason.focus()
       return
     }
-    if (!window.confirm(`Снять административную блокировку подписки? У опубликованного заведения откроется гостевой доступ. Причина: ${reason}`)) return
+    if (!window.confirm(`Снять ограничение подписки? Действие не меняет публикацию. Другие ограничения гостевого доступа сохранятся. Причина: ${reason}`)) return
     isResuming = true
     refs.resumeButton.disabled = true
     refs.resumeFeedback.textContent = ''
@@ -1461,7 +1470,7 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     refs.resumeReason.value = ''
     currentBilling = result.data
     renderBilling()
-    showToast('Административная блокировка подписки снята.')
+    showToast('Ограничение подписки снято.')
     void refreshPublicLink()
   }
 
@@ -1539,12 +1548,8 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     refs.billingCourtesyDaysInput.value = ''
     refs.billingCourtesyReasonInput.value = ''
     showToast('Бесплатные дни добавлены')
-    if (result.data.venueStatus == null) {
-      await loadBilling()
-      return
-    }
-    currentBilling = result.data
-    renderBilling()
+    // An idempotent replay can return a receipt issued before the latest venue restriction.
+    await loadBilling()
   }
 
   const handleBillingRefresh = async () => {

@@ -78,6 +78,7 @@ import com.hookah.platform.backend.miniapp.shift.ShiftExtensionRequestRecord
 import com.hookah.platform.backend.miniapp.shift.ShiftExtensionRequestStatus
 import com.hookah.platform.backend.miniapp.shift.ShiftExtensionSettings
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.subscription.db.VenueSubscriptionState
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
@@ -739,6 +740,7 @@ class TelegramBotRouterTableTokenTest {
             )
         } returns true
         coEvery { subscriptionRepository.findSubscriptionState(any()) } returns null
+        coEvery { subscriptionRepository.findGuestAvailabilityState(any()) } returns null
         coEvery { auditLogRepository.appendJson(any(), any(), any(), any(), any()) } returns Unit
         coEvery { staffCallRepository.resolveActiveCallsForClosedOrder(any(), any()) } returns emptyList()
         coEvery { staffChatNotifier.rememberOrderMessageNow(any(), any(), any(), any()) } returns false
@@ -8114,7 +8116,7 @@ class TelegramBotRouterTableTokenTest {
                 )
             coEvery { subscriptionRepository.findSubscriptionState(10L) } returns
                 VenueSubscriptionState(10L, SubscriptionStatus.ACTIVE, null, null, null)
-            coEvery { platformSubscriptionSettingsRepository.getSubscriptionSnapshot(10L) } returns
+            val settingsSnapshot =
                 PlatformSubscriptionSnapshot(
                     settings =
                         PlatformSubscriptionSettings(
@@ -8128,6 +8130,7 @@ class TelegramBotRouterTableTokenTest {
                     schedule = emptyList(),
                     effectivePriceToday = PlatformEffectivePrice(priceMinor = 150_000, currency = "RUB"),
                 )
+            coEvery { platformSubscriptionSettingsRepository.getSubscriptionSnapshot(10L) } returns settingsSnapshot
             coEvery { venueConnectionRequestRepository.findApprovedByLinkedVenue(10L) } returns
                 VenueConnectionRequestRecord(
                     id = 77L,
@@ -8178,6 +8181,46 @@ class TelegramBotRouterTableTokenTest {
                                     button.callbackData == "platform_subscription_future_price:10"
                             }
                     },
+                )
+            }
+
+            coEvery { platformSubscriptionSettingsRepository.getSubscriptionSnapshot(10L) } returns
+                settingsSnapshot.copy(
+                    venueStatus = VenueStatus.SUSPENDED,
+                    publicationSuspensionSource = SuspensionSource.MANUAL_PLATFORM,
+                )
+            coEvery { subscriptionRepository.findSubscriptionState(10L) } returns
+                VenueSubscriptionState(
+                    venueId = 10L,
+                    status = SubscriptionStatus.SUSPENDED_BY_PLATFORM,
+                    trialEnd = null,
+                    paidStart = null,
+                    updatedAt = null,
+                    suspensionSource = SuspensionSource.BILLING_RULES,
+                )
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_112,
+                    callbackQuery =
+                        CallbackQuery(
+                            id = "cb-platform-venue-subscription-restrictions",
+                            from = User(id = 999L),
+                            message = Message(messageId = 20, chat = Chat(id = 100, type = "private")),
+                            data = "platform_venue_subscription:10",
+                        ),
+                ),
+            )
+            coVerify {
+                outboxEnqueuer.enqueueSendMessage(
+                    100,
+                    match {
+                        it.contains("Доступность для гостей: Недоступно") &&
+                            it.contains("Публикация ограничена вручную платформой.") &&
+                            it.contains("Доступ ограничен по правилам биллинга") &&
+                            it.contains("Доступные действия с публикацией") &&
+                            it.contains("условия восстановления подписки")
+                    },
+                    any(),
                 )
             }
         }

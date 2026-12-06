@@ -4,9 +4,20 @@ import type {
   VenueInfoSectionDto
 } from './guestDtos'
 
+export type GuestVenueRestriction =
+  | 'VENUE_NOT_AVAILABLE'
+  | 'PUBLICATION_PLATFORM_MANUAL'
+  | 'PUBLICATION_SUSPENSION_UNKNOWN'
+  | 'SUBSCRIPTION_BLOCKED'
+  | 'SUBSCRIPTION_BILLING_RULES'
+  | 'SUBSCRIPTION_SUSPENSION_UNKNOWN'
+  | 'GUEST_ACCESS_RESTRICTED'
+  | 'MAINTENANCE'
+
 export type GuestVenueAvailabilityDto = {
   available: boolean
-  reason?: 'VENUE_NOT_AVAILABLE' | 'SUBSCRIPTION_BLOCKED' | 'GUEST_ACCESS_RESTRICTED' | 'MAINTENANCE' | null
+  reason?: GuestVenueRestriction | null
+  restrictions?: GuestVenueRestriction[]
 }
 
 export type VenueAccessDto = {

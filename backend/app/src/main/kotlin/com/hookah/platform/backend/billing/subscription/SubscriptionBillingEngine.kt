@@ -9,6 +9,7 @@ import com.hookah.platform.backend.billing.BillingPeriodCoveredException
 import com.hookah.platform.backend.billing.BillingService
 import com.hookah.platform.backend.billing.InvoiceStatus
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.platform.PlatformSubscriptionSettingsRepository
@@ -185,6 +186,7 @@ class SubscriptionBillingEngine(
                     venueId = invoice.venueId,
                     allowedCurrentStatuses = setOf(SubscriptionStatus.PAST_DUE),
                     nextStatus = SubscriptionStatus.SUSPENDED_BY_PLATFORM,
+                    suspensionSource = SuspensionSource.BILLING_RULES,
                 )
             }
         }

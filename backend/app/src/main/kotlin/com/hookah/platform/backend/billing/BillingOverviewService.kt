@@ -7,6 +7,7 @@ import com.hookah.platform.backend.billing.subscription.SubscriptionBillingConfi
 import com.hookah.platform.backend.billing.subscription.SubscriptionBillingPeriodResolver
 import com.hookah.platform.backend.miniapp.subscription.GuestAvailabilityDisplay
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.subscription.db.VenueSubscriptionState
 import com.hookah.platform.backend.miniapp.subscription.resolveGuestAvailabilityDisplay
@@ -60,6 +61,7 @@ data class BillingOverview(
     val checkoutEnsureAvailable: Boolean,
     val unavailableReason: BillingCheckoutUnavailableReason?,
     val venueStatus: VenueStatus? = null,
+    val publicationSuspensionSource: SuspensionSource? = null,
 )
 
 @Serializable
@@ -136,6 +138,8 @@ class BillingOverviewService(
                 overview.subscriptionState?.status,
                 includeSubscriptionReason = true,
                 maintenanceActive = maintenanceActive,
+                publicationSource = overview.publicationSuspensionSource,
+                subscriptionSource = overview.subscriptionState?.suspensionSource,
             )
         }
 
@@ -556,6 +560,7 @@ class BillingOverviewService(
         return BillingOverview(
             venueId = venueId,
             venueStatus = snapshot.venueStatus,
+            publicationSuspensionSource = snapshot.publicationSuspensionSource,
             subscriptionState = subscriptionState,
             settings = snapshot.settings,
             effectivePrice = platformPeriod?.price ?: snapshot.effectivePriceToday,

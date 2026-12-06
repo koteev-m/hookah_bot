@@ -107,7 +107,7 @@ Current implementation uses the `VenueStatus` enum:
 | `PUBLISHED` | Guest-visible venue when subscription also allows access. | Publishing requires at least one owner-like user. |
 | `HIDDEN` | Hidden from public guest flows. | Current `hide` action applies from `PUBLISHED`. |
 | `PAUSED` | Owner/platform pause state in current implementation. | Legacy `paused_by_owner` maps to `PAUSED`; ownership semantics are not split in DB. |
-| `SUSPENDED` | Platform suspension in current implementation. | Legacy `suspended_by_platform` maps to `SUSPENDED`; billing-created versus manual suspension is not yet distinguished. |
+| `SUSPENDED` | Suspended venue publication. | New Platform suspension transitions have a recorded manual source. Historical records can have unknown origin. The subscription is a separate axis. |
 | `ARCHIVED` | Archived venue, not part of normal active operation. | Current publish action can restore from `ARCHIVED`; smoke docs must keep copy explicit. |
 | `DELETED` | Soft-deleted venue with `deleted_at`. | Normal lists should not include deleted venues. Hard delete is not the normal flow. |
 
@@ -174,7 +174,7 @@ Future or partial:
 - Automatic recurring card payments are future.
 - A standalone void policy for a billable period, including how ordinary issuance should recover
   afterward, requires separate agreement.
-- Distinguishing billing-created suspension from manual `SUSPENDED_BY_PLATFORM` is required before broad auto-reactivation.
+- Automatic reactivation requires a separate policy. Recording the source does not change any recovery authority.
 - Venue-facing payment UX is partial: Venue Owner can see subscription/payment state, but real self-serve provider payment depends on the provider rollout.
 - Payment/support issues should be raised as `SUPPORT_TICKET` and handled in Platform Support Center when platform-scoped.
 
@@ -194,6 +194,15 @@ shows unconfirmed availability in management surfaces. These reads do not start 
 - Manager and Staff see publication, guest availability and operational guidance. Financial
   state and subscription-specific reasons are restricted to owners. Guest QR and action errors
   expose availability without exposing subscription state or the billing reason.
+- PostgreSQL V152 / H2 V153 independently store `MANUAL_PLATFORM` on a new
+  publication suspension and `BILLING_RULES` when the billing worker suspends a
+  past-due subscription after the existing grace period. Existing rows retain
+  unknown origin. A same-status retry does not classify them. Maintenance,
+  publication and subscription reasons can appear together.
+- Payment, courtesy days, invoice correction and explicit resumption of a
+  subscription do not change publication. Resuming the subscription can leave
+  publication or maintenance restrictions in effect. Existing commercial
+  history remains in «История операций» with its original audit contract.
 - Date-only invoice deadlines use the existing billing timezone on both surfaces.
   Venue test mode and new payment providers remain separate product decisions.
 

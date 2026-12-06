@@ -25,6 +25,20 @@ V143 PostgreSQL и V144 H2 добавляют в billing_adjustments nullable op
 обходит обязательный ключ: возвращать его в трафик нельзя. Используйте согласованный
 forward fix. Восстановление рабочей БД требует отдельного решения владельца.
 
+## Suspension provenance — PostgreSQL V152 / H2 V153
+
+Adds nullable constrained source columns on `venues` and `venue_subscriptions`.
+There is no default, historical rewrite, backfill, or change to prior SQL bytes.
+Existing states, invoices, coverage and audit rows are preserved. New writers
+commit provenance with the existing state transition and preserve it on a same-state
+request. Both writers can hold independent restrictions for the same venue.
+
+An old binary does not write these facts. Mixed-version writers cannot provide
+complete provenance. Use a reviewed single-writer transition or a compatible
+forward fix and qualify the exact manifest through the current operator runbook.
+The application PR neither registers the production V152 operator profile nor
+authorizes deployment.
+
 ## Hall/seating append-only migration candidate (HT-HALLS-SEATING-TABLE-BOOKING-01)
 
 The verified base has PostgreSQL V131 and H2 V132. New tails are PostgreSQL

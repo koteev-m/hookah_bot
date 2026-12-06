@@ -5,14 +5,21 @@ import com.hookah.platform.backend.billing.subscription.SubscriptionBillingEngin
 import com.hookah.platform.backend.billing.subscription.SubscriptionBillingHooks
 import com.hookah.platform.backend.billing.subscription.SubscriptionBillingVenueRepository
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.platform.PlatformSubscriptionSettingsRepository
+import com.hookah.platform.backend.platform.PlatformVenueRepository
+import com.hookah.platform.backend.platform.VenueStatusAction
+import com.hookah.platform.backend.platform.VenueStatusChangeResult
 import com.hookah.platform.backend.test.PostgresTestEnv
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.sql.Connection
 import java.time.Clock
@@ -109,6 +116,8 @@ class SubscriptionBillingPostgresTest {
 
                 val pastDue = subscriptionRepository.getSubscriptionStatus(venueId)
                 assertEquals(SubscriptionStatus.PAST_DUE, pastDue)
+                assertNull(subscriptionRepository.findSubscriptionState(venueId)?.suspensionSource)
+                assertTrue(!pastDue.isBlockedForGuest())
 
                 dataSource.connection.use { connection ->
                     connection.prepareStatement(
@@ -155,7 +164,16 @@ class SubscriptionBillingPostgresTest {
                         clock = Clock.fixed(Instant.parse("2024-05-14T12:00:00Z"), ZoneOffset.UTC),
                     )
 
+                val platform = PlatformVenueRepository(dataSource)
+                val suspension = async { platform.updateStatus(venueId, VenueStatusAction.SUSPEND) }
                 graceExpiredEngine.tick()
+                assertTrue(suspension.await() is VenueStatusChangeResult.Success)
+                val combined = checkNotNull(subscriptionRepository.findGuestAvailabilityState(venueId))
+                assertEquals(SuspensionSource.MANUAL_PLATFORM, combined.publicationSource)
+                assertEquals(SuspensionSource.BILLING_RULES, combined.subscriptionSource)
+                val suspensionStamp = subscriptionRepository.findSubscriptionState(venueId)?.updatedAt
+                graceExpiredEngine.tick()
+                assertEquals(suspensionStamp, subscriptionRepository.findSubscriptionState(venueId)?.updatedAt)
 
                 val suspended = subscriptionRepository.getSubscriptionStatus(venueId)
                 assertEquals(SubscriptionStatus.SUSPENDED_BY_PLATFORM, suspended)
@@ -181,6 +199,9 @@ class SubscriptionBillingPostgresTest {
 
                 val afterPayment = subscriptionRepository.getSubscriptionStatus(venueId)
                 assertEquals(SubscriptionStatus.SUSPENDED_BY_PLATFORM, afterPayment)
+                assertEquals(combined, subscriptionRepository.findGuestAvailabilityState(venueId))
+                assertTrue(platform.updateStatus(venueId, VenueStatusAction.SUSPEND) is VenueStatusChangeResult.Success)
+                assertEquals(combined, subscriptionRepository.findGuestAvailabilityState(venueId))
             } finally {
                 dataSource.close()
             }

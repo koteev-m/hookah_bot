@@ -5,11 +5,16 @@ import com.hookah.platform.backend.analytics.KpiRequest
 import com.hookah.platform.backend.billing.subscription.SubscriptionBillingHooks
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
+import com.hookah.platform.backend.miniapp.subscription.GuestAvailabilityRestriction
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
 import com.hookah.platform.backend.miniapp.subscription.VenueAvailabilityResolver
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
+import com.hookah.platform.backend.miniapp.venue.dashboard.VenueDashboardSnapshot
 import com.hookah.platform.backend.module
+import com.hookah.platform.backend.platform.PlatformVenueRepository
+import com.hookah.platform.backend.platform.VenueStatusAction
 import com.hookah.platform.backend.test.PostgresTestEnv
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
@@ -85,6 +90,125 @@ class ProductionBillingPostgresTest {
         )
 
     @Test
+    fun `V152 carries forward old restrictions as unknown even after a same status request`() =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase(), migrate = false).use { ds ->
+                fun flyway() =
+                    org.flywaydb.core.Flyway.configure().dataSource(ds).locations("classpath:db/migration/postgresql")
+                flyway().target("151").load().migrate()
+                val venue = ds.venue()
+                ds.exec("UPDATE venues SET status='SUSPENDED' WHERE id=$venue")
+                ds.exec("INSERT INTO venue_subscriptions(venue_id,status) VALUES ($venue,'SUSPENDED_BY_PLATFORM')")
+                val invoice = ds.invoice(venue, "2026-11-01", "2026-11-30", "PAID")
+                val current = flyway().load()
+                assertEquals(1, current.migrate().migrationsExecuted)
+                current.validate()
+                val repository = SubscriptionRepository(ds)
+                val before = assertNotNull(repository.findGuestAvailabilityState(venue))
+                assertEquals(VenueStatus.SUSPENDED, before.publication)
+                assertEquals(SubscriptionStatus.SUSPENDED_BY_PLATFORM, before.subscription)
+                assertEquals(null, before.publicationSource)
+                assertEquals(null, before.subscriptionSource)
+                PlatformVenueRepository(ds).updateStatus(venue, VenueStatusAction.SUSPEND)
+                assertEquals(before, repository.findGuestAvailabilityState(venue))
+                assertEquals(
+                    105L,
+                    ds.number("SELECT amount_minor FROM billing_invoices WHERE id=$invoice AND status='PAID'"),
+                )
+                assertEquals(0, current.migrate().migrationsExecuted)
+            }
+        }
+
+    @Test
+    fun `independent guest restrictions show both sources only to the permitted audiences`() =
+        testApplication {
+            val db = PostgresTestEnv.createDatabase()
+            val config =
+                PostgresTestEnv.buildConfig(db).apply {
+                    put("platform.ownerUserId", "7001")
+                    put("billing.subscription.intervalSeconds", "0")
+                }
+            val tokens = SessionTokenService(SessionTokenConfig.from(config, "test"))
+            environment { this.config = config }
+            application { module() }
+            assertEquals(200, client.get("/health").status.value)
+            PostgresTestEnv.createDataSource(db, migrate = false).use { ds ->
+                val v = ds.venue()
+                val other = ds.venue()
+                for (id in 7001..7005) ds.exec("INSERT INTO users(telegram_user_id) VALUES ($id)")
+                for ((id, role) in listOf(7002 to "OWNER", 7003 to "MANAGER", 7004 to "STAFF")) {
+                    ds.exec("INSERT INTO venue_members(venue_id,user_id,role) VALUES ($v,$id,'$role')")
+                }
+                ds.exec("INSERT INTO venue_members(venue_id,user_id,role) VALUES ($other,7005,'OWNER')")
+                val subscriptions = SubscriptionRepository(ds)
+                subscriptions.updateStatus(v, SubscriptionStatus.PAST_DUE)
+                val platformToken = tokens.issueToken(7001).token
+                val billingPath = "/api/platform/venues/$v/billing"
+                val venueBilling = "/api/venue/$v/subscription"
+                val dashboard = "/api/venue/$v/dashboard?monitoringVersion=3"
+                val initial = client.get(billingPath) { bearerAuth(platformToken) }
+                assertEquals(200, initial.status.value)
+                val initialOverview = Json.decodeFromString<OwnerBillingOverviewResponse>(initial.bodyAsText())
+                assertEquals(true, initialOverview.guestAvailability?.available)
+
+                val suspendResponse =
+                    client.post("/api/platform/venues/$v/status") {
+                        bearerAuth(platformToken)
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"action":"suspend"}""")
+                    }
+                assertEquals(200, suspendResponse.status.value)
+                assertEquals(
+                    SuspensionSource.MANUAL_PLATFORM,
+                    subscriptions.findGuestAvailabilityState(v)?.publicationSource,
+                )
+                ds.connection.use { connection ->
+                    subscriptions.updateStatusIfCurrentIn(
+                        connection,
+                        v,
+                        setOf(SubscriptionStatus.PAST_DUE),
+                        SubscriptionStatus.SUSPENDED_BY_PLATFORM,
+                        suspensionSource = SuspensionSource.BILLING_RULES,
+                    )
+                }
+                val confirmed =
+                    listOf(
+                        GuestAvailabilityRestriction.PUBLICATION_PLATFORM_MANUAL,
+                        GuestAvailabilityRestriction.SUBSCRIPTION_BILLING_RULES,
+                    )
+                val platform = client.get(billingPath) { bearerAuth(platformToken) }
+                assertEquals(200, platform.status.value)
+                val venueOwner = client.get(venueBilling) { bearerAuth(tokens.issueToken(7002).token) }
+                assertEquals(200, venueOwner.status.value)
+                for (response in listOf(platform, venueOwner)) {
+                    val overview = Json.decodeFromString<OwnerBillingOverviewResponse>(response.bodyAsText())
+                    assertEquals(confirmed, overview.guestAvailability?.restrictions)
+                }
+                for (user in listOf(7003L, 7004L)) {
+                    val token = tokens.issueToken(user).token
+                    assertEquals(403, client.get(venueBilling) { bearerAuth(token) }.status.value)
+                    val snapshot = client.get(dashboard) { bearerAuth(token) }
+                    assertEquals(200, snapshot.status.value)
+                    val parsed = Json.decodeFromString<VenueDashboardSnapshot>(snapshot.bodyAsText())
+                    assertEquals(null, parsed.subscriptionStatus)
+                    assertEquals(
+                        listOf(confirmed.first(), GuestAvailabilityRestriction.GUEST_ACCESS_RESTRICTED),
+                        parsed.guestAvailability?.restrictions,
+                    )
+                    assertFalse(snapshot.bodyAsText().contains("BILLING_RULES"))
+                }
+                val guest = client.get("/api/guest/venue/$v") { bearerAuth(tokens.issueToken(7005).token) }
+                assertEquals(404, guest.status.value)
+                for (reason in confirmed) assertFalse(guest.bodyAsText().contains(reason.name))
+                val outsider = tokens.issueToken(7005).token
+                assertEquals(403, client.get(venueBilling) { bearerAuth(outsider) }.status.value)
+                assertEquals(403, client.get(dashboard) { bearerAuth(outsider) }.status.value)
+                assertEquals(403, client.get(billingPath) { bearerAuth(outsider) }.status.value)
+                assertEquals(401, client.get(billingPath).status.value)
+            }
+        }
+
+    @Test
     fun `V143 preserves previously granted days and creates no replay keys for old records`() {
         val database = PostgresTestEnv.createDatabase()
         PostgresTestEnv.createDataSource(database, migrate = false).use { ds ->
@@ -101,8 +225,8 @@ class ProductionBillingPostgresTest {
             upgraded.validate()
             assertEquals(0, upgraded.migrate().migrationsExecuted)
             val current = flyway().load()
-            assertEquals(8, current.migrate().migrationsExecuted)
-            assertEquals("151", current.info().current().version.version)
+            assertEquals(9, current.migrate().migrationsExecuted)
+            assertEquals("152", current.info().current().version.version)
             current.validate()
             assertEquals(0, current.migrate().migrationsExecuted)
             assertEquals(3L, ds.number("SELECT sum(days) FROM billing_adjustments WHERE operation_key IS NULL"))
@@ -253,6 +377,7 @@ class ProductionBillingPostgresTest {
                         "currency,updated_by_user_id) VALUES ($venue,'2026-07-02',210,'RUB',7001)",
                 )
                 val paid = ds.invoice(venue, "2026-07-02", "2026-08-01", "PAID")
+                PlatformVenueRepository(ds).updateStatus(venue, VenueStatusAction.SUSPEND)
                 val open = ds.invoice(venue, "2026-08-02", "2026-09-01", "OPEN")
                 val path = "/api/platform/venues/$venue/billing/invoices/$open/correction"
                 val previewHttp = client.get("$path?courtesyDays=3") { bearerAuth(owner) }
@@ -336,6 +461,9 @@ class ProductionBillingPostgresTest {
                 assertEquals(1L, ds.number("SELECT count(*) FROM billing_invoice_corrections"))
                 assertEquals(1L, ds.number("SELECT count(*) FROM audit_log WHERE action='BILLING_INVOICE_CORRECTED'"))
                 assertEquals(0L, ds.number("SELECT count(*) FROM billing_payments"))
+                val afterCorrection = assertNotNull(SubscriptionRepository(ds).findGuestAvailabilityState(venue))
+                assertEquals(VenueStatus.SUSPENDED, afterCorrection.publication)
+                assertEquals(SuspensionSource.MANUAL_PLATFORM, afterCorrection.publicationSource)
                 val staleWriter =
                     BillingInvoiceRepository(ds).createInvoice(
                         venue, java.time.LocalDate.parse("2026-08-02"), java.time.LocalDate.parse("2026-09-01"),

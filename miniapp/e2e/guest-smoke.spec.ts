@@ -1,4 +1,4 @@
-import type { OrderDetailDto } from '../src/shared/api/venueDtos'
+import type { GuestVenueAvailabilityDto, OrderDetailDto } from '../src/shared/api/venueDtos'
 import type { Placement } from '../src/shared/api/placementsApi'
 import { infoMediaPdf } from './fixtures/info-media'
 import { visitRecord, storedPointer, storedCart, seedCart } from './fixtures/visit-record.cjs'
@@ -565,7 +565,7 @@ type BillingInvoiceFixture = {
 type BillingOverviewFixture = {
   venueId: number
   venueStatus: string
-  guestAvailability: { available: boolean; reason?: 'VENUE_NOT_AVAILABLE' | 'SUBSCRIPTION_BLOCKED' }
+  guestAvailability: GuestVenueAvailabilityDto
   subscriptionStatus: string
   trialEndAt?: string | null
   paidStartAt?: string | null
@@ -4755,6 +4755,9 @@ async function mockPlatformBillingApi(
 
   return {
     getBillingGetCalls: () => billingGetCalls,
+    setPublication: (venueStatus: string, guestAvailability: GuestVenueAvailabilityDto) => {
+      overview = { ...overview, venueStatus, guestAvailability }
+    },
     getCheckoutPostCalls: () => checkoutPostCalls,
     getCourtesyPostCalls: () => courtesyPostCalls,
     getMarkPaidCalls: () => markPaidCalls,
@@ -19919,6 +19922,7 @@ test('platform venue cockpit has discoverable sections, returns to filtered list
     expect(route.request().postDataJSON()).toEqual({ action: 'hide' })
     publicationChanges++
     guestAvailable = false
+    api.setPublication('HIDDEN', { available: false, reason: 'VENUE_NOT_AVAILABLE' })
     await route.fulfill(jsonResponse({ venue: { id: 1, name: 'Микс', city: 'Москва', status: 'HIDDEN' } }))
   })
   await page.route('**/api/venue/1/public-link', route => route.fulfill(jsonResponse({
@@ -20253,6 +20257,37 @@ for (const mode of ['platform', 'venue'] as const) {
 }
 
 for (const mode of ['platform', 'venue'] as const) {
+  test(`billing shows independent guest restrictions in ${mode}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await installTelegramWebApp(page, 123456789)
+    const overview: Partial<BillingOverviewFixture> = {
+      venueStatus: 'SUSPENDED',
+      subscriptionStatus: mode === 'platform' ? 'suspended_by_platform' : 'suspended',
+      guestAvailability: {
+        available: false, reason: 'MAINTENANCE',
+        restrictions: ['MAINTENANCE', 'PUBLICATION_PLATFORM_MANUAL',
+          mode === 'platform' ? 'SUBSCRIPTION_BILLING_RULES' : 'SUBSCRIPTION_SUSPENSION_UNKNOWN']
+      }
+    }
+    if (mode === 'platform') await mockPlatformBillingApi(page, { overview })
+    else await mockVenueBillingApi(page, { role: 'OWNER', permissions: ['ORDER_QUEUE_VIEW', 'SUPPORT_MANAGE'], overview })
+    await page.goto(`?mode=${mode}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+    if (mode === 'platform') await openPlatformVenueBilling(page)
+    else await openVenueSection(page, 'Подписка')
+    await expect(page.getByText('Доступность для гостей: Недоступно').filter({ visible: true })).toBeVisible()
+    await expect(page.getByText(/временно закрыт на время технических работ/).filter({ visible: true })).toBeVisible()
+    await expect(page.getByText(/Публикация ограничена вручную платформой/).filter({ visible: true })).toBeVisible()
+    if (mode === 'platform') {
+      await expect(page.getByText(/ограничен по правилам биллинга/).filter({ visible: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Снять блокировку подписки' })).toBeVisible()
+    } else {
+      await expect(page.getByText(/Источник ограничения неизвестен/).filter({ visible: true })).toBeVisible()
+      await expect(page.getByRole('link', { name: 'Открыть поддержку' })).toBeVisible()
+    }
+  })
+}
+
+for (const mode of ['platform', 'venue'] as const) {
   for (const scenario of ['debt', 'free', 'paid', 'suspended'] as const) {
     test(`free period history ${scenario} in ${mode}`, async ({ page }) => {
       await installTelegramWebApp(page, 123456789)
@@ -20275,7 +20310,7 @@ for (const mode of ['platform', 'venue'] as const) {
       if (scenario === 'suspended') {
         if (mode === 'venue') await expect(page.getByText('Публикация: Опубликовано')).toBeVisible()
         await expect(page.getByText('Доступность для гостей: Недоступно').filter({ visible: true })).toBeVisible()
-        await expect(page.getByText('Причина: Подписка заблокирована платформой.').filter({ visible: true })).toBeVisible()
+        await expect(page.getByText('Причина: Подписка ограничивает доступ. Источник ограничения неизвестен.').filter({ visible: true })).toBeVisible()
         if (mode === 'platform') await expect(page.getByRole('button', { name: 'Снять блокировку подписки' })).toBeVisible()
         else await expect(page.getByRole('link', { name: 'Открыть поддержку' })).toBeVisible()
       } else {
@@ -20433,7 +20468,7 @@ test('platform billing resume requires a reason and separate confirmation', asyn
   page.once('dialog', dialog => dialog.accept())
   await resume.click()
   await expect(resume).toBeHidden()
-  expect(prompts[0]).toContain('гостевой доступ')
+  expect(prompts[0]).toContain('Другие ограничения гостевого доступа сохранятся')
   const confirmed = { reason: 'Сверены условия доступа', expectedUpdatedAt: overview.lifecycleUpdatedAt }
   expect(requests).toEqual([confirmed, confirmed])
 })
@@ -20455,6 +20490,13 @@ test('platform billing keeps the courtesy key through response loss and refresh'
   const overview = buildBillingOverview({ basePaidThrough: '2026-10-31', paidThrough: '2026-10-31' })
   await mockPlatformBillingApi(page, { overview })
   const keys: string[] = []
+  await page.route('**/api/platform/venues/1/billing', async route => {
+    if (keys.length < 3) return route.fallback()
+    return route.fulfill(jsonResponse({
+      ...overview, venueStatus: 'SUSPENDED',
+      guestAvailability: { available: false, restrictions: ['PUBLICATION_PLATFORM_MANUAL'] }
+    }))
+  })
   const prompts: string[] = []
   await page.route('**/billing/courtesy-days', async route => {
     keys.push(route.request().headers()['idempotency-key'])
@@ -20491,6 +20533,12 @@ test('platform billing keeps the courtesy key through response loss and refresh'
   await expect(page.getByText('Доступность для гостей: Доступно', { exact: true }).filter({ visible: true })).toBeVisible()
   await grant()
   await expect.poll(() => keys.length).toBe(3)
+  await expect(page.getByText('Причина: Публикация ограничена вручную платформой.').filter({ visible: true })).toBeVisible()
+  await page.getByRole('button', { name: '‹ Обзор' }).click()
+  await expect(page.getByRole('region', { name: 'Состояние заведения' })).toContainText('Публикация: Заблокировано')
+  await page.getByRole('button', { name: 'Публикация и гостевая ссылка' }).click()
+  await expect(page.getByRole('button', { name: 'Разблокировать и опубликовать' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Скрыть', exact: true })).toHaveCount(0)
   expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/)
   expect(keys[1]).toBe(keys[0])
   expect(keys[2]).not.toBe(keys[0])

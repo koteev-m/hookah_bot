@@ -64,6 +64,7 @@ class SupportThreadReadCursorMigrationPostgresTest {
                     "149" to "V149__menu_item_photos.sql",
                     "150" to "V150__venue_branding.sql",
                     "151" to "V151__billing_invoice_corrections.sql",
+                    "152" to "V152__suspension_provenance.sql",
                 ),
             ddlFailureContract = MigrationDdlFailureContract.TRANSACTIONAL,
             close = dataSource::close,

@@ -4,13 +4,12 @@ import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.miniapp.subscription.GuestAvailabilityDisplay
-import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.subscription.db.loadVenueGuestAvailabilityState
 import com.hookah.platform.backend.miniapp.subscription.resolveGuestAvailabilityDisplay
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
 import com.hookah.platform.backend.miniapp.venue.VenuePermissions
 import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
-import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import io.ktor.http.HttpHeaders
@@ -244,17 +243,16 @@ class VenueDashboardRepository(
                                 "WHERE venue_id = ? AND status = 'OPEN'",
                             venueId,
                         ) { it.getTimestamp(1).toInstant() to it.getString(2) }.singleOrNull()
-                    val subscriptionStatus =
-                        c.read("SELECT status FROM venue_subscriptions WHERE venue_id = ?", venueId) {
-                            it.getString(1)
-                        }.singleOrNull()
+                    val availabilityState = c.loadVenueGuestAvailabilityState(venueId)
                     val availability =
-                        VenueStatus.fromDb(scope.second)?.let {
+                        availabilityState?.let {
                             resolveGuestAvailabilityDisplay(
-                                it,
-                                subscriptionStatus?.let(SubscriptionStatus::fromDb),
+                                it.publication,
+                                it.subscription,
                                 includeSubscriptionReason = role == VenueRole.OWNER,
                                 maintenanceActive = maintenanceActive,
+                                publicationSource = it.publicationSource,
+                                subscriptionSource = it.subscriptionSource,
                             )
                         }
                     val snapshot =
@@ -333,7 +331,8 @@ class VenueDashboardRepository(
                                 },
                             staffChatLinked = scope.third.takeIf { VenuePermission.STAFF_CHAT_LINK in permissions },
                             venueStatus = scope.second,
-                            subscriptionStatus = subscriptionStatus.takeIf { role == VenueRole.OWNER },
+                            subscriptionStatus =
+                                availabilityState?.rawSubscriptionStatus?.takeIf { role == VenueRole.OWNER },
                             guestAvailability = availability,
                             refreshedAt = Instant.now().toString(),
                         )
