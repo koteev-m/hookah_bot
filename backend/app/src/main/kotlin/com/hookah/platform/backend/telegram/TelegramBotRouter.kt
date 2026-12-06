@@ -23948,6 +23948,7 @@ class TelegramBotRouter internal constructor(
                             venueId = venueId,
                             staffCallId = staffCallId,
                             actorUserId = user.id,
+                            staffChatId = chatId.takeIf { trafficPolicy.productMode },
                         )
                     StaffCallStatus.DONE ->
                         staffCallRepository.doneStaffCall(
@@ -23955,9 +23956,13 @@ class TelegramBotRouter internal constructor(
                             venueId = venueId,
                             staffCallId = staffCallId,
                             actorUserId = user.id,
+                            staffChatId = chatId.takeIf { trafficPolicy.productMode },
                         )
                     else -> null
                 }
+            } catch (e: ForbiddenException) {
+                enqueueCallbackAnswer(chatId, callbackQueryId, text = "Нет доступа", showAlert = true)
+                return
             } catch (e: DatabaseUnavailableException) {
                 enqueueCallbackAnswer(chatId, callbackQueryId, text = "База недоступна", showAlert = true)
                 return

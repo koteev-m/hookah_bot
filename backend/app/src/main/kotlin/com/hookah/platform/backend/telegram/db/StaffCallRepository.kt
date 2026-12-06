@@ -1009,6 +1009,7 @@ class StaffCallRepository(
         staffCallId: Long,
         actorUserId: Long,
         channel: AnalyticsChannel = AnalyticsChannel.UNKNOWN,
+        staffChatId: Long? = null,
     ): StaffCallStatusUpdateResult? =
         updateStaffCallStatus(
             venueId = venueId,
@@ -1017,6 +1018,7 @@ class StaffCallRepository(
             nextStatus = StaffCallStatus.ACK,
             actorUserId = actorUserId,
             channel = channel,
+            staffChatId = staffChatId,
         )
 
     suspend fun doneStaffCall(
@@ -1024,6 +1026,7 @@ class StaffCallRepository(
         staffCallId: Long,
         actorUserId: Long,
         channel: AnalyticsChannel = AnalyticsChannel.UNKNOWN,
+        staffChatId: Long? = null,
     ): StaffCallStatusUpdateResult? =
         updateStaffCallStatus(
             venueId = venueId,
@@ -1032,7 +1035,34 @@ class StaffCallRepository(
             nextStatus = StaffCallStatus.DONE,
             actorUserId = actorUserId,
             channel = channel,
+            staffChatId = staffChatId,
         )
+
+    private fun Connection.requireStaffCallChatAuthority(
+        venueId: Long,
+        actorUserId: Long,
+        chatId: Long,
+    ) {
+        if (chatId >= 0) throw ForbiddenException()
+        val lock = if (metaData.databaseProductName == "PostgreSQL") "FOR SHARE OF vm" else "FOR UPDATE"
+        val role =
+            prepareStatement(
+                """
+                SELECT vm.role FROM venue_members vm
+                JOIN venues v ON v.id = vm.venue_id
+                WHERE vm.venue_id = ? AND vm.user_id = ? AND v.staff_chat_id = ? AND v.status <> 'DELETED'
+                $lock
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setLong(1, venueId)
+                statement.setLong(2, actorUserId)
+                statement.setLong(3, chatId)
+                statement.executeQuery().use { rs -> if (rs.next()) VenueRoleMapping.fromDb(rs.getString(1)) else null }
+            }
+        if (role == null || VenuePermission.ORDER_STATUS_UPDATE !in VenuePermissions.forRole(role)) {
+            throw ForbiddenException()
+        }
+    }
 
     private suspend fun updateStaffCallStatus(
         venueId: Long,
@@ -1041,6 +1071,7 @@ class StaffCallRepository(
         nextStatus: StaffCallStatus,
         actorUserId: Long,
         channel: AnalyticsChannel = AnalyticsChannel.UNKNOWN,
+        staffChatId: Long? = null,
     ): StaffCallStatusUpdateResult? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
@@ -1051,6 +1082,9 @@ class StaffCallRepository(
                         checkpoint("BEFORE_LOCK", connection)
                         lockSeatingVenue(connection, venueId)
                         checkpoint("LOCKED", connection)
+                        if (staffChatId != null) {
+                            connection.requireStaffCallChatAuthority(venueId, actorUserId, staffChatId)
+                        }
                         val forUpdateClause =
                             if (connection.metaData.databaseProductName.contains("H2", ignoreCase = true)) {
                                 "FOR UPDATE"

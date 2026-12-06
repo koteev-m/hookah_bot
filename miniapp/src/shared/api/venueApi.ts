@@ -1394,6 +1394,31 @@ export async function venueCreateChatLinkCode(
   return venueCreateStaffChatLinkCode(backendUrl, venueId, deps, signal)
 }
 
+export type StaffChatDeliveryStatus = 'QUEUED' | 'RETRY_PENDING' | 'TELEGRAM_ACCEPTED' | 'FAILED' | 'POLICY_SKIPPED' | 'UNKNOWN'
+export type StaffChatDeliveryError = 'RATE_LIMIT' | 'TELEGRAM_REJECTED' | 'LOCAL_VALIDATION' | 'CHAT_AUTHORITY' | 'TRANSPORT_UNCERTAIN'
+export type StaffChatNotificationEntry = {
+  callId: number
+  kind: 'BILL_REQUEST' | 'STAFF_CALL'
+  createdAt: string
+  deliveryStatus: StaffChatDeliveryStatus
+  deliveryAt?: string | null
+  errorCategory?: StaffChatDeliveryError | null
+  callback?: { status: 'ACK_APPLIED' | 'DONE_APPLIED'; occurredAt: string } | null
+}
+
+export function venueGetStaffChatNotificationHistory(
+  backendUrl: string,
+  venueId: number,
+  before: number | null,
+  deps: RequestDependencies,
+  signal: AbortSignal
+) {
+  const query = before == null ? '' : `?before=${before}`
+  return requestApi<{ items: StaffChatNotificationEntry[]; nextBefore?: number | null }>(
+    backendUrl, `/api/venue/${venueId}/staff-chat/notification-history${query}`, { signal }, deps
+  )
+}
+
 export async function venueGetStaffChatStatus(
   backendUrl: string,
   venueId: number,

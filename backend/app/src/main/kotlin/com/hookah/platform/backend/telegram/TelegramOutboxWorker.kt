@@ -256,7 +256,7 @@ class TelegramOutboxWorker(
             return
         }
         if (message.method == "editMessageText" && isMessageNotModified(result.description)) {
-            markSent(message, TelegramCallResult.Success(responseJson = null))
+            markSent(message, TelegramCallResult.Success(responseJson = null), alreadyCurrent = true)
             return
         }
         if (shouldRetry(result.errorCode)) {
@@ -289,6 +289,7 @@ class TelegramOutboxWorker(
     private suspend fun markSent(
         message: TelegramOutboxMessage,
         result: TelegramCallResult.Success,
+        alreadyCurrent: Boolean = false,
     ) {
         metrics?.incrementOutboundSendSuccess()
         if (message.method == "sendMessage" && message.staffLiveOrderId != null &&
@@ -297,7 +298,11 @@ class TelegramOutboxWorker(
             rememberLiveOrderMessageId(message, result.responseJson)
         }
         try {
-            repository.markSent(message.id, nowProvider())
+            repository.markSent(
+                message.id,
+                nowProvider(),
+                staffCallNoChange = alreadyCurrent && message.staffCallNotification,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

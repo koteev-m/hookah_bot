@@ -13,6 +13,7 @@ import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { showToast } from '../shared/ui/toast'
+import { mountStaffChatNotificationHistory } from './venueChatNotificationHistory'
 
 export type VenueChatLinkOptions = {
   root: HTMLDivElement | null
@@ -258,6 +259,9 @@ export function renderVenueChatLinkScreen(options: VenueChatLinkOptions) {
   if (!root) return () => undefined
   const refs = buildChatLinkDom(root)
   const deps = buildApiDeps(isDebug)
+  const disposeHistory = access.role === 'OWNER' && access.permissions.includes('STAFF_CHAT_LINK')
+    ? mountStaffChatNotificationHistory(root, backendUrl, venueId, deps)
+    : undefined
 
   let disposed = false
   let loadAbort: AbortController | null = null
@@ -616,6 +620,7 @@ export function renderVenueChatLinkScreen(options: VenueChatLinkOptions) {
     disposed = true
     if (expiryTimer) clearTimeout(expiryTimer)
     loadAbort?.abort()
+    disposeHistory?.()
     disposables.forEach((dispose) => dispose())
   }
 }

@@ -81,6 +81,7 @@ type Route = {
   bookingVenue?: number
   homeVenue?: number
   callId?: number
+  callVenue?: number
   previewOrigin?: 'settings' | 'venue'
   settingsSection?: VenueSettingsSection
   previewSection?: VenueSettingsSection
@@ -182,6 +183,7 @@ function resolveRoute(): Route {
     linkedBookingId: parsePositiveInt(query.get('bookingId')) ?? undefined,
     bookingVenue: parsePositiveInt(query.get('bookingVenue')) ?? undefined,
     homeVenue,
+    callVenue: route === 'calls' ? parsePositiveInt(query.get('callVenue')) ?? undefined : undefined,
     callId: route === 'calls' ? parsePositiveInt(query.get('callId')) ?? undefined : undefined,
     previewOrigin:
       route === 'guest-preview' && query.get('from') === 'settings'
@@ -1005,7 +1007,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       case 'calls':
         return renderVenueCallsScreen({
           root: screenRoot, backendUrl, isDebug, venueId, access,
-          callId: route.homeVenue == null || route.homeVenue === venueId ? route.callId : undefined,
+          callId: (route.callVenue ?? route.homeVenue ?? venueId) === venueId ? route.callId : undefined,
           onProcessed: () => eventMonitor?.refreshAfterChange()
         })
       case 'extensions':

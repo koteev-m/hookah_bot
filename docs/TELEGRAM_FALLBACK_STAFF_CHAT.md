@@ -524,6 +524,53 @@ Platform Owner:
 - platform menu/support/billing where implemented;
 - exact actor may use the explicit controlled `Продолжить как гость` QR escape; it grants only the ordinary guarded Guest table context and returns to Platform menu through existing visit exit.
 
+## Staff-chat delivery diagnostics
+
+Venue Owner can open **Чат персонала → Доставка уведомлений за 7 дней**. The
+read-only, `private, no-store` endpoint pages over recent staff calls and bill requests
+for the selected venue. A current Owner membership is required. Other roles keep their
+existing operational and staff-chat controls. The response contains a call reference,
+timestamps, a delivery status, a safe error category where available, and a separately
+confirmed call action. Chat identifiers, guest or actor data, payloads and raw errors
+are outside this response.
+
+The dedupe claim proves reservation of an initial notification envelope. Enqueue and
+the latest persisted transport outcome come from the correlated outbox, including the
+existing order-card fallback when applicable. A current-chat policy decision can prove
+that sending was skipped. Telegram acceptance proves that Telegram acknowledged the
+send or edit. It gives no read receipt. An unrelated update to the same order card is
+not evidence of this notification. Historical calls with no reliable correlation,
+unconfirmed attempts and ambiguous retries stay unknown.
+
+The display separately labels an applied ACK/DONE from a staff-chat callback when both
+the transition and matching audit are present. Replays add no success audit. On PRODUCT
+traffic the transaction rechecks the bound chat and current venue membership before
+the transition. Delivery evidence retained for the venue can remain visible after
+unlink/relink. A pending envelope revoked before its first attempt is a policy skip.
+Reading the history neither sends nor resends a message.
+
+### Deferred real-group check
+
+Keep `QA-STAFF-CHAT-PILOT-001` open and extend the shared iPhone staging acceptance
+for PR #321 and #323 once the relevant artifact is admitted. In the designated
+test venue and real linked staging group:
+
+1. Create a staff call and a bill request from test visits. Check the correct event
+   in the overview and the matching Telegram message or order-card update. As Owner,
+   verify the delivery diagnosis and call link for each event.
+2. Process a call from its group button and press the same button again. Verify a
+   single state change, the separate applied-action fact, and the completed entry
+   in the call history.
+3. Disable call alerts for the test venue and create another test call. Verify the
+   active queue still works and the Owner sees a policy skip. Restore the setting.
+4. Relink only the isolated test group within the agreed fixture. Verify old buttons
+   cannot change the call and Owner diagnostics omit group identifiers. Confirm Manager
+   and Staff still have their existing actions and the Owner-only history is absent.
+
+Keep the retry/failure evidence in synthetic tests unless a real failure is observed
+during the pilot. Record release, device, role and result. Restore the notification
+setting and chat binding, and close test visits through the normal workflow.
+
 ## Current Known Gaps
 
 - Fallback quick-order payload contract is code-test closed in current docs, but real Telegram client fallback remains release smoke.
@@ -532,7 +579,7 @@ Platform Owner:
 - Staff stop-list parity is documented as aligned for current item/option availability; per-venue `staff_stoplist_enabled` remains future.
 - Telegram multi-venue selected context is documented as implemented; keep selector/entry in regression for multi-venue users.
 - Telegram Platform menu placeholders/parity are **PARTIAL / needs verification** compared with Platform Mini App cockpit.
-- Staff-chat notification policy is documented here; delivery failure history, topic routing and personal staff notifications remain future.
+- Delivery diagnostics cover staff calls and bill requests. Broader delivery history, topic routing and personal staff notifications remain future.
 - Staff-chat diagnostics/link/test/unlink are M6 closed for current paths; link-code expiry/actor audit and per-venue delivery must stay in regression.
 
 ## Analytics And Events

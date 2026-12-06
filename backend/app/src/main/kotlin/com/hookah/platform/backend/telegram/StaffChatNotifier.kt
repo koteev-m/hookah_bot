@@ -14,6 +14,7 @@ import com.hookah.platform.backend.miniapp.venue.orders.OrderPendingShiftExtensi
 import com.hookah.platform.backend.miniapp.venue.orders.OrderWorkflowStatus
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
 import com.hookah.platform.backend.miniapp.venue.orders.toOrderBillSnapshot
+import com.hookah.platform.backend.telegram.db.STAFF_CALL_CLAIM_OFFSET
 import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.StaffCallStatus
 import com.hookah.platform.backend.telegram.db.StaffChatNotificationClaim
@@ -289,6 +290,7 @@ class StaffChatNotifier(
             notifyTextNow(
                 venueId = event.venueId,
                 notificationKey = key,
+                staffCallId = event.staffCallId,
                 setting = VenueNotificationSetting.STAFF_CALLS,
                 messageBuilder = { venue ->
                     buildStaffCallNotificationText(
@@ -304,17 +306,19 @@ class StaffChatNotifier(
             )
         }
         if (event.orderId == null || !isOrderLinkEligibleStaffCall(event.reason, event.comment, event.type)) {
-            return standalone()
+            return recordStaffCallPolicyResult(event.venueId, event.staffCallId, standalone())
         }
-        return notifyOrderActivityCardNow(
-            venueId = event.venueId,
-            orderId = event.orderId,
-            notificationKey = key,
-            includeStaffCallId = event.staffCallId,
-            change = StaffBillUpdateChange.STATUS_UPDATED,
-            setting = VenueNotificationSetting.STAFF_CALLS,
-            standalone = standalone,
-        ) ?: standalone()
+        val result =
+            notifyOrderActivityCardNow(
+                venueId = event.venueId,
+                orderId = event.orderId,
+                notificationKey = key,
+                includeStaffCallId = event.staffCallId,
+                change = StaffBillUpdateChange.STATUS_UPDATED,
+                setting = VenueNotificationSetting.STAFF_CALLS,
+                standalone = standalone,
+            ) ?: standalone()
+        return recordStaffCallPolicyResult(event.venueId, event.staffCallId, result)
     }
 
     suspend fun notifyBillRequestNow(event: StaffBillRequestNotification): StaffChatNotificationResult {
@@ -323,6 +327,7 @@ class StaffChatNotifier(
             notifyTextNow(
                 venueId = event.venueId,
                 notificationKey = key,
+                staffCallId = event.staffCallId,
                 setting = VenueNotificationSetting.STAFF_CALLS,
                 messageBuilder = { venue ->
                     buildStaffBillRequestNotificationText(
@@ -339,15 +344,35 @@ class StaffChatNotifier(
                 replyMarkup = TelegramKeyboards.inlineStaffChatStaffCallAck(event.venueId, event.staffCallId),
             )
         }
-        return notifyOrderActivityCardNow(
-            venueId = event.venueId,
-            orderId = event.orderId,
-            notificationKey = key,
-            includeStaffCallId = event.staffCallId,
-            change = StaffBillUpdateChange.STATUS_UPDATED,
-            setting = VenueNotificationSetting.STAFF_CALLS,
-            standalone = standalone,
-        ) ?: standalone()
+        val result =
+            notifyOrderActivityCardNow(
+                venueId = event.venueId,
+                orderId = event.orderId,
+                notificationKey = key,
+                includeStaffCallId = event.staffCallId,
+                change = StaffBillUpdateChange.STATUS_UPDATED,
+                setting = VenueNotificationSetting.STAFF_CALLS,
+                standalone = standalone,
+            ) ?: standalone()
+        return recordStaffCallPolicyResult(event.venueId, event.staffCallId, result)
+    }
+
+    private suspend fun recordStaffCallPolicyResult(
+        venueId: Long,
+        staffCallId: Long,
+        result: StaffChatNotificationResult,
+    ): StaffChatNotificationResult {
+        if (result in
+            setOf(
+                StaffChatNotificationResult.SKIPPED_DISABLED,
+                StaffChatNotificationResult.SKIPPED_NO_STAFF_CHAT,
+                StaffChatNotificationResult.SKIPPED_TRAFFIC_POLICY,
+                StaffChatNotificationResult.SKIPPED_INACTIVE,
+            )
+        ) {
+            notificationRepository.recordStaffCallNotificationSkipped(venueId, staffCallId)
+        }
+        return result
     }
 
     suspend fun notifyBookingNow(
@@ -662,6 +687,12 @@ class StaffChatNotifier(
                     chatId = chatId,
                     method = method,
                     payloadJson = payloadJson,
+                    staffCallId =
+                        event.includeStaffCallId?.takeIf { callId ->
+                            visibleStaffOrderActivities(
+                                activities,
+                            ).take(STAFF_ORDER_ACTIVITY_LIMIT).any { it.staffCallId == callId }
+                        },
                     radarPayloadJson =
                         if (radarText != null && existingMessage?.messageId != null) {
                             json.encodeToString(
@@ -798,6 +829,7 @@ class StaffChatNotifier(
         messageBuilder: (com.hookah.platform.backend.telegram.db.VenueShort) -> String,
         replyMarkup: ReplyMarkup? = ReplyKeyboardRemove(removeKeyboard = true),
         checkoutChatId: Long? = null,
+        staffCallId: Long? = null,
     ): StaffChatNotificationResult {
         if (!isTelegramActive()) {
             logResult(venueId, notificationKey, StaffChatNotificationResult.SKIPPED_INACTIVE)
@@ -835,7 +867,7 @@ class StaffChatNotifier(
                 ),
             )
         val claimResult =
-            if (trafficPolicy.productMode || checkoutChatId != null) {
+            if (trafficPolicy.productMode || checkoutChatId != null || staffCallId != null) {
                 notificationRepository.tryClaimAndEnqueueForVenue(
                     checkoutHandoff = checkoutChatId != null,
                     notificationKey = notificationKey,
@@ -843,6 +875,7 @@ class StaffChatNotifier(
                     chatId = chatId,
                     method = "sendMessage",
                     payloadJson = payloadJson,
+                    staffCallId = staffCallId,
                 )
             } else {
                 notificationRepository.tryClaimAndEnqueue(
@@ -1687,7 +1720,7 @@ internal fun buildBookingStaffNotificationText(
         }
     }
 
-private fun staffCallNotificationKey(staffCallId: Long): Long = -1_000_000_000_000L - staffCallId
+private fun staffCallNotificationKey(staffCallId: Long): Long = STAFF_CALL_CLAIM_OFFSET - staffCallId
 
 private fun bookingNotificationKey(
     bookingId: Long,

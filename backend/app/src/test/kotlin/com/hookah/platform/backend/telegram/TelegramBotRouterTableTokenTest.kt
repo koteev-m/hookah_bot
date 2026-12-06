@@ -37190,9 +37190,7 @@ class TelegramBotRouterTableTokenTest {
         runBlocking {
             coEvery { venueAccessRepository.findVenueMembership(501L, 10L) } returns
                 VenueAccessRepository.VenueMembership(venueId = 10L, role = "STAFF")
-            coEvery {
-                staffCallRepository.ackStaffCall(10L, 6L, 501L, AnalyticsChannel.TELEGRAM)
-            } returns
+            val acknowledged =
                 StaffCallStatusUpdateResult(
                     staffCallId = 6L,
                     status = StaffCallStatus.ACK,
@@ -37202,6 +37200,9 @@ class TelegramBotRouterTableTokenTest {
                     comment = null,
                     guestDisplayName = "Максим",
                 )
+            coEvery {
+                staffCallRepository.ackStaffCall(10L, 6L, 501L, AnalyticsChannel.TELEGRAM)
+            } returnsMany listOf(acknowledged, acknowledged.copy(applied = false))
             coEvery {
                 staffCallRepository.doneStaffCall(10L, 6L, 501L, AnalyticsChannel.TELEGRAM)
             } returns
@@ -37222,6 +37223,18 @@ class TelegramBotRouterTableTokenTest {
                     callbackQuery =
                         CallbackQuery(
                             id = "cb-call-ack",
+                            from = User(id = 501L, username = "waiter"),
+                            message = Message(messageId = 88L, chat = Chat(id = -777L, type = "supergroup")),
+                            data = "sc_call_ack:10:6",
+                        ),
+                ),
+            )
+            router.process(
+                TelegramUpdate(
+                    updateId = 20_407,
+                    callbackQuery =
+                        CallbackQuery(
+                            id = "cb-call-ack-again",
                             from = User(id = 501L, username = "waiter"),
                             message = Message(messageId = 88L, chat = Chat(id = -777L, type = "supergroup")),
                             data = "sc_call_ack:10:6",
@@ -37271,7 +37284,7 @@ class TelegramBotRouterTableTokenTest {
                     null,
                 )
             }
-            coVerify {
+            coVerify(exactly = 1) {
                 auditLogRepository.appendJson(
                     actorUserId = 501L,
                     action = STAFF_CALL_ACK_AUDIT_ACTION,
@@ -37291,7 +37304,7 @@ class TelegramBotRouterTableTokenTest {
                         },
                 )
             }
-            coVerify {
+            coVerify(exactly = 1) {
                 auditLogRepository.appendJson(
                     actorUserId = 501L,
                     action = STAFF_CALL_DONE_AUDIT_ACTION,

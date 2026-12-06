@@ -40,6 +40,7 @@ data class TelegramOutboxMessage(
     val staffOrderFallback: Boolean = false,
     val bookingReminderId: Long? = null,
     val reminderDispatchStarted: Boolean = false,
+    val staffCallNotification: Boolean = false,
 )
 
 class TelegramOutboxRepository(
@@ -364,7 +365,7 @@ class TelegramOutboxRepository(
 
     companion object {
         const val STAFF_ORDER_RADAR_DEDUPE_PREFIX = "staff-order-radar:"
-        private const val STAFF_ORDER_FALLBACK_DEDUPE_PREFIX = "staff-order-fallback:"
+        internal const val STAFF_ORDER_FALLBACK_DEDUPE_PREFIX = "staff-order-fallback:"
         const val GUEST_ORDER_ENTRY_DEDUPE_PREFIX = "guest-qr-order-entry:"
 
         private val strictJson = Json { ignoreUnknownKeys = false }
@@ -554,6 +555,8 @@ class TelegramOutboxRepository(
                                                 dedupeKey?.takeIf { it.startsWith(BOOKING_REMINDER_OUTBOX_PREFIX) }
                                                     ?.removePrefix(BOOKING_REMINDER_OUTBOX_PREFIX)?.toLongOrNull(),
                                             reminderDispatchStarted = resultSet.getTimestamp("processed_at") != null,
+                                            staffCallNotification =
+                                                dedupeKey?.startsWith(STAFF_CALL_OUTBOX_PREFIX) == true,
                                         ),
                                     )
                                 }
@@ -820,12 +823,13 @@ class TelegramOutboxRepository(
     suspend fun markSent(
         id: Long,
         processedAt: Instant,
+        staffCallNoChange: Boolean = false,
     ) {
         updateStatus(
             id = id,
             status = TelegramOutboxStatus.SENT,
             processedAt = processedAt,
-            lastError = null,
+            lastError = STAFF_CALL_TELEGRAM_NO_CHANGE.takeIf { staffCallNoChange },
             nextAttemptAt = null,
         )
     }
