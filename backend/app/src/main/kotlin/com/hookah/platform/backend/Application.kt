@@ -133,6 +133,7 @@ import com.hookah.platform.backend.miniapp.venue.venueNotificationSettingsRoutes
 import com.hookah.platform.backend.miniapp.venue.venuePublicationRoutes
 import com.hookah.platform.backend.miniapp.venue.venueRoutes
 import com.hookah.platform.backend.miniapp.venue.venueStaffCallRoutes
+import com.hookah.platform.backend.miniapp.venue.venueStaffChatHistoryRoutes
 import com.hookah.platform.backend.miniapp.venue.venueStaffModuleSettingsRoutes
 import com.hookah.platform.backend.miniapp.venue.venueStaffPhotoRoutes
 import com.hookah.platform.backend.miniapp.venue.venueStaffRoutes
@@ -180,6 +181,7 @@ import com.hookah.platform.backend.telegram.db.OrdersRepository
 import com.hookah.platform.backend.telegram.db.PromotionApplicationRepository
 import com.hookah.platform.backend.telegram.db.PromotionPlacementRepository
 import com.hookah.platform.backend.telegram.db.PromotionVenuePlacementRepository
+import com.hookah.platform.backend.telegram.db.StaffCallNotificationHistoryRepository
 import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.StaffChatLinkCodeRepository
 import com.hookah.platform.backend.telegram.db.StaffChatNotificationRepository
@@ -1701,6 +1703,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     staffChatNotifier = guestStaffChatNotifier,
                     telegramBotUsername = telegramConfig.botUsername,
                 )
+                venueStaffChatHistoryRoutes(StaffCallNotificationHistoryRepository(dataSource))
                 venueBillingRoutes(
                     venueAccessRepository = venueAccessRepository,
                     billingOverviewService = billingOverviewService,

@@ -4287,3 +4287,19 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 .venue-call-history .venue-order-meta {
   overflow-wrap: anywhere;
 }
+
+.venue-notification-history summary {
+  align-content: center;
+  min-height: 44px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.venue-notification-history ul {
+  list-style: none;
+  padding: 0;
+}
+
+.venue-notification-entry {
+  overflow-wrap: anywhere;
+}

@@ -14881,6 +14881,60 @@ test('venue owner links tests and unlinks staff chat from mini app', async ({ pa
   expect(api.getUnlinks()).toBe(1)
 })
 
+test('venue owner reads paginated staff chat delivery evidence on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 700 })
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockVenueStaffChatApi(page, { role: 'OWNER', linked: true })
+  const url = '**/api/venue/1/staff-chat/notification-history*'
+  const cursors: Array<string | null> = []
+  const now = '2030-04-02T12:00:00Z'
+  const entry = (callId: number, deliveryStatus: string, extras = {}) => ({
+    callId, kind: callId === 12 ? 'BILL_REQUEST' : 'STAFF_CALL',
+    createdAt: now, deliveryAt: now, deliveryStatus, ...extras
+  })
+  let denied = false
+  await page.route(url, route => {
+    expect(route.request().method()).toBe('GET')
+    const before = new URL(route.request().url()).searchParams.get('before')
+    cursors.push(before)
+    if (denied) return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
+    return route.fulfill({ json: before ? {
+      items: [entry(5, 'UNKNOWN'), entry(4, 'POLICY_SKIPPED')]
+    } : {
+      items: [entry(13, 'QUEUED'), entry(12, 'TELEGRAM_ACCEPTED', {
+        callback: { status: 'DONE_APPLIED', occurredAt: now }
+      }), entry(11, 'RETRY_PENDING', { errorCategory: 'RATE_LIMIT' }), entry(10, 'FAILED', {
+        errorCategory: 'TELEGRAM_REJECTED'
+      })], nextBefore: 10
+    } })
+  })
+  await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await openVenueSection(page, 'Чат персонала')
+  const panel = page.locator('.venue-notification-history')
+  const summary = panel.getByText('Доставка уведомлений за 7 дней')
+  await expect(summary).toBeVisible()
+  expect(cursors).toEqual([])
+  await summary.click()
+  await expect(panel.getByText('Принято Telegram', { exact: false }).last()).toBeVisible()
+  await expect(panel.getByText('Прочтение не проверяется.', { exact: false })).toBeVisible()
+  await expect(panel.getByText('Действие в staff-chat: вызов закрыт', { exact: false })).toBeVisible()
+  await expect(panel.getByText(/Ожидается повторная попытка/)).toBeVisible()
+  await expect(panel.getByText(/Отправка завершилась ошибкой/)).toBeVisible()
+  await expect(panel.getByRole('link', { name: 'Запрос счёта №12' })).toHaveAttribute('href', '#/calls?callId=12&callVenue=1')
+  await panel.getByRole('button', { name: 'Показать ещё' }).click()
+  await expect(panel.getByText(/Исход неизвестен/)).toBeVisible()
+  await expect(panel.getByText(/Отправка пропущена по правилу/)).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Показать ещё' })).toBeHidden()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  denied = true
+  await panel.getByRole('button', { name: 'Обновить диагностику' }).click()
+  await expect(panel.getByRole('status')).toContainText('Доступ к диагностике недоступен')
+  await expect(panel.getByRole('listitem')).toHaveCount(0)
+  expect(cursors).toEqual([null, '10', null])
+  expect(api.getTestMessages()).toBe(0)
+  expect(api.getUnlinks()).toBe(0)
+})
+
 test('venue manager can test staff chat but cannot unlink', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   await mockVenueStaffChatApi(page, { role: 'MANAGER', linked: true })
@@ -14891,6 +14945,7 @@ test('venue manager can test staff chat but cannot unlink', async ({ page }) => 
   await expect(page.getByText('Чат персонала подключён')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Отправить тестовое сообщение' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Отвязать чат' })).toHaveCount(0)
+  await expect(page.getByText('Доставка уведомлений за 7 дней')).toHaveCount(0)
 })
 
 test('venue owner creates manager staff invite with copyable deep link', async ({ page }) => {
