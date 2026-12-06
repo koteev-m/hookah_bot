@@ -1,5 +1,21 @@
 # Project Status
 
+## 6 декабря 2026 — HT-BILLING-SUSPENSION-PROVENANCE-001
+
+HT-1, ветка `codex/ht-billing-suspension-provenance-001`,
+база `8608468bdf469a09ff0fae6ba955fadd76e3d9c9`. Bot и Mini App показывают
+независимые причины недоступности. Новый ручной переход фиксируется на оси
+публикации, истечение льготного срока оплаты — на оси подписки. Исторический
+источник без подтверждения остаётся неизвестным. PostgreSQL V152 / H2 V153,
+nullable без backfill. Оплата, льгота и исправление счёта не меняют
+публикацию. `PAST_DUE` остаётся неблокирующим.
+
+Ручная приёмка в Telegram открыта, сценарии в
+[каноническом backlog](docs/DEFERRED_MANUAL_SMOKE_BACKLOG.md#billing-suspension-provenance-001).
+Записи PR #321–324 сохранены. HT-2 продолжает диагностику staff-chat.
+Следующий шаг — точный CI Draft PR и отдельный допуск накопительного staging V152.
+Допуск V152 и квалификация операционного комплекта production выполняются отдельно.
+
 ## 5 декабря 2026 — HT-PLATFORM-AUDIT-VIEWER-001
 
 HT-1, `codex/ht-platform-audit-viewer-001`, база

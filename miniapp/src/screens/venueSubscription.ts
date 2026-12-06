@@ -267,7 +267,7 @@ export function renderVenueSubscriptionScreen(options: VenueSubscriptionOptions)
       el('p', { text: current.paymentAvailable ? 'Онлайн-оплата: доступна' : 'Онлайн-оплата: недоступна' }),
       el('p', { text: subscriptionNextStep(current) })
     )
-    if (subscriptionBlocksGuest(current)) {
+    if (subscriptionBlocksGuest(current) || (current.venueStatus ?? access.venueStatus)?.toUpperCase() === 'SUSPENDED') {
       const guidance = el('p', { text: 'Обратитесь в поддержку, чтобы уточнить, как восстановить доступ для гостей.' })
       const link = el('a', { text: 'Открыть поддержку' })
       link.href = '#/support'

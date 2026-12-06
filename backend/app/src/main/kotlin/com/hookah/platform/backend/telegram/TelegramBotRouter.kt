@@ -78,8 +78,11 @@ import com.hookah.platform.backend.miniapp.shift.ShiftExtensionRequestRecord
 import com.hookah.platform.backend.miniapp.shift.ShiftExtensionRequestStatus
 import com.hookah.platform.backend.miniapp.shift.ShiftExtensionSettings
 import com.hookah.platform.backend.miniapp.shift.ShiftExtensionTerms
+import com.hookah.platform.backend.miniapp.subscription.GuestAvailabilityRestriction
 import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
+import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
+import com.hookah.platform.backend.miniapp.subscription.db.VenueSubscriptionState
 import com.hookah.platform.backend.miniapp.subscription.resolveGuestAvailabilityDisplay
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.STAFF_CALL_AUDIT_SOURCE_TELEGRAM_STAFF_CHAT
@@ -21733,9 +21736,9 @@ class TelegramBotRouter internal constructor(
         dialogStateRepository.clear(chatId)
     }
 
-    private suspend fun readSubscriptionForDisplay(venueId: Long): SubscriptionStatus? =
+    private suspend fun readSubscriptionForDisplay(venueId: Long): VenueSubscriptionState? =
         try {
-            subscriptionRepository.findSubscriptionState(venueId)?.status
+            subscriptionRepository.findSubscriptionState(venueId)
         } catch (e: DatabaseUnavailableException) {
             logBestEffort("read venue subscription for availability display", e)
             null
@@ -21745,16 +21748,32 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
         venueStatus: VenueStatus?,
         showSubscription: Boolean,
-    ): String? =
-        venueStatus?.let {
-            buildVenueAvailabilityText(it, readSubscriptionForDisplay(venueId), showSubscription)
-        }
+    ): String? {
+        if (venueStatus == null) return null
+        val state =
+            try {
+                subscriptionRepository.findGuestAvailabilityState(venueId)
+            } catch (e: DatabaseUnavailableException) {
+                logBestEffort("read guest availability display", e)
+                null
+            }
+        val fallback = if (state == null) readSubscriptionForDisplay(venueId) else null
+        return buildVenueAvailabilityText(
+            state?.publication ?: venueStatus,
+            state?.subscription ?: fallback?.status,
+            showSubscription,
+            publicationSource = state?.publicationSource,
+            subscriptionSource = state?.subscriptionSource ?: fallback?.suspensionSource,
+        )
+    }
 
     private fun buildVenueAvailabilityText(
         venueStatus: VenueStatus,
         subscription: SubscriptionStatus?,
         showSubscription: Boolean,
         platform: Boolean = false,
+        publicationSource: SuspensionSource? = null,
+        subscriptionSource: SuspensionSource? = null,
     ): String =
         buildString {
             append("Публикация: ${humanizeVenueStatus(venueStatus.dbValue)}")
@@ -21764,6 +21783,8 @@ class TelegramBotRouter internal constructor(
                     subscription,
                     includeSubscriptionReason = showSubscription,
                     maintenanceActive = maintenancePolicy.active,
+                    publicationSource = publicationSource,
+                    subscriptionSource = subscriptionSource,
                 )
             val label =
                 when (availability?.available) {
@@ -21776,33 +21797,42 @@ class TelegramBotRouter internal constructor(
                 val subscriptionLabel = subscription?.let(::humanizeSubscriptionStatus) ?: "Не подтверждена"
                 append("\nСтатус подписки: $subscriptionLabel")
             }
-            val guidance =
-                when (availability?.reason) {
-                    "VENUE_NOT_AVAILABLE" ->
-                        when (venueStatus) {
-                            VenueStatus.DRAFT -> "Заведение ещё не опубликовано."
-                            VenueStatus.HIDDEN -> "Публикация скрыта."
-                            VenueStatus.PAUSED -> "Работа заведения приостановлена."
-                            VenueStatus.SUSPENDED -> "Публикация заблокирована платформой."
-                            VenueStatus.ARCHIVED -> "Заведение в архиве."
-                            VenueStatus.DELETED -> "Заведение удалено."
-                            VenueStatus.PUBLISHED -> null
-                        }
-                    "SUBSCRIPTION_BLOCKED" ->
-                        "Гостевой доступ ограничен по подписке."
-                    "GUEST_ACCESS_RESTRICTED" ->
-                        "Доступ для гостей ограничен. Обратитесь к владельцу заведения."
-                    "MAINTENANCE" ->
-                        "Гостевой доступ временно закрыт на время технических работ."
-                    else -> null
-                }
-            guidance?.let { append("\nПричина: $it") }
-            if (showSubscription && subscription == SubscriptionStatus.PAST_DUE && availability?.available == true) {
+            for (restriction in availability?.restrictions.orEmpty()) {
+                val explanation =
+                    when (restriction) {
+                        GuestAvailabilityRestriction.VENUE_NOT_AVAILABLE ->
+                            when (venueStatus) {
+                                VenueStatus.DRAFT -> "Заведение ещё не опубликовано."
+                                VenueStatus.HIDDEN -> "Публикация скрыта."
+                                VenueStatus.PAUSED -> "Работа заведения приостановлена."
+                                VenueStatus.ARCHIVED -> "Заведение в архиве."
+                                VenueStatus.DELETED -> "Заведение удалено."
+                                else -> "Публикация недоступна."
+                            }
+                        GuestAvailabilityRestriction.PUBLICATION_PLATFORM_MANUAL ->
+                            "Публикация ограничена вручную платформой."
+                        GuestAvailabilityRestriction.PUBLICATION_SUSPENSION_UNKNOWN ->
+                            "Публикация приостановлена. Источник ограничения неизвестен."
+                        GuestAvailabilityRestriction.SUBSCRIPTION_BILLING_RULES ->
+                            "Доступ ограничен по правилам биллинга после истечения срока оплаты."
+                        GuestAvailabilityRestriction.SUBSCRIPTION_SUSPENSION_UNKNOWN ->
+                            "Подписка ограничивает доступ. Источник ограничения неизвестен."
+                        GuestAvailabilityRestriction.SUBSCRIPTION_BLOCKED -> "Гостевой доступ ограничен по подписке."
+                        GuestAvailabilityRestriction.GUEST_ACCESS_RESTRICTED ->
+                            "Доступ для гостей ограничен. Обратитесь к владельцу заведения."
+                        GuestAvailabilityRestriction.MAINTENANCE ->
+                            "Гостевой доступ временно закрыт на время технических работ."
+                    }
+                append("\nПричина: $explanation")
+            }
+            if (showSubscription && subscription == SubscriptionStatus.PAST_DUE) {
                 append("\nПросрочка сейчас не ограничивает гостевой доступ.")
             }
-            if (availability?.reason == "VENUE_NOT_AVAILABLE") {
+            if (venueStatus != VenueStatus.PUBLISHED) {
                 if (platform) {
                     append("\nДоступные действия с публикацией — в карточке заведения.")
+                } else if (showSubscription && venueStatus == VenueStatus.SUSPENDED) {
+                    append("\nДля решения вопроса с публикацией обратитесь в поддержку.")
                 } else if (showSubscription) {
                     append("\nПроверьте публикацию в кабинете заведения. При необходимости обратитесь в поддержку.")
                 }
@@ -34396,12 +34426,7 @@ class TelegramBotRouter internal constructor(
                 logBestEffort("read Platform billing overview", e)
                 null
             }
-        val status =
-            if (overview == null) {
-                readSubscriptionForDisplay(venueId)
-            } else {
-                overview.subscriptionState?.status
-            }
+        val state = if (overview == null) readSubscriptionForDisplay(venueId) else overview.subscriptionState
         val snapshot =
             try {
                 platformSubscriptionSettingsRepository.getSubscriptionSnapshot(venueId)
@@ -34411,7 +34436,7 @@ class TelegramBotRouter internal constructor(
         val linkedRequest = loadLinkedVenueConnectionRequestForSubscription(venueId)
         enqueueMessage(
             chatId,
-            buildPlatformVenueSubscriptionText(venue, status, snapshot, linkedRequest, overview),
+            buildPlatformVenueSubscriptionText(venue, state, snapshot, linkedRequest, overview),
             TelegramKeyboards.inlinePlatformVenueSubscriptionActions(venueId),
         )
     }
@@ -35142,7 +35167,7 @@ class TelegramBotRouter internal constructor(
 
     private fun buildPlatformVenueSubscriptionText(
         venue: PlatformVenueDetail,
-        subscriptionStatus: SubscriptionStatus?,
+        state: VenueSubscriptionState?,
         snapshot: PlatformSubscriptionSnapshot?,
         linkedRequest: VenueConnectionRequestRecord?,
         overview: BillingOverview?,
@@ -35153,10 +35178,17 @@ class TelegramBotRouter internal constructor(
             append("\n")
             append(
                 buildVenueAvailabilityText(
-                    overview?.venueStatus ?: venue.status,
-                    subscriptionStatus,
+                    overview?.venueStatus ?: snapshot?.venueStatus ?: venue.status,
+                    state?.status,
                     showSubscription = true,
                     platform = true,
+                    publicationSource =
+                        if (overview != null) {
+                            overview.publicationSuspensionSource
+                        } else {
+                            snapshot?.publicationSuspensionSource
+                        },
+                    subscriptionSource = state?.suspensionSource,
                 ),
             )
             if (overview != null) appendPlatformBillingFacts(overview)
@@ -35324,7 +35356,7 @@ class TelegramBotRouter internal constructor(
             SubscriptionStatus.PAST_DUE -> "Оплата просрочена"
             SubscriptionStatus.CANCELED -> "Подписка отменена"
             SubscriptionStatus.SUSPENDED -> "Подписка приостановлена"
-            SubscriptionStatus.SUSPENDED_BY_PLATFORM -> "Подписка заблокирована платформой"
+            SubscriptionStatus.SUSPENDED_BY_PLATFORM -> "Доступ по подписке ограничен"
             SubscriptionStatus.UNKNOWN -> "Подписка не подтверждена"
         }
 

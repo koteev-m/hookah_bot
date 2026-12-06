@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.platform
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,7 @@ data class PlatformSubscriptionSnapshot(
     val schedule: List<PlatformPriceScheduleItem>,
     val effectivePriceToday: PlatformEffectivePrice?,
     val venueStatus: VenueStatus? = null,
+    val publicationSuspensionSource: SuspensionSource? = null,
 )
 
 class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?) {
@@ -60,7 +62,7 @@ class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?
         connection: Connection,
         venueId: Long,
     ): PlatformSubscriptionSnapshot? {
-        val venueStatus = loadVenueStatus(connection, venueId) ?: return null
+        val (venueStatus, source) = loadVenueStatus(connection, venueId) ?: return null
         val settings =
             loadSettings(connection, venueId)
                 ?: PlatformSubscriptionSettings(
@@ -78,6 +80,7 @@ class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?
             schedule = schedule,
             effectivePriceToday = effectivePriceToday,
             venueStatus = VenueStatus.fromDb(venueStatus),
+            publicationSuspensionSource = source,
         )
     }
 
@@ -399,6 +402,7 @@ class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?
             """
             UPDATE venue_subscriptions
             SET status = ?,
+                suspension_source = NULL,
                 trial_end = ?,
                 paid_start = ?,
                 updated_at = CURRENT_TIMESTAMP
@@ -432,6 +436,7 @@ class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?
                 """
                 UPDATE venue_subscriptions
                 SET status = ?,
+                    suspension_source = NULL,
                     trial_end = ?,
                     paid_start = ?,
                     updated_at = CURRENT_TIMESTAMP
@@ -578,13 +583,13 @@ class PlatformSubscriptionSettingsRepository(private val dataSource: DataSource?
     private fun loadVenueStatus(
         connection: Connection,
         venueId: Long,
-    ): String? {
+    ): Pair<String, SuspensionSource?>? {
         connection.prepareStatement(
-            "SELECT status FROM venues WHERE id = ?",
+            "SELECT status, suspension_source FROM venues WHERE id = ?",
         ).use { statement ->
             statement.setLong(1, venueId)
             statement.executeQuery().use { rs ->
-                return if (rs.next()) rs.getString(1) else null
+                return if (rs.next()) rs.getString(1) to SuspensionSource.fromDb(rs.getString(2)) else null
             }
         }
     }

@@ -54,6 +54,7 @@
 
 | ID | Feature | Priority | Current status | Blocking impact |
 | --- | --- | --- | --- | --- |
+| [`BILLING-SUSPENSION-PROVENANCE-001`](#billing-suspension-provenance-001) | Причина ограничения гостевого доступа | P1 для сценария | `PLANNED` | Приёмка объяснения и действий по ролям открыта. |
 | [`GROWTH-LOYALTY-PRODUCTIZE-001`](#growth-loyalty-productize-001) | Nth Hookah financial cycle | P1 | `PLANNED` | Implementation is in the release line. The remaining live paid cycle and exact-unit correction limit full loyalty financial/device acceptance. |
 | [`GUEST-VISIT-COLD-RESTART-MANUAL-001`](#guest-visit-cold-restart-manual-001) | Guest visit after closing Telegram | P1 | `BLOCKED_BY_ENVIRONMENT` | Required on the repaired staging build before closing the reported iPhone regression. |
 | [`ORDER-CONTEXT-MANUAL-001`](#order-context-manual-001) | Guest order/tab authorization and monetary isolation | P0 privacy | `BLOCKED_BY_ENVIRONMENT` | Limits live two-account privacy and monetary-isolation acceptance for personal/shared bills and reuse of old visit context. |
@@ -70,6 +71,24 @@
 | `HT-HALLS-SEATING-TABLE-BOOKING-01-UX-FOLLOWUP` / `VENUE-TABLE-CRUD-001` | Owner acceptance of the scheme in the cumulative staging release applies to the flow exercised. [Hall QA](TESTING_QA_SMOKE_STRATEGY.md#halls-seating-and-table-booking--ht-halls-seating-table-booking-01) | Separate targeted evidence for replacement failure preserving the old plan, denied role/venue access and a guest/manual booking overlap, where absent. |
 | `SECURITY-TABLE-QR-TG-CONFIRM-001` / `SECURITY-TABLE-QR-AUDIT-001` | Owner acceptance of the exercised QR flow. The existing Bot/PostgreSQL tests cover cancel, repeat/stale confirmation and authority. [Venue tables and QR](VENUE_OPERATIONS.md#tables--qr) | Check a changed bulk or export flow against its own scope and policy. |
 | `HT-VISUAL-DESIGN-AND-VENUE-BRANDING-001` | Owner accepted staging V150 branding. [V150 checkpoint](../PROJECT_STATUS.md#ht-production-release-flexibility-001--обычные-выпуски-после-v150) | Physical deletion after the existing R2 lifecycle remains separate. Public Caddy request-body evidence stays in the production checkpoint. |
+
+## BILLING-SUSPENSION-PROVENANCE-001
+
+- **Статус** — `PLANNED`. Требуется накопительный staging с PostgreSQL V152.
+- **Подготовка** — тестовые заведения с новой ручной блокировкой, новой биллинговой
+  блокировкой и историческим неизвестным источником. Использовать только подтверждённые
+  тестовые переходы. Доказательства исходных коммерческих действий и ролей переиспользовать.
+- **Проверка** — сопоставить Bot и Mini App. Platform Owner и Venue Owner видят
+  подтверждённые источники, обе причины при совместном ограничении и допустимые
+  действия в существующих кабинетах. Исторический источник обозначен как неизвестный.
+  Manager/Staff видят операционное объяснение без финансовых деталей. Guest
+  получает обычное сообщение о недоступности. Историю коммерческих операций
+  проверять в существующем сценарии #324 в том же прогоне.
+- **Критерий** — `PAST_DUE` сам по себе не блокирует. Оплата, льгота и исправление
+  счёта не снимают ручное ограничение. Явное восстановление подписки не обещает
+  доступ при действующем ограничении публикации или техработах.
+- **Запись результата** — накопительный SHA, устройство, роли, дата и отклонения.
+  [Platform Cockpit](PLATFORM_COCKPIT.md#publication-guest-availability-and-billing)
 
 ## GUEST-VISIT-COLD-RESTART-MANUAL-001
 

@@ -691,7 +691,7 @@ class DeploymentTests(unittest.TestCase):
         self.install()
         runner = self.r
         old, target = copy.deepcopy(image('a')), copy.deepcopy(image('b'))
-        old['manifest'], target['manifest'] = real_manifest()[:150], real_manifest()
+        old['manifest'], target['manifest'] = real_manifest()[:150], real_manifest()[:151]
         runner.config['runtime'][s.PDF_FLAG] = 'true'
         operation = runner.state()
         operation.update(status='APPLYING', action='participation-cutover', phase='START',
@@ -753,7 +753,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertFalse(any(call.args[0][:2] == ['docker', 'start'] for call in docker.call_args_list))
 
     def test_billing_cutover_only_admits_pinned_sql_and_noneditable_manifest(self):
-        rows = real_manifest()
+        rows = real_manifest()[:151]
         s.billing_cutover_manifests(rows[:150], rows)
         wrong = copy.deepcopy(rows)
         wrong[-1]['checksum'] = 0
@@ -892,7 +892,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 152)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 153)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -939,6 +939,7 @@ class ContractTests(unittest.TestCase):
             'V149__menu_item_photos.sql',
             'V150__venue_branding.sql',
             'V151__billing_invoice_corrections.sql',
+            'V152__suspension_provenance.sql',
         ])
 
         self.assertEqual(current[147], {
@@ -964,21 +965,29 @@ class ContractTests(unittest.TestCase):
             'checksum': 270021681,
         })
 
+        self.assertEqual(current[151], {
+            'version': 152, 'script': 'V152__suspension_provenance.sql',
+            'sha256': 'f0b5656e2e977b64f782569a2a5fa3b9784704da1f92fe230ee92753c9ab0861',
+            'checksum': 1486191707,
+        })
+
         def reviewed(old, new):
             return dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
                         backward_compatible=True, reason='Synthetic exact compatibility fixture only.')
 
         with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
             s.compatibility(current[:147], current[:150])
-        previous = current[:-1]
+        v150, v151 = current[:-2], current[:-1]
+        with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
+            s.compatibility(v151, current)
         with self.assertRaisesRegex(s.Refused, 'BILLING_OFFLINE_CUTOVER_REQUIRED'):
-            s.compatibility(previous, current)
-        strict_review = reviewed(previous, current)
+            s.compatibility(v150, v151)
+        strict_review = reviewed(v150, v151)
         strict_review['backward_compatible'] = False
         strict_review['reason'] = 'V150 invoice writer relies on the exact-period constraint replaced by V151.'
         with self.assertRaisesRegex(s.Refused, 'BILLING_OFFLINE_CUTOVER_REQUIRED'):
-            s.compatibility(previous, current, strict_review)
-        s.compatibility(previous[:-1], previous, reviewed(previous[:-1], previous))
+            s.compatibility(v150, v151, strict_review)
+        s.compatibility(v150[:-1], v150, reviewed(v150[:-1], v150))
 
         compatible = current[:143]
         review = reviewed(historical, compatible)

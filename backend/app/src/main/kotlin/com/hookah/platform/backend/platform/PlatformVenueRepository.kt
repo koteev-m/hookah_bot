@@ -5,6 +5,7 @@ import com.hookah.platform.backend.location.VenueGeography
 import com.hookah.platform.backend.location.applyVenueLocalityTimezone
 import com.hookah.platform.backend.location.initializeVenueLocality
 import com.hookah.platform.backend.location.lockVenueLocation
+import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.telegram.db.updateVenueName
 import kotlinx.coroutines.Dispatchers
@@ -545,6 +546,7 @@ class PlatformVenueRepository(private val dataSource: DataSource?) {
                             UPDATE venues
                             SET status = ?,
                                 deleted_at = ?,
+                                suspension_source = CASE WHEN ? THEN suspension_source ELSE ? END,
                                 updated_at = CURRENT_TIMESTAMP
                             WHERE id = ?
                             """.trimIndent(),
@@ -555,7 +557,12 @@ class PlatformVenueRepository(private val dataSource: DataSource?) {
                             } else {
                                 statement.setTimestamp(2, null)
                             }
-                            statement.setLong(3, venueId)
+                            statement.setBoolean(3, current == targetStatus)
+                            statement.setString(
+                                4,
+                                SuspensionSource.MANUAL_PLATFORM.name.takeIf { action == VenueStatusAction.SUSPEND },
+                            )
+                            statement.setLong(5, venueId)
                             if (statement.executeUpdate() == 0) {
                                 return@use rollbackAndReturn(connection) { VenueStatusChangeResult.NotFound }
                             }
