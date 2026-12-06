@@ -820,11 +820,13 @@ class StaffChatNotifierTest {
                 )
             val payloadSlot = slot<String>()
             coEvery {
-                notificationRepository.tryClaimAndEnqueue(
-                    -1_000_000_000_006L,
-                    777L,
-                    "sendMessage",
-                    capture(payloadSlot),
+                notificationRepository.tryClaimAndEnqueueForVenue(
+                    notificationKey = -1_000_000_000_006L,
+                    venueId = 1L,
+                    chatId = 777L,
+                    method = "sendMessage",
+                    payloadJson = capture(payloadSlot),
+                    staffCallId = 6L,
                 )
             } returns StaffChatNotificationClaim.CLAIMED
 
@@ -878,11 +880,13 @@ class StaffChatNotifierTest {
                 )
             val payloadSlot = slot<String>()
             coEvery {
-                notificationRepository.tryClaimAndEnqueue(
-                    -1_000_000_000_008L,
-                    777L,
-                    "sendMessage",
-                    capture(payloadSlot),
+                notificationRepository.tryClaimAndEnqueueForVenue(
+                    notificationKey = -1_000_000_000_008L,
+                    venueId = 1L,
+                    chatId = 777L,
+                    method = "sendMessage",
+                    payloadJson = capture(payloadSlot),
+                    staffCallId = 8L,
                 )
             } returns StaffChatNotificationClaim.CLAIMED
 
@@ -909,11 +913,13 @@ class StaffChatNotifierTest {
             assertTrue(payload.contains("✅ Принять вызов"), payload)
             assertTrue(payload.contains("sc_call_ack:1:8"), payload)
             coVerify {
-                notificationRepository.tryClaimAndEnqueue(
-                    -1_000_000_000_008L,
-                    777L,
-                    "sendMessage",
-                    any(),
+                notificationRepository.tryClaimAndEnqueueForVenue(
+                    notificationKey = -1_000_000_000_008L,
+                    venueId = 1L,
+                    chatId = 777L,
+                    method = "sendMessage",
+                    payloadJson = any(),
+                    staffCallId = 8L,
                 )
             }
         }
@@ -930,11 +936,13 @@ class StaffChatNotifierTest {
                 )
             val payloadSlot = slot<String>()
             coEvery {
-                notificationRepository.tryClaimAndEnqueue(
-                    -1_000_000_000_007L,
-                    777L,
-                    "sendMessage",
-                    capture(payloadSlot),
+                notificationRepository.tryClaimAndEnqueueForVenue(
+                    notificationKey = -1_000_000_000_007L,
+                    venueId = 1L,
+                    chatId = 777L,
+                    method = "sendMessage",
+                    payloadJson = capture(payloadSlot),
+                    staffCallId = 7L,
                 )
             } returns StaffChatNotificationClaim.CLAIMED
 
@@ -1068,6 +1076,7 @@ class StaffChatNotifierTest {
                     chatId = 777L,
                     method = "editMessageText",
                     payloadJson = capture(payloadSlot),
+                    staffCallId = 6L,
                 )
             } returns StaffChatNotificationClaim.CLAIMED
 
@@ -1137,6 +1146,7 @@ class StaffChatNotifierTest {
                     777L,
                     "editMessageText",
                     capture(payloadSlot),
+                    staffCallId = 8L,
                 )
             } returns StaffChatNotificationClaim.CLAIMED
 

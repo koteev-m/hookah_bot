@@ -2,6 +2,7 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
@@ -88,6 +89,7 @@ open class StaffChatNotificationRepository(
         method: String,
         payloadJson: String,
         checkoutHandoff: Boolean = false,
+        staffCallId: Long? = null,
     ): StaffChatNotificationClaim {
         if (!allowsOutboundChat(chatId)) {
             return StaffChatNotificationClaim.SKIPPED_TRAFFIC_POLICY
@@ -119,13 +121,14 @@ open class StaffChatNotificationRepository(
                     }
                     connection.prepareStatement(
                         """
-                        INSERT INTO telegram_outbox (chat_id, method, payload_json)
-                        VALUES (?, ?, ?)
+                        INSERT INTO telegram_outbox (chat_id, method, payload_json, dedupe_key)
+                        VALUES (?, ?, ?, ?)
                         """.trimIndent(),
                     ).use { statement ->
                         statement.setLong(1, chatId)
                         statement.setString(2, method)
                         statement.setString(3, payloadJson)
+                        statement.setString(4, staffCallId?.let { staffCallOutboxKey(venueId, it) })
                         statement.executeUpdate()
                     }
                     connection.commit()
@@ -158,6 +161,7 @@ open class StaffChatNotificationRepository(
         payloadJson: String,
         radarPayloadJson: String? = null,
         checkoutHandoff: Boolean = false,
+        staffCallId: Long? = null,
     ): StaffChatNotificationClaim {
         if (!allowsOutboundChat(chatId)) {
             return StaffChatNotificationClaim.SKIPPED_TRAFFIC_POLICY
@@ -199,6 +203,7 @@ open class StaffChatNotificationRepository(
                         chatId = chatId,
                         method = method,
                         payloadJson = payloadJson,
+                        dedupeKey = staffCallId?.let { staffCallOutboxKey(venueId, it) },
                     )
                     if (radarPayloadJson != null) {
                         enqueueLinkedOutboxInTransaction(
@@ -228,6 +233,41 @@ open class StaffChatNotificationRepository(
                     connection.autoCommit = true
                 }
             }
+        }
+    }
+
+    internal suspend fun recordStaffCallNotificationSkipped(
+        venueId: Long,
+        staffCallId: Long,
+    ) {
+        val ds = dataSource ?: return
+        try {
+            withContext(Dispatchers.IO) {
+                ds.connection.use { connection ->
+                    connection.prepareStatement(
+                        """
+                        INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, payload_json)
+                        SELECT sc.created_by_user_id, ?, 'staff_call', sc.id, '{}'
+                        FROM staff_calls sc
+                        WHERE sc.id = ? AND sc.venue_id = ? AND sc.created_by_user_id IS NOT NULL
+                          AND NOT EXISTS (
+                              SELECT 1 FROM audit_log a
+                              WHERE a.entity_type = 'staff_call' AND a.entity_id = sc.id AND a.action = ?
+                          )
+                        """.trimIndent(),
+                    ).use {
+                        it.setString(1, STAFF_CALL_NOTIFICATION_SKIPPED)
+                        it.setLong(2, staffCallId)
+                        it.setLong(3, venueId)
+                        it.setString(4, STAFF_CALL_NOTIFICATION_SKIPPED)
+                        it.executeUpdate()
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SQLException) {
+            logFailure("record notification policy decision", e)
         }
     }
 
