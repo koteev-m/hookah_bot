@@ -218,7 +218,8 @@ function renderRouteContent(
   onAskVenue: (venueId: number) => void,
   navigate: (hash: string, options?: { replace?: boolean; focusVenue?: number; parent?: string }) => void,
   startVenueChat: boolean,
-  bindMenuItemRoute: (sync: () => void) => void
+  bindMenuItemRoute: (sync: () => void) => void,
+  visitActions: HTMLElement
 ): () => void {
   const screenRoot = document.createElement('div')
   screenRoot.className = 'screen-root'
@@ -246,7 +247,8 @@ function renderRouteContent(
         onAskVenue,
         navigate,
         bindMenuItemRoute,
-        bookingSummary: summary?.section
+        bookingSummary: summary?.section,
+        visitActions
       })
       return () => {
         summary?.dispose()
@@ -401,6 +403,7 @@ function updateGuestShellActions(
   cartQty: number,
   staffCallActive: boolean,
   canLeaveTable: boolean,
+  cartInNav: boolean,
   onAction: (action: GuestActionId) => void
 ) {
   const labels: Record<GuestActionId, string> = {
@@ -409,8 +412,8 @@ function updateGuestShellActions(
     messages: 'Чаты',
     account: 'Профиль',
     cart: cartQty > 0 ? `Корзина (${cartQty})` : 'Корзина',
-    order: 'Мои заказы',
-    staff: staffCallActive ? 'Вызов активен' : 'Персонал',
+    order: 'Текущий заказ',
+    staff: staffCallActive ? 'Вызов активен' : 'Позвать персонал',
     leave: 'Завершить визит'
   }
   const selected: Partial<Record<RouteName, GuestActionId>> = {
@@ -425,10 +428,11 @@ function updateGuestShellActions(
     button.addEventListener('click', () => onAction(action))
     return button
   }
-  const visitActions: GuestActionId[] = activeVisit ? ['cart', 'order', 'staff'] : []
+  const visitActions: GuestActionId[] = activeVisit ? (cartInNav ? ['order', 'staff'] : ['cart', 'order', 'staff']) : []
   if (activeVisit && canLeaveTable) visitActions.push('leave')
   refs.primaryActions.replaceChildren(...visitActions.map(makeButton))
-  refs.nav.replaceChildren(...navigationActions.map(makeButton))
+  refs.nav.classList.toggle('guest-nav-with-cart', cartInNav)
+  refs.nav.replaceChildren(...(cartInNav ? [...navigationActions, 'cart' as const] : navigationActions).map(makeButton))
 }
 
 export function mountGuestApp(options: GuestAppOptions): () => void {
@@ -554,6 +558,8 @@ function mountGuestScreens(options: GuestAppOptions) {
     refs.statusCard.hidden = draftMessage.hidden && !showVisit && !refs.statusDetails.textContent && resumeLaunch.hidden && retryRestore.hidden
     refs.statusTitle.textContent = showVisit ? presentation.title : ''
     refs.statusCard.dataset.activeVisit = String(showVisit && tableSnapshot.tableSessionActive)
+    const tableMenu = showVisit && currentRoute.name === 'venue'
+    refs.statusCard.classList.toggle('guest-compact-table-context', tableMenu)
     refs.visitState.hidden = !showVisit
     refs.statusDetails.hidden = showVisit && !refs.statusDetails.textContent
     visitReturn.hidden = !activeVisit || showVisit
@@ -566,6 +572,7 @@ function mountGuestScreens(options: GuestAppOptions) {
       getCartSnapshot().totalQty,
       staffCallActive,
       canLeaveTable && !visitExitPending,
+      tableMenu,
       (action) => handleGuestAction(action)
     )
   }
@@ -1088,6 +1095,7 @@ function mountGuestScreens(options: GuestAppOptions) {
     renderedHash = guestRouteHash()
     syncMenuItemRoute = null
     currentRoute = route
+    refs.statusCard.append(refs.primaryActions)
     const guestId = getTelegramContext().telegramUserId
     if (guestId !== draftOwner) {
       draftOwner = guestId
@@ -1180,7 +1188,8 @@ function mountGuestScreens(options: GuestAppOptions) {
       askVenue,
       navigate,
       startVenueChat,
-      (sync) => { syncMenuItemRoute = sync }
+      (sync) => { syncMenuItemRoute = sync },
+      refs.primaryActions
     )
   }
   rerenderForTableChange = render

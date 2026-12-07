@@ -3,6 +3,7 @@ import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { requestApi } from '../shared/api/request'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
+import { guestBookingScope, matchesGuestBookingScope, onGuestBookingResume } from '../shared/guestBookingScope'
 import {
   guestBuildVisitRepeatPlan,
   guestGetFavoriteVenues,
@@ -733,16 +734,26 @@ function renderHistorySection(
   status.setAttribute('role', 'status')
   const list = el('div', { className: 'venue-settings' })
   const more = el('button', { text: 'Показать ещё', className: 'button-secondary button-small' })
-  append(header, back, el('h1', { text: 'История' }), visitId ? null : tabs)
+  const refresh = !visitId && kind !== 'bookings'
+    ? el('button', { text: 'Обновить историю', className: 'button-secondary button-small' }) : null
+  append(header, back, el('h1', { text: 'История' }), visitId ? null : tabs, refresh)
   append(wrapper, header, status, list, more)
   root.replaceChildren(wrapper)
   let cursor: number | null = null
   let detailDispose: (() => void) | undefined
   let loading = false
+  const scope = guestBookingScope()
 
-  const load = async () => {
+  const load = async (reset = false) => {
+    if (!matchesGuestBookingScope(scope)) {
+      list.replaceChildren()
+      more.hidden = true
+      status.textContent = 'Откройте историю заново для текущего аккаунта.'
+      return
+    }
     if (loading) return
     loading = true
+    if (refresh) refresh.disabled = true
     more.hidden = true
     status.textContent = 'Загружаем историю…'
     if (visitId) {
@@ -772,9 +783,17 @@ function renderHistorySection(
         return
       }
     } else {
-      const result = await guestGetVisits(backendUrl, { limit: 20, cursor, withOrders: kind === 'orders' }, deps, controller.signal)
+      const result = await guestGetVisits(backendUrl, { limit: 20, cursor: reset ? null : cursor, withOrders: kind === 'orders' }, {
+        ...deps, clearSession: () => { if (matchesGuestBookingScope(scope)) clearSession() }
+      }, controller.signal)
       if (controller.signal.aborted) return
+      if (!matchesGuestBookingScope(scope)) {
+        loading = false
+        void load()
+        return
+      }
       if (result.ok) {
+        if (reset) { list.replaceChildren(); cursor = null }
         for (const item of result.data.items) {
           const summary = renderVisitSummary(item, (id) => navigate(historyHash(id)), kind === 'orders')
           list.appendChild(summary.card)
@@ -785,19 +804,25 @@ function renderHistorySection(
       }
     }
     loading = false
-    status.textContent = visitId ? 'Не удалось загрузить детали истории.' : 'Не удалось загрузить историю.'
+    if (refresh) refresh.disabled = false
+    status.textContent = visitId ? 'Не удалось загрузить детали истории.'
+      : list.childElementCount ? 'Не удалось обновить историю. Показаны ранее загруженные записи.'
+      : 'Не удалось загрузить историю.'
     more.textContent = 'Повторить'
-    more.hidden = false
+    more.hidden = reset && Boolean(refresh)
   }
   const finish = (count: number, empty: string) => {
     loading = false
+    if (refresh) refresh.disabled = false
     status.textContent = list.childElementCount === 0 ? empty : ''
     more.textContent = 'Показать ещё'
     more.hidden = count < 20
   }
   more.addEventListener('click', () => void load())
+  refresh?.addEventListener('click', () => void load(true))
+  const unbind = refresh ? onGuestBookingResume(() => void load(true)) : undefined
   void load()
-  return () => { controller.abort(); detailDispose?.() }
+  return () => { unbind?.(); controller.abort(); detailDispose?.() }
 }
 
 function renderFavoriteVenue(

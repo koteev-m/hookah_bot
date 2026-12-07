@@ -20,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class VisitRepositoryTest {
     @Test
@@ -221,6 +222,9 @@ class VisitRepositoryTest {
             val orderFixture = seedActiveOrderWithParticipants(jdbcUrl, fixture)
             val orderRepository = VenueOrdersRepository(dataSource(jdbcUrl), visitRepository = visitRepository)
 
+            assertTrue(visitRepository.listGuestVisitHistory(GUEST_ONE).isEmpty())
+            assertTrue(visitRepository.listGuestVisitHistory(GUEST_ONE, withOrders = true).isEmpty())
+
             val result =
                 orderRepository.updateOrderStatus(
                     venueId = fixture.venueId,
@@ -235,6 +239,14 @@ class VisitRepositoryTest {
             assertEquals(1L, visitRepository.getVisitCount(GUEST_TWO, fixture.venueId))
             assertEquals(0L, visitRepository.getVisitCount(SHARED_ONLY_GUEST, fixture.venueId))
             assertEquals(0L, visitRepository.getVisitCount(STAFF_USER, fixture.venueId))
+
+            for (withOrders in listOf(false, true)) {
+                val visit = visitRepository.listGuestVisitHistory(GUEST_ONE, withOrders = withOrders).single()
+                assertEquals(VisitSource.ORDER_CLOSED, visit.source)
+                assertTrue(visit.orderLabels.isNotEmpty())
+                assertTrue(visitRepository.listGuestVisitHistory(STAFF_USER, withOrders = withOrders).isEmpty())
+                assertTrue(visitRepository.listGuestVisitHistory(SHARED_ONLY_GUEST, withOrders = withOrders).isEmpty())
+            }
 
             val secondClose =
                 orderRepository.updateOrderStatus(

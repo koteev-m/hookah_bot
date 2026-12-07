@@ -72,6 +72,20 @@
 | `SECURITY-TABLE-QR-TG-CONFIRM-001` / `SECURITY-TABLE-QR-AUDIT-001` | Owner acceptance of the exercised QR flow. The existing Bot/PostgreSQL tests cover cancel, repeat/stale confirmation and authority. [Venue tables and QR](VENUE_OPERATIONS.md#tables--qr) | Check a changed bulk or export flow against its own scope and policy. |
 | `HT-VISUAL-DESIGN-AND-VENUE-BRANDING-001` | Owner accepted staging V150 branding. [V150 checkpoint](../PROJECT_STATUS.md#ht-production-release-flexibility-001--обычные-выпуски-после-v150) | Physical deletion after the existing R2 lifecycle remains separate. Public Caddy request-body evidence stays in the production checkpoint. |
 
+Накопительный прогон владельца на iPhone, HT70 V152,
+`a0c68fa0462f13f94a4cc7a89219b3d802744781`. Подтверждены создание и открытие гостевой брони,
+подтверждение владельцем и смена статуса у гостя, две записи в «Мои брони», привязка группы,
+отправка позиции из корзины и её появление в группе. После действия в группе владелец увидел
+«Оплачено и закрыт», а активный заказ исчез. Это частичные результаты. Приёмка PR №321–326
+остаётся открытой.
+
+На следующем допущенном билде открыть ту же бронь из очереди в зале, назначить допустимый
+стол, проверить открытие действий у первого, среднего и последнего столов и отдельно открыть
+создание новой брони. Если у стола нет вместимости, выбрать другой или настроить места.
+Для гостя проверить ближайшую бронь и переход к остальным, затем порядок блоков за столом,
+доступность корзины и переход в текущий заказ. История оплаченного заказа и посещений
+повторно проверяется в [ORDER-CONTEXT-MANUAL-001](#order-context-manual-001).
+
 ## BILLING-SUSPENSION-PROVENANCE-001
 
 - **Статус** — `PLANNED`. Требуется накопительный staging с PostgreSQL V152.
@@ -178,6 +192,12 @@
      lines. Each selected bill and Telegram summary exposes only its authorized components;
      the staff full-order view retains the intended aggregate. Check QR re-entry and revoked
      shared membership separately; re-entry must not restore a removed membership.
+- **Наблюдение HT70 V152 / 7 декабря 2026:** после закрытия из группы пропал активный заказ,
+  но обе вкладки истории показали пустые списки. Статус конкретного заказа и участие гостя
+  в его позициях пока не сверены. На следующем кандидате закрыть заказ с обычного гостевого
+  аккаунта через группу, вернуться в уже открытую историю и раздельно проверить «Заказы»
+  и «Посещения». Для посещения по брони отдельно подтвердить посадку. Подтверждённая заявка
+  без посадки сама по себе не образует посещения.
 - **Cleanup:** close only scenario-owned test orders/tabs through normal authorized flows;
   preserve historical rows and unrelated sessions. Record cleanup outcome.
 - **Result / date / actor / cleanup:** not run / pending / pending / pending.
