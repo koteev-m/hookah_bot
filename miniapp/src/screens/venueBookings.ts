@@ -48,6 +48,7 @@ type VenueBookingsOptions = {
 type VenueBookingsRefs = {
   status: HTMLParagraphElement
   refreshButton: HTMLButtonElement
+  addBooking: HTMLAnchorElement
   list: HTMLDivElement
   filters: Map<QueueFilter, HTMLButtonElement>
 }
@@ -99,10 +100,10 @@ function buildDom(root: HTMLDivElement, access: VenueAccessDto, canManage: boole
   const status = el('p', { className: 'status', text: '' })
   status.setAttribute('role', 'status')
   const refreshButton = el('button', { className: 'button-secondary', text: '🔄 Обновить' }) as HTMLButtonElement
-  const addBooking = el('a', { className: 'button-secondary', text: 'Добавить бронь' }); addBooking.href = '#/hall?addBooking=1'
-  const actions = el('div', { className: 'button-row' })
-  actions.append(refreshButton)
+  const addBooking = el('a', { className: 'venue-booking-add', text: 'Добавить бронь' })
+  const actions = el('div', { className: 'venue-inline-actions' })
   if (access.permissions.includes('BOOKING_MANUAL_CREATE') && access.permissions.includes('TABLE_VIEW')) actions.append(addBooking)
+  actions.append(refreshButton)
   const filterRow = el('div', { className: 'venue-booking-filters' })
   filterRow.setAttribute('role', 'group')
   filterRow.setAttribute('aria-label', 'Фильтр броней')
@@ -117,7 +118,7 @@ function buildDom(root: HTMLDivElement, access: VenueAccessDto, canManage: boole
   const list = el('div', { className: 'venue-bookings-list' })
   append(wrapper, header, list)
   root.replaceChildren(wrapper)
-  return { status, refreshButton, list, filters }
+  return { status, refreshButton, addBooking, list, filters }
 }
 
 const reminderStatusLabels: Record<string, string> = {
@@ -353,6 +354,7 @@ function renderBookings(
   canManage: boolean,
   canMarkArrivalStatus: boolean,
   hallVenueId: number | null,
+  filter: QueueFilter,
   onConfirm: (booking: VenueBookingDto) => void,
   onCancel: (booking: VenueBookingDto) => void,
   onChange: (booking: VenueBookingDto, dateValue: string, timeValue: string) => void,
@@ -390,12 +392,17 @@ function renderBookings(
     const tableLabel = booking.tableId ? `Стол №${booking.tableNumber ?? '—'}` : 'Стол не назначен'
     row.append(el('p', { className: 'venue-order-sub', text: tableLabel }))
     if (hallVenueId != null && canCancel(booking)) {
-      const link = el('a', {
-        className: 'button-small button-secondary venue-booking-link',
-        text: booking.status === 'confirmed' ? 'Открыть посадку' : 'Открыть бронь в зале'
-      })
-      link.href = `#/hall?bookingId=${booking.bookingId}&bookingVenue=${hallVenueId}`
-      row.append(link)
+      const url = `#/hall?bookingId=${booking.bookingId}&bookingVenue=${hallVenueId}&queue=${filter}`
+      if (canManage) {
+        const link = el('a', { className: 'button-small button-secondary venue-booking-link', text: booking.tableId ? 'Изменить стол' : 'Назначить стол' })
+        link.href = `${url}&bookingAction=assign`
+        row.append(link)
+      }
+      if (booking.status === 'confirmed' && canMarkArrivalStatus) {
+        const link = el('a', { className: 'button-small button-secondary venue-booking-link', text: 'Открыть посадку' })
+        link.href = `${url}&bookingAction=seat`
+        row.append(link)
+      }
     }
     if (booking.agreedEndAtDisplay) row.appendChild(el('p', { className: 'venue-order-sub', text: `Согласовано до: ${booking.agreedEndAtDisplay}` }))
     if (booking.serviceDate) {
@@ -515,7 +522,9 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   let routeTargetId = readRouteTarget()
   let targetId = routeTargetId
   let highlightedTarget: number | null = null
-  let filter: QueueFilter = 'active'
+  const returnFilter = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('queue') as QueueFilter | null
+  let filter: QueueFilter = returnFilter && refs.filters.has(returnFilter) ? returnFilter : 'active'
+  refs.addBooking.href = `#/hall?addBooking=1&bookingVenue=${venueId}&queue=${filter}`
   let abortController: AbortController | null = null
   let bookingMessageModal: ReturnType<typeof openBookingMessageModal> | null = null
   let currentBookings: VenueBookingDto[] = []
@@ -532,6 +541,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
 
   const renderCurrentBookings = () => {
     refs.filters.forEach((button, key) => button.setAttribute('aria-pressed', String(key === filter)))
+    refs.addBooking.href = `#/hall?addBooking=1&bookingVenue=${venueId}&queue=${filter}`
     refs.list.replaceChildren()
     const now = Date.now()
     const unread = (booking: VenueBookingDto) => {
@@ -546,6 +556,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
       canManage,
       canMarkArrivalStatus,
       hallVenueId,
+      filter,
       (booking) => void confirmBooking(booking),
       (booking) => void cancelBooking(booking),
       (booking, dateValue, timeValue) => void changeBooking(booking, dateValue, timeValue),

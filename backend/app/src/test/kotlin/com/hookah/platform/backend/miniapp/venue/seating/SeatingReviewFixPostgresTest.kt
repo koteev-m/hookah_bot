@@ -1,5 +1,8 @@
 package com.hookah.platform.backend.miniapp.venue.seating
 
+import com.hookah.platform.backend.api.ForbiddenException
+import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.api.SeatingConflictException
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
@@ -31,7 +34,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.sql.DataSource
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -39,6 +44,69 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SeatingReviewFixPostgresTest {
+    @Test
+    fun `table only assignment preserves agreed booking and denies conflicts and foreign targets`() =
+        runBlocking<Unit> {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val (venue, tables) = seedSeating(ds)
+                val (otherVenue, otherTables) = seedSeating(ds)
+                val repo = SeatingRepository(ds, clock = seatingClock)
+                setBuffer(repo, venue, 5)
+                val booking =
+                    repo.command(
+                        venue,
+                        STAFF,
+                        offline(tables[0]).copy(
+                            tableId = null,
+                            localEnd = "2030-01-07T21:00",
+                            shorterVisitAcknowledged = true,
+                        ),
+                    )
+                repo.command(venue, STAFF, offline(tables[1]))
+                setBuffer(repo, venue, 45, duration = 240)
+                val before = fullRow(ds, "bookings", booking.id)
+                val beforeEffects = sideEffectCounts(ds)
+                val assign =
+                    cmd("ASSIGN_BOOKING_TABLE").copy(id = booking.id, revision = booking.revision, tableId = tables[0])
+                assertFailsWith<ForbiddenException> { repo.command(venue, STAFF, assign) }
+                val foreignTable = assign.copy(tableId = otherTables[0])
+                assertFailsWith<NotFoundException> { repo.command(otherVenue, OWNER, foreignTable) }
+                assertFailsWith<NotFoundException> { repo.command(venue, OWNER, assign.copy(tableId = otherTables[0])) }
+                assertFailsWith<InvalidInputException> { repo.command(venue, OWNER, assign.copy(partySize = 4)) }
+                val reservedTable = assign.copy(tableId = tables[1])
+                assertFailsWith<SeatingConflictException> { repo.command(venue, OWNER, reservedTable) }
+                assertEquals(before, fullRow(ds, "bookings", booking.id))
+                assertEquals(beforeEffects, sideEffectCounts(ds))
+
+                val assigned = repo.command(venue, OWNER, assign)
+                assertEquals(assigned, repo.command(venue, OWNER, assign))
+                val movable =
+                    cmd("ASSIGN_BOOKING_TABLE").copy(id = booking.id, revision = assigned.revision, tableId = tables[2])
+                val moved = repo.command(venue, OWNER, movable)
+                val after = fullRow(ds, "bookings", booking.id)
+                assertEquals(tables[2].toString(), after["table_id"])
+                assertEquals(moved.revision.toString(), after["seating_revision"])
+                val mutableFields = listOf("table_id", "seating_revision", "updated_at")
+                assertEquals(before - mutableFields, after - mutableFields)
+                assertTrue(repo.state(venue, OWNER).tables.all { it.seating == null })
+                val expectedEffects = beforeEffects.zip(listOf(2, 0, 2)).map { (count, delta) -> count + delta }
+                assertEquals(expectedEffects, sideEffectCounts(ds))
+
+                val laterBooking = offline(tables[0], "2030-01-08T20:00").copy(tableId = null, partySize = 5)
+                val unassigned = repo.command(venue, STAFF, laterBooking)
+                val unassignedRow = fullRow(ds, "bookings", unassigned.id)
+                val tooSmall = cmd("ASSIGN_BOOKING_TABLE").copy(id = unassigned.id, revision = 0, tableId = tables[0])
+                val capacityError = assertFailsWith<SeatingConflictException> { repo.command(venue, OWNER, tooSmall) }
+                assertContains(capacityError.message.orEmpty(), "Недостаточно мест")
+                assertEquals(unassignedRow, fullRow(ds, "bookings", unassigned.id))
+                ds.connection.use { it.write("UPDATE bookings SET agreed_end_at = NULL WHERE id = ?", unassigned.id) }
+                val legacy = fullRow(ds, "bookings", unassigned.id)
+                val agreementError = assertFailsWith<SeatingConflictException> { repo.command(venue, OWNER, tooSmall) }
+                assertContains(agreementError.message.orEmpty(), "не согласовано окончание")
+                assertEquals(legacy, fullRow(ds, "bookings", unassigned.id))
+            }
+        }
+
     @Test
     fun `MOVE and RELEASE versus closing use venue first with independent other venue progress`() =
         runBlocking<Unit> {
