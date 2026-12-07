@@ -86,6 +86,7 @@ type VenueScreenOptions = {
   bindMenuItemRoute?: (sync: () => void) => void
   readOnlyPreview?: boolean
   bookingSummary?: HTMLElement
+  visitActions?: HTMLElement
   onPreviewLoaded?: (
     preview: Pick<VenueGuestPreviewResponse, 'mode' | 'venueAvailabilityLabel'>
   ) => void
@@ -827,6 +828,12 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   const readOnlyPreview = options.readOnlyPreview === true
   let privateMedia = false
   const refs = buildVenueDom(root, readOnlyPreview)
+  const venueLayoutStart = document.createComment('venue header position')
+  refs.header.before(venueLayoutStart)
+  const visitActionHome = options.visitActions?.parentElement
+  const visitDetails = el('section', { className: 'guest-table-venue-details' })
+  const visitInfo = el('div', { className: 'guest-table-venue-info' })
+  visitDetails.hidden = true
   if (!readOnlyPreview && options.bookingSummary) refs.header.after(options.bookingSummary)
   const routeParams = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
   const mediaKey = !readOnlyPreview ? routeParams.get('media') : null
@@ -1126,6 +1133,26 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       (explicitMenu !== '0' && !isPersonalVenueBrowse(venueId) && canPlaceOrders()))
   }
 
+  const syncVisitLayout = () => {
+    const inline = isTableVenueContext() && canPlaceOrders() && shouldShowOrderMenu()
+    if (inline) {
+      refs.menuBody.after(visitDetails)
+      if (options.visitActions) visitDetails.before(options.visitActions, refs.staffSlot)
+      append(visitDetails, refs.header, options.bookingSummary ?? null, refs.promotionsSlot, visitInfo, refs.todayStaffSlot)
+      visitDetails.hidden = false
+    } else {
+      visitDetails.hidden = true
+      if (options.visitActions && visitActionHome && options.visitActions.parentElement !== visitActionHome) {
+        visitActionHome.append(options.visitActions)
+      }
+      venueLayoutStart.after(refs.header, ...(options.bookingSummary ? [options.bookingSummary] : []),
+        refs.promotionsSlot, refs.staffSlot)
+      refs.menuBody.after(refs.todayStaffSlot)
+      visitDetails.remove()
+      visitInfo.replaceChildren()
+    }
+  }
+
   const currentStaffStatusParams = () => {
     if (!canCallStaff()) return null
     const tableToken = tableSnapshot.tableToken
@@ -1391,6 +1418,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       focusHeading = false
     }
     const menuOpen = shouldShowOrderMenu()
+    syncVisitLayout()
     renderBranding(venue, menuOpen)
     menuButton.textContent = menuOpen ? 'Карточка заведения' : 'Меню'
     menuButton.classList.toggle('button-secondary', menuOpen)
@@ -1407,7 +1435,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     const fallbackParts = [venue.city, venue.address].filter(Boolean)
     const displayAddress = venue.displayAddress?.trim() || (fallbackParts.length ? fallbackParts.join(', ') : '')
     const inTableContext = isTableVenueContext()
-    refs.venueLocation.hidden = inTableContext && menuOpen
+    refs.venueLocation.hidden = inTableContext && menuOpen && visitDetails.hidden
     refs.venueLocation.textContent = displayAddress || 'Адрес не указан'
     const scheduleText = formatVenueTodaySchedule(venue.todaySchedule)
     refs.venueSchedule.textContent = scheduleText
@@ -1447,7 +1475,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
         showToast('Не удалось скопировать адрес. Его можно выделить в карточке.')
       }
     }
-    const promotions = menuOpen ? null : renderGuestPromotions(venue.promotions ?? [], venue.timezone)
+    const promotions = menuOpen && visitDetails.hidden ? null : renderGuestPromotions(venue.promotions ?? [], venue.timezone)
     refs.promotionsSlot.replaceChildren()
     refs.promotionsSlot.hidden = !promotions
     if (promotions) {
@@ -1476,13 +1504,16 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
 
   const renderPreQrInfo = (
     venue: VenueDto,
-    sections: VenueInfoSectionDto[]
+    sections: VenueInfoSectionDto[],
+    target: HTMLElement = refs.menuBody
   ) => {
     clearInfoMedia()
-    refs.menuBody.replaceChildren()
-    itemRefs.clear()
-    itemDisposables.forEach((dispose) => dispose())
-    itemDisposables = []
+    target.replaceChildren()
+    if (target === refs.menuBody) {
+      itemRefs.clear()
+      itemDisposables.forEach((dispose) => dispose())
+      itemDisposables = []
+    }
 
     const description = venue.cardDescription?.trim()
     const contact = venue.guestContact?.trim()
@@ -1491,16 +1522,16 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       if (readOnlyPreview) intro.appendChild(el('h4', { text: 'ℹ️ Информация' }))
       if (description) intro.appendChild(el('p', { text: description }))
       if (contact) intro.appendChild(el('p', { className: 'status', text: `Контакт: ${contact}` }))
-      refs.menuBody.appendChild(intro)
+      target.appendChild(intro)
     }
     const schedule = renderGuestSchedule(venue.weeklyHours ?? [], venue.dateExceptions ?? [], !readOnlyPreview)
-    if (schedule) refs.menuBody.appendChild(schedule)
+    if (schedule) target.appendChild(schedule)
     if (readOnlyPreview && !sections.length) {
-      refs.menuBody.appendChild(el('p', { text: 'Информация пока не заполнена.' }))
+      target.appendChild(el('p', { text: 'Информация пока не заполнена.' }))
     }
     sections.forEach((section, sectionIndex) => {
       // Existing saved media links reveal their section without a separate viewer.
-      refs.menuBody.appendChild(renderInfoSection(section, loadInfoMedia, infoMediaDisposables,
+      target.appendChild(renderInfoSection(section, loadInfoMedia, infoMediaDisposables,
         mediaKey?.split('.')[0] === String(sectionIndex)))
     })
   }
@@ -1824,7 +1855,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   options.bindMenuItemRoute?.(syncItemRoute)
 
   const renderMenu = (categories: MenuCategoryDto[]) => {
-    clearInfoMedia()
+    if (!visitInfo.isConnected) clearInfoMedia()
     refs.menuBody.replaceChildren()
     itemRefs.clear()
     itemDisposables.forEach((dispose) => dispose())
@@ -2147,6 +2178,10 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       }
       return
     }
+    const inVisitMenu = orderMenuMode && isTableVenueContext() && canPlaceOrders()
+    const infoForVisit = inVisitMenu
+      ? guestGetVenueInfoSections(backendUrl, venueId, deps, controller.signal)
+      : null
     const [venueResult, detailsResult] = await Promise.all([
       guestGetVenue(backendUrl, venueId, deps, controller.signal),
       orderMenuMode
@@ -2239,6 +2274,14 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
           selectedOptionChoice = null
         }
         renderMenu(categories)
+        if (infoForVisit) {
+          renderPreQrInfo(venueResult.data.venue, [], visitInfo)
+          void infoForVisit.then(result => {
+            if (disposed || menuAbort !== controller || controller.signal.aborted || !visitInfo.isConnected) return
+            if (result.ok) renderPreQrInfo(venueResult.data.venue, result.data.sections ?? [], visitInfo)
+            else visitInfo.append(el('p', { className: 'status', text: 'Не удалось загрузить разделы заведения. Нажмите «Обновить».' }))
+          })
+        }
         syncItemRoute()
         void itemFavorites?.load()
 

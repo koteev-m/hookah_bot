@@ -302,3 +302,14 @@ body:has(.guest-shell) .toast { bottom: calc(4.5rem + max(env(safe-area-inset-bo
 .guest-booking-summary-attention {
   font-weight: 600;
 }
+
+.guest-shell .guest-compact-table-context {
+  padding: .5rem .75rem;
+}
+.guest-compact-table-context .table-status-title { margin: 0; }
+.guest-shell .table-actions:empty { display: none; }
+.guest-table-venue-details { display: grid; gap: .75rem; margin-top: 1rem; }
+.guest-table-venue-info { display: grid; gap: .75rem; }
+.guest-nav.guest-nav-with-cart { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.guest-nav-with-cart [data-action="cart"] { color: var(--guest-on-accent); background: var(--guest-accent); }
+.guest-shell:has(.guest-nav-with-cart) { scroll-padding-bottom: calc(4.5rem + var(--guest-safe-bottom)); }

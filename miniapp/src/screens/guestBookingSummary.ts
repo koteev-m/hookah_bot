@@ -16,11 +16,11 @@ type BookingSummaryOptions = {
 export function mountGuestBookingSummary({ backendUrl, isDebug, venueId, navigate }: BookingSummaryOptions) {
   const section = el('section', { className: 'card guest-booking-summary' })
   section.hidden = true
-  section.setAttribute('aria-label', 'Актуальная бронь')
+  section.setAttribute('aria-label', 'Ближайшая бронь')
   const status = el('p', { className: 'guest-booking-summary-status' })
   status.setAttribute('role', 'status')
   const content = el('div', { className: 'guest-booking-summary-content' })
-  append(section, el('h2', { text: 'Ваша бронь' }), status, content)
+  append(section, el('h2', { text: 'Ближайшая бронь' }), status, content)
 
   let disposed = false
   let pending: { controller: AbortController; scope: ReturnType<typeof guestBookingScope> } | null = null
@@ -78,7 +78,7 @@ export function mountGuestBookingSummary({ backendUrl, isDebug, venueId, navigat
     if (!booking) return
 
     if (!venueId && booking.venueName) append(content, el('strong', { text: booking.venueName }))
-    const facts = [`${displayBookingTime(booking)} (время заведения)`]
+    const facts = [displayBookingTime(booking)]
     if (booking.partySize != null) facts.push(`Гостей: ${booking.partySize}`)
     const needsResponse = booking.status.toLowerCase() === 'changed' && !booking.lastGuestConfirmationAt
     append(content, el('p', {
@@ -88,6 +88,7 @@ export function mountGuestBookingSummary({ backendUrl, isDebug, venueId, navigat
     if (shouldShowHoldDeadline(booking)) {
       append(content, el('p', { text: `Держим стол до ${booking.arrivalDeadlineTimeDisplay}.` }))
     }
+    append(content, el('p', { className: 'status', text: 'Время указано по часовому поясу заведения.' }))
     const actions = el('div', { className: 'venue-inline-actions' })
     const open = el('button', { className: 'button-small', text: 'Открыть бронь' })
     open.addEventListener('click', () => {

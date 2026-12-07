@@ -5,9 +5,9 @@ import type { HallState, SeatingCommand } from '../src/shared/api/seating'
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 const initial = () => structuredClone(wire.empty) as HallState
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64')
-async function mount(page: Page, mode = 'work', role = 'OWNER', venue = 1, navigate = true, user = 1001) {
+async function mount(page: Page, mode = 'work', role = 'OWNER', venue = 1, navigate = true, user = 1001, hash = '') {
   await page.route('**/miniapp/hall-test', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: '<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/miniapp/src/style.css"><link rel="stylesheet" href="/miniapp/src/theme.css"></head><body><div id="test-root"></div></body></html>' }))
-  if (navigate) await page.goto('hall-test')
+  if (navigate) await page.goto(`hall-test${hash}`)
   await page.evaluate(async ({ mode, role, venue, user }) => {
     sessionStorage.setItem(`hookah_session_token:${location.host}:user:unknown`, JSON.stringify({ token: 'synthetic', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600 }))
     const themePath = '/miniapp/src/shared/ui/appTheme.ts'
@@ -18,7 +18,7 @@ async function mount(page: Page, mode = 'work', role = 'OWNER', venue = 1, navig
     const module = await import(path)
     Reflect.get(window, 'hallDispose')?.()
     Reflect.set(window, 'hallDispose', module.renderVenueHall({ root: document.querySelector('#test-root'), backendUrl: location.origin, venueId: venue, userId: user, mode,
-      access: { venueId: venue, role, permissions: ['TABLE_VIEW', 'BOOKING_VIEW', 'BOOKING_MANUAL_CREATE'] } }))
+      access: { venueId: venue, role, permissions: ['TABLE_VIEW', 'BOOKING_VIEW', 'BOOKING_MANUAL_CREATE', 'SEATING_OPERATE'] } }))
   }, { mode, role, venue, user })
 }
 async function api(page: Page, state: HallState, mutate?: (cmd: SeatingCommand) => void) {
@@ -39,6 +39,47 @@ test('real wire defaults show unknown values and separate future reserve from oc
   await expect(page.getByText('Создана сотрудником', { exact: false })).toBeVisible()
   await expect(page.getByText('+70000000000', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Добавить бронь', exact: true })).toBeVisible()
+})
+
+test('targeted booking and first middle last table reveal the matching editor on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 })
+  const state = structuredClone(wire.booked) as HallState
+  const booking = state.bookings[0]
+  booking.tableId = null
+  state.unresolvedBookings = 1
+  state.rules.guestTableChoice = false
+  state.tables = Array.from({ length: 5 }, (_, i) => ({
+    ...state.tables[0], id: i + 1, number: i + 101, capacity: i === 0 ? null : 6
+  }))
+  const commands = await api(page, state)
+  await mount(page, 'work', 'OWNER', 1, true, 1001, `#/hall?bookingId=${booking.id}&bookingVenue=1`)
+  await expect(page.getByText('Будущая бронь не означает занятость сейчас.', { exact: false })).toBeVisible()
+  const target = page.locator(`[data-hall-booking-id="${booking.id}"]`)
+  await expect(target).toHaveClass(/order-send-highlight/)
+  const editor = page.locator('.hall-editor')
+  await target.getByRole('button', { name: 'Назначить или изменить стол' }).click()
+  await expect(editor.getByRole('heading', { name: 'Назначение стола' })).toBeInViewport()
+  await expect(editor.getByRole('heading')).toBeFocused()
+  await expect(editor.getByRole('button', { name: 'Сохранить назначение' })).toBeDisabled()
+  await editor.getByLabel('Стол для гостей').selectOption('1')
+  await expect(editor.getByText('Вместимость не настроена.', { exact: false })).toBeVisible()
+  await expect(editor.getByRole('button', { name: 'Сохранить назначение' })).toBeDisabled()
+  await editor.getByLabel('Стол для гостей').selectOption('3')
+  await editor.getByRole('button', { name: 'Сохранить назначение' }).click()
+  await expect.poll(() => commands.length).toBe(1)
+  expect(commands[0]).toMatchObject({ action: 'ASSIGN_BOOKING', id: booking.id, tableId: 3 })
+  for (const id of [1, 3, 5]) {
+    await page.locator(`[data-hall-table-id="${id}"]`).getByRole('button', { name: 'Действия со столом' }).click()
+    await expect(editor.getByRole('heading', { name: new RegExp(`Стол №${id + 100}`) })).toBeInViewport()
+    await expect(editor.getByRole('heading')).toBeFocused()
+  }
+  await page.getByRole('button', { name: 'Добавить бронь', exact: true }).click()
+  await expect(editor.getByRole('heading', { name: 'Добавить согласованную бронь' })).toBeInViewport()
+  await expect(editor.getByLabel('Имя или обозначение гостя')).toBeVisible()
+  await expect(editor.getByRole('button', { name: 'Создать подтверждённую бронь' })).toBeEnabled()
+  await mount(page, 'rules')
+  await expect(page.getByRole('link', { name: 'Открыть зал и назначить столы' })).toHaveAttribute('href', '#/hall')
+  expect(commands).toHaveLength(1)
 })
 
 test('manual booking keeps input and uses one key after lost response and reload', async ({ page }) => {

@@ -10906,7 +10906,7 @@ test.describe('guest booking visibility', () => {
     ]
     const api = await mockGuestApi(page, { bookings, activeOrder: null })
     const threads = await mockGuestBookingConversationApi(page, bookings)
-    const summary = page.getByRole('region', { name: 'Актуальная бронь' })
+    const summary = page.getByRole('region', { name: 'Ближайшая бронь' })
     const capture = async (name: string) => {
       const dir = process.env.GUEST_BOOKING_VISIBILITY_SCREENSHOTS
       if (dir && testInfo.project.name === 'webkit') {
@@ -10994,7 +10994,7 @@ test.describe('guest booking visibility', () => {
       }
     })
     await page.goto('?mode=guest#/catalog')
-    const summary = page.getByRole('region', { name: 'Актуальная бронь' })
+    const summary = page.getByRole('region', { name: 'Ближайшая бронь' })
     await expect(summary.getByRole('status')).toHaveText('Загружаем вашу бронь…')
     release()
     await expect(summary.getByRole('status')).toHaveText('Не удалось загрузить брони.')
@@ -11025,7 +11025,7 @@ test.describe('guest booking visibility', () => {
     })
 
     await page.goto('?mode=guest#/catalog')
-    const summary = page.getByRole('region', { name: 'Актуальная бронь' })
+    const summary = page.getByRole('region', { name: 'Ближайшая бронь' })
     await expect(summary.getByRole('status')).toHaveText('Загружаем вашу бронь…')
     await expect.poll(() => requested).toContain('Bearer favorite-user-123456789')
     await page.evaluate(({ initData }) => {
@@ -11261,6 +11261,33 @@ test('guest history empty state is shown from profile', async ({ page }) => {
 
   await expect(page.getByRole('heading', { name: 'История' })).toBeVisible()
   await expect(page.getByText('Состоявшихся посещений пока нет.')).toBeVisible()
+})
+
+test('guest history refreshes orders and completed visits after external closure', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
+  let closed = false
+  const seen: Array<boolean> = []
+  await page.route('**/api/guest/visits?**', route => {
+    const orders = new URL(route.request().url()).searchParams.get('withOrders') === 'true'
+    seen.push(orders)
+    const visit = { visitId: 11, venueId: 1, venueName: 'Микс', occurredAt: '2030-01-11T18:30:00Z',
+      source: 'order_closed', totalMinor: 125000, currency: 'RUB', hasBooking: false, orderLabels: ['№42'] }
+    const seated = { ...visit, visitId: 12, source: 'booking_seated', orderLabels: [], hasBooking: true }
+    return route.fulfill(jsonResponse({ items: closed ? (orders ? [visit] : [visit, seated]) : [] }))
+  })
+  await page.goto('?mode=guest#/account/history?kind=orders')
+  await expect(page.getByText('Завершённых заказов пока нет.')).toBeVisible()
+  closed = true
+  const resumed = page.waitForResponse(response => response.url().includes('withOrders=true'))
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await resumed
+  await expect(page.getByText('№42', { exact: false })).toBeVisible()
+  await expect(page.getByText('Посещение по брони')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Посещения', exact: true }).click()
+  await expect(page.getByText('Посещение по брони')).toBeVisible()
+  expect(seen).toContain(false)
+  expect(seen.filter(Boolean).length).toBeGreaterThan(1)
 })
 
 test('guest history shows completed visits and safe closed order detail', async ({ page }) => {
@@ -13434,7 +13461,7 @@ test('cart ux shows other venues only on the venue home and preserves the table 
   const cart = page.getByRole('button', { name: 'Корзина (1)' })
   await cart.click()
   await expect(other).toHaveCount(0)
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   await expect(other).toHaveCount(0)
   await page.getByRole('navigation', { name: 'Гостевая навигация' })
     .getByRole('button', { name: 'Заведение', exact: true }).click()
@@ -13962,7 +13989,7 @@ test('persisted gift facts are visible in the active order and guest history', a
   await page.goto(
     `?mode=guest&screen=menu&table_token=${tableToken}#tgWebAppData=${encodeURIComponent(mockInitData)}`
   )
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   const activeGiftLine = page.locator('.order-item-promotion-reward').filter({ hasText: 'Чай' })
   await expect(activeGiftLine).toContainText('Подарок по акции')
   await expect(activeGiftLine).toContainText(/450,00\s*₽/)
@@ -14128,7 +14155,7 @@ test('coupled gift trigger cancel and exclude stay out of the active bill and re
   await page.goto(
     `?mode=guest&screen=menu&table_token=${tableToken}#tgWebAppData=${encodeURIComponent(mockInitData)}`
   )
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   const activeBill = page.locator('.order-screen')
   await expect(activeBill.getByText('Double Apple', { exact: true })).toBeVisible()
   await expect(activeBill.locator('.order-item-promotion-reward')).toHaveCount(0)
@@ -14225,7 +14252,7 @@ test('table context with active order hides leave session action', async ({ page
   await expect(page.getByRole('button', { name: 'Завершить визит' })).toHaveCount(0)
   expect(api.getTableSessionEndRequests()).toHaveLength(0)
   await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Мои заказы' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Текущий заказ' })).toBeVisible()
 })
 
 test('guest fallback chat order sends supported quick order payload through Telegram sendData', async ({ page }) => {
@@ -14266,12 +14293,12 @@ test('guest creates staff call from active table and sees lifecycle status', asy
 
   await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await expect(page.getByRole('button', { name: 'Персонал', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Позвать персонал', exact: true })).toBeVisible()
   await expect(page.locator('.staff-call-overlay')).toBeHidden()
   await expect(page.locator('.staff-call-status')).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Выберите раздел меню' })).toBeVisible()
 
-  await page.getByRole('button', { name: 'Персонал', exact: true }).first().click()
+  await page.getByRole('button', { name: 'Позвать персонал', exact: true }).first().click()
   await expect(page.getByText('Причина')).toBeVisible()
   await expect(page.locator('select.staff-select option').filter({ hasText: 'Счёт' })).toHaveCount(0)
   const staffReasonValues = await page.locator('select.staff-select').evaluate((node) =>
@@ -14335,7 +14362,7 @@ test('guest creates staff call from active table and sees lifecycle status', asy
   ])
   await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   await expect(page.locator('.staff-call-status[data-tone="done"]')).toContainText('Вызов выполнен')
-  await expect(page.getByRole('button', { name: 'Персонал', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Позвать персонал', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Вызов активен' })).toHaveCount(0)
 })
 
@@ -14561,7 +14588,7 @@ test('guest creates shift extension request and sees pending then confirmed stat
   await page.getByRole('button', { name: 'Обновить' }).click()
 
   await expect(page.getByText('Продление подтверждено до 23:45. Сумма добавлена в счёт.')).toBeVisible()
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   await expect(page.getByText('Продление работы на 1 час')).toBeVisible()
   await expect(page.getByText('Сначала отсканируйте QR')).toHaveCount(0)
 })
@@ -17321,7 +17348,7 @@ test('venue guest preview ignores table cart and order context and uses GET-only
   await expect(preview.getByText(/вы за столом/i)).toHaveCount(0)
   await expect(preview.getByText(/корзин/i)).toHaveCount(0)
   await expect(preview.getByText(/этот гостевой заказ/i)).toHaveCount(0)
-  await expect(preview.getByRole('region', { name: 'Актуальная бронь' })).toHaveCount(0)
+  await expect(preview.getByRole('region', { name: 'Ближайшая бронь' })).toHaveCount(0)
 
   await expect.poll(() => api.getPreviewRequests().length).toBe(1)
   const previewTraffic = api
@@ -18197,7 +18224,7 @@ test('venue booking mobile queue filters and returns from exact hall arrival', a
   await installTelegramWebApp(page, 123456789)
   await mockVenueBookingsApi(page, {
     role: 'OWNER',
-    permissions: ['BOOKING_VIEW', 'BOOKING_MANAGE', 'BOOKING_ARRIVAL_UPDATE', 'BOOKING_MANUAL_CREATE', 'TABLE_VIEW'],
+    permissions: ['BOOKING_VIEW', 'BOOKING_MANAGE', 'BOOKING_ARRIVAL_UPDATE', 'BOOKING_MANUAL_CREATE', 'TABLE_VIEW', 'SEATING_OPERATE'],
     bookings: [
       buildVenueBooking(),
       buildVenueBooking({ bookingId: 702, displayNumber: 13, status: 'confirmed', tableId: 30, tableNumber: 3 }),
@@ -24315,7 +24342,7 @@ test('my order after restored table context keeps table scope', async ({ page })
   await page.goto(`?mode=guest#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
   await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
 
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
   await expect(page.getByText('Счёт: Личный счёт')).toBeVisible()
@@ -24352,7 +24379,7 @@ test('guest bill request payment method posts json from order screen and shows d
   const api = await mockGuestApi(page, { restoreContext: buildRestoreContext() })
 
   await page.goto(`?mode=guest#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
 
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
   await page.getByRole('button', { name: 'Попросить счёт' }).click()
@@ -24404,7 +24431,7 @@ test('guest bill with discount shows useful breakdown and human discount copy', 
   })
 
   await page.goto(`?mode=guest#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
 
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
   await expect(page.getByText('Статус: Принят')).toBeVisible()
@@ -24428,7 +24455,7 @@ test('guest order status updates to delivered and closed copy stays self-service
   })
 
   await page.goto(`?mode=guest#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
 
   await expect(page.getByText('Статус: Принят')).toBeVisible()
 
@@ -30570,14 +30597,22 @@ for (const theme of ['light', 'dark', 'custom'] as const) {
       await expect(page.getByText('Вы за столом №101 · Микс')).toBeVisible()
       await expect(page.getByText('Активное посещение', { exact: true })).toBeVisible()
       const actions = page.locator('.table-actions')
-      await expect(actions.getByRole('button', { name: 'Корзина', exact: true })).toBeVisible()
-      await expect(actions.getByRole('button', { name: 'Мои заказы', exact: true })).toBeVisible()
-      await expect(actions.getByRole('button', { name: 'Персонал', exact: true })).toBeVisible()
+      const cartShortcut = page.locator('.guest-nav').getByRole('button', { name: 'Корзина', exact: true })
+      await expect(cartShortcut).toBeInViewport()
+      await expect(actions.getByRole('button', { name: 'Текущий заказ', exact: true })).toBeVisible()
+      await expect(actions.getByRole('button', { name: 'Позвать персонал', exact: true })).toBeVisible()
       const leave = actions.getByRole('button', { name: 'Завершить визит', exact: true })
       await expect(leave).toBeVisible()
-      const cartBox = await actions.getByRole('button', { name: 'Корзина', exact: true }).boundingBox()
-      const leaveBox = await leave.boundingBox()
-      expect(leaveBox!.y).toBeGreaterThanOrEqual(cartBox!.y + cartBox!.height)
+      const positions = await page.locator('.guest-shell').evaluate(shell => {
+        const top = (selector: string) => shell.querySelector(selector)!.getBoundingClientRect().top
+        return [top('.table-status'), top('.menu-body'), top('.table-actions'), top('.guest-table-venue-details')]
+      })
+      expect(positions).toEqual([...positions].sort((a, b) => a - b))
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+      const last = page.locator('.guest-table-venue-details')
+      const nav = page.locator('.guest-nav')
+      expect((await last.boundingBox())!.y + (await last.boundingBox())!.height).toBeLessThanOrEqual((await nav.boundingBox())!.y)
+      await page.evaluate(() => scrollTo(0, 0))
       await expect(page.getByRole('heading', { name: 'Выберите раздел меню' })).toBeVisible()
       await expectGuestContrast(page)
       await expectNoHorizontalOverflow(page)
@@ -32504,7 +32539,7 @@ test('guest navigation active QR visit keeps cart and order without ending or su
   await expect(page).toHaveURL(/#\/venue\/1$/)
   await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
   expect(new URL(page.url()).searchParams.get('table_token')).toBe(tableToken)
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
   await expect(page.getByText('Счёт: Личный счёт')).toBeVisible()
   await expect(page.locator('.order-item').filter({ hasText: 'Double Apple' })).toBeVisible()
@@ -32592,7 +32627,7 @@ test('guest navigation review staff dismissal and Telegram Back stay inside the 
   await installQrScanner(page)
   await mockGuestApi(page, { restoreContext: buildRestoreContext() })
   await page.goto('?mode=guest')
-  const staff = page.getByRole('button', { name: 'Персонал', exact: true })
+  const staff = page.getByRole('button', { name: 'Позвать персонал', exact: true })
   const overlay = page.locator('.staff-call-overlay')
   await staff.click()
   await overlay.getByRole('button', { name: 'Отмена' }).click()
@@ -32621,7 +32656,7 @@ test('guest navigation review changed QR scopes catalog history, cart and visibl
   await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}`)
   await page.getByRole('button', { name: 'Корзина', exact: true }).click()
   const firstOrder = page.waitForResponse(response => response.ok() && response.url().includes('/api/guest/order/active?'))
-  const orders = page.getByRole('button', { name: 'Мои заказы', exact: true })
+  const orders = page.getByRole('button', { name: 'Текущий заказ', exact: true })
   await orders.click()
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
   const first = (await (await firstOrder).json()).order
@@ -32674,7 +32709,7 @@ test('guest navigation review ended visit stays ended through browser history an
   expect(new URL(page.url()).searchParams.has('table_token')).toBe(false)
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expectTelegramBackButtonHidden(page)
-  await expect(page.getByRole('button', { name: 'Мои заказы' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Текущий заказ' })).toHaveCount(0)
   let rejoined = false
   await page.route('**/api/guest/table/resolve?**', route => route.fulfill(jsonResponse(buildRestoreContext(rejoined
     ? { visitGeneration: '7' }
@@ -32708,7 +32743,7 @@ test('guest navigation review focus refresh changes session at the same QR witho
   await mockGuestApi(page)
   await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}&tableSessionId=77`)
   await page.getByRole('button', { name: 'Корзина', exact: true }).click()
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
   await page.route('**/api/guest/table/resolve?**', route =>
     route.fulfill(jsonResponse(buildRestoreContext({ tableSessionId: 177 }))))
@@ -32779,7 +32814,7 @@ for (const active of [false, true]) {
     expect(profileReads).toBe(1)
     if (active) {
       const read = page.waitForResponse(response => response.ok() && response.url().includes('/api/guest/order/active?'))
-      await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+      await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
       await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
       const scope = new URL((await read).url()).searchParams
       expect([scope.get('tableToken'), scope.get('tableSessionId'), scope.get('tabId')]).toEqual([tableToken, '77', '88'])
@@ -32792,7 +32827,7 @@ test('guest navigation stabilization staff screen stops network polling after ca
   const api = await mockGuestApi(page, { activeOrder: null })
   await page.clock.install()
   await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}`)
-  const staff = page.getByRole('button', { name: 'Персонал', exact: true })
+  const staff = page.getByRole('button', { name: 'Позвать персонал', exact: true })
   // From cart, dismissing staff replaces the current route synchronously.
   for (let i = 0; i < 2; i++) {
     await page.getByRole('button', { name: 'Корзина', exact: true }).click()
@@ -32864,7 +32899,7 @@ test('guest navigation stabilization explains a server-expired visit on focus re
   await installTelegramWebApp(page, 123456789)
   const api = await mockGuestApi(page)
   await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}`)
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
   const ended = buildRestoreContext({ tableSessionActive: false, tableSessionStatus: 'CLOSED' })
   await page.route('**/api/guest/table/resolve?**', route => route.fulfill(jsonResponse(ended)))
@@ -32875,7 +32910,7 @@ test('guest navigation stabilization explains a server-expired visit on focus re
   expect((await response.json()).tableSessionActive).toBe(false)
   await expect(page).toHaveURL(/#\/catalog$/)
   await expect(page.getByRole('status').filter({ hasText: 'Контекст стола устарел' })).toContainText('отсканируйте QR')
-  await expect(page.getByRole('button', { name: 'Мои заказы', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Текущий заказ', exact: true })).toHaveCount(0)
   expect(api.getTableSessionEndRequests()).toEqual([])
 })
 
@@ -32941,7 +32976,7 @@ test('guest navigation reload QR expired scan never resumes the SDK launch table
       tableSessionId: context === a ? 0 : b.tableSessionId } : context))
   })
   await page.goto('?mode=guest')
-  const orders = page.getByRole('button', { name: 'Мои заказы', exact: true })
+  const orders = page.getByRole('button', { name: 'Текущий заказ', exact: true })
   const original = page.waitForResponse(r => r.ok() && r.url().includes('/api/guest/order/active?'))
   await orders.click()
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
@@ -33037,7 +33072,7 @@ test('guest navigation reload QR browser Back crossing old QR lands on current v
     new URL(route.request().url()).searchParams.get('tableToken') === tableToken ? buildRestoreContext() : b)))
   await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}`)
   await page.getByRole('button', { name: 'Корзина', exact: true }).click()
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
   await page.getByRole('button', { name: 'QR', exact: true }).click()
   await scanQr(page, b.tableToken)
@@ -33116,7 +33151,7 @@ test('guest navigation final reload pins the first server confirmation of expira
       tableSessionStatus: 'CLOSED', tableSessionId: sessionId } : context))
   })
   await page.goto('?mode=guest')
-  const orders = page.getByRole('button', { name: 'Мои заказы', exact: true })
+  const orders = page.getByRole('button', { name: 'Текущий заказ', exact: true })
   const firstOrder = page.waitForResponse(r => r.ok() && new URL(r.url()).pathname === '/api/guest/order/active')
   await orders.click()
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
@@ -33260,7 +33295,7 @@ test('guest navigation final reload returns from nested profile to explicitly ch
 
   await returnToTable.click()
   const order = page.waitForResponse(r => r.ok() && new URL(r.url()).pathname === '/api/guest/order/active')
-  await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   const query = new URL((await order).url()).searchParams
   expect(['tableToken', 'tableSessionId', 'tabId'].map(key => query.get(key))).toEqual([tableToken, '77', '88'])
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
@@ -33303,7 +33338,7 @@ test('guest navigation invalidates expired history on reload of a pinned session
 
   await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}&tableSessionId=77`)
   const cart = page.getByRole('button', { name: 'Корзина', exact: true })
-  const orders = page.getByRole('button', { name: 'Мои заказы', exact: true })
+  const orders = page.getByRole('button', { name: 'Текущий заказ', exact: true })
   const table = page.getByText('Вы за столом №4 · Микс')
   await expect(table).toBeVisible()
   await cart.click()
@@ -35277,12 +35312,12 @@ for (const scenario of ['empty', 'cart', 'sent', 'closed', 'platform'] as const)
         await expect.poll(() => restarted.getPreviewRequests().map(x => [x.tableSessionId, x.tabId])).toContainEqual([77, 88])
       }
       if (scenario === 'sent') {
-        await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+        await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
         await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
         await expect(page.getByText('Счёт: Личный счёт')).toBeVisible()
       }
       if (scenario === 'closed') {
-        await page.getByRole('button', { name: 'Мои заказы', exact: true }).click()
+        await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
         await expect(page.getByText('Активного заказа нет.')).toBeVisible()
       }
       expect(restarted.getAddBatchRequests()).toEqual([])
@@ -35323,7 +35358,7 @@ test('guest visit cold restart rejects an obsolete stored scan without falling b
     await page.goto('?mode=home')
     await expect(page.getByText(/Не удалось восстановить выбранный стол/)).toBeVisible()
     expect(reads.map(params => [params.get('scope'), params.get('tableSessionId')])).toEqual([['active-visits', null], [null, '77']])
-    await expect(page.getByRole('button', { name: 'Мои заказы', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Текущий заказ', exact: true })).toHaveCount(0)
   } finally {
     await next.close()
   }
