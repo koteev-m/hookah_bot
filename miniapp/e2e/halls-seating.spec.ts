@@ -51,15 +51,26 @@ test('targeted booking and first middle last table reveal the matching editor on
   state.tables = Array.from({ length: 5 }, (_, i) => ({
     ...state.tables[0], id: i + 1, number: i + 101, capacity: i === 0 ? null : 6
   }))
-  const commands = await api(page, state)
+  const commands = await api(page, state, command => {
+    if (command.action === 'ASSIGN_BOOKING_TABLE') {
+      booking.tableId = command.tableId ?? null
+      booking.revision++
+    }
+  })
   await mount(page, 'work', 'OWNER', 1, true, 1001, `#/hall?bookingId=${booking.id}&bookingVenue=1`)
   await expect(page.getByText('Будущая бронь не означает занятость сейчас.', { exact: false })).toBeVisible()
   const target = page.locator(`[data-hall-booking-id="${booking.id}"]`)
   await expect(target).toHaveClass(/order-send-highlight/)
   const editor = page.locator('.hall-editor')
-  await target.getByRole('button', { name: 'Назначить или изменить стол' }).click()
+  await target.getByRole('link', { name: 'Назначить или изменить стол' }).click()
+  await expect(page).toHaveURL(/bookingAction=assign$/)
+  await mount(page, 'work', 'OWNER', 1, false)
   await expect(editor.getByRole('heading', { name: 'Назначение стола' })).toBeInViewport()
   await expect(editor.getByRole('heading')).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Добавить бронь' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Действия со столом' })).toHaveCount(0)
+  await expect(editor.locator('input')).toHaveCount(0)
+  await expect(editor).toContainText('До 07.01.2030, 22:00 · гостей: 2')
   await expect(editor.getByRole('button', { name: 'Сохранить назначение' })).toBeDisabled()
   await editor.getByLabel('Стол для гостей').selectOption('1')
   await expect(editor.getByText('Вместимость не настроена.', { exact: false })).toBeVisible()
@@ -67,11 +78,23 @@ test('targeted booking and first middle last table reveal the matching editor on
   await editor.getByLabel('Стол для гостей').selectOption('3')
   await editor.getByRole('button', { name: 'Сохранить назначение' }).click()
   await expect.poll(() => commands.length).toBe(1)
-  expect(commands[0]).toMatchObject({ action: 'ASSIGN_BOOKING', id: booking.id, tableId: 3 })
+  expect(commands[0]).toEqual({ requestId: expect.any(String), action: 'ASSIGN_BOOKING_TABLE', id: booking.id, revision: 0, tableId: 3 })
+  await expect(editor).toContainText('Назначен стол №103')
+  await editor.getByLabel('Стол для гостей').selectOption('5')
+  await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await expect(page).toHaveURL(/#\/bookings\?bookingId=1&bookingVenue=1$/)
+  expect(commands).toHaveLength(1)
+  await mount(page)
   for (const id of [1, 3, 5]) {
-    await page.locator(`[data-hall-table-id="${id}"]`).getByRole('button', { name: 'Действия со столом' }).click()
+    const row = page.locator(`[data-hall-table-id="${id}"]`)
+    const trigger = row.getByRole('button', { name: 'Действия со столом' })
+    await trigger.click()
+    expect(await row.evaluate(el => el.nextElementSibling?.classList.contains('hall-editor'))).toBe(true)
     await expect(editor.getByRole('heading', { name: new RegExp(`Стол №${id + 100}`) })).toBeInViewport()
     await expect(editor.getByRole('heading')).toBeFocused()
+    await expect(editor.getByText('Бронь №', { exact: false })).toHaveCount(0)
+    await editor.getByRole('button', { name: 'К списку столов' }).click()
+    await expect(trigger).toBeFocused()
   }
   await page.getByRole('button', { name: 'Добавить бронь', exact: true }).click()
   await expect(editor.getByRole('heading', { name: 'Добавить согласованную бронь' })).toBeInViewport()
@@ -80,6 +103,63 @@ test('targeted booking and first middle last table reveal the matching editor on
   await mount(page, 'rules')
   await expect(page.getByRole('link', { name: 'Открыть зал и назначить столы' })).toHaveAttribute('href', '#/hall')
   expect(commands).toHaveLength(1)
+})
+
+test('table assignment shows period conflicts, missing setup and legacy terms separately', async ({ page }) => {
+  const state = structuredClone(wire.booked) as HallState
+  const booking = state.bookings[0]
+  booking.tableId = null
+  state.tables[0].capacity = 1
+  const hash = `#/hall?bookingId=${booking.id}&bookingVenue=1&bookingAction=assign`
+  const sent: SeatingCommand[] = []
+  await api(page, state)
+  await page.route('**/api/venue/1/hall/commands', async route => {
+    const command = route.request().postDataJSON() as SeatingCommand
+    sent.push(command)
+    if (sent.length === 1) {
+      await route.fulfill({ status: 409, json: { error: { code: 'SEATING_CONFLICT', message: 'Стол зарезервирован на этот интервал. Выберите другой стол.' } } })
+      return
+    }
+    booking.tableId = command.tableId ?? null
+    booking.revision++
+    await route.fulfill({ json: { id: booking.id, revision: booking.revision } })
+  })
+  await mount(page, 'work', 'OWNER', 1, true, 1001, hash)
+  const editor = page.locator('.hall-editor')
+  const table = editor.getByLabel('Стол для гостей')
+  const save = editor.getByRole('button', { name: 'Сохранить назначение' })
+  await table.selectOption(String(state.tables[0].id))
+  await expect(editor).toContainText('Недостаточно мест')
+  await expect(save).toBeDisabled()
+  await table.selectOption(String(state.tables[1].id))
+  await save.click()
+  await expect(page.getByText('Стол зарезервирован на этот интервал.', { exact: false })).toBeVisible()
+  await expect(save).toBeDisabled()
+  await page.getByRole('button', { name: 'Проверил изменения, продолжить' }).click()
+  await table.selectOption(String(state.tables[2].id))
+  await save.click()
+  await expect(page.getByText('Сохранено.', { exact: true })).toBeVisible()
+  expect(sent.map(command => command.tableId)).toEqual([state.tables[1].id, state.tables[2].id])
+  await mount(page, 'work', 'STAFF', 1, true, 1002, hash)
+  await expect(page.getByText('Это действие недоступно для выбранной брони.', { exact: false })).toBeVisible()
+  await expect(save).toHaveCount(0)
+  state.tables.forEach(table => { table.capacity = null })
+  await mount(page, 'work', 'OWNER', 1, true, 1001, hash)
+  await expect(editor.getByText('Нет активных столов с настроенной вместимостью.', { exact: false })).toBeVisible()
+  await expect(editor.getByRole('link', { name: 'Открыть настройки столов' })).toHaveAttribute('href', '#/hall-settings')
+  booking.agreedEndAt = null
+  await mount(page, 'work', 'OWNER', 1, true, 1001, hash)
+  await expect(editor).toContainText('Окончание не согласовано')
+  await expect(editor.getByRole('link', { name: 'Открыть условия брони' })).toHaveAttribute('href', /bookingAction=terms$/)
+  await expect(save).toHaveCount(0)
+  state.tables[2].capacity = 4
+  await editor.getByRole('link', { name: 'Открыть условия брони' }).click()
+  await mount(page, 'work', 'OWNER', 1, false)
+  await expect(editor.getByRole('heading', { name: 'Условия брони' })).toBeFocused()
+  await expect(editor.getByLabel('Согласованное окончание', { exact: true })).toBeVisible()
+  await expect(editor.getByText('Укажите согласованное время окончания.')).toBeVisible()
+  await expect(editor.getByRole('button', { name: 'Сохранить условия и стол' })).toBeDisabled()
+  expect(sent).toHaveLength(2)
 })
 
 test('manual booking keeps input and uses one key after lost response and reload', async ({ page }) => {
@@ -429,6 +509,7 @@ test('guest denied access clears its draft and cannot fall back to ordinary subm
 
 test('booking conflict between two clients refreshes revision preserves draft and requires explicit new attempt', async ({ page }) => {
   const state = structuredClone(wire.booked) as HallState
+  const terms = `#/hall?bookingId=${state.bookings[0].id}&bookingVenue=1&bookingAction=terms`
   const sent: SeatingCommand[] = []
   const second = await page.context().newPage()
   for (const client of [page, second]) {
@@ -444,8 +525,7 @@ test('booking conflict between two clients refreshes revision preserves draft an
       booking.agreedEndAt = new Date(cmd.localEnd! + '+03:00').toISOString()
       await r.fulfill({ json: { id: booking.id, revision: booking.revision } })
     })
-    await mount(client, 'bookings')
-    await client.getByRole('button', { name: 'Назначить или изменить стол' }).click()
+    await mount(client, 'work', 'OWNER', 1, true, 1001, terms)
   }
   await second.getByLabel('Начало (время заведения)', { exact: true }).fill('2030-01-07T20:30')
   await second.getByLabel('Согласованное окончание (необязательно)').fill('2030-01-07T22:30')
@@ -453,16 +533,16 @@ test('booking conflict between two clients refreshes revision preserves draft an
   await second.getByLabel('Стол для гостей').selectOption('3')
   await page.getByLabel('Начало (время заведения)', { exact: true }).fill('2030-01-07T21:00')
   await page.getByLabel('Согласованное окончание (необязательно)').fill('2030-01-07T23:00')
-  await page.getByRole('button', { name: 'Сохранить назначение' }).click()
+  await page.getByRole('button', { name: 'Сохранить условия и стол' }).click()
   await expect(page.getByText('Сохранено.', { exact: true })).toBeVisible()
   const firstAccepted = structuredClone(state.bookings[0])
-  await second.getByRole('button', { name: 'Сохранить назначение' }).click()
+  await second.getByRole('button', { name: 'Сохранить условия и стол' }).click()
   await expect(second.getByRole('button', { name: 'Проверил изменения, продолжить' })).toBeVisible()
-  await expect(second.getByRole('button', { name: 'Сохранить назначение' })).toBeDisabled()
+  await expect(second.getByRole('button', { name: 'Сохранить условия и стол' })).toBeDisabled()
   expect(state.bookings[0]).toEqual(firstAccepted)
   expect(sent).toHaveLength(2)
   // Reload/dispose does not silently acknowledge a conflict or send the rejected operation again.
-  await mount(second, 'bookings')
+  await mount(second, 'work', 'OWNER', 1, true, 1001, terms)
   await expect(second.getByLabel('Начало (время заведения)', { exact: true })).toHaveValue('2030-01-07T20:30')
   await expect(second.getByLabel('Согласованное окончание (необязательно)')).toHaveValue('2030-01-07T22:30')
   await expect(second.getByLabel('Количество гостей')).toHaveValue('3')
@@ -470,7 +550,7 @@ test('booking conflict between two clients refreshes revision preserves draft an
   await expect(second.getByText('Сейчас на сервере:', { exact: false })).toBeVisible()
   await second.getByRole('button', { name: 'Проверил изменения, продолжить' }).click()
   expect(sent).toHaveLength(2)
-  await second.getByRole('button', { name: 'Сохранить назначение' }).click()
+  await second.getByRole('button', { name: 'Сохранить условия и стол' }).click()
   await expect(second.getByText('Сохранено.', { exact: true })).toBeVisible()
   expect(sent).toHaveLength(3)
   expect(sent[2].revision).toBe(firstAccepted.revision)
@@ -664,9 +744,9 @@ for (const source of ['STAFF', 'GUEST'] as const) test(`stale ${source} booking 
   await expect(second.getByLabel('Количество гостей')).toHaveValue('2')
   await second.getByLabel('Стол для гостей').selectOption('3')
   await expect(second.getByLabel('Согласованное окончание (необязательно)')).toHaveAttribute('readonly', '')
-  await page.getByRole('button', { name: 'Назначить или изменить стол' }).click()
+  await mount(page, 'work', 'OWNER', 1, true, 1001, `#/hall?bookingId=${state.bookings[0].id}&bookingVenue=1&bookingAction=terms`)
   await page.getByLabel('Согласованное окончание (необязательно)').fill('2030-01-07T23:00')
-  await page.getByRole('button', { name: 'Сохранить назначение' }).click()
+  await page.getByRole('button', { name: 'Сохранить условия и стол' }).click()
   await expect(page.getByText('Сохранено.', { exact: true })).toBeVisible()
   await expect(page.getByText(/уведомление доставлено|сообщение доставлено/i)).toHaveCount(0)
   const revision = state.bookings[0].revision
@@ -719,7 +799,7 @@ test('walk in SEAT keeps editable terms and manager changes booking through assi
   await expect(page.getByLabel('Количество гостей')).not.toHaveAttribute('readonly', '')
   await page.getByLabel('Количество гостей').fill('3')
   await page.getByLabel('Согласованное окончание (необязательно)').fill('2030-01-07T21:00')
-  await page.getByRole('button', { name: 'Сохранить назначение' }).click()
+  await page.getByRole('button', { name: 'Сохранить условия и стол' }).click()
   expect(commands[0]).toMatchObject({ action: 'ASSIGN_BOOKING', partySize: 3, localEnd: '2030-01-07T21:00' })
   await mount(page, 'work', 'STAFF')
   await page.getByRole('button', { name: 'Действия со столом' }).first().click()

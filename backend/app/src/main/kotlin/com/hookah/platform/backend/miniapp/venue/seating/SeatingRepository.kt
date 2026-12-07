@@ -229,7 +229,7 @@ class SeatingRepository(
             authorizeSeating(c, venue, actor, settings)
             listOfNotNull(
                 command.bookingId,
-                command.id.takeIf { command.action == "ASSIGN_BOOKING" },
+                command.id.takeIf { command.action in setOf("ASSIGN_BOOKING", "ASSIGN_BOOKING_TABLE") },
             ).distinct().sorted().forEach {
                     id ->
                 c.rows("SELECT id FROM bookings WHERE id = ? AND venue_id = ? FOR UPDATE", id, venue) { it.getLong(1) }
@@ -242,7 +242,8 @@ class SeatingRepository(
                         "TABLE" -> saveTable(c, venue, command)
                         "RULES" -> saveRules(c, venue, rules, command)
                         "MANUAL_BOOKING" -> createBooking(c, venue, null, actor, command, rules)
-                        "ASSIGN_BOOKING" -> assignBooking(c, venue, actor, command, rules, bookingTimeChanged)
+                        "ASSIGN_BOOKING", "ASSIGN_BOOKING_TABLE" ->
+                            assignBooking(c, venue, actor, command, rules, bookingTimeChanged)
                         "SEAT" -> {
                             // Legacy arrival has no client version. Resolve it under the same booking lock;
                             // keep its original payload stable for exact replay of an already committed arrival.
@@ -642,6 +643,34 @@ class SeatingRepository(
         if (booking.status !in reservingStatuses) conflict("Эта бронь уже завершена.")
         val table = cmd.tableId ?: invalid("Выберите стол.")
         lockTables(c, venue, listOfNotNull(table, booking.tableId))
+        if (cmd.action == "ASSIGN_BOOKING_TABLE") {
+            if (cmd.localStart != null || cmd.localEnd != null || cmd.partySize != null) {
+                invalid("При назначении стола условия брони не редактируются.")
+            }
+            val end =
+                booking.agreedEndAt?.let(Instant::parse)
+                    ?: conflict("Для этой брони не согласовано окончание. Сначала согласуйте условия брони.")
+            val guests = booking.partySize ?: conflict("Сначала уточните число гостей в условиях брони.")
+            val interval =
+                agreedInterval(
+                    c,
+                    venue,
+                    Instant.parse(booking.scheduledAt),
+                    end,
+                    snapshotRules(c, "bookings", booking.id, rules),
+                    explicitShort = true,
+                )
+            availabilityReason(c, venue, table, party(guests), interval, booking.id)?.let(::conflict)
+            if (table == booking.tableId) conflict("Этот стол уже назначен. Выберите другой стол.")
+            c.write(
+                "UPDATE bookings SET table_id = ?, seating_revision = seating_revision + 1, " +
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = ? AND venue_id = ?",
+                table,
+                booking.id,
+                venue,
+            )
+            return SeatingResult(booking.id, booking.revision + 1)
+        }
         val start =
             cmd.localStart?.let { localInstant(it, seatingZone(c, venue)) } ?: Instant.parse(booking.scheduledAt)
         val end =

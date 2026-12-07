@@ -255,8 +255,11 @@ Navigation and permissions:
 - «Зал»: STAFF/MANAGER/OWNER operate with «Схема / Список», current seating, upcoming bookings,
   manual reservations and seating/extension/movement/release actions. The list remains reachable
   for unplaced tables and obligations when the image or feature is unavailable.
-- «Бронирования → Добавить бронь» opens the same manual booking form as a table card. Manual
-  and guest bookings use the existing queue/calendar and lifecycle, plus assigned-table/end labels.
+- «Бронирования → Добавить бронь» is the primary action above the queue and opens a dedicated
+  manual booking form. «Назначить стол» / «Изменить стол» on an active booking opens its table-only
+  form for Owner/Manager. The booking's agreement and status are preserved. Availability is
+  checked for the agreement at save. «Открыть посадку» opens the separate seating form.
+  Table actions in «Зал» appear next to the selected table and return focus to that table's action.
 
 The two switches default OFF for existing venues. From «Схема», adding a JPEG or PNG up to 10 MiB
 uses the existing validated private upload. «Включить схему» enables the same venue setting as

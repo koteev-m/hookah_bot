@@ -93,6 +93,8 @@ Time policy:
   never restarts preparation. Guest/manual booking and walk-in seating use this same calculation.
 - Assigning another table preserves an existing booking's agreed start/end, duration and buffer
   snapshots. Only a legacy booking without an agreed interval takes current rules on first assignment.
+  The table-only action requires a stored end and party size. If either is missing, a manager must
+  explicitly agree the missing terms in the separate booking-terms form before promising a table.
 - Rejected terminal/stale booking updates change no fields or revision and emit no successful audit
   or outbox event. Accepted time/end/revision updates are one guarded SQL mutation.
 - Future expected availability may follow a current agreed end. Actual overdue/open-ended occupancy
