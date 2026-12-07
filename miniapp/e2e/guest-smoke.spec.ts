@@ -10210,6 +10210,7 @@ test('platform application UX: saving blocks duplicate mutations and failed relo
   const api = await mockPlatformOwnershipApi(page)
   api.setRequest({ status: 'APPROVED' })
   await openPlatformApplication(page)
+  await page.getByRole('radio', { name: 'Бесплатно · 0 ₽ в месяц' }).check()
   let release = () => undefined
   const gate = new Promise<void>((resolve) => { release = resolve })
   let saves = 0
@@ -10218,19 +10219,19 @@ test('platform application UX: saving blocks duplicate mutations and failed relo
     await gate
     await route.fallback()
   })
-  await page.route('**/onboarding/requests/701', async (route) => {
-    await page.unroute('**/onboarding/requests/701')
-    await route.abort('failed')
-  })
-  await page.getByRole('radio', { name: 'Бесплатно · 0 ₽ в месяц' }).check()
   const save = page.getByRole('button', { name: 'Сохранить условия' })
   const create = page.getByRole('button', { name: 'Создать кабинет кальянной' })
   await save.click()
   await expect(page.locator('.ownership-workspace > .status')).toHaveText('Сохраняем условия...')
   await expect(save).toBeDisabled()
   await expect(create).toBeDisabled()
+  await expect.poll(() => saves).toBe(1)
   await page.locator('.ownership-terms-form').dispatchEvent('submit')
   expect(saves).toBe(1)
+  await page.route('**/api/platform/onboarding/requests/701', async (route) => {
+    expect(route.request().method()).toBe('GET')
+    await route.abort('failed')
+  }, { times: 1 })
   release()
   await expect(page.getByRole('heading', { name: 'Нет соединения' })).toBeVisible()
   await expect(create).toBeDisabled()
@@ -10240,6 +10241,7 @@ test('platform application UX: saving blocks duplicate mutations and failed relo
   await page.getByRole('button', { name: 'Повторить' }).click()
   await expect(create).toBeEnabled()
   await expect(page.getByText('Условия сохранены.', { exact: true })).toBeVisible()
+  expect(saves).toBe(1)
   expect(api.getCreateLinkCalls()).toBe(0)
 })
 
