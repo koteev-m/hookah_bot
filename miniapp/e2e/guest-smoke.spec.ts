@@ -12619,6 +12619,12 @@ for (const scenario of [
     await expect(page.locator('.menu-item')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Корзина (1)' })).toBeVisible()
 
+    await page.route('**/api/guest/table/resolve?**', route =>
+      route.fulfill(jsonResponse(buildRestoreContext({ tableNumber: '14' }))))
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.getByText('Вы за столом №14 · Микс')).toBeVisible()
+    await expect(guestMenuHeading).toBeFocused()
+
     await page.getByRole('button', { name: 'Корзина (1)' }).click()
     await expect(waterLine).toHaveCount(0)
     await expect(teaLine).toBeVisible()

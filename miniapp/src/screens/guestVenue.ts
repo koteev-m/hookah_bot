@@ -834,6 +834,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   const visitDetails = el('section', { className: 'guest-table-venue-details' })
   const visitInfo = el('div', { className: 'guest-table-venue-info' })
   visitDetails.hidden = true
+  let visitLayoutInline = false
   if (!readOnlyPreview && options.bookingSummary) refs.header.after(options.bookingSummary)
   const routeParams = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
   const mediaKey = !readOnlyPreview ? routeParams.get('media') : null
@@ -1135,6 +1136,8 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
 
   const syncVisitLayout = () => {
     const inline = isTableVenueContext() && canPlaceOrders() && shouldShowOrderMenu()
+    if (inline === visitLayoutInline) return
+    visitLayoutInline = inline
     if (inline) {
       refs.menuBody.after(visitDetails)
       if (options.visitActions) visitDetails.before(options.visitActions, refs.staffSlot)
@@ -1412,11 +1415,6 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     updateFavoriteButton()
     refs.header.hidden = false
     refs.venueTitle.textContent = venue.name
-    if (focusHeading) {
-      refs.venueTitle.tabIndex = -1
-      refs.venueTitle.focus()
-      focusHeading = false
-    }
     const menuOpen = shouldShowOrderMenu()
     syncVisitLayout()
     renderBranding(venue, menuOpen)
@@ -1500,6 +1498,11 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       refs.todayStaffSlot.appendChild(todayStaff)
     }
     updateQuestionAction()
+    if (focusHeading) {
+      refs.venueTitle.tabIndex = -1
+      refs.venueTitle.focus()
+      focusHeading = false
+    }
   }
 
   const renderPreQrInfo = (
