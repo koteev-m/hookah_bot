@@ -254,7 +254,7 @@ class GuestCheckoutNotifications(
                     venueId = notice.venueId,
                     orderId = notice.orderId,
                     batchId = notice.batchId,
-                    tableLabel = detail.tableNumber.toString(),
+                    tableLabel = detail.tableNumber?.toString() ?: "Без стола",
                     itemsSummary =
                         batch.items.joinToString(", ") { item ->
                             val option = item.selectedOption?.let { " · ${it.name}" }.orEmpty()

@@ -1158,7 +1158,9 @@ export type OrderDetailDto = {
   displayNumber?: number | null
   displayDate?: string | null
   venueId: number
-  tableId: number
+  accountingShiftId?: number | null
+  accountingShiftClosed?: boolean
+  tableId: number | null
   tableNumber: string
   tableLabel: string
   status: 'new' | 'accepted' | 'cooking' | 'delivering' | 'delivered' | 'closed'

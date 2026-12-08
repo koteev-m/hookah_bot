@@ -185,7 +185,7 @@ export function buildVenueHomeTables(options: Options) {
     const text = event.billRequest ? 'Запрос счёта' : eventLabels[event.kind]
     const reference = event.batchId ? `отправка №${event.batchId}` : event.callId ? `№${event.callId}`
       : event.bookingId ? `бронь #${event.bookingId}` : ''
-    const label = [text, reference, includeTable && event.tableNumber > 0 ? `стол №${event.tableNumber}` : '']
+    const label = [text, reference, includeTable && event.tableNumber != null && event.tableNumber > 0 ? `стол №${event.tableNumber}` : '']
       .filter(Boolean).join(' · ')
     let href = venueAttentionHref(event)
     if (href && event.bookingId && (event.kind === 'BOOKING_PENDING' || event.kind === 'BOOKING_MESSAGE')) {

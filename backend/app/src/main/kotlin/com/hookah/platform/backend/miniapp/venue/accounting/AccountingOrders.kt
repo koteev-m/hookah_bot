@@ -71,7 +71,7 @@ internal fun OrderDetail.toAccountingSale(closed: Boolean): AccountingSale {
         orderId = orderId,
         displayNumber = displayNumber,
         tableId = tableId,
-        tableLabel = "Стол $tableNumber",
+        tableLabel = tableNumber?.let { "Стол $it" } ?: "Без стола",
         source = sources.singleOrNull() ?: "MIXED",
         orderClosed = closed,
         createdAt = createdAt.toString(),

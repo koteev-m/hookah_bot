@@ -43,9 +43,9 @@ internal const val PENDING_BATCHES_SQL =
         "first_batch.order_id,first_batch.tab_id,first_batch.id LIMIT 1) " +
         "ELSE (SELECT first_batch.id FROM order_batches first_batch WHERE first_batch.order_id=o.id " +
         "AND first_batch.tab_id=b.tab_id ORDER BY first_batch.order_id,first_batch.tab_id," +
-        "first_batch.id LIMIT 1) END, b.tab_id, t.id " +
+        "first_batch.id LIMIT 1) END, b.tab_id, t.id, b.source " +
         "FROM order_batches b JOIN orders o ON o.id = b.order_id " +
-        "JOIN venue_tables t ON t.id = o.table_id AND t.venue_id = o.venue_id " +
+        "LEFT JOIN venue_tables t ON t.id = o.table_id AND t.venue_id = o.venue_id " +
         "WHERE b.status = 'NEW' AND o.status = 'ACTIVE' AND o.venue_id = ? LIMIT 257"
 
 internal const val PENDING_CALLS_SQL =
@@ -61,7 +61,7 @@ data class VenueAttentionEvent(
     val createdAt: String,
     val orderId: Long? = null,
     val callId: Long? = null,
-    val tableNumber: Int,
+    val tableNumber: Int?,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     val batchId: Long? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
@@ -149,7 +149,9 @@ class VenueDashboardRepository(
                             VenueAttentionEvent(
                                 id = id,
                                 kind =
-                                    if (monitoringVersion == 3 && rs.getObject(6) == null) {
+                                    if (monitoringVersion == 3 && rs.getObject(6) == null &&
+                                        rs.getString(8) != "STAFF"
+                                    ) {
                                         "ORDER_SEND_UNKNOWN"
                                     } else if (rs.getLong(1) == rs.getLong(5)) {
                                         "ORDER_CREATED"
@@ -159,8 +161,8 @@ class VenueDashboardRepository(
                                 createdAt = rs.getTimestamp(3).toInstant().toString(),
                                 orderId = rs.getLong(2),
                                 batchId = if (monitoringVersion == 3) rs.getLong(1) else null,
-                                tableNumber = rs.getInt(4),
-                                tableId = rs.getLong(7).takeIf { includeTableIdentity },
+                                tableNumber = rs.getObject(4, Int::class.javaObjectType),
+                                tableId = rs.getObject(7, Long::class.javaObjectType).takeIf { includeTableIdentity },
                             ),
                         )
                     }
@@ -195,7 +197,7 @@ class VenueDashboardRepository(
                                     createdAt = rs.getTimestamp(2).toInstant().toString(),
                                     scheduledAt = rs.getTimestamp(3).toInstant().toString(),
                                     bookingId = rs.getLong(1),
-                                    tableNumber = rs.getInt(4),
+                                    tableNumber = rs.getObject(4, Int::class.javaObjectType),
                                     tableId = (rs.getObject(5) as? Number)?.toLong()?.takeIf { includeTableIdentity },
                                 ),
                             )

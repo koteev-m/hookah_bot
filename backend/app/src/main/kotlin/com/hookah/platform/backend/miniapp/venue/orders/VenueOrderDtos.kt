@@ -40,8 +40,12 @@ data class OrderDetailDto(
     val orderId: Long,
     val displayNumber: Int? = null,
     val displayDate: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val accountingShiftId: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val accountingShiftClosed: Boolean = false,
     val venueId: Long,
-    val tableId: Long,
+    val tableId: Long?,
     val tableNumber: String,
     val tableLabel: String,
     val status: String,

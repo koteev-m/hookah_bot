@@ -17,7 +17,7 @@ type Draft = { version?: number; tableId: string; lines: LineDraft[]; reason: st
 type StoredCopy = { key: string; value: string }
 type StoredDraft = { draft: Draft; key: string; copies: StoredCopy[] }
 type PendingCommand = { body: AccountingCommand; draftCopies?: StoredCopy[]; draftKey?: string }
-const sourceNames: Record<string, string> = { MANUAL: 'Вручную', MINIAPP: 'Mini App', CHAT: 'Telegram', STAFF: 'Заказ персонала', MIXED: 'Telegram / Mini App', SERVICE_CHARGE: 'Услуга в счёте' }
+const sourceNames: Record<string, string> = { MANUAL: 'Вручную', MINIAPP: 'Mini App', CHAT: 'Telegram', STAFF: 'Заказ персонала', MIXED: 'Смешанный заказ', SERVICE_CHARGE: 'Услуга в счёте' }
 const money = (value: number) => formatPrice(value, 'RUB')
 function storageRead<T>(key: string): T | null { try { return JSON.parse(sessionStorage.getItem(key) ?? 'null') as T | null } catch { return null } }
 function storageWrite(key: string, value: unknown): boolean { try { sessionStorage.setItem(key, JSON.stringify(value)); return true } catch { return false } }
@@ -318,6 +318,16 @@ export function renderVenueAccountingScreen(options: Options) {
   }
   const detail = (sale: AccountingSale) => {
     const box = el('section', { className: 'card' })
+    if (sale.orderId && query.get('hallVenue') === String(venueId) && query.get('hallVisitId')) {
+      const context = new URLSearchParams()
+      for (const key of ['hallVenue', 'hallVisitId', 'hallView', 'hallScroll', 'hallQueue', 'hallBookingId']) {
+        const value = query.get(key)
+        if (value) context.set(key, value)
+      }
+      const order = el('a', { className: 'button-secondary', text: 'Вернуться к заказу посещения' })
+      order.href = `#/orders/${sale.orderId}?${context}`
+      box.append(order)
+    }
     append(box, el('h3', { text: `${sale.tableLabel} · ${sourceNames[sale.source] ?? sale.source}` }),
       el('p', { text: `${reference(sale)} · ${date(sale.createdAt, report!.timezone)}` }))
     const technical = el('details', { className: 'accounting-sale-technical' }); technical.append(el('summary', { text: 'Технические сведения' }), el('p', { text: `ID продажи: ${sale.id}` }))

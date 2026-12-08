@@ -1007,7 +1007,11 @@ export function mountVenueApp(options: VenueAppOptions) {
           access,
           onOpenOrder: (orderId) => navigate(`#/order/${orderId}`)
         })
-      case 'order':
+      case 'order': {
+        const context = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
+        const accountingShift = parsePositiveInt(context.get('accountingShift'))
+        const fromSale = parsePositiveInt(context.get('accountingVenue')) === venueId && accountingShift && route.orderId
+        const fromVisit = route.hallVenue === venueId && route.hallVisit
         return renderVenueOrderDetailScreen({
           root: screenRoot,
           backendUrl,
@@ -1016,7 +1020,16 @@ export function mountVenueApp(options: VenueAppOptions) {
           orderId: route.orderId,
           access,
           onBack: () => {
-            if (route.hallVenue !== venueId || !route.hallVisit) {
+            if (!fromVisit) {
+              if (fromSale) {
+                const back = new URLSearchParams({
+                  av: String(venueId), shift: String(accountingShift), sale: `order:${route.orderId}`,
+                  list: context.get('list') === 'payments' ? 'payments' : 'sales',
+                  filter: context.get('filter') ?? 'all'
+                })
+                navigate(`#/accounting?${back}`)
+                return
+              }
               navigate(route.homeVenue === venueId ? '#/dashboard' : '#/orders')
               return
             }
@@ -1028,9 +1041,10 @@ export function mountVenueApp(options: VenueAppOptions) {
             if (route.hallBooking) back.set('visitBookingId', String(route.hallBooking))
             navigate(`#/hall?${back}`)
           },
-          backLabel: route.hallVenue === venueId && route.hallVisit ? 'Назад к посещению'
-            : route.homeVenue === venueId ? 'Назад к обзору' : undefined
+          backLabel: fromVisit ? 'Назад к посещению'
+            : fromSale ? 'Назад к продаже' : route.homeVenue === venueId ? 'Назад к обзору' : undefined
         })
+      }
       case 'calls':
         return renderVenueCallsScreen({
           root: screenRoot, backendUrl, isDebug, venueId, access,

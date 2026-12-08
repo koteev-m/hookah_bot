@@ -126,9 +126,9 @@ class SeatingRepository(
         c.rows(
             """
             SELECT v.id, v.booking_id, b.display_number, COALESCE(b.offline_guest_name,u.guest_display_name) AS guest_name,
-                   b.party_size, b.table_id, COALESCE(v.operational_arrived_at,s.started_at) AS arrived_at,
+                   COALESCE(b.party_size,v.operational_party_size) AS party_size, b.table_id, COALESCE(v.operational_arrived_at,s.started_at) AS arrived_at,
                    (SELECT MIN(o.id) FROM orders o WHERE o.venue_id=v.venue_id
-                    AND o.table_session_id=s.table_session_id AND o.status='ACTIVE') AS order_id
+                    AND (o.operational_visit_id=v.id OR o.table_session_id=s.table_session_id) AND o.status='ACTIVE') AS order_id
             FROM visits v LEFT JOIN bookings b ON b.id=v.booking_id AND b.venue_id=v.venue_id
             LEFT JOIN users u ON u.telegram_user_id=v.user_id
             LEFT JOIN table_seatings s ON s.visit_id=v.id AND s.venue_id=v.venue_id AND s.released_at IS NULL
@@ -182,18 +182,49 @@ class SeatingRepository(
         return SeatingResult(visit.id)
     }
 
+    private fun arriveWalkIn(
+        c: Connection,
+        venue: Long,
+        cmd: SeatingCommand,
+    ): SeatingResult {
+        val now = clock.instant()
+        val date = now.atZone(seatingZone(c, venue)).toLocalDate()
+        return SeatingResult(
+            c.insert(
+                """
+                INSERT INTO visits(venue_id, source, occurred_at, service_date, operational_arrived_at, operational_party_size)
+                VALUES (?, 'WALK_IN', ?, ?, ?, ?)
+                """.trimIndent(),
+                venue,
+                now,
+                java.sql.Date.valueOf(date),
+                now,
+                party(cmd.partySize),
+            ),
+        )
+    }
+
     private fun leaveUnseated(
         c: Connection,
         venue: Long,
         cmd: SeatingCommand,
     ): SeatingResult {
         val id = cmd.id ?: throw NotFoundException()
+        if (c.rows(
+                "SELECT id FROM orders WHERE venue_id=? AND operational_visit_id=? AND status='ACTIVE'",
+                venue,
+                id,
+            ) { it.getLong(1) }.isNotEmpty()
+        ) {
+            conflict("Сначала завершите активный заказ этого посещения.")
+        }
         val updated =
             c.write(
                 """
                 UPDATE visits SET operational_ended_at=?
                 WHERE id=? AND venue_id=? AND operational_arrived_at IS NOT NULL
                     AND operational_ended_at IS NULL AND table_session_id IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.operational_visit_id=visits.id AND o.status='ACTIVE')
                 """.trimIndent(),
                 clock.instant(),
                 id,
@@ -338,6 +369,7 @@ class SeatingRepository(
                         "ASSIGN_BOOKING", "ASSIGN_BOOKING_TABLE" ->
                             assignBooking(c, venue, actor, command, rules, bookingTimeChanged)
                         "ARRIVE" -> arrive(c, venue, command)
+                        "ARRIVE_WALK_IN" -> arriveWalkIn(c, venue, command)
                         "LEAVE_VISIT" -> leaveUnseated(c, venue, command)
                         "SEAT" -> {
                             // Legacy arrival has no client version. Resolve it under the same booking lock;
@@ -908,6 +940,18 @@ class SeatingRepository(
                     it.id,
                 ) { rs -> rs.getLong(1) }.singleOrNull()
             }
+        val walkIn =
+            cmd.id?.takeIf { booking == null }?.let {
+                c.rows(
+                    """
+                    SELECT id, operational_party_size FROM visits
+                    WHERE venue_id=? AND id=? AND booking_id IS NULL AND table_session_id IS NULL
+                        AND operational_arrived_at IS NOT NULL AND operational_ended_at IS NULL FOR UPDATE
+                    """.trimIndent(),
+                    venue, it,
+                ) { rs -> rs.getLong(1) to rs.intOrNull("operational_party_size") }.singleOrNull()
+                    ?: throw NotFoundException()
+            }
         if (booking != null && booking.status != "CONFIRMED" && arrivedVisit == null) {
             conflict(
                 "Посадка доступна только для подтверждённой брони.",
@@ -930,7 +974,7 @@ class SeatingRepository(
             conflict("Сначала измените назначенный стол в брони.")
         }
         lockTables(c, venue, listOfNotNull(table, booking?.tableId))
-        if (arrivedVisit != null && cmd.reconcileLegacySession) {
+        if ((arrivedVisit != null || walkIn != null) && cmd.reconcileLegacySession) {
             conflict("Для текущего посещения выберите стол без прежнего активного сеанса.")
         }
         val now = clock.instant()
@@ -963,7 +1007,7 @@ class SeatingRepository(
                     allowOpenEnd = true,
                 )
             }
-        val party = party(booking?.partySize ?: cmd.partySize)
+        val party = party(booking?.partySize ?: walkIn?.second ?: cmd.partySize)
         val legacy =
             if (cmd.reconcileLegacySession) {
                 c.rows(
@@ -1045,7 +1089,7 @@ class SeatingRepository(
             )
         }
         val visit =
-            arrivedVisit ?: existingVisit ?: c.insert(
+            arrivedVisit ?: walkIn?.first ?: existingVisit ?: c.insert(
                 """
                 INSERT INTO visits(venue_id, user_id, booking_id, table_session_id, source, occurred_at,
                 service_date) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -1067,6 +1111,16 @@ class SeatingRepository(
             now,
             visit,
             venue,
+        )
+        c.write(
+            """
+            UPDATE orders SET table_id=?, table_session_id=?
+            WHERE venue_id=? AND operational_visit_id=? AND status='ACTIVE' AND table_session_id IS NULL
+            """.trimIndent(),
+            table,
+            session,
+            venue,
+            visit,
         )
         val id =
             c.insert(

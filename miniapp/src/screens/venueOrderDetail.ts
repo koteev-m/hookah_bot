@@ -565,8 +565,10 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     refs.actions.replaceChildren()
     const nextStatuses = directBotParityTransitions(order.status)
     const canCloseBill = canCloseBillFromMiniApp(order, access)
-    refs.actionsCard.hidden = !nextStatuses.length && !canCloseBill
-    if (!nextStatuses.length && !canCloseBill) {
+    const canOpenShift = access.role === 'OWNER' || access.role === 'MANAGER' || access.role === 'STAFF' && !order.accountingShiftClosed
+    const closedShift = order.status === 'closed' && canOpenShift ? order.accountingShiftId : null
+    refs.actionsCard.hidden = !nextStatuses.length && !canCloseBill && !closedShift
+    if (!nextStatuses.length && !canCloseBill && !closedShift) {
       return
     }
     nextStatuses.forEach((status) => {
@@ -576,6 +578,25 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       button.addEventListener('click', () => void updateStatus(status))
       refs.actions.appendChild(button)
     })
+    if (closedShift) {
+      const target = new URLSearchParams({ av: String(venueId), shift: String(closedShift), sale: `order:${order.orderId}` })
+      const context = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
+      if (context.get('accountingVenue') === String(venueId) && context.get('accountingShift') === String(closedShift)) {
+        for (const key of ['list', 'filter']) {
+          const value = context.get(key)
+          if (value) target.set(key, value)
+        }
+      }
+      if (context.get('hallVenue') === String(venueId)) {
+        for (const key of ['hallVenue', 'hallVisitId', 'hallView', 'hallScroll', 'hallQueue', 'hallBookingId']) {
+          const value = context.get(key)
+          if (value) target.set(key, value)
+        }
+      }
+      const settlement = el('a', { className: 'button-small', text: 'Открыть расчёт в смене' })
+      settlement.href = `#/accounting?${target}`
+      refs.actions.append(settlement)
+    }
     if (canCloseBill) {
       const closeButton = el('button', { className: 'button-small', text: 'Закрыть счёт' }) as HTMLButtonElement
       closeButton.disabled = isUpdating

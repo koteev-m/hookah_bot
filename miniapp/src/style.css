@@ -3971,6 +3971,14 @@ input[type="number"] {
 .hall-marker[aria-pressed=true] { outline:3px solid var(--app-accent,#385fc6); outline-offset:3px; }
 .hall-field { display:flex; flex-direction:column; gap:6px; margin:12px 0; overflow-wrap:anywhere; }
 .hall-field input[type=checkbox] { align-self:flex-start; width:24px; height:24px; }
+.hall-order-editor {
+  box-sizing: border-box;
+  width: min(30rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  overflow: auto;
+}
+
 .hall-editor:empty { display:none; }
 .hall-editor input,.hall-editor select { max-width:100%; min-width:0; box-sizing:border-box; }
 .hall-plan-preview { display:block; width:100%; max-height:400px; object-fit:contain; }

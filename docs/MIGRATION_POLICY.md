@@ -87,6 +87,17 @@ Admit the release with a single compatible writer. A return to an older writer w
 reservations requires explicit reconciliation or a compatible forward fix. The tests authorize
 no live migration.
 
+### Staff orders before physical seating
+
+PostgreSQL V155 and H2 V156 add visit-scoped staff submissions and allow a physical table
+and session to be absent together on an explicit visit order. Old order, session, tab and
+Flyway rows are retained. The venue and visit must agree, and only one active order can
+use the same operational visit. The original order and shift are retained on seating.
+Once off-table orders exist, the previous runtime cannot safely list or settle them.
+Release needs the schema-changing path and a qualified recovery point. An app-only
+rollback with these new writes is unsupported.
+
+
 ## Политика для CI
 
 1. Любое изменение схемы должно идти через Flyway-миграции (`classpath:db/migration/...`).

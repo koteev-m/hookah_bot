@@ -8,7 +8,7 @@ export type AccountingLine = {
 export type AccountingPayment = { id: string; method: string; amountMinor: number; recordedAt: string; voidReason: string | null }
 export type AccountingTextReconciliation = { confirmedAccruedMinor: number; confirmationSource: string; reason: string; actorUserId: number; recordedAt: string; originalIssue: string | null; originalSourceWarning: string | null }
 export type AccountingSale = {
-  id: string; tableId: number; tableLabel: string; source: string; orderId: number | null; displayNumber: number | null
+  id: string; tableId: number | null; tableLabel: string; source: string; orderId: number | null; displayNumber: number | null
   orderClosed: boolean; createdAt: string; currency: string; lines: AccountingLine[]; payments: AccountingPayment[]
   version: number; cancelReason: string | null; disputeReason: string | null; originalPayableMinor: number | null; issue: string | null; sourceWarning?: string | null; textReconciliationAvailable?: boolean; textReconciliation?: AccountingTextReconciliation | null
 }

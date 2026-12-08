@@ -790,3 +790,33 @@ test('legacy choice after uncertain CREATE preserves exact pending replay and no
   expect(api.commands).toHaveLength(2); expect(api.commands[1]).toEqual(api.commands[0]); expect(api.commands.every(c => c.action === 'CREATE')).toBe(true)
   expect(api.reports.get(1)!.sales).toHaveLength(2)
 })
+
+test('order settlement keeps separate return targets for accounting and the Hall visit', async ({ page }) => {
+  const orderId = 71
+  await fixture(page, 'STAFF', [{
+    ...sale(), id: `order:${orderId}`, orderId, tableId: null, tableLabel: 'Без стола', source: 'STAFF'
+  }])
+  await page.route('**/api/venue/orders/71?venueId=1', route => route.fulfill({ json: { order: {
+    orderId, accountingShiftId: 1, venueId: 1, tableId: null, tableLabel: 'Без стола', status: 'closed',
+    createdAt: '2030-01-07T15:00:00Z', updatedAt: '2030-01-07T15:00:00Z', batches: [],
+    bill: {
+      currency: 'RUB', grossTotalMinor: 10000, manualDiscountTotalMinor: 0, promoDiscounts: [],
+      promoDiscountTotalMinor: 0, loyaltyDiscounts: [], loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 10000
+    }
+  } } }))
+  await page.route('**/api/venue/1/hall', route => route.fulfill({ json: {
+    venueId: 1, timezone: 'Europe/Moscow', rules: { usePlan: false }, halls: [], tables: [], bookings: [], visits: [{
+      id: 42, bookingId: null, guestName: null, partySize: 2, arrivedAt: '2030-01-07T15:00:00Z',
+      seating: null, reservedTableId: null, activeOrderId: null, activeCallIds: []
+    }]
+  } }))
+  await page.evaluate(() => { location.hash = '#/order/71?accountingVenue=1&accountingShift=1&list=payments&filter=settled' })
+  await page.getByRole('button', { name: 'Назад к продаже' }).click()
+  await expect(page).toHaveURL(/accounting\?av=1&shift=1&sale=order%3A71&list=payments&filter=settled$/)
+
+  await page.evaluate(() => { location.hash = '#/orders/71?hallVenue=1&hallVisitId=42&hallView=list&hallScroll=0' })
+  await page.getByRole('link', { name: 'Открыть расчёт в смене' }).click()
+  await page.getByRole('link', { name: 'Вернуться к заказу посещения' }).click()
+  await page.getByRole('button', { name: 'Назад к посещению' }).click()
+  await expect(page).toHaveURL(/hall\?visitId=42&bookingVenue=1&view=list&scroll=0$/)
+})

@@ -18,7 +18,7 @@ async function mount(page: Page, mode = 'work', role = 'OWNER', venue = 1, navig
     const module = await import(path)
     Reflect.get(window, 'hallDispose')?.()
     Reflect.set(window, 'hallDispose', module.renderVenueHall({ root: document.querySelector('#test-root'), backendUrl: location.origin, venueId: venue, userId: user, mode,
-      access: { venueId: venue, role, permissions: ['TABLE_VIEW', 'BOOKING_VIEW', 'BOOKING_MANUAL_CREATE', 'SEATING_OPERATE', 'ORDER_QUEUE_VIEW'] } }))
+      access: { venueId: venue, role, permissions: ['TABLE_VIEW', 'BOOKING_VIEW', 'BOOKING_MANUAL_CREATE', 'SEATING_OPERATE', 'ORDER_QUEUE_VIEW', 'ORDER_STATUS_UPDATE'] } }))
   }, { mode, role, venue, user })
 }
 async function api(page: Page, state: HallState, mutate?: (cmd: SeatingCommand) => void) {
@@ -967,4 +967,97 @@ test('walk in SEAT keeps editable terms and manager changes booking through assi
   await page.getByRole('button', { name: 'Подтвердить посадку' }).click()
   expect(commands[1]).toMatchObject({ action: 'SEAT', partySize: 3, localEnd: '2030-01-07T21:00', shorterVisitAcknowledged: true })
   expect(commands[1].bookingId).toBeUndefined()
+})
+
+test('walk-in staff order keeps its retry key and returns to the exact visit', async ({ page }) => {
+  const state = initial()
+  const venuePath = /\/api\/venue\/visits\/42\/order-submissions\?venueId=1$/
+  const sent: unknown[] = []
+  await api(page, state, command => {
+    if (command.action === 'ARRIVE_WALK_IN') {
+      state.visits = [{
+        id: 42, bookingId: null, bookingDisplayNumber: null, guestName: null, partySize: command.partySize!,
+        arrivedAt: '2030-01-07T15:00:00Z', reservedTableId: null, seating: null, activeOrderId: null, activeCallIds: []
+      }]
+    }
+  })
+  await page.route('**/api/venue/menu?venueId=1', route => route.fulfill({
+    json: { categories: [{ id: 1, isActive: true, items: [{
+      id: 7, name: 'Чай', priceMinor: 10000, currency: 'RUB', isAvailable: true,
+      options: [{ id: 3, name: 'Большой чайник', priceDeltaMinor: 1000, isAvailable: true }]
+    }] }] }
+  }))
+  await page.route(venuePath, route => {
+    sent.push(route.request().postDataJSON())
+    state.visits![0].activeOrderId = 71
+    if (sent.length === 1) return route.abort()
+    if (sent.length === 2) return route.fulfill({ status: 408, json: { error: { code: 'REQUEST_TIMEOUT' } } })
+    return route.fulfill({ json: { orderId: 71, batchId: 72 } })
+  })
+  await mount(page)
+  await page.getByRole('button', { name: 'Гости без брони' }).click()
+  await page.getByLabel('Количество гостей').fill('2')
+  await page.getByRole('button', { name: 'Отметить приход' }).click()
+  const visit = page.locator('[data-hall-visit-id="42"]')
+  await expect(visit).toContainText('Стол не указан')
+  await visit.getByRole('button', { name: 'Открыть заказ' }).click()
+  const editor = page.getByRole('dialog', { name: 'Рабочий заказ' })
+  await expect(editor).toBeInViewport()
+  await editor.getByLabel('Вариант позиции').selectOption('3')
+  await editor.getByLabel('Количество').fill('2')
+  await editor.getByRole('button', { name: 'Добавить позицию' }).click()
+  await editor.getByRole('button', { name: 'Передать заказ' }).click()
+  await expect(editor).toContainText('Результат неизвестен')
+  await editor.getByRole('button', { name: 'Проверить отправку' }).click()
+  await expect.poll(() => sent.length).toBe(2)
+  await expect(editor).toContainText('Результат неизвестен')
+  await editor.getByRole('button', { name: 'Проверить отправку' }).click()
+  await expect(page).toHaveURL(/#\/orders\/71\?hallVisitId=42&hallVenue=1/)
+  expect(sent).toHaveLength(3)
+  expect(sent[0]).toEqual(sent[1])
+  expect(sent[1]).toEqual(sent[2])
+  expect(sent[0]).toMatchObject({ items: [{ itemId: 7, selectedOptionId: 3, qty: 2 }] })
+  await mount(page, 'work', 'OWNER', 1, true, 1001, '#/hall?visitId=42&bookingVenue=1')
+  await expect(visit).toBeFocused()
+  await expect(visit.getByRole('button', { name: 'Добавить в заказ' })).toBeVisible()
+})
+
+test('closing the visit order opens its exact accounting sale with the Hall context', async ({ page }) => {
+  await api(page, initial())
+  let status = 'delivered'
+  await page.route('**/api/venue/orders/71?venueId=1', route => route.fulfill({
+    json: { order: {
+      orderId: 71, accountingShiftId: 11, venueId: 1, tableId: null,
+      tableLabel: 'Без стола', status, createdAt: '2030-01-07T15:00:00Z', updatedAt: '2030-01-07T15:00:00Z',
+      batches: [], bill: {
+        currency: 'RUB', grossTotalMinor: 10000, manualDiscountTotalMinor: 0, promoDiscounts: [],
+        promoDiscountTotalMinor: 0, loyaltyDiscounts: [], loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 10000
+      }
+    } }
+  }))
+  await page.route('**/api/venue/orders/71/close?venueId=1', route => {
+    status = 'closed'
+    return route.fulfill({ json: { orderId: 71, status } })
+  })
+  await mount(page, 'work', 'STAFF', 1, true, 1001, '#/orders/71?hallVenue=1&hallVisitId=42&hallView=plan&hallScroll=200')
+  await page.evaluate(async () => {
+    const path = '/miniapp/src/screens/venueOrderDetail.ts'
+    const { renderVenueOrderDetailScreen } = await import(path)
+    Reflect.get(window, 'hallDispose')?.()
+    renderVenueOrderDetailScreen({
+      root: document.querySelector('#test-root'), backendUrl: location.origin, isDebug: false,
+      venueId: 1, orderId: 71, access: { role: 'STAFF', permissions: ['ORDER_QUEUE_VIEW', 'ORDER_STATUS_UPDATE'] },
+      onBack: () => undefined
+    })
+  })
+  await expect(page.getByRole('heading', { name: 'Заказ №71' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Открыть расчёт в смене' })).toHaveCount(0)
+  page.once('dialog', dialog => void dialog.accept())
+  await page.getByRole('button', { name: 'Закрыть счёт' }).click()
+  const settlement = page.getByRole('link', { name: 'Открыть расчёт в смене' })
+  await expect(settlement).toBeInViewport()
+  const href = await settlement.getAttribute('href')
+  expect(Object.fromEntries(new URLSearchParams(href!.split('?')[1]))).toEqual({
+    av: '1', shift: '11', sale: 'order:71', hallVenue: '1', hallVisitId: '42', hallView: 'plan', hallScroll: '200'
+  })
 })

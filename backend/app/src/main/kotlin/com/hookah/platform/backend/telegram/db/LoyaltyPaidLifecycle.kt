@@ -339,7 +339,7 @@ internal class LoyaltyPaidLifecycle(private val audit: TransactionalAuditLogWrit
         val state =
             c.lq(
                 "SELECT status FROM orders WHERE id = ? AND " +
-                    "venue_id = ? AND table_id = ?",
+                    "venue_id = ? AND table_id IS NOT DISTINCT FROM ?",
                 order, venue, sale.tableId,
             ) {
                 it.getString(1)

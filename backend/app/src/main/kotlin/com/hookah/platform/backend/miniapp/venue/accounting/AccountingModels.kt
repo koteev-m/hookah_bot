@@ -39,7 +39,7 @@ data class AccountingPayment(
 @Serializable
 data class AccountingSale(
     val id: String,
-    val tableId: Long,
+    val tableId: Long?,
     val tableLabel: String,
     val source: String,
     val orderId: Long? = null,

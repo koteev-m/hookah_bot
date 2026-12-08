@@ -1,7 +1,7 @@
 import { bookingTableAvailability, hallRead, hallCommand, seatingDeps, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type OperationalVisit, type Layout } from '../shared/api/seating'
-import { venueConfirmBooking } from '../shared/api/venueApi'
+import { venueConfirmBooking, venueGetMenu } from '../shared/api/venueApi'
 import { requestApi } from '../shared/api/request'
-import type { VenueAccessDto } from '../shared/api/venueDtos'
+import type { VenueAccessDto, VenueMenuItemDto } from '../shared/api/venueDtos'
 import { append, el } from '../shared/ui/dom'
 import { renderHallPlan } from '../shared/ui/hallPlan'
 import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/bookingLabel'
@@ -57,6 +57,8 @@ export function renderVenueHall(options: Options) {
   let revoked = false
   let filePreviewUrl: string | null = null
   let busy = false
+  let orderEditor: HTMLDialogElement | null = null
+  const orderAttempts = new Map<number, StaffSubmission>()
   let loadVersion = 0
   let planDispose = () => undefined as void
   let view: 'list' | 'plan' = exactVisit != null && query.get('view') === 'plan' ? 'plan' : 'list'
@@ -109,6 +111,8 @@ export function renderVenueHall(options: Options) {
   }
 
   function revokeAccess() {
+    orderEditor?.close()
+    orderAttempts.clear()
     revoked = true; ++loadVersion; state = null; draft = { values: {} }
     if (key) sessionStorage.removeItem(key)
     if (mode === 'settings') header.after(status, conflictNotice)
@@ -131,6 +135,7 @@ export function renderVenueHall(options: Options) {
     if (focusedAction) return
     const row = !form.childElementCount ? null
       : draft.form === 'seat-booking' ? content.querySelector(`[data-visit-booking-id="${draft.selected}"]`)
+      : draft.form === 'seat-visit' ? content.querySelector(`[data-hall-visit-id="${draft.selected}"]`)
       : draft.form === 'operation' || draft.form === 'booking' || draft.form === 'seat'
         ? content.querySelector(`[data-hall-table-id="${draft.selected}"]`) : null
     if (row && row.nextElementSibling !== form) row.after(form)
@@ -346,6 +351,19 @@ export function renderVenueHall(options: Options) {
         visits.append(el('p', { text: 'Текущее посещение по этой брони не найдено.' }))
       }
       content.append(visits)
+    }
+    if (access.permissions.includes('SEATING_OPERATE')) {
+      content.append(button('Гости без брони', () => revealWorkForm(() => {
+        if (!begin('arrive-walk-in')) return
+        form.append(el('h3', { text: 'Гости без брони' }))
+        const size = input('Количество гостей', 'partySize', '', 'number')
+        size.min = '1'; size.max = '1000'
+        saveButton('Отметить приход', () => {
+          const partySize = parsePositiveInt(size.value)
+          if (!partySize || partySize > 1000) { size.reportValidity(); return null }
+          return { action: 'ARRIVE_WALK_IN', partySize }
+        })
+      })))
     }
     if (access.permissions.includes('BOOKING_MANUAL_CREATE')) content.append(button('Добавить бронь', () => revealWorkForm(() => bookingForm())))
     if (state.unresolvedBookings) content.append(el('p', { text: `Брони без стола: ${state.unresolvedBookings}. Для назначения откройте нужную бронь ниже.` }))
@@ -941,6 +959,143 @@ export function renderVenueHall(options: Options) {
     link.href = `#/hall?${params}`
     return link
   }
+  type StaffLine = { itemId: number; qty: number; selectedOptionId?: number }
+  type StaffSubmission = { requestId: string; items: StaffLine[] }
+
+  async function composeStaffOrder(visit: OperationalVisit, showOrder: (id: number) => void, trigger: HTMLButtonElement) {
+    if (orderEditor?.open) return
+    const editor = document.createElement('dialog')
+    orderEditor = editor
+    editor.className = 'card hall-editor hall-order-editor'
+    editor.setAttribute('aria-label', 'Рабочий заказ')
+    const heading = el('h3', { text: 'Рабочий заказ' })
+    const feedback = el('p', { className: 'status' }); feedback.setAttribute('role', 'status')
+    const result = el('div')
+    const formBody = el('div')
+    const dismiss = button('Вернуться к посещению', () => editor.close())
+    append(editor, heading, feedback, formBody, result, dismiss)
+    root!.append(editor)
+    editor.addEventListener('close', () => {
+      editor.remove()
+      if (orderEditor === editor) orderEditor = null
+      if (!disposed) trigger.focus({ preventScroll: true })
+    })
+    editor.showModal()
+
+    const storageKey = `hookah:staff-order:${userId}:${venueId}:${visit.id}`
+    let prepared: StaffSubmission | null = orderAttempts.get(visit.id) ?? null
+    try { prepared ??= JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') } catch { /* Storage unavailable. */ }
+    const cart: Array<{ line: StaffLine; label: string }> = []
+    const send = button('Передать заказ', () => void submit())
+    let pending = false
+    editor.addEventListener('cancel', event => { if (pending) event.preventDefault() })
+
+    async function submit() {
+      if (pending) return
+      if (!prepared && !cart.length) return
+      prepared ??= { requestId: crypto.randomUUID(), items: cart.map(entry => entry.line) }
+      orderAttempts.set(visit.id, prepared)
+      try { sessionStorage.setItem(storageKey, JSON.stringify(prepared)) } catch { /* Keep attempt in memory. */ }
+      pending = true; send.disabled = true; dismiss.disabled = true
+      formBody.hidden = true
+      feedback.textContent = 'Передаём позиции…'
+      const response = await requestApi<{ orderId: number }>(backendUrl,
+        `/api/venue/visits/${visit.id}/order-submissions?venueId=${venueId}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(prepared), signal: controller.signal },
+        seatingDeps)
+      pending = false; dismiss.disabled = false
+      if (response.ok || [400, 401, 403, 404, 409, 422].includes(response.error.status)) {
+        prepared = null
+        orderAttempts.delete(visit.id)
+        try { sessionStorage.removeItem(storageKey) } catch { /* Storage unavailable. */ }
+      }
+      if (!editor.open || disposed) return
+      if (response.ok) {
+        editor.close()
+        showOrder(response.data.orderId)
+        return
+      }
+      feedback.textContent = prepared
+        ? 'Результат неизвестен. Проверьте отправку тем же запросом.'
+        : response.error.message || 'Не удалось передать позиции.'
+      formBody.hidden = Boolean(prepared)
+      send.textContent = prepared ? 'Проверить отправку' : 'Передать заказ'
+      if (!prepared && !formBody.childElementCount) await loadMenu()
+      send.disabled = !prepared && cart.length === 0
+    }
+
+    async function loadMenu() {
+      send.disabled = true
+      const menu = await venueGetMenu(backendUrl, venueId, seatingDeps, controller.signal)
+      if (!editor.open || disposed) return
+      if (!menu.ok) {
+        formBody.replaceChildren(button('Обновить меню', () => void loadMenu()))
+        feedback.textContent = 'Не удалось загрузить меню.'
+        return
+      }
+      const items = menu.data.categories.filter(category => category.isActive !== false)
+        .flatMap(category => category.items).filter(item => item.isAvailable)
+      if (!items.length) {
+        formBody.replaceChildren(el('p', { text: 'В меню нет доступных позиций.' }))
+        return
+      }
+      const product = document.createElement('select')
+      const option = document.createElement('select')
+      const quantity = document.createElement('input')
+      quantity.type = 'number'; quantity.min = '1'; quantity.max = '100'; quantity.value = '1'
+      const money = (amount: number, currency: string) => new Intl.NumberFormat('ru', { style: 'currency', currency }).format(amount / 100)
+      const label = (name: string, control: HTMLElement) => {
+        control.className = 'venue-input'
+        const field = el('label', { text: name, className: 'hall-field' }); field.append(control); return field
+      }
+      for (const item of items) product.add(new Option(`${item.name} · ${money(item.priceMinor, item.currency)}`, String(item.id)))
+      const selectedProduct = (): VenueMenuItemDto => items.find(item => String(item.id) === product.value)!
+      const variant = label('Вариант позиции', option)
+      function changeOptions() {
+        const item = selectedProduct()
+        option.replaceChildren(new Option('Без варианта', ''))
+        for (const value of item.options.filter(value => value.isAvailable)) {
+          option.add(new Option(`${value.name} · ${money(item.priceMinor + value.priceDeltaMinor, item.currency)}`, String(value.id)))
+        }
+        variant.hidden = option.options.length === 1
+      }
+      product.addEventListener('change', changeOptions)
+      changeOptions()
+      const lines = el('ul')
+      function updateCart() {
+        lines.replaceChildren()
+        cart.forEach((entry, index) => {
+          const row = el('li', { text: `${entry.label} × ${entry.line.qty} ` })
+          row.append(button('Убрать', () => { cart.splice(index, 1); updateCart() }))
+          lines.append(row)
+        })
+        send.disabled = !cart.length
+      }
+      formBody.replaceChildren(label('Позиция меню', product), variant, label('Количество', quantity),
+        button('Добавить позицию', () => {
+          if (!quantity.reportValidity() || !quantity.value) return
+          if (cart.length >= 100) { feedback.textContent = 'В одной отправке доступно до 100 строк.'; return }
+          const item = selectedProduct()
+          const selected = item.options.find(value => String(value.id) === option.value)
+          cart.push({ line: { itemId: item.id, qty: Number(quantity.value), selectedOptionId: selected?.id },
+            label: selected ? `${item.name} · ${selected.name}` : item.name })
+          updateCart()
+        }), lines)
+      updateCart()
+    }
+
+    result.append(send)
+    if (prepared) {
+      formBody.hidden = true
+      feedback.textContent = 'Есть отправка с неизвестным результатом.'
+      send.textContent = 'Проверить отправку'
+    } else {
+      feedback.textContent = 'Загружаем меню…'
+      await loadMenu()
+      if (feedback.textContent === 'Загружаем меню…') feedback.textContent = ''
+    }
+  }
+
   function visitCard(visit: OperationalVisit) {
     const current = state!
     const row = el('article', { className: 'card hall-visit' })
@@ -972,9 +1127,33 @@ export function renderVenueHall(options: Options) {
       return link
     }
     if (visit.activeOrderId && access.permissions.includes('ORDER_QUEUE_VIEW')) row.append(order(visit.activeOrderId))
+    if (access.permissions.includes('ORDER_STATUS_UPDATE')) {
+      const add = button(visit.activeOrderId ? 'Добавить в заказ' : 'Открыть заказ', () =>
+        void composeStaffOrder(visit, id => {
+          const link = order(id)
+          row.append(link)
+          link.click()
+        }, add))
+      row.append(add)
+    }
     if (!access.permissions.includes('SEATING_OPERATE')) return row
     if (!visit.seating && booking) {
       row.append(button('Посадить гостей', () => revealWorkForm(() => bookingForm(undefined, booking, true))))
+    }
+    if (!visit.seating && !booking && visit.partySize != null) {
+      row.append(button('Посадить гостей', () => revealWorkForm(() => {
+        if (!begin('seat-visit', visit.id)) return
+        const tables = current.tables.filter(table => table.active)
+        form.append(el('h3', { text: 'Посадить эту компанию' }))
+        if (!tables.length) { form.append(el('p', { text: 'Нет действующих столов.' })); return }
+        const target = select('Стол', 'tableId', [['', 'Выберите стол'],
+          ...tables.map(table => [String(table.id), `Стол №${table.number}`] as [string, string])], '')
+        saveButton('Подтвердить посадку', () => {
+          const tableId = parsePositiveInt(target.value)
+          if (!tableId) { status.textContent = 'Выберите стол.'; return null }
+          return { action: 'SEAT', id: visit.id, tableId }
+        })
+      })))
     }
     if (visit.activeCallIds.length) {
       const call = el('a', { text: 'Открыть активные вызовы' })
@@ -1253,7 +1432,7 @@ export function renderVenueHall(options: Options) {
     else if (draft.form === 'rules') rulesForm()
   }
   void load()
-  return () => { disposed = true; controller.abort(); planDispose(); if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl); persist() }
+  return () => { disposed = true; orderEditor?.close(); controller.abort(); planDispose(); if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl); persist() }
 }
 
 function bounded(value: number, min: number, max: number) {
