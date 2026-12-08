@@ -78,12 +78,12 @@ Time policy:
   and permits zero. Hold-on-lateness is a different setting.
 - Limited guest reservations receive the full standard duration. Staff shortened seating requires
   explicit end and acknowledgement that guests were warned. Late arrival preserves the agreed end.
-- Unlimited reservations of a specific table extend to the finite end of the corresponding working
-  interval, including intervals through midnight. In continuous 24-hour service an ordinary
-  booking without a table can remain open from its start. PostgreSQL and H2 currently require
-  a finite end for a booking with a table (`booking_table_interval`). Open table guarantees
-  require a separate schema change and are unavailable on the current schema. Physical walk-ins
-  remain occupied until release.
+- Unlimited reservations of a specific table extend to the finite end of the continuous working
+  interval, including service through midnight. When service is continuous 24/7 and the duration
+  limit is off, a booking can reserve a specific table from the scheduled start with no end.
+  Guest selection, staff assignment and confirmation with a table use the same overlap check.
+  Earlier reservations remain possible if their end and the required buffer fit before the open
+  period starts. Physical occupancy continues until explicit release.
 - Every finite interval must fit effective weekly/date-override hours. Explicit finite intervals
   are bounded to 31 days to keep schedule validation bounded; open-ended physical visits have no
   artificial elapsed-time release. Explicit agreement beyond this API bound requires venue review.
@@ -97,10 +97,10 @@ Time policy:
   Changing venue settings never replaces the released visit's snapshot. Replaying release/move
   never restarts preparation. Guest/manual booking and walk-in seating use this same calculation.
 - Assigning another table preserves an existing booking's agreed start/end, duration and buffer
-  snapshots. Ordinary and addressed creation both capture the time policy. A new open reservation
-  needs no manually entered end. The table-only editor checks its existing agreement. For a legacy
-  record that lacks the interval required by its schedule, explicitly resolve the missing conditions
-  before promising a table.
+  snapshots. Ordinary and addressed creation capture whether an open period was agreed. Later
+  schedule changes preserve that period for the original booking time. The table-only editor
+  checks the existing agreement without asking for an end. A legacy record without sufficient
+  saved terms may still need a venue review before a table can be promised.
 - Rejected terminal/stale booking updates change no fields or revision and emit no successful audit
   or outbox event. Accepted time/end/revision updates are one guarded SQL mutation.
 - Future expected availability may follow a current agreed end. Actual overdue/open-ended occupancy

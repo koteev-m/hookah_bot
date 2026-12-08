@@ -4,13 +4,15 @@ import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.booking.defaultBookingDisplayZoneId
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.seating.SeatingRepository
-import com.hookah.platform.backend.miniapp.venue.seating.agreedInterval
 import com.hookah.platform.backend.miniapp.venue.seating.authorizeSeating
 import com.hookah.platform.backend.miniapp.venue.seating.conflict
+import com.hookah.platform.backend.miniapp.venue.seating.hasAgreedOpenPeriod
 import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingRules
 import com.hookah.platform.backend.miniapp.venue.seating.ordinaryBookingInterval
 import com.hookah.platform.backend.miniapp.venue.seating.readSeatingRules
+import com.hookah.platform.backend.miniapp.venue.seating.reservationInterval
 import com.hookah.platform.backend.miniapp.venue.seating.rows
+import com.hookah.platform.backend.miniapp.venue.seating.savedOpenBookingInterval
 import com.hookah.platform.backend.miniapp.venue.seating.seatingZone
 import com.hookah.platform.backend.telegram.TelegramOutboundClaimScope
 import kotlinx.coroutines.Dispatchers
@@ -388,9 +390,10 @@ class GuestBookingRepository(
                                     arrival_deadline_at,
                                     agreed_end_at,
                                     duration_minutes,
-                                    buffer_minutes
+                                    buffer_minutes,
+                                    open_period_agreed
                                 )
-                                VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?)
+                                VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?)
                                 """.trimIndent(),
                                 Statement.RETURN_GENERATED_KEYS,
                             ).use { statement ->
@@ -409,6 +412,7 @@ class GuestBookingRepository(
                                 setNullableTimestamp(statement, 9, interval.end)
                                 statement.setObject(10, interval.duration)
                                 statement.setInt(11, interval.buffer)
+                                statement.setBoolean(12, interval.openPeriodAgreed)
                                 statement.executeUpdate()
                                 statement.generatedKeys.use { keys ->
                                     if (keys.next()) keys.getLong(1) else throw DatabaseUnavailableException()
@@ -461,7 +465,7 @@ class GuestBookingRepository(
                     ) {
                         return@bookingTransaction null
                     }
-                    val agreedEnd = validateSeatingBookingChange(connection, current, scheduledAt, partySize)
+                    val agreement = validateSeatingBookingChange(connection, current, scheduledAt, partySize)
                     val displayDate = serviceDate ?: bookingDisplayDate(scheduledAt, venueZoneId)
                     val displayNumber =
                         if (current.displayDate == displayDate && current.displayNumber != null) {
@@ -477,6 +481,7 @@ class GuestBookingRepository(
                             UPDATE bookings
                             SET scheduled_at = ?,
                                 agreed_end_at = ?,
+                                open_period_agreed = ?,
                                 party_size = ?,
                                 comment = ?,
                                 status = 'PENDING',
@@ -492,19 +497,20 @@ class GuestBookingRepository(
                             """.trimIndent(),
                         ).use { statement ->
                             statement.setTimestamp(1, Timestamp.from(scheduledAt))
-                            setNullableTimestamp(statement, 2, agreedEnd)
+                            setNullableTimestamp(statement, 2, agreement.end)
+                            statement.setBoolean(3, agreement.open)
                             if (partySize == null) {
-                                statement.setNull(3, java.sql.Types.INTEGER)
+                                statement.setNull(4, java.sql.Types.INTEGER)
                             } else {
-                                statement.setInt(3, partySize)
+                                statement.setInt(4, partySize)
                             }
-                            statement.setString(4, comment)
-                            statement.setDate(5, SqlDate.valueOf(displayDate))
-                            statement.setInt(6, displayNumber)
-                            statement.setTimestamp(7, Timestamp.from(arrivalDeadlineAt))
-                            statement.setLong(8, bookingId)
-                            statement.setLong(9, venueId)
-                            statement.setLong(10, userId)
+                            statement.setString(5, comment)
+                            statement.setDate(6, SqlDate.valueOf(displayDate))
+                            statement.setInt(7, displayNumber)
+                            statement.setTimestamp(8, Timestamp.from(arrivalDeadlineAt))
+                            statement.setLong(9, bookingId)
+                            statement.setLong(10, venueId)
+                            statement.setLong(11, userId)
                             statement.executeUpdate()
                         }
                     if (updated <= 0) {
@@ -660,7 +666,7 @@ class GuestBookingRepository(
                             conflict("Выберите стол при подтверждении в Mini App: Бронирования → Подтвердить бронь.")
                         }
                     }
-                    val agreedEnd =
+                    val agreement =
                         if (effectiveStatus in ACTIVE_STATUSES && tableId == null) {
                             validateSeatingBookingChange(
                                 connection,
@@ -738,6 +744,7 @@ class GuestBookingRepository(
                                 SET status = ?,
                                     scheduled_at = ?,
                                     agreed_end_at = ?,
+                                    open_period_agreed = ?,
                                     display_date = ?,
                                     display_number = ?,
                                     arrival_deadline_at = ?,
@@ -757,14 +764,15 @@ class GuestBookingRepository(
                             ).use { statement ->
                                 statement.setString(1, effectiveStatus.name)
                                 statement.setTimestamp(2, Timestamp.from(scheduledAt))
-                                setNullableTimestamp(statement, 3, agreedEnd)
-                                statement.setDate(4, SqlDate.valueOf(displayDate))
-                                statement.setInt(5, displayNumber)
-                                statement.setTimestamp(6, Timestamp.from(arrivalDeadlineAt))
-                                statement.setTimestamp(7, Timestamp.from(now))
+                                setNullableTimestamp(statement, 3, agreement?.end)
+                                statement.setBoolean(4, agreement?.open == true)
+                                statement.setDate(5, SqlDate.valueOf(displayDate))
+                                statement.setInt(6, displayNumber)
+                                statement.setTimestamp(7, Timestamp.from(arrivalDeadlineAt))
                                 statement.setTimestamp(8, Timestamp.from(now))
-                                statement.setLong(9, bookingId)
-                                statement.setLong(10, venueId)
+                                statement.setTimestamp(9, Timestamp.from(now))
+                                statement.setLong(10, bookingId)
+                                statement.setLong(11, venueId)
                                 statement.executeUpdate()
                             }
                         }
@@ -1774,14 +1782,19 @@ class GuestBookingRepository(
             }
         }
 
+    private data class BookingTimeAgreement(val end: Instant?, val open: Boolean)
+
     private fun validateSeatingBookingChange(
         c: java.sql.Connection,
         booking: BookingRecord,
         start: Instant,
         party: Int?,
-    ): Instant? {
+    ): BookingTimeAgreement {
         val rules = readSeatingRules(c, booking.venueId)
-        if (booking.tableId == null && start == booking.scheduledAt) return booking.agreedEndAt
+        val savedOpen = booking.agreedEndAt == null && (booking.tableId != null || hasAgreedOpenPeriod(c, booking.id))
+        if (booking.tableId == null && start == booking.scheduledAt) {
+            return BookingTimeAgreement(booking.agreedEndAt, savedOpen)
+        }
         val end = booking.agreedEndAt?.plus(Duration.between(booking.scheduledAt, start))
         val snapshot =
             c.rows("SELECT duration_minutes, buffer_minutes FROM bookings WHERE id = ?", booking.id) { rs ->
@@ -1794,15 +1807,28 @@ class GuestBookingRepository(
             }.single()
         if (booking.tableId == null) {
             val ordinary = ordinaryBookingInterval(c, booking.venueId, start, snapshot)
-            return end ?: ordinary.end
+            if (savedOpen) {
+                if (ordinary.end != null || !ordinary.openPeriodAgreed) {
+                    conflict("Для нового времени открытый период недоступен. Выберите круглосуточный интервал.")
+                }
+                return BookingTimeAgreement(null, true)
+            }
+            return BookingTimeAgreement(end ?: ordinary.end, end == null && ordinary.openPeriodAgreed)
         }
         c.rows(
             "SELECT id FROM venue_tables WHERE id = ? AND venue_id = ? FOR UPDATE",
             booking.tableId,
             booking.venueId,
         ) { it.getLong(1) }
-        val assignedEnd = end ?: conflict("Для назначенного стола необходимо сохранённое окончание брони.")
-        val interval = agreedInterval(c, booking.venueId, start, assignedEnd, snapshot, explicitShort = true)
+        val interval =
+            if (end == null && start == booking.scheduledAt) {
+                savedOpenBookingInterval(c, booking.venueId, start, snapshot)
+            } else {
+                reservationInterval(c, booking.venueId, start, snapshot, end, explicitShort = true)
+            }
+        if (end == null && interval.end != null) {
+            conflict("Для нового времени открытый период недоступен. Выберите круглосуточный интервал.")
+        }
         SeatingRepository(
             dataSource,
         ).availabilityReason(
@@ -1813,7 +1839,7 @@ class GuestBookingRepository(
             interval,
             booking.id,
         )?.let(::conflict)
-        return end
+        return BookingTimeAgreement(end, interval.openPeriodAgreed)
     }
 
     private data class ReminderPlan(

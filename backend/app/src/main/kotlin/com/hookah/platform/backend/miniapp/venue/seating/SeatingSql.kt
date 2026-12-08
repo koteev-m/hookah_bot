@@ -178,6 +178,7 @@ internal data class AgreedInterval(
     val duration: Int?,
     val buffer: Int,
     val date: LocalDate,
+    val openPeriodAgreed: Boolean = false,
 )
 
 internal fun ordinaryBookingInterval(
@@ -203,7 +204,14 @@ internal fun ordinaryBookingInterval(
     val end =
         duration?.let { start.plusSeconds(it * 60L) }
             ?: window?.let { it.end ?: continuationEnd(c, venue, it.boundary, zone) }
-    return AgreedInterval(start, end, duration, rules.bufferMinutes, date)
+    return AgreedInterval(
+        start,
+        end,
+        duration,
+        rules.bufferMinutes,
+        date,
+        openPeriodAgreed = window != null && end == null,
+    )
 }
 
 internal fun reservationInterval(
@@ -267,11 +275,12 @@ internal fun agreedInterval(
     rules: SeatingRules,
     explicitShort: Boolean = false,
     allowOpenEnd: Boolean = false,
+    preserveOpenEnd: Boolean = false,
 ): AgreedInterval {
     val zone = seatingZone(c, venue)
     val window = serviceWindow(c, venue, start, zone)
     val standard = if (rules.limitDuration) start.plusSeconds(rules.durationMinutes * 60L) else window.end
-    val resolved = end ?: standard
+    val resolved = if (preserveOpenEnd) end else end ?: standard
     if (resolved == null && !allowOpenEnd) {
         conflict(
             "При круглосуточной работе без лимита согласуйте окончание с заведением. " +
@@ -309,8 +318,29 @@ internal fun agreedInterval(
         if (rules.limitDuration) rules.durationMinutes else null,
         rules.bufferMinutes,
         window.date,
+        openPeriodAgreed = resolved == null,
     )
 }
+
+internal fun savedOpenBookingInterval(
+    c: Connection,
+    venue: Long,
+    start: Instant,
+    rules: SeatingRules,
+): AgreedInterval =
+    AgreedInterval(
+        start,
+        null,
+        null,
+        rules.bufferMinutes,
+        start.atZone(seatingZone(c, venue)).toLocalDate(),
+        openPeriodAgreed = true,
+    )
+
+internal fun hasAgreedOpenPeriod(
+    c: Connection,
+    bookingId: Long,
+): Boolean = c.rows("SELECT open_period_agreed FROM bookings WHERE id = ?", bookingId) { it.getBoolean(1) }.single()
 
 internal fun lockSeatingVenue(
     c: Connection,

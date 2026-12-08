@@ -562,7 +562,7 @@ abstract class AnalyticsFoundationContract(private val postgres: Boolean) {
                 }
             // Nonempty previous schema: migrated rows must remain unknown.
             f.flyway().migrate()
-            assertEquals(if (postgres) "152" else "153", f.flyway().info().current().version.version)
+            assertEquals(if (postgres) "153" else "154", f.flyway().info().current().version.version)
             if (legacyRows) {
                 assertNull(f.instant("SELECT closed_at FROM orders WHERE id=$oldClosed"))
                 assertNull(f.instant("SELECT first_delivered_at FROM order_batches WHERE id = $oldBatch"))

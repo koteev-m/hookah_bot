@@ -18265,10 +18265,29 @@ test('venue manager manages bookings queue lifecycle', async ({ page }) => {
   expect(api.getCancelReasons()).toEqual(['Гость попросил отменить'])
 })
 
-for (const lostResponse of [false, true]) test(`venue booking mobile confirms a venue-selected table once, lost response=${lostResponse}`, async ({ page }) => {
+for (const lostResponse of [false, true]) test(`venue booking mobile confirms an open venue-selected table once, lost response=${lostResponse}`, async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 })
   await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
   const booking = buildVenueBooking({ bookingId: 701 })
+  await page.route('**/api/guest/venues/1/table-availability?*', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', enabled: true, scheduledAt: booking.scheduledAt,
+    agreedEndAt: null, reason: null, halls: [], tables: []
+  })))
+  await page.route('**/api/guest/venues/1/table-bookings', route => route.fulfill(jsonResponse({ id: booking.bookingId, revision: 4 })))
+  await page.goto('?mode=guest#/bookings?venueId=1')
+  const guest = page.locator('.guest-bookings-screen')
+  await guest.locator('input[type="date"]').fill(booking.scheduledLocalDate)
+  await guest.locator('input[type="time"]').fill(booking.scheduledLocalTime)
+  await guest.locator('input[type="number"]').fill(String(booking.partySize))
+  await expect(guest.getByText('Окончание визита не ограничено.')).toBeVisible()
+  await guest.getByRole('button', { name: 'Стол подберёт заведение' }).click()
+  const submitted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/table-bookings'))
+  await guest.getByRole('button', { name: 'Отправить заявку' }).click()
+  expect((await submitted).postDataJSON()).toMatchObject({
+    action: 'GUEST_BOOKING', tableId: null, localStart: '2030-01-10T21:30', partySize: booking.partySize
+  })
+  await expect(page.locator('.toast')).toHaveText('Заявка отправлена без гарантии конкретного стола')
   const api = await mockVenueBookingsApi(page, {
     role: 'OWNER', guestTableChoice: true, bookings: [booking], loseFirstTableConfirmationAfterCommit: lostResponse,
     permissions: ['BOOKING_VIEW', 'BOOKING_MANAGE', 'BOOKING_ARRIVAL_UPDATE', 'BOOKING_MANUAL_CREATE', 'TABLE_VIEW', 'SEATING_OPERATE']
@@ -18292,6 +18311,7 @@ for (const lostResponse of [false, true]) test(`venue booking mobile confirms a 
   await row.getByRole('button', { name: 'Подтвердить бронь', exact: true }).click()
   const editor = page.locator('.hall-editor')
   await expect(editor.getByRole('heading', { name: 'Подтверждение брони' })).toBeFocused()
+  await expect(editor).toContainText(booking.scheduledAtDisplay)
   await expect(editor).toContainText('Без фиксированного окончания')
   await expect(editor.locator('input')).toHaveCount(0)
   await expect(editor.getByLabel('Стол для гостей').locator('option').nth(1)).toContainText('Доступен на время брони')

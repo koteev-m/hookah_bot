@@ -160,7 +160,7 @@ class SeatingReviewFixPostgresTest {
         }
 
     @Test
-    fun `unlimited overnight uses service closing and open booking stays unassigned on current schema`() =
+    fun `unlimited overnight uses service closing and open booking preserves its reservation`() =
         runBlocking<Unit> {
             PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
                 val (venue, tables) = seedSeating(ds)
@@ -187,14 +187,34 @@ class SeatingReviewFixPostgresTest {
                 val open = bookings.create(venue, 1003, Instant.parse("2030-01-08T17:00:00Z"), 2, null)
                 val assign = cmd("ASSIGN_BOOKING_TABLE").copy(id = open.id, revision = 0, tableId = tables[0])
                 assertNull(open.agreedEndAt)
-                val error = assertFailsWith<SeatingConflictException> { repo.command(venue, OWNER, assign) }
-                assertContains(error.message.orEmpty(), "Открытую бронь пока нельзя закрепить")
-                assertNull(bookings.findByVenue(open.id, venue)?.tableId)
-                assertNull(bookings.findByVenue(open.id, venue)?.agreedEndAt)
+                val later =
+                    repo.command(
+                        venue,
+                        STAFF,
+                        offline(tables[0], "2030-01-09T20:00").copy(localEnd = "2030-01-09T21:00"),
+                    )
+                val beforeDenial = sideEffectCounts(ds)
+                assertFailsWith<SeatingConflictException> { repo.command(venue, OWNER, assign) }
+                assertEquals(beforeDenial, sideEffectCounts(ds))
+                assertEquals(open, bookings.findByVenue(open.id, venue))
+                bookings.updateByVenue(later.id, venue, BookingStatus.CANCELED, actorUserId = OWNER)
+                assertEquals(repo.command(venue, OWNER, assign), repo.command(venue, OWNER, assign))
+                val assigned = assertNotNull(bookings.findByVenue(open.id, venue))
+                assertEquals(tables[0], assigned.tableId)
+                assertEquals(open.status, assigned.status)
+                assertNull(assigned.agreedEndAt)
                 val earlier = offline(tables[0], "2030-01-08T18:00").copy(localEnd = "2030-01-08T19:50")
                 repo.command(venue, STAFF, earlier)
                 assertFailsWith<SeatingConflictException> {
-                    repo.command(venue, STAFF, offline(tables[0], "2030-01-09T20:00"))
+                    val overlapping = offline(tables[0], "2030-01-08T18:00").copy(localEnd = "2030-01-08T19:51")
+                    repo.command(venue, STAFF, overlapping)
+                }
+                assertFailsWith<SeatingConflictException> {
+                    repo.command(
+                        venue,
+                        STAFF,
+                        offline(tables[0], "2030-01-09T20:00").copy(localEnd = "2030-01-09T21:00"),
+                    )
                 }
                 assertEquals(
                     BookingStatus.CONFIRMED,
@@ -211,6 +231,24 @@ class SeatingReviewFixPostgresTest {
                 }
                 val approachingClosure = bookings.create(venue, 1003, Instant.parse("2030-01-12T17:00:00Z"), 2, null)
                 assertEquals(Instant.parse("2030-01-23T21:00:00Z"), approachingClosure.agreedEndAt)
+                setBuffer(repo, venue, 25)
+                val current = repo.state(venue, OWNER).bookings.single { it.id == open.id }
+                repo.command(
+                    venue,
+                    OWNER,
+                    cmd("ASSIGN_BOOKING").copy(
+                        id = open.id,
+                        revision = current.revision,
+                        tableId = tables[0],
+                        localEnd = "2030-01-08T22:00",
+                    ),
+                )
+                assertEquals(Instant.parse("2030-01-08T19:00:00Z"), bookings.findByVenue(open.id, venue)?.agreedEndAt)
+                val savedBuffer =
+                    ds.connection.use { c ->
+                        c.rows("SELECT buffer_minutes FROM bookings WHERE id = ?", open.id) { it.getInt(1) }.single()
+                    }
+                assertEquals(10, savedBuffer)
             }
         }
 
