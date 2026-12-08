@@ -131,6 +131,21 @@ data class AccountingReport(
 )
 
 @Serializable
+data class AccountingSaleEvent(
+    val id: String,
+    val action: String,
+    val recordedAt: String,
+    val before: AccountingEventBalance?,
+    val after: AccountingEventBalance?,
+)
+
+@Serializable
+data class AccountingEventBalance(val accruedMinor: Long?, val paidMinor: Long)
+
+@Serializable
+data class AccountingSaleHistory(val events: List<AccountingSaleEvent>, val nextBeforeId: String? = null)
+
+@Serializable
 data class AccountingShiftHeader(
     val id: Long,
     val status: String,

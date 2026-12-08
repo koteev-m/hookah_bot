@@ -73,6 +73,57 @@ class AccountingRepository(
             report(c, venueId, shift)
         }
 
+    suspend fun saleHistory(
+        venueId: Long,
+        actor: Long,
+        shiftId: Long,
+        saleId: String,
+        beforeId: Long?,
+    ): AccountingSaleHistory =
+        transaction(venueId, actor) { c, role ->
+            if (role == "STAFF") throw ForbiddenException()
+            header(c, venueId, shiftId)
+            val events =
+                c.query(
+                    """
+                    SELECT id, action, created_at, old_json, new_json
+                    FROM venue_accounting_events
+                    WHERE shift_id = ? AND sale_id = ? AND id < ?
+                      AND action IN ('CREATE', 'EDIT', 'PAY', 'PAY_SPLIT', 'VOID_PAYMENT',
+                                     'CANCEL', 'DISPUTE', 'RESOLVE', 'RECONCILE_TEXT')
+                    ORDER BY id DESC
+                    LIMIT 21
+                    """.trimIndent(),
+                    shiftId,
+                    saleId,
+                    beforeId ?: Long.MAX_VALUE,
+                ) {
+                    AccountingSaleEvent(
+                        it.getLong(1).toString(),
+                        it.getString(2),
+                        it.getTimestamp(3).toInstant().toString(),
+                        eventBalance(it.getString(4), saleId),
+                        eventBalance(it.getString(5), saleId),
+                    )
+                }
+            AccountingSaleHistory(events.take(20), events.getOrNull(19)?.id?.takeIf { events.size > 20 })
+        }
+
+    private fun eventBalance(
+        snapshot: String,
+        saleId: String,
+    ): AccountingEventBalance? {
+        val sale =
+            try {
+                json.decodeFromString<AccountingSale?>(snapshot)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        if (sale == null || sale.id != saleId) return null
+        val accrued = sale.payable.takeIf { sale.issue == null && sale.sourceWarning == null }
+        return AccountingEventBalance(accrued, sale.paid)
+    }
+
     suspend fun execute(
         venueId: Long,
         actor: Long,
