@@ -129,6 +129,7 @@ data class TableAvailability(
     val reason: String?,
     val halls: List<HallDto>,
     val tables: List<HallTableDto>,
+    val bookingRevision: Long? = null,
 )
 
 @Serializable

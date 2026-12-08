@@ -133,7 +133,16 @@ internal fun serviceWindow(
     venue: Long,
     start: Instant,
     zone: ZoneId,
-): ServiceWindow {
+): ServiceWindow =
+    serviceWindowOrNull(c, venue, start, zone)
+        ?: conflict("Настройте расписание бронирования или выберите время в рабочем интервале заведения.")
+
+private fun serviceWindowOrNull(
+    c: Connection,
+    venue: Long,
+    start: Instant,
+    zone: ZoneId,
+): ServiceWindow? {
     val localDate = start.atZone(zone).toLocalDate()
     for (date in listOf(localDate, localDate.minusDays(1))) {
         val override =
@@ -160,7 +169,7 @@ internal fun serviceWindow(
         val b = (if (closes > opens) date else date.plusDays(1)).atTime(closes).atZone(zone).toInstant()
         if (start >= a && start < b) return ServiceWindow(date, a, if (opens == closes) null else b, b)
     }
-    conflict("Заведение закрыто или график не настроен на выбранное время. Выберите другой интервал.")
+    return null
 }
 
 internal data class AgreedInterval(
@@ -170,6 +179,85 @@ internal data class AgreedInterval(
     val buffer: Int,
     val date: LocalDate,
 )
+
+internal fun ordinaryBookingInterval(
+    c: Connection,
+    venue: Long,
+    start: Instant,
+    rules: SeatingRules,
+): AgreedInterval {
+    val configured =
+        c.rows(
+            """
+            SELECT 1 FROM venue_booking_hours WHERE venue_id = ?
+            UNION ALL SELECT 1 FROM venue_booking_hours_overrides WHERE venue_id = ?
+            LIMIT 1
+            """.trimIndent(),
+            venue,
+            venue,
+        ) { it.getInt(1) }.isNotEmpty()
+    val duration = rules.durationMinutes.takeIf { rules.limitDuration }
+    val zone = seatingZone(c, venue)
+    val window = if (configured) serviceWindow(c, venue, start, zone) else null
+    val date = window?.date ?: start.atZone(zone).toLocalDate()
+    val end =
+        duration?.let { start.plusSeconds(it * 60L) }
+            ?: window?.let { it.end ?: continuationEnd(c, venue, it.boundary, zone) }
+    return AgreedInterval(start, end, duration, rules.bufferMinutes, date)
+}
+
+internal fun reservationInterval(
+    c: Connection,
+    venue: Long,
+    start: Instant,
+    rules: SeatingRules,
+    end: Instant? = null,
+    explicitShort: Boolean = false,
+): AgreedInterval {
+    // A 24-hour shift need not be followed by another open shift. Check the weekly cycle
+    // before treating a reservation as open-ended.
+    val resolvedEnd =
+        if (end != null || rules.limitDuration) {
+            end
+        } else {
+            val zone = seatingZone(c, venue)
+            val window = serviceWindow(c, venue, start, zone)
+            window.end ?: continuationEnd(c, venue, window.boundary, zone)
+        }
+    return agreedInterval(c, venue, start, resolvedEnd, rules, explicitShort, allowOpenEnd = true)
+}
+
+private fun continuationEnd(
+    c: Connection,
+    venue: Long,
+    firstBoundary: Instant,
+    zone: ZoneId,
+): Instant? {
+    val overrides =
+        c.rows(
+            "SELECT service_date FROM venue_booking_hours_overrides " +
+                "WHERE venue_id = ? AND service_date >= ? ORDER BY service_date",
+            venue,
+            java.sql.Date.valueOf(firstBoundary.atZone(zone).toLocalDate().minusDays(1)),
+        ) { it.getDate(1).toLocalDate() }.toSortedSet()
+    var boundary = firstBoundary
+    var regularDays = 0
+    while (true) {
+        val local = boundary.atZone(zone)
+        val date = local.toLocalDate()
+        val next = serviceWindowOrNull(c, venue, boundary, zone) ?: return boundary
+        if (next.boundary <= boundary) return boundary
+        next.end?.let { return it }
+        boundary = next.boundary
+        regularDays = if (date in overrides || date.minusDays(1) in overrides) 0 else regularDays + 1
+        if (regularDays >= 7) {
+            val upcomingOverride = overrides.tailSet(date.plusDays(1)).firstOrNull() ?: return null
+            val resume = upcomingOverride.minusDays(1).atTime(local.toLocalTime()).atZone(zone).toInstant()
+            if (resume > boundary) boundary = resume
+            regularDays = 0
+        }
+    }
+}
 
 internal fun agreedInterval(
     c: Connection,

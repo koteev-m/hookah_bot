@@ -19,6 +19,10 @@ import java.time.Instant
 import java.util.UUID
 import javax.sql.DataSource
 
+// booking_table_interval in PostgreSQL and H2 requires a finite end for any assigned table.
+private const val OPEN_TABLE_RESERVATION_UNAVAILABLE =
+    "Открытую бронь пока нельзя закрепить за столом. Бронь без стола можно подтвердить при выключенном гостевом выборе."
+
 internal val seatingJson =
     Json {
         encodeDefaults = true
@@ -124,35 +128,8 @@ class SeatingRepository(
             if (!rules.usePlan || !rules.guestTableChoice) {
                 return@transaction TableAvailability(venue, zone.id, false, null, null, null, emptyList(), emptyList())
             }
-            val unresolved = bookings(c, venue).any { it.tableId == null && it.status in reservingStatuses }
-            if (unresolved) {
-                return@transaction TableAvailability(
-                    venue,
-                    zone.id,
-                    true,
-                    null,
-                    null,
-                    "Заведение уточняет размещение ранее принятых броней. Свяжитесь с заведением для согласования.",
-                    emptyList(),
-                    emptyList(),
-                )
-            }
             val start = localInstant(startValue, zone)
-            val window = serviceWindow(c, venue, start, zone)
-            if (!rules.limitDuration && window.end == null) {
-                return@transaction TableAvailability(
-                    venue,
-                    zone.id,
-                    false,
-                    start.toString(),
-                    null,
-                    "Круглосуточная работа без лимита: отправьте обычную заявку и согласуйте " +
-                        "окончание с заведением. Конкретный стол не гарантируется.",
-                    emptyList(),
-                    emptyList(),
-                )
-            }
-            val interval = agreedInterval(c, venue, start, null, rules)
+            val interval = reservationInterval(c, venue, start, rules)
             val publicTables =
                 tables(c, venue).map { table ->
                     val prepared =
@@ -161,7 +138,9 @@ class SeatingRepository(
                                 hall.id == table.hallId && hall.active && hall.planId != null
                             }
                     val reason =
-                        if (!prepared) {
+                        if (interval.end == null) {
+                            OPEN_TABLE_RESERVATION_UNAVAILABLE
+                        } else if (!prepared) {
                             "Заведение уточняет схему и размещение этого стола."
                         } else {
                             availabilityReason(
@@ -198,6 +177,36 @@ class SeatingRepository(
         command: SeatingCommand,
         bookingTimeChanged: ((Connection, Long) -> Unit)? = null,
     ): SeatingResult = executeCommand(venue, actor, command, bookingTimeChanged)
+
+    suspend fun bookingAvailability(
+        venue: Long,
+        actor: Long,
+        bookingId: Long,
+    ): TableAvailability =
+        transaction { c ->
+            authorizeSeating(c, venue, actor, true)
+            val booking =
+                bookings(c, venue).firstOrNull { it.id == bookingId && it.status in reservingStatuses }
+                    ?: throw NotFoundException()
+            val interval = bookingAssignmentInterval(c, venue, booking, readSeatingRules(c, venue))
+            val guests = party(booking.partySize)
+            val candidates =
+                tables(c, venue).filter { it.active }.map { table ->
+                    val reason = availabilityReason(c, venue, table.id, guests, interval, booking.id)
+                    table.copy(state = if (reason == null) "AVAILABLE" else "UNAVAILABLE", reason = reason)
+                }
+            TableAvailability(
+                venue,
+                seatingZone(c, venue).id,
+                true,
+                interval.start.toString(),
+                interval.end?.toString(),
+                null,
+                halls(c, venue),
+                candidates,
+                booking.revision,
+            )
+        }
 
     internal suspend fun seatBookingArrival(
         venue: Long,
@@ -288,13 +297,13 @@ class SeatingRepository(
             checkpoint("LOCKED", c)
             if (command.action != "GUEST_BOOKING") invalid("Неизвестная операция гостевого бронирования.")
             idempotent(c, venue, actor, command) {
+                if (command.partySize == null || command.partySize !in 1..30) {
+                    invalid("Количество гостей должно быть от 1 до 30.")
+                }
                 if (!rules.usePlan || !rules.guestTableChoice) {
                     conflict(
                         "Выбор стола выключен. Обновите форму и отправьте обычную заявку.",
                     )
-                }
-                if (bookings(c, venue).any { it.tableId == null && it.status in reservingStatuses }) {
-                    conflict("Сначала заведение должно назначить столы для ранее принятых броней.")
                 }
                 val result = createBooking(c, venue, actor, actor, command, rules)
                 audit.appendJson(
@@ -488,11 +497,12 @@ class SeatingRepository(
             )
         }
         if (rules.guestTableChoice && rules.usePlan) {
-            if (bookings(c, venue).any {
-                    it.tableId == null && it.status in reservingStatuses
+            if ((!old.usePlan || !old.guestTableChoice) &&
+                bookings(c, venue).any {
+                    it.tableId == null && it.status == "CONFIRMED"
                 }
             ) {
-                conflict("Назначьте столы всем действующим броням перед включением гостевого выбора.")
+                conflict("Назначьте столы подтверждённым броням перед включением гостевого выбора.")
             }
             val active = tables(c, venue).filter { it.active }
             val halls = halls(c, venue)
@@ -541,9 +551,10 @@ class SeatingRepository(
         if (start <= clock.instant()) invalid("Выберите будущее время бронирования.")
         val party = party(cmd.partySize)
         val table = cmd.tableId
-        if (rules.guestTableChoice && table == null) conflict("Назначьте доступный стол для подтверждённой брони.")
-        if (guest != null && table == null) invalid("Выберите стол.")
-        if (guest != null &&
+        if (guest == null && rules.guestTableChoice && table == null) {
+            conflict("Назначьте доступный стол для подтверждённой брони.")
+        }
+        if (guest != null && table != null &&
             tables(c, venue).none {
                 it.id == table && it.layout != null &&
                     halls(c, venue).any {
@@ -557,13 +568,13 @@ class SeatingRepository(
         val end = cmd.localEnd?.let { localInstant(it, seatingZone(c, venue)) }
         if (guest != null && end != null) invalid("Гостевой интервал задаётся правилами заведения.")
         val interval =
-            if (table != null || rules.limitDuration || end != null) {
-                agreedInterval(c, venue, start, end, rules, cmd.shorterVisitAcknowledged)
+            if (table != null || end != null) {
+                reservationInterval(c, venue, start, rules, end, cmd.shorterVisitAcknowledged)
             } else {
-                val window = serviceWindow(c, venue, start, seatingZone(c, venue))
-                AgreedInterval(start, end ?: window.end, null, rules.bufferMinutes, window.date)
+                ordinaryBookingInterval(c, venue, start, rules)
             }
         if (table != null) {
+            if (interval.end == null) conflict(OPEN_TABLE_RESERVATION_UNAVAILABLE)
             lockTables(c, venue, listOf(table))
             availabilityReason(c, venue, table, party, interval)?.let(::conflict)
         }
@@ -642,25 +653,11 @@ class SeatingRepository(
         revision(booking.revision, cmd.revision)
         if (booking.status !in reservingStatuses) conflict("Эта бронь уже завершена.")
         val table = cmd.tableId ?: invalid("Выберите стол.")
-        lockTables(c, venue, listOfNotNull(table, booking.tableId))
         if (cmd.action == "ASSIGN_BOOKING_TABLE") {
             if (cmd.localStart != null || cmd.localEnd != null || cmd.partySize != null) {
                 invalid("При назначении стола условия брони не редактируются.")
             }
-            val end =
-                booking.agreedEndAt?.let(Instant::parse)
-                    ?: conflict("Для этой брони не согласовано окончание. Сначала согласуйте условия брони.")
-            val guests = booking.partySize ?: conflict("Сначала уточните число гостей в условиях брони.")
-            val interval =
-                agreedInterval(
-                    c,
-                    venue,
-                    Instant.parse(booking.scheduledAt),
-                    end,
-                    snapshotRules(c, "bookings", booking.id, rules),
-                    explicitShort = true,
-                )
-            availabilityReason(c, venue, table, party(guests), interval, booking.id)?.let(::conflict)
+            validateAssignment(c, venue, booking, table, rules)
             if (table == booking.tableId) conflict("Этот стол уже назначен. Выберите другой стол.")
             c.write(
                 "UPDATE bookings SET table_id = ?, seating_revision = seating_revision + 1, " +
@@ -671,6 +668,7 @@ class SeatingRepository(
             )
             return SeatingResult(booking.id, booking.revision + 1)
         }
+        lockTables(c, venue, listOfNotNull(table, booking.tableId))
         val start =
             cmd.localStart?.let { localInstant(it, seatingZone(c, venue)) } ?: Instant.parse(booking.scheduledAt)
         val end =
@@ -678,7 +676,8 @@ class SeatingRepository(
                 Instant.parse(old).plus(Duration.between(Instant.parse(booking.scheduledAt), start))
             }
         val appliedRules = if (booking.agreedEndAt == null) rules else snapshotRules(c, "bookings", booking.id, rules)
-        val interval = agreedInterval(c, venue, start, end, appliedRules, cmd.shorterVisitAcknowledged)
+        val interval = reservationInterval(c, venue, start, appliedRules, end, cmd.shorterVisitAcknowledged)
+        if (interval.end == null) conflict(OPEN_TABLE_RESERVATION_UNAVAILABLE)
         availabilityReason(
             c,
             venue,
@@ -733,6 +732,49 @@ class SeatingRepository(
         return SeatingResult(booking.id, booking.revision + 1)
     }
 
+    internal fun validateConfirmationTable(
+        c: Connection,
+        venue: Long,
+        bookingId: Long,
+        table: Long,
+        expectedRevision: Long?,
+        rules: SeatingRules,
+    ) {
+        val booking = bookings(c, venue).firstOrNull { it.id == bookingId } ?: throw NotFoundException()
+        revision(booking.revision, expectedRevision)
+        validateAssignment(c, venue, booking, table, rules)
+    }
+
+    private fun validateAssignment(
+        c: Connection,
+        venue: Long,
+        booking: TableBookingDto,
+        table: Long,
+        rules: SeatingRules,
+    ) {
+        lockTables(c, venue, listOfNotNull(table, booking.tableId))
+        val interval = bookingAssignmentInterval(c, venue, booking, rules)
+        availabilityReason(c, venue, table, party(booking.partySize), interval, booking.id)?.let(::conflict)
+    }
+
+    private fun bookingAssignmentInterval(
+        c: Connection,
+        venue: Long,
+        booking: TableBookingDto,
+        rules: SeatingRules,
+    ): AgreedInterval {
+        if (booking.partySize == null) conflict("Число гостей неизвестно. Уточните его в условиях этой брони.")
+        val start = Instant.parse(booking.scheduledAt)
+        val end = booking.agreedEndAt?.let(Instant::parse)
+        val snapshot = snapshotRules(c, "bookings", booking.id, rules)
+        val interval = reservationInterval(c, venue, start, snapshot, end, explicitShort = true)
+        if (end == null && interval.end != null) {
+            conflict("У этой записи нет сохранённого окончания. Для гарантии стола уточните условия брони.")
+        }
+        if (interval.end == null) conflict(OPEN_TABLE_RESERVATION_UNAVAILABLE)
+        return interval
+    }
+
     private fun seat(
         c: Connection,
         venue: Long,
@@ -784,7 +826,15 @@ class SeatingRepository(
             }
         val appliedRules = if (booking == null) rules else snapshotRules(c, "bookings", booking.id, rules)
         val interval =
-            agreedInterval(c, venue, now, end, appliedRules, booking != null || cmd.shorterVisitAcknowledged, true)
+            agreedInterval(
+                c,
+                venue,
+                now,
+                end,
+                appliedRules,
+                booking != null || cmd.shorterVisitAcknowledged,
+                allowOpenEnd = true,
+            )
         val party = party(booking?.partySize ?: cmd.partySize)
         val legacy =
             if (cmd.reconcileLegacySession) {

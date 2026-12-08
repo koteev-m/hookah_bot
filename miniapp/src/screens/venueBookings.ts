@@ -389,18 +389,14 @@ function renderBookings(
     )
     row.appendChild(el('p', { className: 'venue-order-sub', text: `Гость: ${booking.guestDisplayName || 'Гость'}` }))
     if (booking.source === 'STAFF') row.appendChild(el('p', { className: 'venue-order-sub', text: 'Создана сотрудником · гость без Telegram' }))
-    const tableLabel = booking.tableId ? `Стол №${booking.tableNumber ?? '—'}` : 'Стол не назначен'
+    const tableLabel = booking.tableId ? `Стол №${booking.tableNumber ?? '—'}`
+      : booking.status === 'confirmed' ? 'Бронь без конкретного стола' : 'Стол не назначен'
     row.append(el('p', { className: 'venue-order-sub', text: tableLabel }))
     if (hallVenueId != null && canCancel(booking)) {
       const url = `#/hall?bookingId=${booking.bookingId}&bookingVenue=${hallVenueId}&queue=${filter}`
       if (canManage) {
         const link = el('a', { className: 'button-small button-secondary venue-booking-link', text: booking.tableId ? 'Изменить стол' : 'Назначить стол' })
         link.href = `${url}&bookingAction=assign`
-        row.append(link)
-      }
-      if (booking.status === 'confirmed' && canMarkArrivalStatus) {
-        const link = el('a', { className: 'button-small button-secondary venue-booking-link', text: 'Открыть посадку' })
-        link.href = `${url}&bookingAction=seat`
         row.append(link)
       }
     }
@@ -453,7 +449,7 @@ function renderBookings(
     }
     const actions = el('div', { className: 'order-actions' })
     if (canManage && canConfirm(booking)) {
-      const confirmButton = el('button', { className: 'button-small', text: 'Подтвердить' }) as HTMLButtonElement
+      const confirmButton = el('button', { className: 'button-small', text: 'Подтвердить бронь' }) as HTMLButtonElement
       confirmButton.addEventListener('click', () => onConfirm(booking))
       actions.appendChild(confirmButton)
     }
@@ -485,11 +481,9 @@ function renderBookings(
       actions.appendChild(refreshConversationButton)
     }
     if (canMarkArrivalStatus && canMarkArrival(booking)) {
-      if (!booking.tableId || hallVenueId == null) {
-        const seatButton = el('button', { className: 'button-small', text: 'Гость пришёл' })
-        seatButton.addEventListener('click', () => onSeat(booking))
-        actions.appendChild(seatButton)
-      }
+      const seatButton = el('button', { className: 'button-small', text: 'Гости пришли' })
+      seatButton.addEventListener('click', () => onSeat(booking))
+      actions.appendChild(seatButton)
       const noShowButton = el('button', { className: 'button-small button-secondary', text: 'Не пришёл' }) as HTMLButtonElement
       noShowButton.addEventListener('click', () => onNoShow(booking))
       actions.appendChild(noShowButton)
@@ -528,6 +522,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   let abortController: AbortController | null = null
   let bookingMessageModal: ReturnType<typeof openBookingMessageModal> | null = null
   let currentBookings: VenueBookingDto[] = []
+  let guestTableChoice = false
   let bookingThreadReconciliation = new Map<number, BookingThreadReconciliationState>()
   const canMarkArrivalStatus = access.permissions.includes('BOOKING_ARRIVAL_UPDATE')
   const hallVenueId = access.permissions.includes('TABLE_VIEW') ? venueId : null
@@ -571,6 +566,10 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
     if (filter === 'active' || filter === 'current') groups.push([queueFilters.current, currentBookings.filter(booking => !needsAttention(booking))])
     if (filter === 'unread') groups.push([queueFilters.unread, currentBookings.filter(booking => unread(booking) > 0)])
     if (filter === 'history') groups.push(['Последние завершённые брони', currentBookings])
+    const targetBooking = currentBookings.find(booking => booking.bookingId === targetId)
+    if (targetBooking && !groups.some(([, items]) => items.includes(targetBooking))) {
+      groups.unshift(['Открытая бронь', [targetBooking]])
+    }
     for (const [title, bookings] of groups) {
       if (!bookings.length) continue
       const section = el('section', { className: 'venue-booking-group' })
@@ -653,6 +652,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
       renderApiError(refs.status, result.error, isDebug)
       return
     }
+    guestTableChoice = result.data.guestTableChoice === true
     currentBookings = result.data.items
     if (canManage) {
       bookingThreadReconciliation = bookingThreadStates(currentBookings.map((booking) => booking.bookingId), 'LOADING')
@@ -724,6 +724,10 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
 
   const confirmBooking = async (booking: VenueBookingDto) => {
     if (isLoading || !canManage) return
+    if (guestTableChoice && !booking.tableId && hallVenueId != null) {
+      window.location.hash = `#/hall?bookingId=${booking.bookingId}&bookingVenue=${venueId}&queue=${filter}&bookingAction=confirm`
+      return
+    }
     abortController?.abort()
     const controller = new AbortController()
     abortController = controller
@@ -821,6 +825,10 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
 
   const seatBooking = async (booking: VenueBookingDto) => {
     if (isLoading || !canMarkArrivalStatus) return
+    if (booking.tableId && hallVenueId != null) {
+      window.location.hash = `#/hall?bookingId=${booking.bookingId}&bookingVenue=${venueId}&queue=${filter}&bookingAction=seat`
+      return
+    }
     const confirmed = window.confirm('Отметить, что гость пришёл?')
     if (!confirmed) return
     abortController?.abort()

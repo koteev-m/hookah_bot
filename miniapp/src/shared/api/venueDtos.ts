@@ -688,6 +688,7 @@ export interface VenueBookingReminderDto {
 
 export type VenueBookingListResponse = {
   items: VenueBookingDto[]
+  guestTableChoice?: boolean
 }
 
 export type VenueBookingChangeRequest = {

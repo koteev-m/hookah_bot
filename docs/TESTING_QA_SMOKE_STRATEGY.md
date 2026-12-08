@@ -814,13 +814,15 @@ checklist is preparation, not authorization to deploy or mutate a live venue.
    synthetic JPEG/PNG plans. Save rectangle/oval sizes/rotation, drag a marker, zoom and fit.
    Reload: geometry and hall assignment persist, the original QR still resolves the same table.
 2. Configure an open service interval including 18:00–23:00 in the venue timezone, duration
-   120 and buffer 0. Resolve old unassigned bookings, enable scheme and guest choice. STAFF
+   120 and buffer 0. Resolve confirmed unassigned commitments, enable scheme and guest choice. STAFF
    uses «Бронирования → Добавить бронь» for synthetic offline guest, table №3, 20:00–22:00.
    Expect CONFIRMED in the common queue, correct author/source and no Telegram registration.
 3. Guest: choose the same date, 20:00 and party size. Table №3 is unavailable; another table
    submits PENDING. Two browser/Telegram accounts submitting an overlapping free table produce
    one reservation and one conflict with retained form values. STAFF cannot confirm guest
-   requests or edit rules; OWNER/MANAGER keeps existing approval permissions.
+   requests or edit rules; OWNER/MANAGER keeps existing approval permissions. A guest can let
+   the venue pick the table. That pending request leaves the plan usable. Confirm it with a table
+   in one action, then check return to the exact booking from the attention filter.
 4. At 18:00 seat a walk-in at №3 until 20:00. At 18:30 use a fresh test seating: standard two
    hours must conflict; explicit 20:00 plus shortened-time acknowledgement succeeds. With
    buffer 10, the previous end must be 19:50. Extension to 20:30 is refused without changes.
@@ -830,10 +832,12 @@ checklist is preparation, not authorization to deploy or mutate a live venue.
 6. Try release with an active order: guidance requires normal completion. Complete it normally,
    retain an unpaid amount, then release. Debt and closed report stay unchanged; the next QR
    company gets a new session. Repeat an unknown HTTP result with the same key, not a new action.
-7. Disable duration: finite service reserves until closing, 24-hour service requires explicit
-   end for an addressed manual booking and offers ordinary guest inquiry without a table promise.
-   Passing the agreed end shows overdue occupancy, never automatic release. Disable scheme/guest
-   choice: existing bookings/seating remain in the list. Reopen/back/reload, switch accounts and
+7. Disable duration: finite service reserves until closing, including overnight. Ordinary 24-hour
+   bookings can stay open without a table. The current schema blocks a specific table guarantee
+   without a finite end. Passing the agreed end shows overdue occupancy, never automatic release.
+   Disable guest choice and confirm and mark arrival for a new unassigned booking. Existing
+   bookings/seating remain, and the new arrival creates no physical seating, session, order or tab.
+   Reopen/back/reload, switch accounts and
    venues, and revoke access: drafts stay scoped and delayed responses cannot restore private data.
 
 Staging deploy/smoke and real phone/R2 acceptance are required later under separate authorization.

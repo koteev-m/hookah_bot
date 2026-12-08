@@ -320,18 +320,23 @@ class SeatingLifecycleTest {
                     )
                 }
                 repo.command(venue, OWNER, cmd("RULES").copy(revision = 1, rules = SeatingRules()))
-                assertFailsWith<SeatingConflictException> {
+                val untilClosed =
                     repo.command(
                         venue,
                         STAFF,
-                        booking.copy(localStart = "2030-01-08T20:00"),
+                        booking.copy(requestId = cmd("MANUAL_BOOKING").requestId, localStart = "2030-01-08T20:00"),
                     )
-                }
+                val overnight = repo.state(venue, OWNER).bookings.single { it.id == untilClosed.id }
+                assertEquals("2030-01-08T21:00:00Z", overnight.agreedEndAt)
                 assertFailsWith<SeatingConflictException> {
                     repo.command(
                         venue,
                         STAFF,
-                        booking.copy(localStart = "2030-01-08T20:00", localEnd = "2030-01-10T01:00"),
+                        booking.copy(
+                            requestId = cmd("MANUAL_BOOKING").requestId,
+                            localStart = "2030-01-08T20:00",
+                            localEnd = "2030-01-10T01:00",
+                        ),
                     )
                 }
                 repo.command(venue, STAFF, cmd("SEAT").copy(tableId = tables[1], partySize = 2))
@@ -445,9 +450,6 @@ class SeatingLifecycleTest {
                     ).copy(localStart = "2030-01-07T20:00", partySize = 2, name = "Unassigned")
                 val saved = repo.command(venue, STAFF, manual)
                 assertEquals(1, repo.state(venue, OWNER).unresolvedBookings)
-                assertFailsWith<SeatingConflictException> {
-                    GuestBookingRepository(ds).markSeated(venue, saved.id, STAFF)
-                }
                 assertFailsWith<SeatingConflictException> { prepareGuestChoice(ds, venue, tables) }
                 val booking = repo.state(venue, OWNER).bookings.single()
                 repo.command(
@@ -476,7 +478,6 @@ class SeatingLifecycleTest {
                         ZoneId.of("Europe/Moscow"),
                     )
                 bookings.updateByVenue(legacyGuest.id, venue, BookingStatus.CONFIRMED, actorUserId = OWNER)
-                assertFailsWith<SeatingConflictException> { bookings.markSeated(venue, legacyGuest.id, STAFF) }
                 val legacyState = repo.state(venue, OWNER).bookings.single { it.id == legacyGuest.id }
                 repo.command(
                     venue,

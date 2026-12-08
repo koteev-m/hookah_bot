@@ -156,13 +156,15 @@ class VisitRepository(private val dataSource: DataSource?) {
         val booking = loadSeatedBooking(connection, bookingId) ?: return null
 
         val mergeVisitId =
-            findSameServiceDateVisit(
-                connection = connection,
-                venueId = booking.venueId,
-                userId = booking.userId,
-                serviceDate = booking.serviceDate,
-                requireBooking = false,
-            )
+            booking.userId?.let { guestId ->
+                findSameServiceDateVisit(
+                    connection = connection,
+                    venueId = booking.venueId,
+                    userId = guestId,
+                    serviceDate = booking.serviceDate,
+                    requireBooking = false,
+                )
+            }
         if (mergeVisitId != null) {
             return updateVisitForBookingMerge(connection, mergeVisitId, booking, now)
         }
@@ -930,7 +932,6 @@ class VisitRepository(private val dataSource: DataSource?) {
             FROM bookings
             WHERE id = ?
               AND status = 'SEATED'
-              AND user_id IS NOT NULL
             FOR UPDATE
             """.trimIndent(),
         ).use { statement ->
@@ -940,7 +941,7 @@ class VisitRepository(private val dataSource: DataSource?) {
                     SeatedBooking(
                         id = rs.getLong("id"),
                         venueId = rs.getLong("venue_id"),
-                        userId = rs.getLong("user_id"),
+                        userId = rs.getLong("user_id").let { if (rs.wasNull()) null else it },
                         serviceDate = rs.getDate("display_date")?.toLocalDate(),
                         seatedAt = rs.getTimestamp("seated_at")?.toInstant(),
                     )
@@ -1106,7 +1107,7 @@ class VisitRepository(private val dataSource: DataSource?) {
         requireBooking: Boolean,
     ): Long? {
         val serviceDateCondition = if (serviceDate == null) "service_date IS NULL" else "service_date = ?"
-        val bookingCondition = if (requireBooking) "AND booking_id IS NOT NULL" else ""
+        val bookingCondition = if (requireBooking) "AND booking_id IS NOT NULL" else "AND booking_id IS NULL"
         return connection.prepareStatement(
             """
             SELECT id
@@ -1182,7 +1183,7 @@ class VisitRepository(private val dataSource: DataSource?) {
     private fun insertVisit(
         connection: Connection,
         venueId: Long,
-        userId: Long,
+        userId: Long?,
         bookingId: Long?,
         tableSessionId: Long?,
         orderId: Long?,
@@ -1207,7 +1208,7 @@ class VisitRepository(private val dataSource: DataSource?) {
             Statement.RETURN_GENERATED_KEYS,
         ).use { statement ->
             statement.setLong(1, venueId)
-            statement.setLong(2, userId)
+            setNullableLong(statement, 2, userId)
             setNullableLong(statement, 3, bookingId)
             setNullableLong(statement, 4, tableSessionId)
             setNullableLong(statement, 5, orderId)
@@ -1282,7 +1283,7 @@ class VisitRepository(private val dataSource: DataSource?) {
     private data class SeatedBooking(
         val id: Long,
         val venueId: Long,
-        val userId: Long,
+        val userId: Long?,
         val serviceDate: LocalDate?,
         val seatedAt: Instant?,
     )

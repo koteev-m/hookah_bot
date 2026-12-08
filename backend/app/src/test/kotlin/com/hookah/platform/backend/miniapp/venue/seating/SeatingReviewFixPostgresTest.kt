@@ -27,6 +27,7 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.sql.Connection
 import java.sql.PreparedStatement
+import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -44,6 +45,175 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SeatingReviewFixPostgresTest {
+    @Test
+    fun `ordinary arrivals coexist with table guarantees and selection confirmation is atomic`() =
+        runBlocking<Unit> {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val (venue, tables) = seedSeating(ds)
+                val repo = SeatingRepository(ds, clock = seatingClock)
+                val bookings = GuestBookingRepository(ds, VisitRepository(ds))
+
+                fun start(value: String) = localInstant(value, ZoneId.of("Europe/Moscow"))
+
+                suspend fun request(value: String) = bookings.create(venue, 1003, start(value), 2, null)
+                ds.connection.use { it.write("UPDATE venue_tables SET capacity = NULL WHERE venue_id = ?", venue) }
+                val ordinary = request("2030-01-07T20:00")
+                assertEquals(start("2030-01-07T22:00"), ordinary.agreedEndAt)
+                assertNull(bookings.markSeated(venue, ordinary.id, STAFF))
+                assertEquals(
+                    BookingStatus.CONFIRMED,
+                    bookings.updateByVenue(ordinary.id, venue, BookingStatus.CONFIRMED, actorUserId = OWNER)?.status,
+                )
+                assertEquals(ordinary.agreedEndAt, bookings.findByVenue(ordinary.id, venue)?.agreedEndAt)
+                assertEquals(BookingStatus.SEATED, bookings.markSeated(venue, ordinary.id, STAFF)?.status)
+                assertNull(bookings.markSeated(venue, ordinary.id, STAFF))
+                val counts =
+                    ds.connection.use { c ->
+                        listOf("visits", "table_seatings", "table_sessions", "orders", "tab").map { table ->
+                            c.rows("SELECT COUNT(*) FROM $table") { it.getInt(1) }.single()
+                        }
+                    }
+                assertEquals(listOf(1, 0, 0, 0, 0), counts)
+                val sameDay = request("2030-01-07T21:00")
+                bookings.updateByVenue(sameDay.id, venue, BookingStatus.CONFIRMED, actorUserId = OWNER)
+                assertEquals(BookingStatus.SEATED, bookings.markSeated(venue, sameDay.id, STAFF)?.status)
+                val visitBookingIds =
+                    ds.connection.use { c ->
+                        c.rows("SELECT booking_id FROM visits ORDER BY booking_id") { it.getLong(1) }
+                    }
+                assertEquals(listOf(ordinary.id, sameDay.id), visitBookingIds)
+
+                prepareGuestChoice(ds, venue, tables)
+                val first =
+                    repo.guestBooking(
+                        venue,
+                        1003,
+                        cmd("GUEST_BOOKING").copy(localStart = "2030-01-09T20:00", partySize = 2),
+                    )
+                val second = request("2030-01-09T20:00")
+                val publicTables = repo.availability(venue, "2030-01-09T20:00", 2)
+                assertTrue(publicTables.enabled)
+                assertEquals("AVAILABLE", publicTables.tables.first().state)
+                assertFailsWith<SeatingConflictException> {
+                    bookings.updateByVenue(first.id, venue, BookingStatus.CONFIRMED, actorUserId = OWNER)
+                }
+                val addressed =
+                    repo.guestBooking(
+                        venue,
+                        1003,
+                        cmd("GUEST_BOOKING").copy(tableId = tables[1], localStart = "2030-01-09T20:00", partySize = 2),
+                    )
+                assertEquals(tables[1], bookings.findByVenue(addressed.id, venue)?.tableId)
+                val concurrent =
+                    coroutineScope {
+                        listOf(first.id, second.id).map { bookingId ->
+                            async(Dispatchers.IO) {
+                                runCatching {
+                                    bookings.updateByVenue(
+                                        bookingId,
+                                        venue,
+                                        BookingStatus.CONFIRMED,
+                                        actorUserId = OWNER,
+                                        tableId = tables[0],
+                                        seatingRevision = 0,
+                                    )
+                                }
+                            }
+                        }.map { it.await() }
+                    }
+                assertEquals(1, concurrent.count { it.getOrNull()?.status == BookingStatus.CONFIRMED })
+                assertEquals(1, concurrent.count { it.exceptionOrNull() is SeatingConflictException })
+                val winner = concurrent.single { it.isSuccess }.getOrThrow()!!
+                val pending = listOf(first.id, second.id).single { it != winner.id }
+                assertEquals(BookingStatus.PENDING, bookings.findByVenue(pending, venue)?.status)
+                assertNull(bookings.findByVenue(pending, venue)?.tableId)
+                val rules = repo.state(venue, OWNER).rules
+                repo.command(
+                    venue,
+                    OWNER,
+                    cmd("RULES").copy(
+                        revision = rules.revision,
+                        rules = rules.copy(usePlan = false, guestTableChoice = false),
+                    ),
+                )
+                assertEquals(tables[0], bookings.findByVenue(winner.id, venue)?.tableId)
+                assertEquals(tables[1], bookings.findByVenue(addressed.id, venue)?.tableId)
+                val afterDisable = request("2030-01-10T20:00")
+                bookings.updateByVenue(
+                    afterDisable.id,
+                    venue,
+                    BookingStatus.CHANGED,
+                    start("2030-01-10T21:00"),
+                    actorUserId = OWNER,
+                )
+                assertNull(bookings.markSeated(venue, afterDisable.id, STAFF))
+                bookings.updateByVenue(afterDisable.id, venue, BookingStatus.CONFIRMED, actorUserId = OWNER)
+                val attendance = bookings.markSeated(venue, afterDisable.id, STAFF)
+                assertEquals(BookingStatus.SEATED, attendance?.status)
+                assertNull(attendance?.tableId)
+                val activeClock = java.time.Clock.fixed(winner.scheduledAt, java.time.ZoneOffset.UTC)
+                val physical = SeatingRepository(ds, clock = activeClock)
+                val seat = cmd("SEAT").copy(bookingId = winner.id, revision = 1, tableId = tables[0])
+                assertEquals(physical.command(venue, STAFF, seat), physical.command(venue, STAFF, seat))
+                assertEquals(1, physical.state(venue, OWNER).tables.count { it.seating != null })
+            }
+        }
+
+    @Test
+    fun `unlimited overnight uses service closing and open booking stays unassigned on current schema`() =
+        runBlocking<Unit> {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val (venue, tables) = seedSeating(ds)
+                val repo = SeatingRepository(ds, clock = seatingClock)
+                val bookings = GuestBookingRepository(ds)
+                val rule = repo.state(venue, OWNER).rules
+                repo.command(
+                    venue,
+                    OWNER,
+                    cmd("RULES").copy(
+                        revision = rule.revision,
+                        rules = rule.copy(limitDuration = false, bufferMinutes = 10),
+                    ),
+                )
+                val overnight = bookings.create(venue, 1003, Instant.parse("2030-01-07T22:00:00Z"), 2, null)
+                assertEquals(Instant.parse("2030-01-07T23:00:00Z"), overnight.agreedEndAt)
+                ds.connection.use { c ->
+                    c.write(
+                        "UPDATE venue_booking_hours SET opens_at = TIME '00:00', closes_at = TIME '00:00' " +
+                            "WHERE venue_id = ?",
+                        venue,
+                    )
+                }
+                val open = bookings.create(venue, 1003, Instant.parse("2030-01-08T17:00:00Z"), 2, null)
+                val assign = cmd("ASSIGN_BOOKING_TABLE").copy(id = open.id, revision = 0, tableId = tables[0])
+                assertNull(open.agreedEndAt)
+                val error = assertFailsWith<SeatingConflictException> { repo.command(venue, OWNER, assign) }
+                assertContains(error.message.orEmpty(), "Открытую бронь пока нельзя закрепить")
+                assertNull(bookings.findByVenue(open.id, venue)?.tableId)
+                assertNull(bookings.findByVenue(open.id, venue)?.agreedEndAt)
+                val earlier = offline(tables[0], "2030-01-08T18:00").copy(localEnd = "2030-01-08T19:50")
+                repo.command(venue, STAFF, earlier)
+                assertFailsWith<SeatingConflictException> {
+                    repo.command(venue, STAFF, offline(tables[0], "2030-01-09T20:00"))
+                }
+                assertEquals(
+                    BookingStatus.CONFIRMED,
+                    bookings.updateByVenue(open.id, venue, BookingStatus.CONFIRMED, actorUserId = OWNER)?.status,
+                )
+                ds.connection.use { c ->
+                    c.write(
+                        """
+                        INSERT INTO venue_booking_hours_overrides (venue_id, service_date, opens_at, closes_at, is_closed)
+                        VALUES (?, DATE '2030-01-24', TIME '00:00', TIME '00:00', TRUE)
+                        """.trimIndent(),
+                        venue,
+                    )
+                }
+                val approachingClosure = bookings.create(venue, 1003, Instant.parse("2030-01-12T17:00:00Z"), 2, null)
+                assertEquals(Instant.parse("2030-01-23T21:00:00Z"), approachingClosure.agreedEndAt)
+            }
+        }
+
     @Test
     fun `table only assignment preserves agreed booking and denies conflicts and foreign targets`() =
         runBlocking<Unit> {
@@ -102,7 +272,7 @@ class SeatingReviewFixPostgresTest {
                 ds.connection.use { it.write("UPDATE bookings SET agreed_end_at = NULL WHERE id = ?", unassigned.id) }
                 val legacy = fullRow(ds, "bookings", unassigned.id)
                 val agreementError = assertFailsWith<SeatingConflictException> { repo.command(venue, OWNER, tooSmall) }
-                assertContains(agreementError.message.orEmpty(), "не согласовано окончание")
+                assertContains(agreementError.message.orEmpty(), "нет сохранённого окончания")
                 assertEquals(legacy, fullRow(ds, "bookings", unassigned.id))
             }
         }
