@@ -18296,7 +18296,7 @@ for (const lostResponse of [false, true]) test(`venue booking mobile confirms an
     id: 701, tableId: null, scheduledAt: booking.scheduledAt, agreedEndAt: null,
     partySize: booking.partySize, status: 'PENDING', source: 'GUEST', revision: 4, displayNumber: 12
   }
-  const table = { id: 30, number: 3, capacity: 4, active: true, state: 'AVAILABLE' }
+  const table = { id: 30, number: 3, capacity: null, active: true, state: 'AVAILABLE' }
   await page.route('**/api/venue/1/hall', route => route.fulfill(jsonResponse({
     venueId: 1, timezone: 'Europe/Moscow', rules: { usePlan: true, guestTableChoice: true },
     halls: [], tables: [table], bookings: [booking.status === 'confirmed' ? { ...addressed, status: 'CONFIRMED', tableId: 30 } : addressed]
@@ -18318,6 +18318,8 @@ for (const lostResponse of [false, true]) test(`venue booking mobile confirms an
   const confirm = editor.getByRole('button', { name: 'Назначить стол и подтвердить бронь' })
   await expect(confirm).toBeDisabled()
   await editor.getByLabel('Стол для гостей').selectOption('30')
+  await expect(editor).toContainText('Вместимость не настроена.')
+  await expect(confirm).toBeEnabled()
   const posted = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/bookings/701/confirm?'))
   await confirm.click()
   const request = new URL((await posted).url())

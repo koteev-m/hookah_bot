@@ -242,7 +242,8 @@ not a missing second CRUD feature (`VENUE-TABLE-CRUD-001`).
 references survive renaming, hall assignment and marker movement. Existing tables keep NULL
 capacity and appear under «Без зала»; NULL is shown as «неизвестно», never an invented capacity.
 Tables and halls are deactivated, not deleted. Active seating, unresolved reservations and legacy
-active sessions/orders must be resolved before deactivation or incompatible capacity changes.
+active sessions/orders must be resolved before deactivation. Capacity is informational for
+staff, and editing it preserves existing reservations and seating.
 
 Navigation and permissions:
 

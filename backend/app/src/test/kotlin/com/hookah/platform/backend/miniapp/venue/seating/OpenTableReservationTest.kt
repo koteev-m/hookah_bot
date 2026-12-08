@@ -61,10 +61,49 @@ class OpenTableReservationTest {
         assertEquals(guestReserved, repo.guestBooking(venue, 1003, addressed))
         assertEquals(tables[0], bookings.findByVenue(guestReserved.id, venue)?.tableId)
         assertNull(bookings.findByVenue(guestReserved.id, venue)?.agreedEndAt)
+        val guestRecord = assertNotNull(bookings.findByVenue(guestReserved.id, venue))
+        val beforeGuestEdit = sideEffectCounts(ds)
+        assertFailsWith<SeatingConflictException> {
+            bookings.updateByGuest(guestRecord.id, venue, 1003, guestRecord.scheduledAt, 5, null)
+        }
+        assertEquals(guestRecord, bookings.findByVenue(guestRecord.id, venue))
+        assertEquals(beforeGuestEdit, sideEffectCounts(ds))
         assertEquals(
             BookingStatus.CONFIRMED,
             bookings.updateByVenue(guestReserved.id, venue, BookingStatus.CONFIRMED, actorUserId = OWNER)?.status,
         )
+        for ((tableId, capacity) in listOf(tables[1] to null, tables[2] to 1)) {
+            val table = repo.state(venue, OWNER).tables.single { it.id == tableId }
+            repo.command(
+                venue,
+                OWNER,
+                cmd("TABLE").copy(
+                    id = table.id,
+                    revision = table.revision,
+                    number = table.number,
+                    capacity = capacity,
+                    hallId = table.hallId,
+                    layout = table.layout,
+                ),
+            )
+        }
+        val guestAvailability = repo.availability(venue, "2030-01-09T20:00", 2)
+        val guestReasons = guestAvailability.tables.associate { it.id to it.reason }
+        assertEquals("Вместимость не настроена.", guestReasons[tables[1]])
+        assertEquals("Недостаточно мест. Выберите более вместительный стол.", guestReasons[tables[2]])
+        val beforeRejectedChoices = sideEffectCounts(ds)
+        for (tableId in tables.drop(1)) {
+            val error =
+                assertFailsWith<SeatingConflictException> {
+                    repo.guestBooking(
+                        venue,
+                        1003,
+                        cmd("GUEST_BOOKING").copy(localStart = "2030-01-09T20:00", tableId = tableId, partySize = 2),
+                    )
+                }
+            assertEquals(guestReasons[tableId], error.message)
+        }
+        assertEquals(beforeRejectedChoices, sideEffectCounts(ds))
 
         suspend fun request(
             start: String,
@@ -153,6 +192,18 @@ class OpenTableReservationTest {
         assertNull(preserved.agreedEndAt)
         assertEquals(tables[2], preserved.tableId)
         assertEquals(BookingStatus.PENDING, preserved.status)
+        val commentOnly =
+            bookings.updateByGuest(
+                preserved.id,
+                venue,
+                1003,
+                preserved.scheduledAt,
+                preserved.partySize,
+                "Synthetic note",
+            )
+        assertEquals(tables[2], commentOnly?.tableId)
+        assertEquals(preserved.partySize, commentOnly?.partySize)
+        assertNull(commentOnly?.agreedEndAt)
         val committed = sideEffectCounts(ds)
         assertNull(confirm(winner.id, tables[1]))
         assertEquals(committed, sideEffectCounts(ds))

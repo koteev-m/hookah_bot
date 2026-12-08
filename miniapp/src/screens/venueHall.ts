@@ -906,6 +906,12 @@ export function renderVenueHall(options: Options) {
     link.href = `#/hall?${params}`
     return link
   }
+  function capacityNotice(table: HallTable | undefined, partySize: number | null): string {
+    if (!table) return ''
+    if (table.capacity == null) return 'Вместимость не настроена.'
+    if (partySize != null && partySize > table.capacity) return `Гостей больше, чем указано мест: ${partySize} / ${table.capacity}.`
+    return ''
+  }
   function assignmentForm(booking: TableBooking) {
     const result = assignmentAvailability
     const revision = result?.bookingRevision ?? booking.revision
@@ -929,8 +935,8 @@ export function renderVenueHall(options: Options) {
     const tables = result.tables
     const settings = el('a', { className: 'button-secondary venue-booking-link', text: 'Открыть настройки столов' })
     settings.href = '#/hall-settings'
-    if (!tables.some(table => table.capacity != null)) {
-      append(form, el('p', { text: 'Нет активных столов с настроенной вместимостью. Настройте хотя бы один стол и вернитесь к брони.' }), settings, cancel)
+    if (!tables.length) {
+      append(form, el('p', { text: 'Нет действующих столов. Добавьте или включите стол и вернитесь к брони.' }), settings, cancel)
       return
     }
     const tableSelect = select('Стол для гостей', 'tableId', [['', 'Выберите стол'], ...tables.map(table => {
@@ -949,12 +955,10 @@ export function renderVenueHall(options: Options) {
       const selected = tables.find(table => String(table.id) === tableSelect.value)
       const reason = selected?.state === 'UNAVAILABLE' ? selected.reason ?? 'Стол недоступен на время брони. Выберите другой.'
         : !confirm && selected?.id === assigned?.id && selected != null ? 'Этот стол уже назначен. Для изменения выберите другой.' : ''
-      hint.textContent = reason
-      hint.hidden = !reason
-      settings.hidden = selected?.capacity != null
+      hint.textContent = reason || capacityNotice(selected, booking.partySize)
+      hint.hidden = !hint.textContent
       save.disabled = !selected || Boolean(reason || draft.conflict || draft.attempt || busy)
     }
-    if (tables.some(table => table.capacity == null)) cancel.before(settings)
     tableSelect.addEventListener('change', revalidateSettings)
     revalidateSettings()
   }
@@ -970,15 +974,9 @@ export function renderVenueHall(options: Options) {
     const tableHint = el('p')
     tableHint.setAttribute('role', 'status')
     form.append(tableHint)
-    const tableSettings = manages ? el('a', { text: 'Открыть настройки столов' }) : null
-    if (tableSettings) {
-      tableSettings.href = '#/hall-settings'
-      tableSettings.hidden = true
-      form.append(tableSettings)
-    }
     const local = (v: string | null) => v ? new Intl.DateTimeFormat('sv-SE', { timeZone: state!.timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(v)).replace(' ', 'T') : ''
     const start = seating ? null : input('Начало (время заведения)', 'localStart', local(booking?.scheduledAt ?? null), 'datetime-local')
-    const requiresEnd = focusedAction === 'terms' && booking?.agreedEndAt == null
+    const requiresEnd = focusedAction === 'terms' && booking?.agreedEndAt == null && booking?.tableId == null
     const end = input(requiresEnd ? 'Согласованное окончание' : 'Согласованное окончание (необязательно)',
       'localEnd', local(booking?.agreedEndAt ?? null), 'datetime-local')
     const party = input('Количество гостей', 'partySize', booking ? (booking.partySize == null ? '' : String(booking.partySize)) : '2', 'number')
@@ -1004,15 +1002,12 @@ export function renderVenueHall(options: Options) {
       const selected = tables.find(t => String(t.id) === tableSelect.value)
       const hall = selected?.hallId == null ? null : current.halls.find(h => h.id === selected.hallId)
       const reason = selected && (!selected.active || (selected.hallId != null && !hall?.active)) ? 'Стол или зал отключён. Выберите другой стол.'
-        : selected && selected.capacity == null ? 'Вместимость не настроена. Выберите другой стол или настройте число мест в разделе «Залы и столы».'
-        : selected?.capacity != null && Number(party.value) > selected.capacity ? 'Недостаточно мест. Выберите более вместительный стол.'
         : (seating || booking) && !selected ? 'Выберите стол для гостей.'
         : !seating && current.rules.guestTableChoice && !selected ? 'Выберите стол. Это требуется при включённом гостевом выборе на схеме.'
         : requiresEnd && !end.value ? 'Укажите согласованное время окончания.'
         : ''
-      if (tableSettings) tableSettings.hidden = !selected || selected.capacity != null
-      tableHint.textContent = reason
-      tableHint.hidden = !reason
+      tableHint.textContent = reason || capacityNotice(selected, Number(party.value))
+      tableHint.hidden = !tableHint.textContent
       save.disabled = Boolean(reason || draft.conflict || draft.attempt || busy)
     }
     tableSelect.addEventListener('change', explainTableChoice)

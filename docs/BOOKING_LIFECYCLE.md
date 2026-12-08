@@ -53,16 +53,20 @@ guest table choice is enabled, guests can request a specific table or select Â«Ð
 equivalent to the unassigned option. Pending unassigned applications leave the public plan and
 availability usable. Enabling the mode requires resolving confirmed unassigned commitments.
 With the mode enabled, an unassigned application is confirmed with a selected table in Mini App
-in one transaction. The save revalidates the booking revision, membership, capacity and interval.
+in one transaction. The save revalidates the booking revision, membership, and interval.
+Capacity is enforced when guests choose a table, move an addressed booking to a different time,
+or increase its party size. Staff can use an active table in their venue
+without a plan or marker. Capacity is advisory for manual booking, assignment, confirmation
+with a table, and seating operations.
 With the mode disabled, confirmation and arrival can proceed without a table, even if the venue
 previously used the plan or has other addressed bookings. Existing assignments remain protected.
 
 Manual submit creates CONFIRMED without Telegram registration or a second guest confirmation.
 Unassigned arrival records the visit without creating a table seating, QR session, order or tab.
 Arrival at an assigned table keeps the existing physical checks. Offline visits remain anonymous.
-An unsuccessful change preserves the original booking and interval. Missing legacy party size
-must be explicitly entered before staff can guarantee a table. Ordinary bookings use the existing
-guest schedule and authorization requirements.
+An unsuccessful change preserves the original booking and interval. Assigning a table and recording
+physical seating still require a guest count. Ordinary bookings use the existing guest schedule and
+authorization requirements.
 
 The existing `arrival_deadline_at`/hold and expiry worker remain authoritative (runtime fallback:
 30 minutes). No new selection TTL exists. A deadline alone does not silently release a table:

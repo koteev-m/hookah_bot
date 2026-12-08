@@ -141,8 +141,8 @@ class SeatingRepository(
                                 c,
                                 venue,
                                 table.id,
-                                party,
                                 interval,
+                                guestPartySize = party,
                             )
                         }
                     table.copy(
@@ -183,10 +183,10 @@ class SeatingRepository(
                 bookings(c, venue).firstOrNull { it.id == bookingId && it.status in reservingStatuses }
                     ?: throw NotFoundException()
             val interval = bookingAssignmentInterval(c, venue, booking, readSeatingRules(c, venue))
-            val guests = party(booking.partySize)
+            party(booking.partySize)
             val candidates =
                 tables(c, venue).filter { it.active }.map { table ->
-                    val reason = availabilityReason(c, venue, table.id, guests, interval, booking.id)
+                    val reason = availabilityReason(c, venue, table.id, interval, booking.id)
                     table.copy(state = if (reason == null) "AVAILABLE" else "UNAVAILABLE", reason = reason)
                 }
             TableAvailability(
@@ -420,22 +420,6 @@ class SeatingRepository(
             invalid("Выберите действующий зал своего заведения.")
         }
         if (cmd.active == false) requireNoObligations(c, table.id)
-        val maxParty =
-            c.rows(
-                """
-                SELECT MAX(party_size) FROM bookings WHERE table_id = ? AND status IN
-                ('PENDING','CONFIRMED','CHANGED')
-                """.trimIndent(),
-                table.id,
-            ) {
-                it.getInt(1)
-            }.single()
-        val seatedParty = currentSeatings(c, venue).filter { it.tableId == table.id }.maxOfOrNull { it.partySize } ?: 0
-        if (maxOf(maxParty, seatedParty) > (cmd.capacity ?: 0)) {
-            conflict(
-                "Вместимость не может стать меньше действующих обязательств.",
-            )
-        }
         if (tables(
                 c,
                 venue,
@@ -569,7 +553,13 @@ class SeatingRepository(
             }
         if (table != null) {
             lockTables(c, venue, listOf(table))
-            availabilityReason(c, venue, table, party, interval)?.let(::conflict)
+            availabilityReason(
+                c,
+                venue,
+                table,
+                interval,
+                guestPartySize = party.takeIf { guest != null },
+            )?.let(::conflict)
         }
         val name =
             if (guest == null) {
@@ -698,7 +688,6 @@ class SeatingRepository(
             c,
             venue,
             table,
-            party(cmd.partySize ?: booking.partySize),
             interval,
             booking.id,
         )?.let(::conflict)
@@ -771,7 +760,8 @@ class SeatingRepository(
     ) {
         lockTables(c, venue, listOfNotNull(table, booking.tableId))
         val interval = bookingAssignmentInterval(c, venue, booking, rules)
-        availabilityReason(c, venue, table, party(booking.partySize), interval, booking.id)?.let(::conflict)
+        party(booking.partySize)
+        availabilityReason(c, venue, table, interval, booking.id)?.let(::conflict)
     }
 
     private fun bookingAssignmentInterval(
@@ -898,7 +888,7 @@ class SeatingRepository(
         ) {
             conflict("Найден заказ без сеанса. Завершите его штатным действием перед сверкой посадки.")
         }
-        availabilityReason(c, venue, table, party, interval, booking?.id, reconciledSession = legacy)?.let(::conflict)
+        availabilityReason(c, venue, table, interval, booking?.id, reconciledSession = legacy)?.let(::conflict)
         val session =
             legacy ?: c.insert(
                 """
@@ -1009,7 +999,6 @@ class SeatingRepository(
             c,
             venue,
             seat.tableId,
-            seat.partySize,
             interval.copy(start = maxOf(interval.start, tableArrival)),
             seat.bookingId,
             seat.id,
@@ -1095,7 +1084,7 @@ class SeatingRepository(
                 allowOpenEnd = true,
                 preserveOpenEnd = end == null,
             )
-        availabilityReason(c, venue, target, seat.partySize, interval, seat.bookingId, seat.id)?.let(::conflict)
+        availabilityReason(c, venue, target, interval, seat.bookingId, seat.id)?.let(::conflict)
         // Locks follow table -> session -> tab -> order; closed financial snapshots are never rewritten.
         lockSeatingContext(c, seat.tableSessionId)
         c.rows(
@@ -1281,11 +1270,11 @@ class SeatingRepository(
         c: Connection,
         venue: Long,
         tableId: Long,
-        party: Int,
         interval: AgreedInterval,
         skipBooking: Long? = null,
         skipSeating: Long? = null,
         reconciledSession: Long? = null,
+        guestPartySize: Int? = null,
     ): String? {
         val table = tables(c, venue).singleOrNull { it.id == tableId } ?: return "Стол не найден в этом заведении."
         if (!table.active || table.hallId != null &&
@@ -1295,11 +1284,9 @@ class SeatingRepository(
         ) {
             return "Стол или зал отключён."
         }
-        if (table.capacity == null) {
-            return "Вместимость не настроена."
-        }
-        if (party > table.capacity) {
-            return "Недостаточно мест. Выберите более вместительный стол."
+        if (guestPartySize != null) {
+            val capacity = table.capacity ?: return "Вместимость не настроена."
+            if (guestPartySize > capacity) return "Недостаточно мест. Выберите более вместительный стол."
         }
         val end = interval.end ?: Instant.MAX
         val active = currentSeatings(c, venue).filter { it.tableId == tableId && it.id != skipSeating }
