@@ -18,7 +18,7 @@ async function mount(page: Page, mode = 'work', role = 'OWNER', venue = 1, navig
     const module = await import(path)
     Reflect.get(window, 'hallDispose')?.()
     Reflect.set(window, 'hallDispose', module.renderVenueHall({ root: document.querySelector('#test-root'), backendUrl: location.origin, venueId: venue, userId: user, mode,
-      access: { venueId: venue, role, permissions: ['TABLE_VIEW', 'BOOKING_VIEW', 'BOOKING_MANUAL_CREATE', 'SEATING_OPERATE'] } }))
+      access: { venueId: venue, role, permissions: ['TABLE_VIEW', 'BOOKING_VIEW', 'BOOKING_MANUAL_CREATE', 'SEATING_OPERATE', 'ORDER_QUEUE_VIEW'] } }))
   }, { mode, role, venue, user })
 }
 async function api(page: Page, state: HallState, mutate?: (cmd: SeatingCommand) => void) {
@@ -166,7 +166,7 @@ test('table assignment permits low capacity and still handles period conflicts a
   booking.tableId = null
   booking.agreedEndAt = null
   await mount(page, 'work', 'OWNER', 1, true, 1001, hash)
-  await expect(editor).toContainText('Без фиксированного окончания')
+  await expect(editor).toContainText('Условия окончания неизвестны')
   await expect(editor.getByRole('link', { name: 'Открыть условия брони' })).toHaveAttribute('href', /bookingAction=terms$/)
   await expect(save).toHaveCount(0)
   state.tables[2].capacity = 4
@@ -197,7 +197,7 @@ test('assigned booking arrival works with no capacity or fewer places than guest
     const seat = editor.getByRole('button', { name: 'Подтвердить посадку' })
     await expect(seat).toBeEnabled()
     await seat.click()
-    await expect(page).toHaveURL(/#\/bookings\?bookingId=1&bookingVenue=1$/)
+    await expect(page).toHaveURL(/#\/hall\?bookingVenue=1&visitBookingId=1$/)
   }
   expect(sent).toHaveLength(2)
   for (const command of sent) {
@@ -205,6 +205,99 @@ test('assigned booking arrival works with no capacity or fewer places than guest
     expect(command).not.toHaveProperty('partySize')
     expect(command).not.toHaveProperty('localEnd')
   }
+})
+
+test('current visit stays visible after arrival and can be seated or finished', async ({ page }) => {
+  const state = structuredClone(wire.booked) as HallState
+  const booking = state.bookings[0]
+  booking.status = 'CONFIRMED'
+  const table = state.tables.find(t => t.id === booking.tableId)!
+  table.capacity = null
+  const arrivedAt = '2030-01-07T15:30:00Z'
+  const commands = await api(page, state, command => {
+    if (command.action === 'ARRIVE') {
+      booking.status = 'SEATED'
+      booking.revision++
+      state.visits = [{
+        id: 42, bookingId: booking.id, bookingNumber: booking.displayNumber ?? null, guestName: 'Гость',
+        partySize: booking.partySize, arrivedAt, reservedTableId: booking.tableId,
+        seating: null, activeOrderId: null, activeCallIds: []
+      }]
+    }
+    if (command.action === 'SEAT') {
+      state.visits![0].seating = {
+        id: 35, tableId: table.id, visitId: 42, tableSessionId: 70, bookingId: booking.id,
+        partySize: 2, startedAt: '2030-01-07T16:00:00Z', agreedEndAt: booking.agreedEndAt, revision: 0
+      }
+    }
+    if (command.action === 'RELEASE') state.visits = []
+  })
+  const editor = page.locator('.hall-editor')
+  await mount(page, 'work', 'STAFF', 1, true, 1002, `#/hall?bookingId=${booking.id}&bookingVenue=1&bookingAction=seat`)
+  await editor.getByRole('button', { name: 'Отметить приход без посадки' }).click()
+  await expect(page).toHaveURL(/visitBookingId=1$/)
+  await mount(page, 'work', 'STAFF', 1, false, 1002)
+  const visit = page.locator('[data-hall-visit-id="42"]')
+  await expect(visit).toBeFocused()
+  await expect(visit).toContainText('ожидает посадки')
+  await visit.getByRole('button', { name: 'Посадить гостей' }).click()
+  await expect(editor.getByRole('heading', { name: 'Посадка гостей' })).toBeFocused()
+  await expect(visit.locator('xpath=following-sibling::*[1]')).toHaveClass(/hall-editor/)
+  await expect(editor.getByRole('checkbox')).toHaveCount(0)
+  await editor.getByLabel('Стол для гостей').selectOption(String(table.id))
+  await editor.getByRole('button', { name: 'Подтвердить посадку' }).click()
+  await expect(visit).toContainText('посадка:')
+  await expect(visit).toContainText('Приход: 07.01.2030, 18:30')
+  state.visits![0].activeOrderId = 71
+  state.visits![0].activeCallIds = [9]
+  await page.getByRole('button', { name: 'Обновить доступность' }).click()
+  await expect(visit.getByRole('link', { name: 'Открыть заказ' })).toHaveAttribute('href', /orders\/71\?hallVisitId=42/)
+  await expect(visit.getByRole('link', { name: 'Открыть активные вызовы' })).toHaveAttribute('href', '#/calls?callId=9')
+  await expect(visit.getByRole('button', { name: 'Гости ушли' })).toHaveCount(0)
+  state.visits![0].activeOrderId = null
+  state.visits![0].activeCallIds = []
+  await page.getByRole('button', { name: 'Обновить доступность' }).click()
+  page.once('dialog', dialog => dialog.accept())
+  await visit.getByRole('button', { name: 'Гости ушли' }).click()
+  await expect(visit).toHaveCount(0)
+  expect(commands.map(command => command.action)).toEqual(['ARRIVE', 'SEAT', 'RELEASE'])
+  expect(commands[1]).toMatchObject({ bookingId: booking.id, tableId: table.id, revision: booking.revision })
+  expect(commands[1]).not.toHaveProperty('localEnd')
+  expect(commands[1]).not.toHaveProperty('partySize')
+})
+
+test('uncertain departure can only retry the same visit', async ({ page }) => {
+  const state = initial()
+  state.visits = [42, 43].map(id => ({
+    id, bookingId: null, bookingNumber: null, guestName: `Компания ${id}`, partySize: 2,
+    arrivedAt: '2030-01-07T15:00:00Z', reservedTableId: null, seating: null, activeOrderId: null, activeCallIds: []
+  }))
+  await api(page, state)
+  const sent: SeatingCommand[] = []
+  await page.route('**/api/venue/1/hall/commands', async route => {
+    const command: SeatingCommand = route.request().postDataJSON()
+    sent.push(command)
+    state.visits = state.visits!.filter(visit => visit.id !== command.id)
+    if (sent.length === 1) await route.abort('failed')
+    else await route.fulfill({ json: { id: command.id, revision: 0 } })
+  })
+  await mount(page, 'work', 'STAFF')
+  const depart = async (id: number) => {
+    const visit = page.locator(`[data-hall-visit-id="${id}"]`)
+    await visit.getByText('Действия', { exact: true }).click()
+    page.once('dialog', dialog => dialog.accept())
+    await visit.getByRole('button', { name: 'Гости ушли' }).click()
+  }
+  await depart(42)
+  const retry = page.getByRole('button', { name: 'Проверить результат повтором' })
+  await expect(retry).toBeVisible()
+  await depart(43)
+  expect(sent).toHaveLength(1)
+  await retry.click()
+  await expect(page.locator('[data-hall-visit-id="42"]')).toHaveCount(0)
+  await expect(page.locator('[data-hall-visit-id="43"]')).toBeVisible()
+  expect(sent).toEqual([sent[0], sent[0]])
+  expect(sent[0]).toMatchObject({ action: 'LEAVE_VISIT', id: 42 })
 })
 
 test('manual booking keeps input and uses one key after lost response and reload', async ({ page }) => {

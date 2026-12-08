@@ -2,6 +2,8 @@ package com.hookah.platform.backend.miniapp.venue.seating
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
+import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import kotlinx.coroutines.Dispatchers
@@ -68,13 +70,15 @@ class SeatingRepository(
         val bookings = bookings(c, venue)
         val rules = readSeatingRules(c, venue)
         val seatings = currentSeatings(c, venue).associateBy { it.tableId }
+        val visits = operationalVisits(c, venue, seatings.values.associateBy { it.visitId })
+        val waiting = visits.filter { it.seating == null }.mapNotNull { it.bookingId }.toSet()
         val tables =
             tables(c, venue).map { table ->
                 val seat = seatings[table.id]
                 val reconciliation = seat == null && needsReconciliation(c, table.id)
                 val next =
                     bookings
-                        .filter { it.tableId == table.id && it.status != "SEATED" }
+                        .filter { it.tableId == table.id && (it.status != "SEATED" || it.id in waiting) }
                         .minByOrNull { it.scheduledAt }
                 val overdue = seat?.agreedEndAt?.let { Instant.parse(it) <= clock.instant() } == true
                 val preparing = preparationUntil(c, venue, table.id, clock.instant(), null, rules.bufferMinutes)
@@ -110,7 +114,93 @@ class SeatingRepository(
             tables,
             bookings,
             bookings.count { it.tableId == null && it.status in reservingStatuses },
+            visits = visits,
         )
+    }
+
+    private fun operationalVisits(
+        c: Connection,
+        venue: Long,
+        seats: Map<Long, SeatingDto>,
+    ): List<OperationalVisit> =
+        c.rows(
+            """
+            SELECT v.id, v.booking_id, b.display_number, COALESCE(b.offline_guest_name,u.guest_display_name) AS guest_name,
+                   b.party_size, b.table_id, COALESCE(v.operational_arrived_at,s.started_at) AS arrived_at,
+                   (SELECT MIN(o.id) FROM orders o WHERE o.venue_id=v.venue_id
+                    AND o.table_session_id=s.table_session_id AND o.status='ACTIVE') AS order_id
+            FROM visits v LEFT JOIN bookings b ON b.id=v.booking_id AND b.venue_id=v.venue_id
+            LEFT JOIN users u ON u.telegram_user_id=v.user_id
+            LEFT JOIN table_seatings s ON s.visit_id=v.id AND s.venue_id=v.venue_id AND s.released_at IS NULL
+            WHERE v.venue_id=? AND (s.id IS NOT NULL OR
+                (v.operational_arrived_at IS NOT NULL AND v.operational_ended_at IS NULL))
+            ORDER BY arrived_at, v.id
+            """.trimIndent(),
+            venue,
+        ) { rs ->
+            val id = rs.getLong("id")
+            val seat = seats[id]
+            OperationalVisit(
+                id, rs.longOrNull("booking_id"), rs.intOrNull("display_number"), rs.getString("guest_name"),
+                seat?.partySize ?: rs.intOrNull("party_size"), rs.instant("arrived_at")!!.toString(),
+                rs.longOrNull("table_id"), seat, rs.longOrNull("order_id"),
+                if (seat == null) {
+                    emptyList()
+                } else {
+                    c.rows(
+                        "SELECT id FROM staff_calls WHERE venue_id=? AND table_session_id=? " +
+                            "AND status IN ('NEW','ACK') ORDER BY id",
+                        venue,
+                        seat.tableSessionId,
+                    ) { it.getLong(1) }
+                },
+            )
+        }
+
+    private fun arrive(
+        c: Connection,
+        venue: Long,
+        cmd: SeatingCommand,
+    ): SeatingResult {
+        val bookingId = cmd.bookingId ?: throw NotFoundException()
+        val now = clock.instant()
+        val updated =
+            c.write(
+                """
+                UPDATE bookings SET status='SEATED', seated_at=?, updated_at=CURRENT_TIMESTAMP,
+                    seating_revision=seating_revision+1
+                WHERE id=? AND venue_id=? AND status='CONFIRMED'
+                """.trimIndent(),
+                now,
+                bookingId,
+                venue,
+            )
+        if (updated != 1) conflict("Отметка прихода доступна только для подтверждённой брони.")
+        GuestBookingRepository(dataSource).cancelPendingReminders(c, bookingId)
+        val visit = checkNotNull(VisitRepository(dataSource).recordBookingSeatedVisit(c, bookingId, now, false))
+        c.write("UPDATE visits SET operational_arrived_at=? WHERE id=? AND venue_id=?", now, visit.id, venue)
+        return SeatingResult(visit.id)
+    }
+
+    private fun leaveUnseated(
+        c: Connection,
+        venue: Long,
+        cmd: SeatingCommand,
+    ): SeatingResult {
+        val id = cmd.id ?: throw NotFoundException()
+        val updated =
+            c.write(
+                """
+                UPDATE visits SET operational_ended_at=?
+                WHERE id=? AND venue_id=? AND operational_arrived_at IS NOT NULL
+                    AND operational_ended_at IS NULL AND table_session_id IS NULL
+                """.trimIndent(),
+                clock.instant(),
+                id,
+                venue,
+            )
+        if (updated != 1) conflict("Посещение уже завершено или требует освобождения стола.")
+        return SeatingResult(id)
     }
 
     suspend fun availability(
@@ -247,6 +337,8 @@ class SeatingRepository(
                         "MANUAL_BOOKING" -> createBooking(c, venue, null, actor, command, rules)
                         "ASSIGN_BOOKING", "ASSIGN_BOOKING_TABLE" ->
                             assignBooking(c, venue, actor, command, rules, bookingTimeChanged)
+                        "ARRIVE" -> arrive(c, venue, command)
+                        "LEAVE_VISIT" -> leaveUnseated(c, venue, command)
                         "SEAT" -> {
                             // Legacy arrival has no client version. Resolve it under the same booking lock;
                             // keep its original payload stable for exact replay of an already committed arrival.
@@ -477,7 +569,7 @@ class SeatingRepository(
         if (rules.guestTableChoice && rules.usePlan) {
             if ((!old.usePlan || !old.guestTableChoice) &&
                 bookings(c, venue).any {
-                    it.tableId == null && it.status == "CONFIRMED"
+                    it.tableId == null && it.status in setOf("CONFIRMED", "SEATED")
                 }
             ) {
                 conflict("Назначьте столы подтверждённым броням перед включением гостевого выбора.")
@@ -660,8 +752,10 @@ class SeatingRepository(
             cmd.localEnd?.let { localInstant(it, seatingZone(c, venue)) } ?: booking.agreedEndAt?.let { old ->
                 Instant.parse(old).plus(Duration.between(Instant.parse(booking.scheduledAt), start))
             }
-        val existingOpen =
-            booking.agreedEndAt == null && (booking.tableId != null || hasAgreedOpenPeriod(c, booking.id))
+        val existingOpen = booking.agreedEndAt == null && booking.openPeriodAgreed
+        if (end == null && !existingOpen) {
+            conflict("У этой записи нет сохранённого окончания. Укажите согласованное окончание.")
+        }
         val appliedRules =
             if (booking.agreedEndAt == null && !existingOpen) {
                 rules
@@ -774,14 +868,13 @@ class SeatingRepository(
         val start = Instant.parse(booking.scheduledAt)
         val end = booking.agreedEndAt?.let(Instant::parse)
         val snapshot = snapshotRules(c, "bookings", booking.id, rules)
-        if (end == null && (booking.tableId != null || hasAgreedOpenPeriod(c, booking.id))) {
+        if (end == null && booking.openPeriodAgreed) {
             return savedOpenBookingInterval(c, venue, start, snapshot)
         }
-        val interval = reservationInterval(c, venue, start, snapshot, end, explicitShort = true)
-        if (end == null && interval.end != null) {
+        if (end == null) {
             conflict("У этой записи нет сохранённого окончания. Для гарантии стола уточните условия брони.")
         }
-        return interval
+        return reservationInterval(c, venue, start, snapshot, end, explicitShort = true)
     }
 
     private fun seat(
@@ -804,7 +897,18 @@ class SeatingRepository(
                     id ->
                 bookings(c, venue).singleOrNull { it.id == id } ?: throw NotFoundException()
             }
-        if (booking != null && booking.status != "CONFIRMED") {
+        val arrivedVisit =
+            booking?.let {
+                c.rows(
+                    """
+                    SELECT id FROM visits WHERE venue_id=? AND booking_id=? AND operational_arrived_at IS NOT NULL
+                      AND operational_ended_at IS NULL AND table_session_id IS NULL FOR UPDATE
+                    """.trimIndent(),
+                    venue,
+                    it.id,
+                ) { rs -> rs.getLong(1) }.singleOrNull()
+            }
+        if (booking != null && booking.status != "CONFIRMED" && arrivedVisit == null) {
             conflict(
                 "Посадка доступна только для подтверждённой брони.",
             )
@@ -822,8 +926,13 @@ class SeatingRepository(
             }
         }
         val table = cmd.tableId ?: booking?.tableId ?: invalid("Выберите стол для посадки.")
-        if (booking?.tableId != null && booking.tableId != table) conflict("Сначала измените назначенный стол в брони.")
-        lockTables(c, venue, listOf(table))
+        if (booking?.tableId != null && booking.tableId != table) {
+            conflict("Сначала измените назначенный стол в брони.")
+        }
+        lockTables(c, venue, listOfNotNull(table, booking?.tableId))
+        if (arrivedVisit != null && cmd.reconcileLegacySession) {
+            conflict("Для текущего посещения выберите стол без прежнего активного сеанса.")
+        }
         val now = clock.instant()
         val end =
             if (booking?.agreedEndAt != null) {
@@ -836,7 +945,10 @@ class SeatingRepository(
         val appliedRules = if (booking == null) rules else snapshotRules(c, "bookings", booking.id, rules)
         val savedOpenPeriod =
             booking != null && end == null &&
-                (booking.tableId != null || hasAgreedOpenPeriod(c, booking.id))
+                booking.openPeriodAgreed
+        if (booking != null && end == null && !savedOpenPeriod) {
+            conflict("У этой записи нет сохранённого окончания. Для посадки уточните условия брони.")
+        }
         val interval =
             if (savedOpenPeriod) {
                 savedOpenBookingInterval(c, venue, now, appliedRules)
@@ -911,15 +1023,15 @@ class SeatingRepository(
         if (booking != null) {
             c.write(
                 """
-                UPDATE bookings SET status = 'SEATED', seated_at = ?, table_id = ?, agreed_end_at = ?, open_period_agreed = ?,
-                seating_revision = seating_revision + 1 WHERE id = ? AND status = 'CONFIRMED'
+                UPDATE bookings SET status='SEATED', seated_at=COALESCE(seated_at,?), table_id=?,
+                    seating_revision=seating_revision+1 WHERE id=? AND venue_id=?
                 """.trimIndent(),
                 now,
                 table,
-                interval.end,
-                interval.openPeriodAgreed,
                 booking.id,
+                venue,
             )
+            GuestBookingRepository(dataSource).cancelPendingReminders(c, booking.id)
         }
         val existingVisit = legacy?.let { reconcileVisit(c, venue, it, booking?.id, guest) }
         if (existingVisit != null && booking != null) {
@@ -933,7 +1045,7 @@ class SeatingRepository(
             )
         }
         val visit =
-            existingVisit ?: c.insert(
+            arrivedVisit ?: existingVisit ?: c.insert(
                 """
                 INSERT INTO visits(venue_id, user_id, booking_id, table_session_id, source, occurred_at,
                 service_date) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -946,6 +1058,16 @@ class SeatingRepository(
                 now,
                 java.sql.Date.valueOf(interval.date),
             )
+        c.write(
+            """
+            UPDATE visits SET table_session_id=?, operational_arrived_at=COALESCE(operational_arrived_at,?)
+            WHERE id=? AND venue_id=?
+            """.trimIndent(),
+            session,
+            now,
+            visit,
+            venue,
+        )
         val id =
             c.insert(
                 """
@@ -1186,6 +1308,16 @@ class SeatingRepository(
             seat.tableSessionId,
         )
         c.write("UPDATE table_seatings SET released_at = ?, revision = revision + 1 WHERE id = ?", now, seat.id)
+        c.write(
+            """
+            UPDATE visits SET operational_arrived_at=COALESCE(operational_arrived_at,?), operational_ended_at=?
+            WHERE id=? AND venue_id=?
+            """.trimIndent(),
+            Instant.parse(seat.startedAt),
+            now,
+            seat.visitId,
+            venue,
+        )
         return SeatingResult(seat.id, seat.revision + 1)
     }
 
@@ -1313,7 +1445,7 @@ class SeatingRepository(
             c.rows(
                 """
                 SELECT id, scheduled_at, agreed_end_at, buffer_minutes FROM bookings WHERE venue_id = ? AND table_id
-                = ? AND status IN ('PENDING','CONFIRMED','CHANGED')
+                = ? AND $tableBookingReserves
                 """.trimIndent(),
                 venue,
                 tableId,
@@ -1372,7 +1504,7 @@ class SeatingRepository(
                 it.getLong(1)
             }.isNotEmpty() ||
             c.rows(
-                "SELECT id FROM bookings WHERE table_id = ? AND status IN ('PENDING','CONFIRMED','CHANGED')",
+                "SELECT id FROM bookings WHERE table_id = ? AND $tableBookingReserves",
                 table,
             ) {
                 it.getLong(1)
@@ -1464,7 +1596,9 @@ class SeatingRepository(
             SELECT b.*, COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_name FROM bookings b LEFT
             JOIN users u ON u.telegram_user_id = b.user_id WHERE b.venue_id = ? AND (b.status IN
             ('PENDING','CONFIRMED','CHANGED') OR b.status = 'SEATED' AND EXISTS (SELECT 1 FROM table_seatings x
-            WHERE x.booking_id = b.id AND x.released_at IS NULL)) ORDER BY b.scheduled_at, b.id
+            WHERE x.booking_id = b.id AND x.released_at IS NULL) OR b.status='SEATED' AND EXISTS (
+                SELECT 1 FROM visits v WHERE v.booking_id=b.id AND v.operational_arrived_at IS NOT NULL
+                  AND v.operational_ended_at IS NULL AND v.table_session_id IS NULL)) ORDER BY b.scheduled_at, b.id
             """.trimIndent(),
             venue,
         ) { bookingRow(it) }
@@ -1500,6 +1634,7 @@ class SeatingRepository(
             ),
             rs.getString("comment"), rs.longOrNull("created_by_user_id"), rs.getLong("seating_revision"),
             rs.intOrNull("display_number"),
+            rs.getBoolean("open_period_agreed"),
         )
 
     private fun currentSeatings(

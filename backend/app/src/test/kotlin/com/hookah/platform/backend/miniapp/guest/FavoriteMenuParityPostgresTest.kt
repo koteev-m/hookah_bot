@@ -64,7 +64,7 @@ class FavoriteMenuParityPostgresTest {
             PostgresTestEnv.createDataSource(database).use { ds ->
                 val schema =
                     "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1"
-                assertEquals("153", ds.scalar(schema))
+                assertEquals("154", ds.scalar(schema))
                 seed(ds)
                 val config =
                     PostgresTestEnv.buildConfig(database).apply {

@@ -1,4 +1,4 @@
-import { bookingTableAvailability, hallRead, hallCommand, seatingDeps, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type Layout } from '../shared/api/seating'
+import { bookingTableAvailability, hallRead, hallCommand, seatingDeps, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type OperationalVisit, type Layout } from '../shared/api/seating'
 import { venueConfirmBooking } from '../shared/api/venueApi'
 import { requestApi } from '../shared/api/request'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
@@ -28,13 +28,17 @@ export function renderVenueHall(options: Options) {
     ? parsePositiveInt(query.get('bookingId')) : null
   const tableTarget = mode === 'work' && parsePositiveInt(query.get('tableVenue')) === venueId
     ? parsePositiveInt(query.get('tableId')) : null
+  const visitTarget = mode === 'work' && parsePositiveInt(query.get('bookingVenue')) === venueId
+    ? parsePositiveInt(query.get('visitBookingId')) : null
+  const exactVisit = mode === 'work' && parsePositiveInt(query.get('bookingVenue')) === venueId
+    ? parsePositiveInt(query.get('visitId')) : null
   const bookingAction = query.get('bookingAction')
   const focusedAction = mode !== 'work' ? null
     : bookingAction === 'assign' || bookingAction === 'confirm' || bookingAction === 'seat' || bookingAction === 'terms' ? bookingAction
     : query.get('addBooking') === '1' ? 'new' : null
   const queue = new URLSearchParams()
-  if (bookingTarget != null) {
-    queue.set('bookingId', String(bookingTarget))
+  if (bookingTarget != null || visitTarget != null) {
+    queue.set('bookingId', String(bookingTarget ?? visitTarget))
     queue.set('bookingVenue', String(venueId))
   }
   if (query.has('queue')) queue.set('queue', query.get('queue')!)
@@ -55,7 +59,7 @@ export function renderVenueHall(options: Options) {
   let busy = false
   let loadVersion = 0
   let planDispose = () => undefined as void
-  let view: 'list' | 'plan' = 'list'
+  let view: 'list' | 'plan' = exactVisit != null && query.get('view') === 'plan' ? 'plan' : 'list'
   let hallId: number | undefined
   let layoutTableId: number | undefined
   let savedForm: { form?: string; selected?: number } | undefined
@@ -82,7 +86,7 @@ export function renderVenueHall(options: Options) {
     append(root, header, status, conflictNotice, content)
   } else {
     append(header, el('h2', { text: title }), status)
-    if ((bookingTarget != null || focusedAction) && access.permissions.includes('BOOKING_VIEW')) {
+    if ((bookingTarget != null || visitTarget != null || focusedAction) && access.permissions.includes('BOOKING_VIEW')) {
       const back = el('a', { className: 'button-secondary', text: bookingTarget == null ? 'Вернуться к бронированиям' : 'Вернуться к брони' })
       back.href = returnToBookings
       header.append(back)
@@ -125,10 +129,12 @@ export function renderVenueHall(options: Options) {
   }
   function placeTableEditor() {
     if (focusedAction) return
-    const row = form.childElementCount && (draft.form === 'operation' || draft.form === 'booking' || draft.form === 'seat')
-      ? content.querySelector(`[data-hall-table-id="${draft.selected}"]`) : null
+    const row = !form.childElementCount ? null
+      : draft.form === 'seat-booking' ? content.querySelector(`[data-visit-booking-id="${draft.selected}"]`)
+      : draft.form === 'operation' || draft.form === 'booking' || draft.form === 'seat'
+        ? content.querySelector(`[data-hall-table-id="${draft.selected}"]`) : null
     if (row && row.nextElementSibling !== form) row.after(form)
-    if (!row && form.parentElement === content) content.after(form)
+    if (!row && content.contains(form)) content.after(form)
   }
   function cancelWorkForm(table?: HallTable) {
     if (busy || draft.attempt) return
@@ -179,6 +185,7 @@ export function renderVenueHall(options: Options) {
   function fieldLock(locked: boolean) { form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,select,textarea,button').forEach(x => { x.disabled = locked }) }
   async function send(command: SeatingCommand) {
     if (busy || disposed || revoked || draft.conflict || settingsNeedsReload) return
+    if (draft.attempt && draft.attempt.requestId !== command.requestId) return
     ++loadVersion
     busy = true; refresh.disabled = true; draft.attempt ??= command; persist(); fieldLock(true); status.textContent = 'Сохраняем…'
     const result = command.action === 'CONFIRM_BOOKING_TABLE' && command.id != null
@@ -219,7 +226,11 @@ export function renderVenueHall(options: Options) {
     const top = form.parentElement?.getBoundingClientRect().top
     if (mode === 'settings') header.after(status, conflictNotice)
     draft = { values: {} }; persist(); form.replaceChildren(); status.textContent = 'Сохранено.'
-    if (focusedAction === 'assign' || focusedAction === 'confirm' || focusedAction === 'seat') {
+    if (focusedAction === 'seat' && command.bookingId != null) {
+      window.location.hash = `#/hall?bookingVenue=${venueId}&visitBookingId=${command.bookingId}${query.has('queue') ? `&queue=${query.get('queue')}` : ''}`
+      return
+    }
+    if (focusedAction === 'assign' || focusedAction === 'confirm') {
       window.location.hash = returnToBookings
       return
     }
@@ -298,7 +309,7 @@ export function renderVenueHall(options: Options) {
   }
   function render() {
     if (!state) return
-    if (form.parentElement === content) content.after(form)
+    if (content.contains(form)) content.after(form)
     planDispose(); content.replaceChildren()
     if (mode === 'settings') { renderSettings(state); return }
     if (focusedAction) { renderFocusedBooking(); return }
@@ -311,6 +322,30 @@ export function renderVenueHall(options: Options) {
       }
       if (manages && !form.childElementCount) rulesForm()
       return
+    }
+    if (state.visits?.length || visitTarget != null || exactVisit != null) {
+      const visits = el('section', { className: 'hall-visits' })
+      visits.append(el('h3', { text: 'Текущие посещения' }))
+      for (const visit of state.visits ?? []) {
+        const row = visitCard(visit)
+        visits.append(row)
+        if ((visitTarget != null && visit.bookingId === visitTarget || visit.id === exactVisit) && !bookingFocused) {
+          row.tabIndex = -1
+          row.classList.add('order-send-highlight')
+          bookingFocused = true
+          requestAnimationFrame(() => {
+            if (!row.isConnected) return
+            if (exactVisit != null) {
+              row.focus({ preventScroll: true })
+              window.scrollTo(0, parsePositiveInt(query.get('scroll')) ?? 0)
+            } else focusWork(row)
+          })
+        }
+      }
+      if (visitTarget != null && !(state.visits ?? []).some(visit => visit.bookingId === visitTarget)) {
+        visits.append(el('p', { text: 'Текущее посещение по этой брони не найдено.' }))
+      }
+      content.append(visits)
     }
     if (access.permissions.includes('BOOKING_MANUAL_CREATE')) content.append(button('Добавить бронь', () => revealWorkForm(() => bookingForm())))
     if (state.unresolvedBookings) content.append(el('p', { text: `Брони без стола: ${state.unresolvedBookings}. Для назначения откройте нужную бронь ниже.` }))
@@ -906,6 +941,65 @@ export function renderVenueHall(options: Options) {
     link.href = `#/hall?${params}`
     return link
   }
+  function visitCard(visit: OperationalVisit) {
+    const current = state!
+    const row = el('article', { className: 'card hall-visit' })
+    row.dataset.hallVisitId = String(visit.id)
+    if (visit.bookingId != null) row.dataset.visitBookingId = String(visit.bookingId)
+    const tableNumber = (id: number | null) => current.tables.find(table => table.id === id)?.number
+    const reserved = tableNumber(visit.reservedTableId)
+    const seated = tableNumber(visit.seating?.tableId ?? null)
+    append(row, el('h4', { text: visit.guestName ?? 'Компания гостей' }),
+      el('p', { text: `Приход: ${venueDate(visit.arrivedAt, current.timezone)} · гостей: ${visit.partySize ?? '—'}` }),
+      el('p', { text: seated == null
+        ? reserved == null ? 'Стол не указан · ожидает посадки' : `Стол №${reserved} зарезервирован · ожидает посадки`
+        : `Стол №${seated} · посадка: ${venueDate(visit.seating!.startedAt, current.timezone)}` }))
+    const booking = current.bookings.find(item => item.id === visit.bookingId)
+    if (booking) row.append(el('p', { text: hallBookingLabel(booking, current.timezone) }))
+    const order = (id: number) => {
+      const link = el('a', { className: 'button-secondary', text: 'Открыть заказ' })
+      const context = new URLSearchParams({
+        hallVisitId: String(visit.id), hallVenue: String(venueId), hallView: view
+      })
+      const filter = query.get('queue')
+      if (filter) context.set('hallQueue', filter)
+      if (visit.bookingId != null) context.set('hallBookingId', String(visit.bookingId))
+      link.href = `#/orders/${id}?${context}`
+      link.addEventListener('click', () => {
+        context.set('hallScroll', String(Math.max(0, Math.round(window.scrollY))))
+        link.href = `#/orders/${id}?${context}`
+      })
+      return link
+    }
+    if (visit.activeOrderId && access.permissions.includes('ORDER_QUEUE_VIEW')) row.append(order(visit.activeOrderId))
+    if (!access.permissions.includes('SEATING_OPERATE')) return row
+    if (!visit.seating && booking) {
+      row.append(button('Посадить гостей', () => revealWorkForm(() => bookingForm(undefined, booking, true))))
+    }
+    if (visit.activeCallIds.length) {
+      const call = el('a', { text: 'Открыть активные вызовы' })
+      call.href = `#/calls?callId=${visit.activeCallIds[0]}`
+      row.append(call)
+    }
+    if (visit.activeOrderId) row.append(el('p', { text: 'Для ухода завершите активный заказ.' }))
+    if (visit.activeCallIds.length) {
+      row.append(el('p', { text: `Для ухода завершите вызовы персонала: ${visit.activeCallIds.length}.` }))
+    }
+    if (visit.activeOrderId || visit.activeCallIds.length) return row
+    const leave = button('Гости ушли', () => {
+      if (!window.confirm('Завершить посещение? Это действие не подтверждает оплату.')) return
+      const seat = visit.seating
+      void send({ requestId: crypto.randomUUID(), action: seat ? 'RELEASE' : 'LEAVE_VISIT',
+        id: seat?.id ?? visit.id, revision: seat?.revision })
+    })
+    if (visit.seating) row.append(leave)
+    else {
+      const more = el('details')
+      append(more, el('summary', { text: 'Действия' }), leave)
+      row.append(more)
+    }
+    return row
+  }
   function capacityNotice(table: HallTable | undefined, partySize: number | null): string {
     if (!table) return ''
     if (table.capacity == null) return 'Вместимость не настроена.'
@@ -921,7 +1015,7 @@ export function renderVenueHall(options: Options) {
     const assigned = current.tables.find(table => table.id === booking.tableId)
     append(form, el('h3', { text: confirm ? 'Подтверждение брони' : 'Назначение стола' }),
       el('p', { text: hallBookingLabel(booking, current.timezone) }),
-      el('p', { text: `${booking.agreedEndAt ? `До ${venueDate(booking.agreedEndAt, current.timezone)}` : 'Без фиксированного окончания'} · гостей: ${booking.partySize ?? 'неизвестно'}` }),
+      el('p', { text: `${booking.agreedEndAt ? `До ${venueDate(booking.agreedEndAt, current.timezone)}` : booking.openPeriodAgreed ? 'Без фиксированного окончания' : 'Условия окончания неизвестны'} · гостей: ${booking.partySize ?? 'неизвестно'}` }),
       el('p', { text: assigned ? `Назначен стол №${assigned.number}` : 'Стол не назначен' }))
     const cancel = button('Отмена', () => cancelWorkForm())
     if (!result || revision !== booking.revision) {
@@ -967,7 +1061,9 @@ export function renderVenueHall(options: Options) {
     form.append(el('h3', { text: seating ? 'Посадка гостей' : booking ? 'Условия брони' : 'Добавить согласованную бронь' }))
     if (booking) form.append(el('p', { text: hallBookingLabel(booking, state.timezone) }))
     const current = state
-    const tables = current.tables.filter(t => t.active || t.id === booking?.tableId || t.id === table?.id)
+    const tables = seating && booking?.tableId != null
+      ? current.tables.filter(t => t.id === booking.tableId)
+      : current.tables.filter(t => t.active || t.id === booking?.tableId || t.id === table?.id)
     const tableSelect = select('Стол для гостей', 'tableId', [['', seating || booking ? 'Выберите стол' : 'Без гарантии конкретного стола'],
       ...tables.map(t => [String(t.id), `№${t.number}, мест: ${t.capacity ?? 'не настроено'}`] as [string, string])],
       String(booking?.tableId ?? table?.id ?? ''))
@@ -976,7 +1072,7 @@ export function renderVenueHall(options: Options) {
     form.append(tableHint)
     const local = (v: string | null) => v ? new Intl.DateTimeFormat('sv-SE', { timeZone: state!.timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(v)).replace(' ', 'T') : ''
     const start = seating ? null : input('Начало (время заведения)', 'localStart', local(booking?.scheduledAt ?? null), 'datetime-local')
-    const requiresEnd = focusedAction === 'terms' && booking?.agreedEndAt == null && booking?.tableId == null
+    const requiresEnd = focusedAction === 'terms' && booking?.agreedEndAt == null && booking?.openPeriodAgreed !== true
     const end = input(requiresEnd ? 'Согласованное окончание' : 'Согласованное окончание (необязательно)',
       'localEnd', local(booking?.agreedEndAt ?? null), 'datetime-local')
     const party = input('Количество гостей', 'partySize', booking ? (booking.partySize == null ? '' : String(booking.partySize)) : '2', 'number')
@@ -992,12 +1088,20 @@ export function renderVenueHall(options: Options) {
       if (manages) form.append(focusedAction ? bookingTermsLink(booking) : button('Изменить условия брони', () => revealWorkForm(() => bookingForm(table, booking))))
     }
     const shorter = bookingSeat ? null : check('Гости предупреждены о сокращённом времени', 'shorter', false)
-    const reconcile = seating ? check('Лично сверил компанию: связать единственный прежний сеанс с этой посадкой', 'reconcile', false) : null
+    const reconcile = seating && booking?.status !== 'SEATED' ? check('Лично сверил компанию: связать единственный прежний сеанс с этой посадкой', 'reconcile', false) : null
     form.append(el('p', { text: booking || seating ? `Время заведения: ${state.timezone}.`
       : `Время заведения: ${state.timezone}. Новая ручная бронь сразу подтверждается. Регистрация в Telegram не нужна.` }))
     saveButton(seating ? 'Подтвердить посадку' : booking ? 'Сохранить условия и стол' : 'Создать подтверждённую бронь', () => ({ action: seating ? 'SEAT' : booking ? 'ASSIGN_BOOKING' : 'MANUAL_BOOKING', id: booking?.id, revision: booking?.revision, bookingId: seating ? booking?.id : undefined, tableId: tableSelect.value ? Number(tableSelect.value) : null, localStart: start?.value || undefined, localEnd: bookingSeat ? undefined : end.value || null, partySize: bookingSeat ? undefined : Number(party.value), name: name?.value, phone: phone?.value || null, comment: comment?.value || null, shorterVisitAcknowledged: shorter?.checked ?? false, reconcileLegacySession: reconcile?.checked ?? false }))
     const save = form.lastElementChild as HTMLButtonElement
-    if (focusedAction || table) form.append(button('Отмена', () => cancelWorkForm(table)))
+    if (bookingSeat && booking?.status === 'CONFIRMED') {
+      form.append(button('Отметить приход без посадки', () => void send({
+        requestId: crypto.randomUUID(), action: 'ARRIVE', bookingId: booking.id
+      })))
+    }
+    if (focusedAction || table || bookingSeat) form.append(button('Отмена', () => {
+      cancelWorkForm(table)
+      if (!focusedAction && booking) content.querySelector<HTMLButtonElement>(`[data-visit-booking-id="${booking.id}"] button`)?.focus()
+    }))
     const explainTableChoice = () => {
       const selected = tables.find(t => String(t.id) === tableSelect.value)
       const hall = selected?.hallId == null ? null : current.halls.find(h => h.id === selected.hallId)

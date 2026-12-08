@@ -8305,6 +8305,8 @@ extra = {
     'h2/V153__suspension_provenance.sql': 'f0b5656e2e977b64f782569a2a5fa3b9784704da1f92fe230ee92753c9ab0861',
     'postgresql/V153__open_table_reservations.sql': '96823fc2f7aad3d5892bb3e47e8bdc7cab13fc86cec71f29c57cfb92bd578b98',
     'h2/V154__open_table_reservations.sql': '96823fc2f7aad3d5892bb3e47e8bdc7cab13fc86cec71f29c57cfb92bd578b98',
+    'postgresql/V154__operational_visits.sql': '5f8e83d2d22213648bbb1f2400ce082ee4f141579b1507a3e01cbc90c6673321',
+    'h2/V155__operational_visits.sql': '5f8e83d2d22213648bbb1f2400ce082ee4f141579b1507a3e01cbc90c6673321',
 }
 paths = {p.relative_to(root).as_posix(): p for p in root.rglob('*') if not p.is_dir() or p.is_symlink()}
 if set(paths) != set(historical) | set(extra):
@@ -8445,7 +8447,9 @@ PY
     postgresql/V152__suspension_provenance.sql \
     h2/V153__suspension_provenance.sql \
     postgresql/V153__open_table_reservations.sql \
-    h2/V154__open_table_reservations.sql; do
+    h2/V154__open_table_reservations.sql \
+    postgresql/V154__operational_visits.sql \
+    h2/V155__operational_visits.sql; do
     printf '\n-- forbidden reviewed tail drift\n' >> "${fixture}/${addition}"
     expect_failure "changed reviewed tail SQL rejects lineage: ${addition}" 'reviewed migration drift' \
       verify_current_migration_lineage "${fixture}"
@@ -8491,7 +8495,9 @@ PY
     postgresql/V152__suspension_provenance.sql \
     h2/V153__suspension_provenance.sql \
     postgresql/V153__open_table_reservations.sql \
-    h2/V154__open_table_reservations.sql; do
+    h2/V154__open_table_reservations.sql \
+    postgresql/V154__operational_visits.sql \
+    h2/V155__operational_visits.sql; do
     rm "${fixture}/${addition}"
     expect_failure "missing reviewed SQL rejects lineage: ${addition}" 'migration inventory drift' \
       verify_current_migration_lineage "${fixture}"

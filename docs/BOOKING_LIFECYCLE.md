@@ -62,7 +62,12 @@ With the mode disabled, confirmation and arrival can proceed without a table, ev
 previously used the plan or has other addressed bookings. Existing assignments remain protected.
 
 Manual submit creates CONFIRMED without Telegram registration or a second guest confirmation.
-Unassigned arrival records the visit without creating a table seating, QR session, order or tab.
+Arrival records an operational visit. In the Hall, an assigned booking offers immediate seating
+or attendance alone. Attendance without seating keeps an existing table reservation and opens
+no table session, order, or bill. Later seating attaches the physical session to the same visit.
+Scheduled time, actual arrival, seating start and agreed end remain distinct. Staff capacity
+remains advisory. The Hall can close an unseated visit explicitly. A seated visit uses table
+release with its existing order and call guards.
 Arrival at an assigned table keeps the existing physical checks. Offline visits remain anonymous.
 An unsuccessful change preserves the original booking and interval. Assigning a table and recording
 physical seating still require a guest count. Ordinary bookings use the existing guest schedule and

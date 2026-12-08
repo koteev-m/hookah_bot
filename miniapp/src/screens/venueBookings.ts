@@ -1,3 +1,4 @@
+import { hallRead } from '../shared/api/seating'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import {
@@ -840,11 +841,25 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
     abortController = null
     setLoading(false)
     if (!result.ok) {
-      renderApiError(refs.status, result.error, isDebug)
-      return
+      if (hallVenueId == null || ![0, 404].includes(result.error.status) && result.error.status < 500) {
+        renderApiError(refs.status, result.error, isDebug)
+        return
+      }
+      abortController = controller
+      setLoading(true)
+      const observed = await hallRead(backendUrl, venueId, controller.signal)
+      if (disposed || abortController !== controller) return
+      abortController = null
+      setLoading(false)
+      if (!observed.ok || !observed.data.visits?.some(visit => visit.bookingId === booking.bookingId)) {
+        renderApiError(refs.status, result.error, isDebug)
+        return
+      }
     }
-    showToast('Гость отмечен')
-    await loadBookings()
+    showToast('Приход отмечен')
+    if (hallVenueId != null) {
+      window.location.hash = `#/hall?visitBookingId=${booking.bookingId}&bookingVenue=${venueId}&queue=${filter}`
+    } else await loadBookings()
   }
 
   const noShowBooking = async (booking: VenueBookingDto) => {

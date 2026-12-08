@@ -80,6 +80,12 @@ type Route = {
   linkedBookingId?: number
   bookingVenue?: number
   homeVenue?: number
+  hallVisit?: number
+  hallVenue?: number
+  hallScroll?: number
+  hallView?: 'list' | 'plan'
+  hallQueue?: string
+  hallBooking?: number
   callId?: number
   callVenue?: number
   previewOrigin?: 'settings' | 'venue'
@@ -171,7 +177,15 @@ function resolveRoute(): Route {
   const homeVenue = parsePositiveInt(query.get('homeVenue')) ?? undefined
   if (route === 'order' || route === 'orders' && segments.length === 2 && parsePositiveInt(segments[1])) {
     const orderId = parsePositiveInt(segments[1])
-    return { name: 'order', orderId: orderId ?? null, threadId: null, homeVenue }
+    return {
+      name: 'order', orderId: orderId ?? null, threadId: null, homeVenue,
+      hallVisit: parsePositiveInt(query.get('hallVisitId')) ?? undefined,
+      hallVenue: parsePositiveInt(query.get('hallVenue')) ?? undefined,
+      hallScroll: parsePositiveInt(query.get('hallScroll')) ?? undefined,
+      hallView: query.get('hallView') === 'plan' ? 'plan' : 'list',
+      hallQueue: query.get('hallQueue') ?? undefined,
+      hallBooking: parsePositiveInt(query.get('hallBookingId')) ?? undefined
+    }
   }
   return {
     name: route,
@@ -1001,8 +1015,21 @@ export function mountVenueApp(options: VenueAppOptions) {
           venueId,
           orderId: route.orderId,
           access,
-          onBack: () => navigate(route.homeVenue === venueId ? '#/dashboard' : '#/orders'),
-          backLabel: route.homeVenue === venueId ? 'Назад к обзору' : undefined
+          onBack: () => {
+            if (route.hallVenue !== venueId || !route.hallVisit) {
+              navigate(route.homeVenue === venueId ? '#/dashboard' : '#/orders')
+              return
+            }
+            const back = new URLSearchParams({
+              visitId: String(route.hallVisit), bookingVenue: String(venueId),
+              view: route.hallView ?? 'list', scroll: String(route.hallScroll ?? 0)
+            })
+            if (route.hallQueue) back.set('queue', route.hallQueue)
+            if (route.hallBooking) back.set('visitBookingId', String(route.hallBooking))
+            navigate(`#/hall?${back}`)
+          },
+          backLabel: route.hallVenue === venueId && route.hallVisit ? 'Назад к посещению'
+            : route.homeVenue === venueId ? 'Назад к обзору' : undefined
         })
       case 'calls':
         return renderVenueCallsScreen({

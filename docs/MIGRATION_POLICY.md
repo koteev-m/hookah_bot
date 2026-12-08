@@ -75,6 +75,18 @@ Use a forward fix or an authorized recovery that preserves subsequent writes. An
 pre-write restoration requires the normal qualified backup and separate release
 authorization.
 
+## Operational visit migration
+
+PostgreSQL V154 and H2 V155 add nullable operational arrival and departure timestamps to
+`visits`. A check requires a recorded arrival and chronological order before a departure
+can be stored. Earlier rows and Flyway history retain their original values. Existing
+unreleased physical seating is read from its explicit evidence.
+
+The previous writer cannot honor an arrived reservation that is waiting for physical seating.
+Admit the release with a single compatible writer. A return to an older writer with such
+reservations requires explicit reconciliation or a compatible forward fix. The tests authorize
+no live migration.
+
 ## Политика для CI
 
 1. Любое изменение схемы должно идти через Flyway-миграции (`classpath:db/migration/...`).

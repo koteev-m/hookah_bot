@@ -265,6 +265,15 @@ Navigation and permissions:
   directly for such a booking and opens the physical seating form for an assigned booking.
   Table actions in «Зал» appear next to the selected table and return focus to that table's action.
 
+In «Зал → Текущие посещения», the card shows recorded arrival, booking, reserved or
+seated table and existing active order. The order detail can return to that visit. Earlier
+attendance without seating remains in the Hall until seating or «Гости ушли». Seating records
+its own start and keeps the agreed end. For an unknown historical agreement the Hall identifies
+the missing terms. A past agreed end still requires resolution before physical seating.
+With an active seating, departure follows the table release checks. An active order or call
+remains available for processing in its own screen. Releasing the table leaves settlement to
+the existing payment operation.
+
 The two switches default OFF for existing venues. From «Схема», adding a JPEG or PNG up to 10 MiB
 uses the existing validated private upload. «Включить схему» enables the same venue setting as
 «Правила посадки» and leaves guest table choice off. The list stays available without a hall or

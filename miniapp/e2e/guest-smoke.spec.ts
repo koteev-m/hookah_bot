@@ -18293,7 +18293,7 @@ for (const lostResponse of [false, true]) test(`venue booking mobile confirms an
     permissions: ['BOOKING_VIEW', 'BOOKING_MANAGE', 'BOOKING_ARRIVAL_UPDATE', 'BOOKING_MANUAL_CREATE', 'TABLE_VIEW', 'SEATING_OPERATE']
   })
   const addressed = {
-    id: 701, tableId: null, scheduledAt: booking.scheduledAt, agreedEndAt: null,
+    id: 701, tableId: null, scheduledAt: booking.scheduledAt, agreedEndAt: null, openPeriodAgreed: true,
     partySize: booking.partySize, status: 'PENDING', source: 'GUEST', revision: 4, displayNumber: 12
   }
   const table = { id: 30, number: 3, capacity: null, active: true, state: 'AVAILABLE' }

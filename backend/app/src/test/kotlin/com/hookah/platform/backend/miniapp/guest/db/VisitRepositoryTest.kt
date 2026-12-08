@@ -651,7 +651,13 @@ class VisitRepositoryTest {
         }
 
     @Test
-    fun `same booking and later closed order merge into one visit`() =
+    fun `legacy attendance and same day order retain historical merge behavior`() = checkSameDayOrder(legacy = true)
+
+    @Test
+    fun `current unseated visit stays separate from a same day order in a different session`() =
+        checkSameDayOrder(legacy = false)
+
+    private fun checkSameDayOrder(legacy: Boolean) =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("visit-merge")
             val fixture = seedBase(jdbcUrl)
@@ -675,7 +681,19 @@ class VisitRepositoryTest {
                     nextStatus = BookingStatus.CONFIRMED,
                 ),
             )
-            assertNotNull(bookingRepository.markSeated(fixture.venueId, booking.id, actorUserId = STAFF_USER))
+            if (legacy) {
+                DriverManager.getConnection(jdbcUrl, "sa", "").use { c ->
+                    c.prepareStatement(
+                        "UPDATE bookings SET status='SEATED',seated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    ).use {
+                        it.setLong(1, booking.id)
+                        it.executeUpdate()
+                    }
+                }
+                assertNotNull(visitRepository.recordBookingSeatedVisit(booking.id))
+            } else {
+                assertNotNull(bookingRepository.markSeated(fixture.venueId, booking.id, actorUserId = STAFF_USER))
+            }
             val orderFixture = seedActiveOrderWithParticipants(jdbcUrl, fixture)
             val orderRepository = VenueOrdersRepository(dataSource(jdbcUrl), visitRepository = visitRepository)
 
@@ -686,12 +704,18 @@ class VisitRepositoryTest {
                 actor = OrderActionActor(userId = STAFF_USER, role = VenueRole.STAFF),
             )
 
-            assertEquals(1L, visitRepository.getVisitCount(GUEST_ONE, fixture.venueId))
-            val visit = visitRepository.findRecentVisits(GUEST_ONE).single()
-            assertEquals(booking.id, visit.bookingId)
-            assertEquals(orderFixture.orderId, visit.orderId)
-            assertEquals(orderFixture.tableSessionId, visit.tableSessionId)
-            assertEquals(VisitSource.MERGED, visit.source)
+            val visits = visitRepository.findRecentVisits(GUEST_ONE)
+            assertEquals(if (legacy) 1 else 2, visits.size)
+            val bookingVisit = visits.single { it.bookingId == booking.id }
+            val orderVisit = visits.single { it.orderId == orderFixture.orderId }
+            assertEquals(orderFixture.tableSessionId, orderVisit.tableSessionId)
+            if (legacy) {
+                assertEquals(bookingVisit.id, orderVisit.id)
+                assertEquals(VisitSource.MERGED, orderVisit.source)
+            } else {
+                assertNull(bookingVisit.tableSessionId)
+                assertNull(orderVisit.bookingId)
+            }
         }
 
     @Test
