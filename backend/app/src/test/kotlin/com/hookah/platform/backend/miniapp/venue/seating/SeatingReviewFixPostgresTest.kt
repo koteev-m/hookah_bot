@@ -259,6 +259,7 @@ class SeatingReviewFixPostgresTest {
                 val (venue, tables) = seedSeating(ds)
                 val (otherVenue, otherTables) = seedSeating(ds)
                 val repo = SeatingRepository(ds, clock = seatingClock)
+                ds.connection.use { it.write("UPDATE venue_tables SET capacity = NULL WHERE venue_id = ?", venue) }
                 setBuffer(repo, venue, 5)
                 val booking =
                     repo.command(
@@ -300,13 +301,58 @@ class SeatingReviewFixPostgresTest {
                 val expectedEffects = beforeEffects.zip(listOf(2, 0, 2)).map { (count, delta) -> count + delta }
                 assertEquals(expectedEffects, sideEffectCounts(ds))
 
-                val laterBooking = offline(tables[0], "2030-01-08T20:00").copy(tableId = null, partySize = 5)
+                val bookings = GuestBookingRepository(ds)
+                val assignedBooking = assertNotNull(bookings.findByVenue(booking.id, venue))
+                val arrival =
+                    SeatingRepository(
+                        ds,
+                        clock = java.time.Clock.fixed(assignedBooking.scheduledAt, java.time.ZoneOffset.UTC),
+                    )
+                val chosen = arrival.state(venue, OWNER).tables.single { it.id == tables[2] }
+                arrival.command(
+                    venue,
+                    OWNER,
+                    cmd("TABLE").copy(id = chosen.id, revision = chosen.revision, number = chosen.number, capacity = 1),
+                )
+                val revisedBooking =
+                    assertNotNull(
+                        bookings.updateByVenue(
+                            booking.id,
+                            venue,
+                            BookingStatus.CHANGED,
+                            assignedBooking.scheduledAt.plusSeconds(300),
+                            actorUserId = OWNER,
+                        ),
+                    )
+                assertEquals(BookingStatus.CONFIRMED, revisedBooking.status)
+                assertEquals(chosen.id, revisedBooking.tableId)
+                assertEquals(assignedBooking.partySize, revisedBooking.partySize)
+                assertEquals(assignedBooking.agreedEndAt?.plusSeconds(300), revisedBooking.agreedEndAt)
+                val updatedArrival =
+                    SeatingRepository(
+                        ds,
+                        clock = java.time.Clock.fixed(revisedBooking.scheduledAt, java.time.ZoneOffset.UTC),
+                    )
+                val updatedRevision = moved.revision + 1
+                val arrive = cmd("SEAT").copy(bookingId = booking.id, revision = updatedRevision, tableId = chosen.id)
+                val seated = updatedArrival.command(venue, STAFF, arrive)
+                assertEquals(seated, updatedArrival.command(venue, STAFF, arrive))
+                val changedTable =
+                    updatedArrival.command(
+                        venue,
+                        STAFF,
+                        cmd("MOVE").copy(id = seated.id, revision = seated.revision, tableId = tables[0]),
+                    )
+                updatedArrival.command(
+                    venue,
+                    STAFF,
+                    cmd("EXTEND").copy(id = seated.id, revision = changedTable.revision, localEnd = "2030-01-07T22:00"),
+                )
+                assertEquals(tables[0], bookings.findByVenue(booking.id, venue)?.tableId)
+
+                val laterBooking = offline(tables[2], "2030-01-08T20:00").copy(tableId = null, partySize = 5)
                 val unassigned = repo.command(venue, STAFF, laterBooking)
-                val unassignedRow = fullRow(ds, "bookings", unassigned.id)
-                val tooSmall = cmd("ASSIGN_BOOKING_TABLE").copy(id = unassigned.id, revision = 0, tableId = tables[0])
-                val capacityError = assertFailsWith<SeatingConflictException> { repo.command(venue, OWNER, tooSmall) }
-                assertContains(capacityError.message.orEmpty(), "Недостаточно мест")
-                assertEquals(unassignedRow, fullRow(ds, "bookings", unassigned.id))
+                val tooSmall = cmd("ASSIGN_BOOKING_TABLE").copy(id = unassigned.id, revision = 0, tableId = tables[2])
                 ds.connection.use { it.write("UPDATE bookings SET agreed_end_at = NULL WHERE id = ?", unassigned.id) }
                 val legacy = fullRow(ds, "bookings", unassigned.id)
                 val agreementError = assertFailsWith<SeatingConflictException> { repo.command(venue, OWNER, tooSmall) }

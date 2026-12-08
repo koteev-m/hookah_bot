@@ -465,7 +465,12 @@ class GuestBookingRepository(
                     ) {
                         return@bookingTransaction null
                     }
-                    val agreement = validateSeatingBookingChange(connection, current, scheduledAt, partySize)
+                    val guestPartySize =
+                        partySize?.takeIf {
+                            scheduledAt != current.scheduledAt || it > (current.partySize ?: 0)
+                        }
+                    val agreement =
+                        validateSeatingBookingChange(connection, current, scheduledAt, partySize, guestPartySize)
                     val displayDate = serviceDate ?: bookingDisplayDate(scheduledAt, venueZoneId)
                     val displayNumber =
                         if (current.displayDate == displayDate && current.displayNumber != null) {
@@ -1788,7 +1793,8 @@ class GuestBookingRepository(
         c: java.sql.Connection,
         booking: BookingRecord,
         start: Instant,
-        party: Int?,
+        partySize: Int?,
+        guestPartySize: Int? = null,
     ): BookingTimeAgreement {
         val rules = readSeatingRules(c, booking.venueId)
         val savedOpen = booking.agreedEndAt == null && (booking.tableId != null || hasAgreedOpenPeriod(c, booking.id))
@@ -1829,15 +1835,16 @@ class GuestBookingRepository(
         if (end == null && interval.end != null) {
             conflict("Для нового времени открытый период недоступен. Выберите круглосуточный интервал.")
         }
+        if (partySize == null) conflict("Укажите число гостей для брони конкретного стола.")
         SeatingRepository(
             dataSource,
         ).availabilityReason(
             c,
             booking.venueId,
             booking.tableId,
-            party ?: conflict("Укажите число гостей для брони конкретного стола."),
             interval,
             booking.id,
+            guestPartySize = guestPartySize,
         )?.let(::conflict)
         return BookingTimeAgreement(end, interval.openPeriodAgreed)
     }

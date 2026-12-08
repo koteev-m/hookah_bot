@@ -27,17 +27,13 @@ async function api(page: Page, state: HallState, mutate?: (cmd: SeatingCommand) 
   await page.route('**/api/venue/*/hall/booking-availability/*', route => {
     const bookingId = Number(new URL(route.request().url()).pathname.split('/').at(-1))
     const booking = state.bookings.find(item => item.id === bookingId)!
-    if (booking.agreedEndAt == null && state.rules.limitDuration) {
+    if (booking.agreedEndAt == null && booking.tableId == null && state.rules.limitDuration) {
       return route.fulfill({ status: 409, json: { error: { code: 'SEATING_CONFLICT', message: 'У этой записи нет сохранённого окончания.' } } })
     }
     return route.fulfill({ json: {
       venueId: state.venueId, timezone: state.timezone, bookingRevision: booking.revision,
       agreedEndAt: booking.agreedEndAt, halls: state.halls,
-      tables: state.tables.map(table => {
-        const reason = table.capacity == null ? 'Вместимость не настроена.'
-          : table.capacity < (booking.partySize ?? 0) ? 'Недостаточно мест.' : null
-        return { ...table, state: reason ? 'UNAVAILABLE' : 'AVAILABLE', reason }
-      })
+      tables: state.tables.filter(table => table.active).map(table => ({ ...table, state: 'AVAILABLE', reason: null }))
     } })
   })
   await page.route('**/api/venue/*/hall/commands', async r => { const cmd = r.request().postDataJSON(); commands.push(cmd); mutate?.(cmd); await r.fulfill({ json: { id: cmd.id ?? 10, revision: (cmd.revision ?? -1) + 1 } }) })
@@ -65,7 +61,7 @@ test('targeted booking and first middle last table reveal the matching editor on
   state.unresolvedBookings = 1
   state.rules.guestTableChoice = false
   state.tables = Array.from({ length: 5 }, (_, i) => ({
-    ...state.tables[0], id: i + 1, number: i + 101, capacity: i === 0 ? null : 6
+    ...state.tables[0], id: i + 1, number: i + 101, capacity: null
   }))
   const commands = await api(page, state, command => {
     if (command.action === 'ASSIGN_BOOKING_TABLE') {
@@ -89,8 +85,9 @@ test('targeted booking and first middle last table reveal the matching editor on
   await expect(editor).toContainText('До 07.01.2030, 22:00 · гостей: 2')
   await expect(editor.getByRole('button', { name: 'Сохранить назначение' })).toBeDisabled()
   await editor.getByLabel('Стол для гостей').selectOption('1')
-  await expect(editor.getByText('Вместимость не настроена.', { exact: false })).toBeVisible()
-  await expect(editor.getByRole('button', { name: 'Сохранить назначение' })).toBeDisabled()
+  await expect(editor.getByText('Вместимость не настроена.', { exact: true })).toBeVisible()
+  await expect(editor.getByRole('button', { name: 'Сохранить назначение' })).toBeEnabled()
+  await expect(editor.getByRole('link', { name: 'Открыть настройки столов' })).toHaveCount(0)
   await editor.getByLabel('Стол для гостей').selectOption('3')
   await editor.getByRole('button', { name: 'Сохранить назначение' }).click()
   await expect.poll(() => commands.length).toBe(1)
@@ -124,7 +121,7 @@ test('targeted booking and first middle last table reveal the matching editor on
   expect(commands).toHaveLength(1)
 })
 
-test('table assignment shows period conflicts, missing setup and legacy terms separately', async ({ page }) => {
+test('table assignment permits low capacity and still handles period conflicts and missing legacy terms', async ({ page }) => {
   const state = structuredClone(wire.booked) as HallState
   const booking = state.bookings[0]
   booking.tableId = null
@@ -148,9 +145,8 @@ test('table assignment shows period conflicts, missing setup and legacy terms se
   const table = editor.getByLabel('Стол для гостей')
   const save = editor.getByRole('button', { name: 'Сохранить назначение' })
   await table.selectOption(String(state.tables[0].id))
-  await expect(editor).toContainText('Недостаточно мест')
-  await expect(save).toBeDisabled()
-  await table.selectOption(String(state.tables[1].id))
+  await expect(editor).toContainText('Гостей больше, чем указано мест: 2 / 1.')
+  await expect(save).toBeEnabled()
   await save.click()
   await expect(page.getByText('Стол зарезервирован на этот интервал.', { exact: false })).toBeVisible()
   await expect(save).toBeDisabled()
@@ -158,14 +154,16 @@ test('table assignment shows period conflicts, missing setup and legacy terms se
   await table.selectOption(String(state.tables[2].id))
   await save.click()
   await expect(page.getByText('Сохранено.', { exact: true })).toBeVisible()
-  expect(sent.map(command => command.tableId)).toEqual([state.tables[1].id, state.tables[2].id])
+  expect(sent.map(command => command.tableId)).toEqual([state.tables[0].id, state.tables[2].id])
   await mount(page, 'work', 'STAFF', 1, true, 1002, hash)
   await expect(page.getByText('Это действие недоступно для выбранной брони.', { exact: false })).toBeVisible()
   await expect(save).toHaveCount(0)
   state.tables.forEach(table => { table.capacity = null })
   await mount(page, 'work', 'OWNER', 1, true, 1001, hash)
-  await expect(editor.getByText('Нет активных столов с настроенной вместимостью.', { exact: false })).toBeVisible()
-  await expect(editor.getByRole('link', { name: 'Открыть настройки столов' })).toHaveAttribute('href', '#/hall-settings')
+  await editor.getByLabel('Стол для гостей').selectOption(String(state.tables[0].id))
+  await expect(editor.getByText('Вместимость не настроена.', { exact: true })).toBeVisible()
+  await expect(save).toBeEnabled()
+  booking.tableId = null
   booking.agreedEndAt = null
   await mount(page, 'work', 'OWNER', 1, true, 1001, hash)
   await expect(editor).toContainText('Без фиксированного окончания')
@@ -176,13 +174,41 @@ test('table assignment shows period conflicts, missing setup and legacy terms se
   await mount(page, 'work', 'OWNER', 1, false)
   await expect(editor.getByRole('heading', { name: 'Условия брони' })).toBeFocused()
   await expect(editor.getByLabel('Согласованное окончание', { exact: true })).toBeVisible()
+  await editor.getByLabel('Стол для гостей').selectOption(String(state.tables[2].id))
   await expect(editor.getByText('Укажите согласованное время окончания.')).toBeVisible()
   await expect(editor.getByRole('button', { name: 'Сохранить условия и стол' })).toBeDisabled()
   expect(sent).toHaveLength(2)
 })
 
+test('assigned booking arrival works with no capacity or fewer places than guests', async ({ page }) => {
+  const state = structuredClone(wire.booked) as HallState
+  const booking = state.bookings[0]
+  booking.tableId = state.tables[0].id
+  const editor = page.locator('.hall-editor')
+  const hash = `#/hall?bookingId=${booking.id}&bookingVenue=1&bookingAction=seat`
+  const sent = await api(page, state)
+  for (const capacity of [null, 1]) {
+    state.tables[0].capacity = capacity
+    await mount(page, 'work', 'STAFF', 1, true, 1002, hash)
+    await expect(editor.getByRole('heading', { name: 'Посадка гостей' })).toBeInViewport()
+    await expect(editor.getByLabel('Стол для гостей')).toHaveValue(String(booking.tableId))
+    await expect(editor).toContainText(capacity == null ? 'Вместимость не настроена.' : 'Гостей больше, чем указано мест: 2 / 1.')
+    await expect(editor.getByRole('link', { name: 'Открыть настройки столов' })).toHaveCount(0)
+    const seat = editor.getByRole('button', { name: 'Подтвердить посадку' })
+    await expect(seat).toBeEnabled()
+    await seat.click()
+    await expect(page).toHaveURL(/#\/bookings\?bookingId=1&bookingVenue=1$/)
+  }
+  expect(sent).toHaveLength(2)
+  for (const command of sent) {
+    expect(command).toMatchObject({ action: 'SEAT', bookingId: booking.id, tableId: booking.tableId, revision: booking.revision })
+    expect(command).not.toHaveProperty('partySize')
+    expect(command).not.toHaveProperty('localEnd')
+  }
+})
+
 test('manual booking keeps input and uses one key after lost response and reload', async ({ page }) => {
-  const state = initial(); await api(page, state)
+  const state = initial(); state.tables[1].capacity = null; await api(page, state)
   const sent: SeatingCommand[] = []
   await page.route('**/api/venue/1/hall/commands', async r => { sent.push(r.request().postDataJSON()); if (sent.length === 1) await r.abort('failed'); else await r.fulfill({ json: { id: 9, revision: 0 } }) })
   await mount(page); await page.getByRole('button', { name: 'Добавить бронь', exact: true }).click()
@@ -190,6 +216,7 @@ test('manual booking keeps input and uses one key after lost response and reload
   await page.getByLabel('Телефон (необязательно)', { exact: true }).fill('+70000000000')
   await page.getByLabel('Начало (время заведения)', { exact: true }).fill('2030-01-07T20:00')
   await page.getByLabel('Стол для гостей').selectOption('2')
+  await expect(page.locator('.hall-editor')).toContainText('Вместимость не настроена.')
   await page.getByRole('button', { name: 'Создать подтверждённую бронь' }).click()
   await expect(page.getByRole('button', { name: 'Проверить результат повтором' })).toBeVisible()
   await mount(page, 'work')
