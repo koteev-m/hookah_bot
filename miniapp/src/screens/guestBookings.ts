@@ -671,7 +671,12 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       if (disposed) return
       setLoading(false)
       if (outcome === 'blocked') return
-      if (outcome === 'success') { showToast('Заявка на выбранный стол отправлена'); resetForm(); await loadBookings(); return }
+      if (outcome !== 'ordinary') {
+        showToast(outcome === 'addressed' ? 'Заявка на выбранный стол отправлена' : 'Заявка отправлена без гарантии конкретного стола')
+        resetForm()
+        await loadBookings()
+        return
+      }
     }
     const scheduledLocalDate = refs.dateInput.value
     const scheduledLocalTime = refs.timeInput.value

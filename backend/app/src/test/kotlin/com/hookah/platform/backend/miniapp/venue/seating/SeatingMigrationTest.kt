@@ -3,10 +3,13 @@ package com.hookah.platform.backend.miniapp.venue.seating
 import com.hookah.platform.backend.test.PostgresTestEnv
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import kotlinx.coroutines.runBlocking
 import org.flywaydb.core.Flyway
+import java.sql.SQLException
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class SeatingMigrationTest {
@@ -27,6 +30,102 @@ class SeatingMigrationTest {
         PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase(), migrate = false).use {
             verifyForward(it, "postgresql", "131")
         }
+    }
+
+    @Test
+    fun `H2 enables open reservations over V153 without altering history`() =
+        runBlocking {
+            HikariDataSource(
+                HikariConfig().apply {
+                    jdbcUrl = "jdbc:h2:mem:open_reservation_${UUID.randomUUID()};MODE=PostgreSQL;" +
+                        "DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"
+                    username = "sa"
+                },
+            ).use { verifyOpenReservations(it, "h2", "153", "154") }
+        }
+
+    @Test
+    fun `PostgreSQL enables open reservations over V152 without altering history`() =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase(), migrate = false).use {
+                verifyOpenReservations(it, "postgresql", "152", "153")
+            }
+        }
+
+    private suspend fun verifyOpenReservations(
+        ds: HikariDataSource,
+        dialect: String,
+        previous: String,
+        next: String,
+    ) {
+        val config = { Flyway.configure().dataSource(ds).locations("classpath:db/migration/$dialect") }
+        val before = config().target(previous).load()
+        before.migrate()
+
+        fun history(flyway: Flyway) =
+            flyway.info().applied().map { listOf(it.version, it.script, it.checksum, it.installedRank) }
+
+        val existingHistory = history(before)
+        assertEquals(previous.toInt(), existingHistory.size)
+        val (venue, tables) = seedSeating(ds)
+        val finite = "TIMESTAMP '2030-01-10 20:00:00'"
+        val start = "TIMESTAMP '2030-01-10 18:00:00'"
+
+        fun insert(
+            table: Long?,
+            end: String,
+            number: Int,
+        ): Long =
+            ds.connection.use { c ->
+                c.insert(
+                    """
+                    INSERT INTO bookings(venue_id, user_id, table_id, scheduled_at, agreed_end_at, party_size, status,
+                    display_date, display_number) VALUES (?, 1003, ?, $start, $end, 2, 'CONFIRMED', DATE '2030-01-10', ?)
+                    """.trimIndent(),
+                    venue,
+                    table,
+                    number,
+                )
+            }
+        val historicalIds = listOf(insert(tables.first(), finite, 1), insert(null, "NULL", 2))
+
+        fun rows() =
+            ds.connection.use { c ->
+                c.rows("SELECT * FROM bookings ORDER BY id") { rs ->
+                    (1..rs.metaData.columnCount)
+                        .filter { rs.metaData.getColumnLabel(it) != "open_period_agreed" }
+                        .map { rs.getString(it) }
+                }
+            }
+        val historicalRows = rows()
+        assertEquals(historicalIds.size, historicalRows.size)
+        assertFailsWith<SQLException> { insert(tables.first(), "NULL", 3) }
+        val current = config().load()
+        current.migrate()
+        current.validate()
+        assertEquals(existingHistory, history(current).dropLast(1))
+        assertEquals(next, current.info().current().version.version)
+        assertEquals("V${next}__open_table_reservations.sql", current.info().current().script)
+        assertEquals(historicalRows, rows())
+        ds.connection.use { c ->
+            val historicalMarkers = c.rows("SELECT open_period_agreed FROM bookings ORDER BY id") { it.getBoolean(1) }
+            assertEquals(listOf(false, false), historicalMarkers)
+        }
+        assertFailsWith<SQLException> { insert(tables.first(), start, 3) }
+        assertFailsWith<SQLException> { insert(tables.first(), "TIMESTAMP '2030-01-10 17:59:59'", 3) }
+        val openId = insert(tables.last(), "NULL", 3)
+        ds.connection.use { c ->
+            val storedTable = c.rows("SELECT table_id FROM bookings WHERE id = ?", openId) { it.getLong(1) }.single()
+            assertEquals(tables.last(), storedTable)
+            assertFailsWith<SQLException> {
+                c.write(
+                    "ALTER TABLE bookings ADD CONSTRAINT booking_table_interval CHECK " +
+                        "(table_id IS NULL OR (agreed_end_at IS NOT NULL AND agreed_end_at > scheduled_at))",
+                )
+            }
+        }
+        assertEquals(historicalRows, rows().dropLast(1))
+        current.validate()
     }
 
     private fun verifyForward(

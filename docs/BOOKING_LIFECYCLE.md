@@ -47,20 +47,22 @@ backfilled with fabricated capacities, ends or identities.
 | CANCELED / EXPIRED / NO_SHOW | No | No |
 | SEATED | Physical seating is the authority, until explicit release | Already seated |
 
-Choosing a marker or viewing a form creates no hold. Guest submit creates PENDING, not CONFIRMED.
-Manual submit creates CONFIRMED without Telegram registration or a second guest confirmation.
-Both paths validate capacity, venue, schedule and the whole interval under the same transaction
-lock. An unsuccessful change preserves the original booking and interval. Guest/legacy Bot writers
-cannot create an unassigned reservation while guest table choice is enabled; Bot directs users to
-Mini App. Unlimited 24-hour service with no finite end permits an ordinary unassigned request with
-an explicit no-guarantee explanation. Offline bookings have no booking conversation with a fake user.
+Choosing a marker or viewing a form creates no hold. Guest submit creates PENDING. When
+guest table choice is enabled, guests can request a specific table or select «Стол подберёт
+заведение». The latter is an unassigned application without a table promise. Bot creation is
+equivalent to the unassigned option. Pending unassigned applications leave the public plan and
+availability usable. Enabling the mode requires resolving confirmed unassigned commitments.
+With the mode enabled, an unassigned application is confirmed with a selected table in Mini App
+in one transaction. The save revalidates the booking revision, membership, capacity and interval.
+With the mode disabled, confirmation and arrival can proceed without a table, even if the venue
+previously used the plan or has other addressed bookings. Existing assignments remain protected.
 
-Legacy unconfigured venues retain attendance-only booking arrival for compatibility. Once a venue
-has changed seating rules or recorded addressed bookings/physical seating, legacy unassigned arrival
-must select a table in «Зал»; disabling visual switches cannot bypass that requirement. A guest time
-change through existing APIs still checks the assigned interval; manual agreed time changes stay
-CONFIRMED and do not wait for a nonexistent Telegram guest. Unknown legacy party size must be
-explicitly entered before staff can assign a guaranteed table.
+Manual submit creates CONFIRMED without Telegram registration or a second guest confirmation.
+Unassigned arrival records the visit without creating a table seating, QR session, order or tab.
+Arrival at an assigned table keeps the existing physical checks. Offline visits remain anonymous.
+An unsuccessful change preserves the original booking and interval. Missing legacy party size
+must be explicitly entered before staff can guarantee a table. Ordinary bookings use the existing
+guest schedule and authorization requirements.
 
 The existing `arrival_deadline_at`/hold and expiry worker remain authoritative (runtime fallback:
 30 minutes). No new selection TTL exists. A deadline alone does not silently release a table:
@@ -76,9 +78,12 @@ Time policy:
   and permits zero. Hold-on-lateness is a different setting.
 - Limited guest reservations receive the full standard duration. Staff shortened seating requires
   explicit end and acknowledgement that guests were warned. Late arrival preserves the agreed end.
-- Unlimited reservations of a specific table extend to the finite end of the corresponding working
-  interval, including intervals through midnight. For continuous 24-hour service an explicit agreed
-  end is required for a table guarantee. Physical walk-ins may remain open-ended and occupied.
+- Unlimited reservations of a specific table extend to the finite end of the continuous working
+  interval, including service through midnight. When service is continuous 24/7 and the duration
+  limit is off, a booking can reserve a specific table from the scheduled start with no end.
+  Guest selection, staff assignment and confirmation with a table use the same overlap check.
+  Earlier reservations remain possible if their end and the required buffer fit before the open
+  period starts. Physical occupancy continues until explicit release.
 - Every finite interval must fit effective weekly/date-override hours. Explicit finite intervals
   are bounded to 31 days to keep schedule validation bounded; open-ended physical visits have no
   artificial elapsed-time release. Explicit agreement beyond this API bound requires venue review.
@@ -92,9 +97,10 @@ Time policy:
   Changing venue settings never replaces the released visit's snapshot. Replaying release/move
   never restarts preparation. Guest/manual booking and walk-in seating use this same calculation.
 - Assigning another table preserves an existing booking's agreed start/end, duration and buffer
-  snapshots. Only a legacy booking without an agreed interval takes current rules on first assignment.
-  The table-only action requires a stored end and party size. If either is missing, a manager must
-  explicitly agree the missing terms in the separate booking-terms form before promising a table.
+  snapshots. Ordinary and addressed creation capture whether an open period was agreed. Later
+  schedule changes preserve that period for the original booking time. The table-only editor
+  checks the existing agreement without asking for an end. A legacy record without sufficient
+  saved terms may still need a venue review before a table can be promised.
 - Rejected terminal/stale booking updates change no fields or revision and emit no successful audit
   or outbox event. Accepted time/end/revision updates are one guarded SQL mutation.
 - Future expected availability may follow a current agreed end. Actual overdue/open-ended occupancy

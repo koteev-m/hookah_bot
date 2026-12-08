@@ -6524,6 +6524,8 @@ async function mockVenueBookingsApi(
     role?: 'OWNER' | 'MANAGER' | 'STAFF'
     permissions?: string[]
     bookings?: VenueBookingFixture[]
+    guestTableChoice?: boolean
+    loseFirstTableConfirmationAfterCommit?: boolean
     deferFirstBookingMessage?: boolean
     deferFirstThreadMessage?: boolean
     failFirstThreadMessageBeforeCommit?: boolean
@@ -6989,7 +6991,7 @@ async function mockVenueBookingsApi(
       const available = role === 'STAFF' ? activeBookings() : bookings
       const items = target ? available.filter(booking => booking.bookingId === Number(target))
         : history ? bookings.filter(booking => !activeBookings().includes(booking)) : activeBookings()
-      await route.fulfill(jsonResponse({ items }, target && items.length === 0 ? 404 : 200))
+      await route.fulfill(jsonResponse({ items, guestTableChoice: options.guestTableChoice }, target && items.length === 0 ? 404 : 200))
       return
     }
 
@@ -7008,8 +7010,21 @@ async function mockVenueBookingsApi(
     }
 
     if (action === 'confirm') {
+      if (options.loseFirstTableConfirmationAfterCommit && booking.status === 'confirmed') {
+        await route.fulfill(jsonResponse({ error: { code: 'NOT_FOUND' } }, 404))
+        return
+      }
       confirmCalls += 1
+      const tableId = url.searchParams.get('tableId')
+      if (tableId != null) {
+        booking.tableId = Number(tableId)
+        booking.tableNumber = 3
+      }
       booking.status = 'confirmed'
+      if (options.loseFirstTableConfirmationAfterCommit && tableId != null) {
+        await route.abort('failed')
+        return
+      }
     } else if (action === 'cancel') {
       cancelCalls += 1
       const body = (await request.postDataJSON()) as { reasonText?: string | null }
@@ -10790,6 +10805,29 @@ test('guest booking closed date shows human message and keeps selected date', as
   api.setBookingCreateError(null)
   await screen.getByRole('button', { name: 'Отправить заявку' }).click()
   await expect(page.getByRole('heading', { name: 'Заявка на бронь отправлена' })).toBeVisible()
+})
+
+test('guest booking venue choice sends a pending request without promising a table', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
+  const writes: Record<string, unknown>[] = []
+  await page.route('**/api/guest/venues/1/table-availability?*', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', enabled: true, scheduledAt: '2030-01-10T16:00:00Z',
+    agreedEndAt: '2030-01-10T18:00:00Z', reason: null, halls: [], tables: []
+  })))
+  await page.route('**/api/guest/venues/1/table-bookings', route => {
+    writes.push(route.request().postDataJSON())
+    return route.fulfill(jsonResponse({ id: 501, revision: 0 }))
+  })
+  await page.goto('?mode=guest#/bookings?venueId=1')
+  const screen = page.locator('.guest-bookings-screen')
+  await screen.locator('input[type="date"]').fill('2030-01-10')
+  await screen.locator('input[type="time"]').fill('19:00')
+  await screen.getByRole('button', { name: 'Стол подберёт заведение' }).click()
+  await screen.getByRole('button', { name: 'Отправить заявку' }).click()
+  await expect(page.locator('.toast')).toHaveText('Заявка отправлена без гарантии конкретного стола')
+  expect(writes).toHaveLength(1)
+  expect(writes[0]).toMatchObject({ action: 'GUEST_BOOKING', tableId: null })
 })
 
 test('guest opens my bookings from profile and manages booking actions', async ({ page }) => {
@@ -18121,7 +18159,7 @@ test('venue booking queue separates guest attendance from reminder delivery hist
   await expect(confirmedCard).toContainText('подтверждена')
   await expect(confirmedCard).toContainText('Гость подтвердил визит: 10.01.2030, 21:05')
   await expect(confirmedCard.getByText('Напоминание: Принято Telegram', { exact: true })).toBeVisible()
-  await expect(confirmedCard.getByRole('button', { name: 'Гость пришёл' })).toBeVisible()
+  await expect(confirmedCard.getByRole('button', { name: 'Гости пришли' })).toBeVisible()
   await expect(confirmedCard.getByRole('button', { name: 'Не пришёл' })).toBeVisible()
 
   const changedCard = page.locator('.venue-booking-card').filter({ hasText: 'Бронь №13' })
@@ -18131,14 +18169,14 @@ test('venue booking queue separates guest attendance from reminder delivery hist
   await changedCard.getByText('Напоминание: В очереди на отправку', { exact: true }).click()
   await expect(changedCard.getByText('Отменено · 10.01.2030, 19:00 · прежнее напоминание')).toBeVisible()
   await expect(changedCard.getByText(/Принято Telegram/)).toHaveCount(0)
-  await expect(changedCard.getByRole('button', { name: 'Гость пришёл' })).toHaveCount(0)
+  await expect(changedCard.getByRole('button', { name: 'Гости пришли' })).toHaveCount(0)
   await expect(changedCard.getByRole('button', { name: 'Не пришёл' })).toHaveCount(0)
 
   const pendingCard = page.locator('.venue-booking-card').filter({ hasText: 'Бронь №14' })
   await expect(pendingCard).toContainText('ожидает')
   await pendingCard.getByText('Напоминание: Ошибка отправки', { exact: true }).click()
   await expect(pendingCard.getByText('Ошибка отправки · 12.01.2030, 16:01', { exact: true })).toBeVisible()
-  await expect(pendingCard.getByRole('button', { name: 'Гость пришёл' })).toHaveCount(0)
+  await expect(pendingCard.getByRole('button', { name: 'Гости пришли' })).toHaveCount(0)
   await expect(pendingCard.getByRole('button', { name: 'Не пришёл' })).toHaveCount(0)
 })
 
@@ -18227,6 +18265,72 @@ test('venue manager manages bookings queue lifecycle', async ({ page }) => {
   expect(api.getCancelReasons()).toEqual(['Гость попросил отменить'])
 })
 
+for (const lostResponse of [false, true]) test(`venue booking mobile confirms an open venue-selected table once, lost response=${lostResponse}`, async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
+  const booking = buildVenueBooking({ bookingId: 701 })
+  await page.route('**/api/guest/venues/1/table-availability?*', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', enabled: true, scheduledAt: booking.scheduledAt,
+    agreedEndAt: null, reason: null, halls: [], tables: []
+  })))
+  await page.route('**/api/guest/venues/1/table-bookings', route => route.fulfill(jsonResponse({ id: booking.bookingId, revision: 4 })))
+  await page.goto('?mode=guest#/bookings?venueId=1')
+  const guest = page.locator('.guest-bookings-screen')
+  await guest.locator('input[type="date"]').fill(booking.scheduledLocalDate)
+  await guest.locator('input[type="time"]').fill(booking.scheduledLocalTime)
+  await guest.locator('input[type="number"]').fill(String(booking.partySize))
+  await expect(guest.getByText('Окончание визита не ограничено.')).toBeVisible()
+  await guest.getByRole('button', { name: 'Стол подберёт заведение' }).click()
+  const submitted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/table-bookings'))
+  await guest.getByRole('button', { name: 'Отправить заявку' }).click()
+  expect((await submitted).postDataJSON()).toMatchObject({
+    action: 'GUEST_BOOKING', tableId: null, localStart: '2030-01-10T21:30', partySize: booking.partySize
+  })
+  await expect(page.locator('.toast')).toHaveText('Заявка отправлена без гарантии конкретного стола')
+  const api = await mockVenueBookingsApi(page, {
+    role: 'OWNER', guestTableChoice: true, bookings: [booking], loseFirstTableConfirmationAfterCommit: lostResponse,
+    permissions: ['BOOKING_VIEW', 'BOOKING_MANAGE', 'BOOKING_ARRIVAL_UPDATE', 'BOOKING_MANUAL_CREATE', 'TABLE_VIEW', 'SEATING_OPERATE']
+  })
+  const addressed = {
+    id: 701, tableId: null, scheduledAt: booking.scheduledAt, agreedEndAt: null,
+    partySize: booking.partySize, status: 'PENDING', source: 'GUEST', revision: 4, displayNumber: 12
+  }
+  const table = { id: 30, number: 3, capacity: 4, active: true, state: 'AVAILABLE' }
+  await page.route('**/api/venue/1/hall', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', rules: { usePlan: true, guestTableChoice: true },
+    halls: [], tables: [table], bookings: [booking.status === 'confirmed' ? { ...addressed, status: 'CONFIRMED', tableId: 30 } : addressed]
+  })))
+  await page.route('**/api/venue/1/hall/booking-availability/701', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', bookingRevision: 4, halls: [], tables: [table]
+  })))
+  await page.goto('?mode=venue&venueId=1#/bookings')
+  const row = page.locator('[data-booking-id="701"]')
+  const attention = page.getByRole('button', { name: 'Требуют внимания', exact: true })
+  await attention.click()
+  await row.getByRole('button', { name: 'Подтвердить бронь', exact: true }).click()
+  const editor = page.locator('.hall-editor')
+  await expect(editor.getByRole('heading', { name: 'Подтверждение брони' })).toBeFocused()
+  await expect(editor).toContainText(booking.scheduledAtDisplay)
+  await expect(editor).toContainText('Без фиксированного окончания')
+  await expect(editor.locator('input')).toHaveCount(0)
+  await expect(editor.getByLabel('Стол для гостей').locator('option').nth(1)).toContainText('Доступен на время брони')
+  const confirm = editor.getByRole('button', { name: 'Назначить стол и подтвердить бронь' })
+  await expect(confirm).toBeDisabled()
+  await editor.getByLabel('Стол для гостей').selectOption('30')
+  const posted = page.waitForRequest(req => req.method() === 'POST' && req.url().includes('/bookings/701/confirm?'))
+  await confirm.click()
+  const request = new URL((await posted).url())
+  expect(request.searchParams.get('tableId')).toBe('30')
+  expect(request.searchParams.get('seatingRevision')).toBe('4')
+  if (lostResponse) await page.getByRole('button', { name: 'Проверить результат повтором' }).click()
+  await expect(row).toHaveAttribute('data-highlighted', 'true')
+  await expect(attention).toHaveAttribute('aria-pressed', 'true')
+  await expect(row).toContainText('Стол №3')
+  await expect(row.getByRole('button', { name: 'Гости пришли' })).toBeVisible()
+  expect(api.getConfirmCalls()).toBe(1)
+})
+
 test('venue booking mobile queue filters and returns from exact hall arrival', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await installTelegramWebApp(page, 123456789)
@@ -18249,6 +18353,10 @@ test('venue booking mobile queue filters and returns from exact hall arrival', a
     venueId: 1, timezone: 'Europe/Moscow', rules: { usePlan: false }, halls: [],
     tables: [{ id: 30, number: 3, capacity: 4, active: true, state: 'FREE' }],
     bookings: [{ id: 799, ...hallBooking }, { id: 702, displayNumber: 13, ...hallBooking }]
+  })))
+  await page.route('**/api/venue/1/hall/booking-availability/702', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', bookingRevision: 1, halls: [],
+    tables: [{ id: 30, number: 3, capacity: 4, active: true, state: 'AVAILABLE' }]
   })))
   const hallCommands: Record<string, unknown>[] = []
   await page.route('**/api/venue/1/hall/commands', route => {
@@ -18280,7 +18388,7 @@ test('venue booking mobile queue filters and returns from exact hall arrival', a
   await expect(booking(702)).toHaveAttribute('data-highlighted', 'true')
   await expect(page.getByRole('button', { name: 'Текущие', exact: true })).toHaveAttribute('aria-pressed', 'true')
   expect(hallCommands).toHaveLength(0)
-  await booking(702).getByRole('link', { name: 'Открыть посадку' }).click()
+  await booking(702).getByRole('button', { name: 'Гости пришли' }).click()
   await expect(page).toHaveURL(/#\/hall\?bookingId=702&bookingVenue=1&queue=current&bookingAction=seat$/)
   await expect(page.locator('[data-hall-booking-id], [data-hall-table-id]')).toHaveCount(0)
   const arrivalTitle = page.getByRole('heading', { name: 'Посадка гостей' })
@@ -19208,14 +19316,14 @@ test('venue staff sees booking arrival controls only', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Написать гостю' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Переписки', exact: true })).toHaveCount(0)
   await expect(page.getByText('Перенести бронь')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Гость пришёл' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Гости пришли' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Не пришёл' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Завершённые', exact: true })).toHaveCount(0)
 
   page.once('dialog', async (dialog) => {
     await dialog.accept()
   })
-  await page.getByRole('button', { name: 'Гость пришёл' }).click()
+  await page.getByRole('button', { name: 'Гости пришли' }).click()
   await expect(page.getByText('Активных броней пока нет.')).toBeVisible()
   expect(api.getSeatCalls()).toBe(1)
   expect(api.getNoShowCalls()).toBe(0)

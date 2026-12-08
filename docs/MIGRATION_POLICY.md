@@ -60,6 +60,21 @@ backup/readiness, current exact-SHA CI and separate deploy authorization. Local 
 fixtures accepting this exact tail are tests, not approval of a live migration or mixed-version
 rollout. No Flyway repair, historical SQL edits or real data changes are authorized here.
 
+## Open table reservation migration (PR #331)
+
+PostgreSQL V153 and H2 V154 append `open_table_reservations`. The new check permits
+a NULL end for a table reservation and still requires a finite end to follow the start.
+A separate flag records a deliberately open period for new bookings. Existing rows
+keep their original times and assignments; historical NULL ends are not classified by
+the migration. Earlier migration files and Flyway history remain unchanged.
+
+The previous application does not enforce the new open-period contract. Do not run
+old and new booking writers together on the migrated schema. Once the database holds
+a table reservation with no end, the previous check cannot be reinstalled over it.
+Use a forward fix or an authorized recovery that preserves subsequent writes. Any
+pre-write restoration requires the normal qualified backup and separate release
+authorization.
+
 ## Политика для CI
 
 1. Любое изменение схемы должно идти через Flyway-миграции (`classpath:db/migration/...`).

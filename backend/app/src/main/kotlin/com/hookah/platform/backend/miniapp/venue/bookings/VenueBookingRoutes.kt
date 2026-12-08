@@ -102,6 +102,7 @@ private data class VenueBookingMessageResponse(
 @Serializable
 private data class VenueBookingListResponse(
     val items: List<VenueBookingDto>,
+    val guestTableChoice: Boolean = false,
 )
 
 @Serializable
@@ -212,6 +213,7 @@ fun Route.venueBookingRoutes(
             val holdMinutes = guestBookingRepository.getHoldMinutes(venueId)
             call.respond(
                 VenueBookingListResponse(
+                    guestTableChoice = guestBookingRepository.guestTableChoiceEnabled(venueId),
                     items =
                         bookings.map { booking ->
                             booking.toVenueBookingDto(zoneId, holdMinutes, reminders[booking.id].orEmpty())
@@ -221,12 +223,22 @@ fun Route.venueBookingRoutes(
         }
 
         post("{bookingId}/confirm") {
+            val tableId =
+                call.request.queryParameters["tableId"]?.let {
+                    it.toLongOrNull()?.takeIf { id -> id > 0 } ?: throw InvalidInputException("Выберите стол.")
+                }
+            val revision = call.request.queryParameters["seatingRevision"]?.toLongOrNull()
+            if (tableId != null && (revision == null || revision < 0)) {
+                throw InvalidInputException("Обновите доступность столов.")
+            }
             val booking =
                 call.performVenueStatusUpdate(
                     venueAccessRepository = venueAccessRepository,
                     guestBookingRepository = guestBookingRepository,
                     requiredPermission = VenuePermission.BOOKING_MANAGE,
                     status = BookingStatus.CONFIRMED,
+                    tableId = tableId,
+                    seatingRevision = revision,
                 )
             val zoneId =
                 venueSettingsRepository.resolveZoneId(
@@ -452,6 +464,8 @@ private suspend fun io.ktor.server.application.ApplicationCall.performVenueStatu
     requiredPermission: VenuePermission,
     status: BookingStatus,
     cancelReasonText: String? = null,
+    tableId: Long? = null,
+    seatingRevision: Long? = null,
 ): BookingRecord {
     val userId = requireUserId()
     val venueId = requireVenueId()
@@ -484,6 +498,8 @@ private suspend fun io.ktor.server.application.ApplicationCall.performVenueStatu
                 cancelReasonText = if (status == BookingStatus.CANCELED) cancelReasonText else null,
                 canceledByRole = if (status == BookingStatus.CANCELED) role.name else null,
                 canceledByUserId = if (status == BookingStatus.CANCELED) userId else null,
+                tableId = tableId,
+                seatingRevision = seatingRevision,
             )
     } ?: throw NotFoundException()
 }

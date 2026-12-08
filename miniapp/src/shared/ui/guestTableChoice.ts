@@ -11,6 +11,7 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
   let revoked = false
   let version = 0
   let selected: number | null = null
+  let venueSelects = false
   let availability: TableAvailability | null = null
   let attempt: SeatingCommand | null = null
   let planDisposers: Array<() => void> = []
@@ -25,15 +26,15 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
   append(panel, hint, update, choices, conditionLabel); fields.formCard.append(panel)
   try {
     const stored = key ? JSON.parse(sessionStorage.getItem(key) ?? 'null') : null
-    if (stored) { for (const name of ['dateInput', 'timeInput', 'partySizeInput', 'commentInput'] as const) if (typeof stored[name] === 'string') fields[name].value = stored[name]; selected = stored.selected ?? null; attempt = stored.attempt ?? null }
+    if (stored) { for (const name of ['dateInput', 'timeInput', 'partySizeInput', 'commentInput'] as const) if (typeof stored[name] === 'string') fields[name].value = stored[name]; selected = stored.selected ?? null; venueSelects = stored.venueSelects === true; attempt = stored.attempt ?? null }
   } catch { /* Current form remains valid. */ }
   function persist() {
     if (!key || revoked) return
-    const data = { dateInput: fields.dateInput.value, timeInput: fields.timeInput.value, partySizeInput: fields.partySizeInput.value, commentInput: fields.commentInput.value, selected, attempt }
+    const data = { dateInput: fields.dateInput.value, timeInput: fields.timeInput.value, partySizeInput: fields.partySizeInput.value, commentInput: fields.commentInput.value, selected, venueSelects, attempt }
     try { sessionStorage.setItem(key, JSON.stringify(data)) } catch { /* Memory still retains the operation. */ }
   }
   function revokeAccess(message: string) {
-    revoked = true; ++version; attempt = null; selected = null; availability = null
+    revoked = true; ++version; attempt = null; selected = null; venueSelects = false; availability = null
     clearPlans(); choices.replaceChildren(); conditionLabel.hidden = true
     for (const name of ['dateInput', 'timeInput', 'partySizeInput', 'commentInput'] as const) { fields[name].value = ''; fields[name].disabled = true }
     if (key) sessionStorage.removeItem(key)
@@ -48,10 +49,17 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
     lockFields()
     clearPlans(); choices.replaceChildren()
     if (!availability?.enabled) { conditionLabel.hidden = true; hint.textContent = availability?.reason ?? 'Заявка без гарантии конкретного стола. Заведение подтвердит условия.'; return }
-    hint.textContent = availability.reason ?? `Время заведения: ${availability.timezone}. Визит до ${venueDate(availability.agreedEndAt, availability.timezone)}. Заявка ожидает подтверждения заведения.`
-    conditionLabel.hidden = Boolean(availability.reason)
+    const period = availability.agreedEndAt ? `Визит до ${venueDate(availability.agreedEndAt, availability.timezone)}.` : 'Окончание визита не ограничено.'
+    hint.textContent = availability.reason ?? `Время заведения: ${availability.timezone}. ${period} Заявка ожидает подтверждения заведения.`
+    conditionLabel.hidden = Boolean(availability.reason) || venueSelects
     if (availability.reason) return
-    const choose = (id: number) => { if (attempt) return; selected = id; conditions.checked = false; persist(); render() }
+    const choose = (id: number | null) => { if (attempt) return; venueSelects = id == null; selected = id; conditions.checked = false; persist(); render() }
+    const anyTable = el('button', { text: 'Стол подберёт заведение', className: 'button-secondary' })
+    anyTable.type = 'button'
+    anyTable.disabled = Boolean(attempt)
+    anyTable.setAttribute('aria-pressed', String(venueSelects))
+    anyTable.addEventListener('click', () => choose(null))
+    choices.append(anyTable)
     for (const hall of availability.halls.filter(h => h.planId)) {
       const canvas = el('section', { className: 'card' }); canvas.append(el('h3', { text: hall.name })); choices.append(canvas)
       planDisposers.push(renderHallPlan(canvas, { base, venue, hall, tables: availability.tables, guest: true, selected: selected ?? undefined, onSelect: table => choose(table.id) }))
@@ -78,22 +86,27 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
   const listeners: Array<() => void> = []
   for (const name of ['dateInput', 'timeInput', 'partySizeInput', 'commentInput'] as const) {
     const field = fields[name]
-    const change = () => { if (name !== 'commentInput') { selected = null; conditions.checked = false; availability = null; void refresh() }; persist() }
+    const change = () => { if (name !== 'commentInput') { selected = null; venueSelects = false; conditions.checked = false; availability = null; void refresh() }; persist() }
     field.addEventListener('change', change); field.addEventListener('input', persist)
     listeners.push(() => { field.removeEventListener('change', change); field.removeEventListener('input', persist) })
   }
   update.addEventListener('click', () => void refresh())
   lockFields(); void refresh()
   return {
-    async submit(): Promise<'ordinary' | 'success' | 'blocked'> {
+    async submit(): Promise<'ordinary' | 'addressed' | 'venue-choice' | 'blocked'> {
+      const partySize = Number(fields.partySizeInput.value)
+      if (!attempt && (!Number.isInteger(partySize) || partySize < 1 || partySize > 30)) {
+        fields.status.textContent = 'Количество гостей должно быть от 1 до 30.'
+        return 'blocked'
+      }
       if (attempt == null) await refresh()
       if (disposed || revoked) return 'blocked'
       // A missing legacy endpoint leaves the ordinary server-validated request available; it cannot reserve a table.
       if (!attempt && !availability?.enabled) return 'ordinary'
-      if (!attempt && (loadError || availability?.reason || selected == null || !conditions.checked)) {
-        fields.status.textContent = availability?.reason ?? 'Выберите доступный стол и подтвердите условия визита.'; return 'blocked'
+      if (!attempt && (loadError || availability?.reason || (!venueSelects && (selected == null || !conditions.checked)))) {
+        fields.status.textContent = availability?.reason ?? 'Выберите доступный стол и подтвердите условия визита или выберите «Стол подберёт заведение».'; return 'blocked'
       }
-      attempt ??= { requestId: crypto.randomUUID(), action: 'GUEST_BOOKING', tableId: selected, localStart: `${fields.dateInput.value}T${fields.timeInput.value}`, partySize: Number(fields.partySizeInput.value), comment: fields.commentInput.value.trim() || null }
+      attempt ??= { requestId: crypto.randomUUID(), action: 'GUEST_BOOKING', tableId: selected, localStart: `${fields.dateInput.value}T${fields.timeInput.value}`, partySize, comment: fields.commentInput.value.trim() || null }
       persist(); lockFields()
       const result = await tableBooking(base, venue, attempt)
       if (disposed || revoked) return 'blocked'
@@ -103,11 +116,13 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
         if (result.error.status > 0 && result.error.status < 500) { attempt = null; conditions.checked = false; void refresh() }
         persist(); lockFields(); return 'blocked'
       }
-      attempt = null; selected = null; lockFields(); if (key) sessionStorage.removeItem(key)
-      fields.status.textContent = 'Заявка на выбранный стол отправлена. Ожидайте подтверждения заведения.'
-      return 'success'
+      const addressed = attempt.tableId != null
+      attempt = null; selected = null; venueSelects = false; lockFields(); if (key) sessionStorage.removeItem(key)
+      fields.status.textContent = addressed ? 'Заявка на выбранный стол отправлена. Ожидайте подтверждения заведения.'
+        : 'Заявка отправлена без гарантии конкретного стола.'
+      return addressed ? 'addressed' : 'venue-choice'
     },
-    clear() { attempt = null; selected = null; if (key) sessionStorage.removeItem(key) },
+    clear() { attempt = null; selected = null; venueSelects = false; if (key) sessionStorage.removeItem(key) },
     dispose() { disposed = true; controller.abort(); clearPlans(); listeners.forEach(d => d()) }
   }
 }

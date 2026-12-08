@@ -4279,18 +4279,8 @@ class TelegramBotRouter internal constructor(
                 botBookingPendingConfirmations[chatId] = draft
                 enqueueMessage(
                     chatId,
-                    "${e.message} Откройте Mini App → заведение → Бронирования, чтобы выбрать доступный стол. " +
-                        "Данные заявки в боте сохранены; конфликтная бронь не создана.",
+                    "${e.message} Данные заявки в боте сохранены. Проверьте время и повторите отправку.",
                 )
-                guestMiniAppCatalogUrl()?.takeIf { isMiniAppEntryAvailable() }?.let { url ->
-                    enqueueMessage(
-                        chatId,
-                        "Выбор стола в Mini App",
-                        InlineKeyboardMarkup(
-                            listOf(listOf(InlineKeyboardButton(text = "Открыть Mini App", webApp = WebAppInfo(url)))),
-                        ),
-                    )
-                }
                 return
             } catch (e: DatabaseUnavailableException) {
                 botBookingEditContexts.remove(chatId)
@@ -5557,6 +5547,16 @@ class TelegramBotRouter internal constructor(
                     venueId = venueId,
                     nextStatus = BookingStatus.CONFIRMED,
                 )
+            } catch (e: com.hookah.platform.backend.api.SeatingConflictException) {
+                val message = e.message.orEmpty()
+                answerBookingCallbackOrMessage(
+                    chatId = chatId,
+                    callbackQueryId = callbackQueryId,
+                    text = message,
+                    fallbackMessage = message,
+                    showAlert = true,
+                )
+                return
             } catch (e: DatabaseUnavailableException) {
                 answerBookingCallbackOrMessage(
                     chatId = chatId,
@@ -6239,6 +6239,16 @@ class TelegramBotRouter internal constructor(
                         )
                     else -> null
                 }
+            } catch (e: com.hookah.platform.backend.api.SeatingConflictException) {
+                val message = e.message.orEmpty()
+                answerBookingCallbackOrMessage(
+                    chatId = chatId,
+                    callbackQueryId = callbackQueryId,
+                    text = message,
+                    fallbackMessage = message,
+                    showAlert = true,
+                )
+                return
             } catch (e: DatabaseUnavailableException) {
                 answerBookingCallbackOrMessage(
                     chatId = chatId,

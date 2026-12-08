@@ -257,8 +257,11 @@ Navigation and permissions:
   for unplaced tables and obligations when the image or feature is unavailable.
 - «Бронирования → Добавить бронь» is the primary action above the queue and opens a dedicated
   manual booking form. «Назначить стол» / «Изменить стол» on an active booking opens its table-only
-  form for Owner/Manager. The booking's agreement and status are preserved. Availability is
-  checked for the agreement at save. «Открыть посадку» opens the separate seating form.
+  form for Owner/Manager. The list shows availability for the booking period, and the server
+  checks it again at save. With guest table choice on, «Подтвердить бронь» for an unassigned
+  request opens a table picker and saves the assignment and confirmation together.
+  With choice off, a confirmed booking can stay unassigned. «Гости пришли» records attendance
+  directly for such a booking and opens the physical seating form for an assigned booking.
   Table actions in «Зал» appear next to the selected table and return focus to that table's action.
 
 The two switches default OFF for existing venues. From «Схема», adding a JPEG or PNG up to 10 MiB
@@ -273,8 +276,8 @@ image. A failed image read offers a retry before geometry controls become availa
 > Для корректной доступности отмечайте посадку и освобождение столов.
 
 Guest choice requires active halls/plans, placed tables, known capacity, working hours and no
-unassigned PENDING/CONFIRMED/CHANGED obligations. Owners assign existing bookings in «Зал» before
-activation. Disabling the scheme also disables guest table choice; it never deletes a reservation,
+confirmed unassigned obligations at activation. Pending unassigned requests remain available
+for venue selection and do not block the public plan. Disabling the scheme also disables guest table choice; it never deletes a reservation,
 closes a visit or releases a table. Ordinary requests have no promise of a specific table.
 
 Geometry is normalized to the actual image rectangle: center x/y, width/height in image fractions,

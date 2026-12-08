@@ -182,6 +182,42 @@ class SeatingHttpContractTest {
                         setBody(seatingJson.encodeToString(guestCommand))
                     }
                 assertEquals(HttpStatusCode.Conflict, conflict.status)
+                val oversized =
+                    client.post("/api/guest/venues/$venue/table-bookings") {
+                        bearerAuth(token(1003))
+                        contentType(ContentType.Application.Json)
+                        setBody(seatingJson.encodeToString(guestCommand.copy(tableId = null, partySize = 31)))
+                    }
+                assertEquals(HttpStatusCode.BadRequest, oversized.status)
+                val unassigned =
+                    client.post("/api/guest/venues/$venue/table-bookings") {
+                        bearerAuth(token(1003))
+                        contentType(ContentType.Application.Json)
+                        setBody(seatingJson.encodeToString(guestCommand.copy(tableId = null)))
+                    }
+                assertEquals(HttpStatusCode.OK, unassigned.status, unassigned.bodyAsText())
+                val pending = seatingJson.decodeFromString<SeatingResult>(unassigned.bodyAsText())
+                val bookingAvailabilityPath = "$root/booking-availability/${pending.id}"
+                assertEquals(
+                    HttpStatusCode.Forbidden,
+                    client.get(bookingAvailabilityPath) { bearerAuth(token(STAFF)) }.status,
+                )
+                val options = client.get(bookingAvailabilityPath) { bearerAuth(token(OWNER)) }
+                assertEquals(HttpStatusCode.OK, options.status, options.bodyAsText())
+                assertEquals(
+                    pending.revision,
+                    seatingJson.decodeFromString<TableAvailability>(options.bodyAsText()).bookingRevision,
+                )
+                val confirmation = "/api/venue/bookings/${pending.id}/confirm?venueId=$venue"
+                assertEquals(HttpStatusCode.Conflict, client.post(confirmation) { bearerAuth(token(OWNER)) }.status)
+                val bind = "$confirmation&tableId=${tables[0]}&seatingRevision=${pending.revision}"
+                assertEquals(HttpStatusCode.OK, client.post(bind) { bearerAuth(token(OWNER)) }.status)
+                assertEquals(HttpStatusCode.NotFound, client.post(bind) { bearerAuth(token(OWNER)) }.status)
+                assertTrue(
+                    seatingJson.decodeFromJsonElement(HallState.serializer(), read()).bookings.any {
+                        it.id == pending.id && it.tableId == tables[0] && it.status == "CONFIRMED"
+                    },
+                )
                 val imageResponse =
                     client.get(
                         "/api/guest/venues/$venue/hall/$hall/plans/${image.id}",
@@ -248,8 +284,8 @@ class SeatingHttpContractTest {
                     }.status,
                 )
                 assertEquals(
-                    saved!!.id,
-                    seatingJson.decodeFromJsonElement(HallState.serializer(), read()).bookings.single().id,
+                    setOf(saved!!.id, pending.id),
+                    seatingJson.decodeFromJsonElement(HallState.serializer(), read()).bookings.map { it.id }.toSet(),
                 )
                 val capture = JsonObject(mapOf("empty" to empty, "booked" to booked))
                 val path = Path.of("build/test-artifacts/seating-http.json")

@@ -558,11 +558,13 @@ export async function venueGetBookings(
 
 export async function venueConfirmBooking(
   backendUrl: string,
-  params: { venueId: number; bookingId: number },
+  params: { venueId: number; bookingId: number; tableId?: number; seatingRevision?: number },
   deps: RequestDependencies,
   signal?: AbortSignal
 ) {
   const search = new URLSearchParams({ venueId: String(params.venueId) })
+  if (params.tableId != null) search.set('tableId', String(params.tableId))
+  if (params.seatingRevision != null) search.set('seatingRevision', String(params.seatingRevision))
   return requestApi<VenueBookingStatusResponse>(
     backendUrl,
     `/api/venue/bookings/${params.bookingId}/confirm?${search.toString()}`,

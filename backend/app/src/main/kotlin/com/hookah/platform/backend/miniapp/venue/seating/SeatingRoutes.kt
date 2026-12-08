@@ -51,6 +51,14 @@ internal fun Route.seatingRoutes(
             ).copy(imageUploadAvailable = plans.available)
         call.respondText(seatingJson.encodeToString(state), ContentType.Application.Json)
     }
+    get("/venue/{venueId}/hall/booking-availability/{bookingId}") {
+        val bookingId =
+            call.parameters["bookingId"]?.toLongOrNull()?.takeIf { it > 0 }
+                ?: throw InvalidInputException("Бронь недоступна.")
+        val result = repository.bookingAvailability(call.requireVenueId(), call.requireUserId(), bookingId)
+        call.response.header("Cache-Control", "no-store, private")
+        call.respondText(seatingJson.encodeToString(result), ContentType.Application.Json)
+    }
     post("/venue/{venueId}/hall/commands") {
         val cmd = call.receiveBoundedJson<SeatingCommand>(seatingJson, 16384)
         val venue = call.requireVenueId()
