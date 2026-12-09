@@ -249,6 +249,10 @@ export function renderVenueHall(options: Options) {
       window.location.hash = hallWorkspaceHref(query, venueId, 'table', command.tableId)
       return
     }
+    if (command.action === 'RELEASE' && workspace?.work === 'table' && workspace.tableId && workspace.visitId) {
+      window.location.replace(hallWorkspaceHref(query, venueId, 'table', workspace.tableId))
+      return
+    }
     if (focusedAction === 'seat' && command.bookingId != null) {
       window.location.hash = `#/hall?bookingVenue=${venueId}&visitBookingId=${command.bookingId}${query.has('queue') ? `&queue=${query.get('queue')}` : ''}`
       return

@@ -1,3 +1,4 @@
+import { openAccountingSale } from './accounting-navigation'
 import { test, expect, type Page } from '@playwright/test'
 import { salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingSale, type AccountingShiftHeader } from '../src/shared/api/accounting'
 
@@ -46,7 +47,7 @@ async function fixture(page: Page, options: { count?: number; items?: Accounting
     const before = Number(url.searchParams.get('beforeShiftId')) || 901, history = options.role === 'STAFF' ? [] : closed.filter(s => s.id < before).slice(0, 20)
     return route.fulfill({ json: { current: url.pathname.includes('/2/') ? report(sales(1)) : current, history, nextHistoryBeforeId: closed.some(s => s.id < (history.at(-1)?.id ?? 0)) ? history.at(-1)!.id : null } })
   })
-  await page.goto('sections-test?venueId=1#/accounting?av=1'); await expect(page.getByRole('button', { name: 'Добавить продажу', exact: true })).toBeVisible()
+  await page.goto('sections-test?venueId=1#/accounting?av=1'); await expect(page.getByRole('button', { name: 'Записать отдельную продажу', exact: true })).toBeVisible()
   return { commands, gets, state: () => current, replace(items: AccountingSale[]) { current = report(items) }, fail(status: number) { failure = status } }
 }
 const rows = (page: Page) => page.locator('.accounting-sales [data-sale-id]')
@@ -134,7 +135,10 @@ test('shift sections archive pages preserve current UI and open exact frozen rep
   await page.screenshot({ path: info.outputPath('archive.png'), fullPage: true })
   await archive.locator('.accounting-archive-list > button').nth(25).click(); await expect(page).toHaveURL(/shift=875/)
   await expect(page.locator('.accounting-shift-breakdown > summary')).toHaveText('Итог закрытой смены')
-  await expect(page.getByRole('button', { name: 'Добавить продажу', exact: true })).toHaveCount(0); await expect(page.getByRole('button', { name: 'Сверить и закрыть смену', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Записать отдельную продажу', exact: true })).toHaveCount(0); await expect(page.getByRole('button', { name: 'Сверить и закрыть смену', exact: true })).toHaveCount(0)
+  await openAccountingSale(rows(page).first())
+  await expect(page.locator('.accounting-settlement')).toContainText('Смена закрыта. Запись доступна для просмотра.')
+  await expect(page.locator('.accounting-payment-form')).toHaveCount(0)
   expect(api.gets).toContain('/api/venue/1/accounting/875'); expect(api.commands).toEqual([])
 })
 
@@ -193,7 +197,9 @@ test('shift totals open matching payments and outstanding documents and preserve
   voided.payments = [{ id: 'full-void-receipt', method: 'TRANSFER', amountMinor: 99000, recordedAt: at, voidReason: 'Неверно' }]
   const api = await fixture(page, { items: [manual, order, open, voided], width: 390 })
   const summary = page.locator('.accounting-shift-summary')
-  await expect(summary).toContainText('Продаж за всю смену: 4')
+  const breakdown = page.locator('.accounting-shift-breakdown')
+  await expect(summary).not.toContainText('Продаж за всю смену')
+  await expect(breakdown.locator('[data-shift-count]')).toHaveText('Продаж за всю смену: 4')
   await expect(summary.getByRole('button', { name: /^Получено по учёту: 400,00/u })).toBeVisible()
   await page.screenshot({ path: info.outputPath('shift-overview.png'), fullPage: true })
   await summary.getByRole('button', { name: /^Получено по учёту:/u }).click()
@@ -218,7 +224,8 @@ test('shift totals open matching payments and outstanding documents and preserve
   await page.getByRole('button', { name: 'К отчёту', exact: true }).click()
   await expect(page.getByLabel('Дата записи оплаты')).toHaveValue('2026-11-15')
   await expect(operations).toHaveCount(1)
-  await summary.getByRole('button', { name: /^Обслуживаются:/u }).click()
+  if (!await breakdown.evaluate((node: HTMLDetailsElement) => node.open)) await breakdown.locator(':scope > summary').click()
+  await breakdown.getByRole('button', { name: /^Обслуживаются:/u }).click()
   await expect(rows(page)).toHaveCount(1)
   await expect(rows(page).first()).toHaveAttribute('data-sale-id', 'order:32')
   await summary.getByRole('button', { name: /^Осталось оплатить:/u }).click()

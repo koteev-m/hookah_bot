@@ -56,7 +56,7 @@ async function setup(page: Page, role = 'OWNER', liveDir?: string) {
     return route.fulfill({ json: {} })
   })
   await page.goto('accounting-chat-test#/accounting?av=1&shift=1&sale=order:1')
-  await expect(page.getByRole('heading', { name: /Стол 1/ })).toBeVisible()
+  await expect(page.locator('.accounting-settlement')).toContainText('Стол 1')
   return { commands, fail(status: number) { failure = status }, hold() { let release!: () => void; held = new Promise<void>(r => { release = r }); return release }, conflictState() { state = structuredClone(captured.reconciled) } }
 }
 const submit = (page: Page) => page.getByRole('button', { name: 'Записать сверку', exact: true })

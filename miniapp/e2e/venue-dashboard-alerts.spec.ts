@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { DashboardSnapshot } from '../src/shared/api/venueDashboardApi'
 import type { HallState, HallTable, TableBooking, SeatingCommand } from '../src/shared/api/seating'
+import { salePaid, type AccountingCommand, type AccountingReport, type AccountingSale } from '../src/shared/api/accounting'
+import accountingWire from './fixtures/accounting-http.json' with { type: 'json' }
 import httpContract from './fixtures/venue-dashboard-http.json' with { type: 'json' }
 import { writeFileSync } from 'node:fs'
 
@@ -28,8 +30,15 @@ async function fixture(page: Page, initial = empty(), initialHall?: HallState, i
     const state = window as unknown as { tones: number; blocked: boolean; holdDelivery: boolean; notices: unknown[]; permissionClicks: number; emit: (name: string) => void }
     state.tones = 0; state.blocked = false; state.notices = []; state.permissionClicks = 0
     const handlers = new Map<string, Set<() => void>>()
+    const telegramBack = document.createElement('button')
+    telegramBack.textContent = 'Telegram Back'; telegramBack.hidden = true
+    telegramBack.style.cssText = 'position:fixed;top:0;right:0;z-index:10000'
+    document.addEventListener('DOMContentLoaded', () => document.body.append(telegramBack), { once: true })
     const user = Number(sessionStorage.getItem('dashboard-user') ?? initialUserId)
     Object.assign(window, { Telegram: { WebApp: { initDataUnsafe: { user: { id: user } }, ready() {}, expand() {},
+      BackButton: { show() { telegramBack.hidden = false }, hide() { telegramBack.hidden = true },
+        onClick(callback: () => void) { telegramBack.addEventListener('click', callback) },
+        offClick(callback: () => void) { telegramBack.removeEventListener('click', callback) } },
       onEvent(name: string, fn: () => void) { if (!handlers.has(name)) handlers.set(name, new Set()); handlers.get(name)!.add(fn) },
       offEvent(name: string, fn: () => void) { handlers.get(name)?.delete(fn) }
     } } })
@@ -1127,6 +1136,14 @@ test('shift workspace seats from home, preserves the order draft and returns fro
   await page.route('**/api/venue/1/hall/commands', async route => {
     const cmd = route.request().postDataJSON() as SeatingCommand
     commands.push(cmd)
+    if (cmd.action === 'RELEASE') {
+      expect(cmd).toMatchObject({ id: 18, revision: 0 })
+      hall.tables[1].seating = null
+      hall.tables[1].state = 'FREE'
+      hall.visits = []
+      await route.fulfill({ json: { id: 18, revision: 1 } })
+      return
+    }
     expect(cmd).toMatchObject({ action: 'SEAT', tableId: 12, partySize: 3 })
     hall.tables[1].seating = { id: 18, tableId: 12, visitId: 42, tableSessionId: 50, bookingId: null,
       partySize: 3, startedAt: '2030-08-10T16:00:00Z', agreedEndAt: null, revision: 0 }
@@ -1142,12 +1159,41 @@ test('shift workspace seats from home, preserves the order draft and returns fro
     { id: 2, name: 'Десерты', items: [{ id: 22, name: 'Чизкейк', currency: 'RUB', priceMinor: 38000, isAvailable: false, options: [] }] }
   ] } }))
   let closed = false
+  const settledSale: AccountingSale = {
+    ...accountingWire.created.sales[0], id: 'order:71', orderId: 71, displayNumber: 45, source: 'STAFF',
+    tableId: 12, tableLabel: 'Стол 3', createdAt: '2030-08-10T16:00:00Z', payments: [], originalPayableMinor: 91000,
+    lines: [{ ...accountingWire.created.sales[0].lines[0], source: 'STAFF', unitPriceMinor: 46000 },
+      { ...accountingWire.created.sales[0].lines[0], id: 'addon:72', source: 'STAFF', unitPriceMinor: 45000 }]
+  }
+  const payments: AccountingCommand[] = []
+  const shift = (): AccountingReport => ({
+    ...accountingWire.digitalClosed, shiftId: 11, status: 'OPEN',
+    sales: closed ? [settledSale] : [],
+    totals: { ...accountingWire.empty.totals, salesCount: closed ? 1 : 0, ordersCount: closed ? 1 : 0,
+      grossMinor: 91000, accruedMinor: 91000, paidMinor: salePaid(settledSale), unpaidMinor: 91000 - salePaid(settledSale),
+      cashMinor: settledSale.payments.filter(p => p.method === 'CASH').reduce((sum, p) => sum + p.amountMinor, 0),
+      cardMinor: settledSale.payments.filter(p => p.method === 'CARD').reduce((sum, p) => sum + p.amountMinor, 0) },
+    unpaidSaleIds: salePaid(settledSale) < 91000 ? ['order:71'] : []
+  })
+  await page.route('**/api/venue/1/accounting/11', route => route.fulfill({ json: shift() }))
+  await page.route('**/api/venue/1/accounting/commands', async route => {
+    const command = route.request().postDataJSON() as AccountingCommand
+    expect(command).toMatchObject({ saleId: 'order:71', shiftId: 11, expectedVersion: settledSale.version })
+    expect(payments.some(payment => payment.requestId === command.requestId)).toBe(false)
+    payments.push(command)
+    const amounts = command.paymentComponents ?? [{ method: command.paymentMethod!, amountMinor: command.amountMinor! }]
+    settledSale.payments.push(...amounts.map(payment => ({
+      ...payment, id: command.requestId + ':' + payment.method, recordedAt: '2030-08-10T16:10:00Z', voidReason: null
+    })))
+    settledSale.version++
+    await route.fulfill({ json: shift() })
+  })
   await page.route('**/api/venue/visits/42/order-submissions?venueId=1', async route => {
-    submissions.push(route.request().postDataJSON())
     if (unavailable) {
       await route.fulfill({ status: 400, json: { error: { message: 'Some items are unavailable' } } })
       return
     }
+    submissions.push(route.request().postDataJSON())
     hall.visits![0].activeOrderId = 71
     await route.fulfill({ json: { orderId: 71, batchId: 70 + submissions.length } })
   })
@@ -1157,8 +1203,8 @@ test('shift workspace seats from home, preserves the order draft and returns fro
     createdAt: '2030-08-10T16:00:00Z', updatedAt: '2030-08-10T16:00:00Z',
     batches: submissions.map((_, index) => ({ batchId: 71 + index, source: 'STAFF', status: 'delivered',
       createdAt: `2030-08-10T16:0${index}:00Z`, items: [], promotionDiscounts: [] })),
-    bill: { currency: 'RUB', grossTotalMinor: 46000, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
-      loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 46000, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
+    bill: { currency: 'RUB', grossTotalMinor: submissions.length > 1 ? 91000 : 46000, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
+      loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: submissions.length > 1 ? 91000 : 46000, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
   } } }))
   await page.route('**/api/venue/orders/71/close?*', async route => {
     closed = true
@@ -1233,6 +1279,8 @@ test('shift workspace seats from home, preserves the order draft and returns fro
   await expect(page.getByRole('button', { name: 'Отправить дозаказ' })).toBeDisabled()
   await expect(page.locator('.venue-staff-basket')).toContainText('Чай × 1')
   await page.getByRole('link', { name: 'К столу', exact: true }).click()
+  expect(submissions).toHaveLength(2)
+  await expect(table.locator('.venue-work-order-summary').getByRole('link', { name: /^(Первая отправка|Дозаказ)/ })).toHaveCount(2)
   await table.getByRole('link', { name: 'К расчёту' }).click()
   const close = page.getByRole('button', { name: 'Закрыть счёт', exact: true })
   await expect(close).toBeFocused()
@@ -1246,9 +1294,37 @@ test('shift workspace seats from home, preserves the order draft and returns fro
   expect(settlementContext.get('hallVisitId')).toBe('42')
   expect(settlementContext.has('accountingVenue')).toBe(false)
   expect(settlementContext.has('accountingShift')).toBe(false)
+  await page.getByRole('link', { name: 'Открыть расчёт в смене' }).click()
+  const settlementCard = page.locator('.accounting-settlement')
+  await expect(settlementCard).toContainText('Стол 3')
+  await expect(settlementCard.getByRole('heading', { name: 'Заказ №45' })).toBeVisible()
+  await page.getByRole('radio', { name: 'Смешанная' }).check()
+  await page.getByLabel('Наличные, ₽').fill('200')
+  await page.getByLabel('Карта, ₽').fill('300')
+  await page.getByLabel('Частичная оплата', { exact: true }).check()
+  await page.getByLabel('Подтверждаю частичную оплату:', { exact: false }).check()
+  const pay = page.getByRole('button', { name: 'Записать оплату', exact: true })
+  await pay.click()
+  await expect(page.locator('.accounting-success')).toContainText('410,00')
+  expect(payments[0]).toMatchObject({ action: 'PAY_SPLIT', acknowledgePartial: true, paymentComponents: [
+    { method: 'CASH', amountMinor: 20000 }, { method: 'CARD', amountMinor: 30000 }
+  ] })
+  await page.getByRole('radio', { name: 'Картой', exact: true }).check()
+  await pay.click()
+  await expect(settlementCard).toContainText('Оплачено полностью')
+  expect(payments[1]).toMatchObject({ action: 'PAY', paymentMethod: 'CARD', amountMinor: 41000 })
+  expect(shift().totals).toMatchObject({ salesCount: 1, paidMinor: 91000, unpaidMinor: 0 })
+  await snapshot('07-Расчёт')
+  await page.getByRole('button', { name: 'Telegram Back', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Заказ №45' })).toBeVisible()
   await page.getByRole('button', { name: 'К столу', exact: true }).click()
   await expect(table).toContainText('Занят')
   await expect(table.getByRole('link', { name: 'К расчёту' })).toBeVisible()
+  await page.getByText('Ещё по этому столу', { exact: true }).click()
+  page.once('dialog', dialog => void dialog.accept())
+  await page.getByRole('button', { name: 'Гости ушли', exact: true }).click()
+  await expect(table).toContainText('Свободен сейчас')
+  expect(payments).toHaveLength(2)
   await page.getByRole('button', { name: 'Ещё', exact: true }).click()
   await expect(page.getByRole('link', { name: 'Мои заведения', exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Учёт смены', exact: true })).toBeVisible()
@@ -1259,6 +1335,45 @@ test('shift workspace seats from home, preserves the order draft and returns fro
     'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Команда и доступы', 'Уведомления'
   ])
   await snapshot('06-Настройки')
-  expect(commands).toHaveLength(1)
+  expect(commands.map(command => command.action)).toEqual(['SEAT', 'RELEASE'])
   expect(api.mutations()).toBe(0)
 })
+
+
+for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
+  test(`shift workspace retains authorized sections for ${role}`, async ({ page }) => {
+    const manages = role !== 'STAFF'
+    await fixture(page, { ...empty(1, role), permissions: [
+      'ORDER_QUEUE_VIEW', 'BOOKING_VIEW', 'TABLE_VIEW', 'MENU_VIEW', 'SEATING_OPERATE',
+      'SHIFT_EXTENSION_VIEW', 'STAFF_SCHEDULE_VIEW_OWN', 'STAFF_PROFILE_EDIT_OWN',
+      ...(manages ? ['SUPPORT_MANAGE', 'FEEDBACK_VIEW', 'BOOKING_MANAGE', 'VENUE_SETTINGS',
+        'STAFF_CHAT_LINK', 'SHIFT_EXTENSION_SETTINGS', 'STAFF_MODULE_SETTINGS_MANAGE'] : [])
+    ] }, homeHall)
+    const nav = page.getByRole('navigation', { name: 'Основная навигация' })
+    await expect(nav.getByRole('button')).toHaveCount(4)
+    for (const name of ['Главная', 'Брони', 'Заказы', 'Ещё']) {
+      await expect(nav.getByRole('button', { name, exact: true })).toBeVisible()
+    }
+    await nav.getByRole('button', { name: 'Ещё', exact: true }).click()
+    const more = page.locator('.venue-owner-more')
+    for (const name of ['Учёт смены', 'Рабочий зал', 'Вызовы персонала', 'Запросы продления', 'Столы и QR']) {
+      await expect(more.getByRole('link', { name, exact: true })).toBeVisible()
+    }
+    for (const name of ['Статистика', 'Отзывы', 'Сообщения', 'Поддержка', 'Чат персонала', 'Настройки заведения']) {
+      await expect(more.getByRole('link', { name, exact: true })).toHaveCount(manages ? 1 : 0)
+    }
+    await expect(more.getByRole('link', { name: 'Подписка', exact: true })).toHaveCount(role === 'OWNER' ? 1 : 0)
+    if (manages) {
+      await more.getByRole('link', { name: 'Настройки заведения', exact: true }).click()
+      await expect(page.locator('.venue-settings-catalog a')).toHaveText([
+        'Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки',
+        'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Команда и доступы', 'Уведомления'
+      ])
+    } else {
+      await more.getByText('Мои заведения', { exact: true }).click()
+      await more.getByRole('button', { name: 'Заведение 2', exact: true }).click()
+      await expect(page.getByRole('combobox', { name: 'Выбрать заведение' })).toHaveValue('2')
+      await expect(more.getByRole('link', { name: 'Настройки заведения', exact: true })).toHaveCount(0)
+    }
+  })
+}

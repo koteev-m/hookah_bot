@@ -5,7 +5,7 @@ import { append, el } from '../shared/ui/dom'
 import { formatPrice } from '../shared/ui/price'
 
 export const paymentNames: Record<string, string> = { CASH: 'Наличные', CARD: 'Карта', TRANSFER: 'Перевод' }
-const actions: Record<string, string> = { CASH: 'наличными', CARD: 'картой', TRANSFER: 'переводом' }
+const methodLabels = { CASH: 'Наличными', CARD: 'Картой', SPLIT: 'Смешанная', TRANSFER: 'Переводом' } as const
 const money = (v: number) => formatPrice(v, 'RUB')
 export type PaymentDraft = { version: number; method: string; partial: boolean; amount: string; components: Record<string, string>; acknowledge: boolean }
 export function accountingPaymentEditor(options: { remaining: number; draft: PaymentDraft; save: () => void; submit: (body: Partial<AccountingCommand>) => void }) {
@@ -23,32 +23,55 @@ export function accountingPaymentEditor(options: { remaining: number; draft: Pay
   }
   const error = el('p', { className: 'error-card accounting-submit-error' }); error.hidden = true; error.setAttribute('role', 'alert')
   const progress = el('p'); progress.setAttribute('role', 'status')
-  const method = el('select'); Object.entries({ ...paymentNames, SPLIT: 'Комбинированная' }).forEach(([v, n]) => method.add(new Option(n, v))); method.value = draft.method
+  const methods = el('fieldset', { className: 'accounting-payment-methods' })
+  const choices = el('div')
+  append(methods, el('legend', { text: 'Как оплатили гости?' }), choices)
+  for (const [value, label] of Object.entries(methodLabels)) {
+    const radio = el('input'); radio.type = 'radio'; radio.name = 'accounting-method'; radio.value = value
+    radio.checked = draft.method === value
+    radio.onchange = () => { draft.method = value; changed() }
+    choices.append(append(el('label'), radio, el('span', { text: label })))
+  }
   const partial = el('input'); partial.type = 'checkbox'; partial.checked = draft.partial
   const amount = el('input'); amount.inputMode = 'decimal'; amount.value = draft.amount
   const amountRow = add('Получено, ₽', amount, 'amount')
   const components = el('div', { className: 'accounting-payment-components' })
-  const componentInputs = Object.keys(paymentNames).map(key => {
+  const transfer = el('button', { className: 'button-secondary', text: 'Добавить перевод' })
+  transfer.type = 'button'
+  const transferVisible = Boolean(draft.components.TRANSFER)
+  for (const key of Object.keys(paymentNames)) {
     const node = el('input'); node.inputMode = 'decimal'; node.value = draft.components[key] ?? ''; node.placeholder = '0'
-    components.append(add(`${paymentNames[key]}, ₽`, node, key))
-    node.oninput = () => { draft.components[key] = node.value; changed() }; return node
-  })
-  const summary = el('p', { className: 'accounting-payment-preview' }); summary.setAttribute('aria-live', 'polite')
+    const row = add(`${paymentNames[key]}, ₽`, node, key)
+    if (key === 'TRANSFER') {
+      row.hidden = !transferVisible
+      transfer.hidden = transferVisible
+      transfer.onclick = () => { row.hidden = false; transfer.hidden = true; node.focus() }
+    }
+    components.append(row)
+    node.oninput = () => { draft.components[key] = node.value; changed() }
+  }
+  components.append(transfer)
+  const summary = el('div', { className: 'accounting-payment-preview' }); summary.setAttribute('aria-live', 'polite')
+  const written = el('dd'), balance = el('dd')
+  const figures = append(el('dl', { className: 'accounting-totals' }),
+    el('dt', { text: 'Записать сейчас' }), written, el('dt', { text: 'Останется после оплаты' }), balance)
+  const badFigures = el('p', { text: 'Проверьте суммы оплаты.' })
+  append(summary, figures, badFigures)
   const totalError = el('p', { className: 'accounting-field-error' }); totalError.id = `payment-total-${crypto.randomUUID()}`; totalError.hidden = true
   const total = append(el('div', { className: 'accounting-field accounting-payment-total' }), summary, totalError)
   total.setAttribute('role', 'group'); total.setAttribute('aria-label', 'Итог оплаты'); total.setAttribute('aria-describedby', totalError.id); total.tabIndex = -1
   const ack = el('input'); ack.type = 'checkbox'; ack.checked = draft.acknowledge
   const ackRow = add('Подтверждаю частичную оплату: неоплаченный остаток останется', ack, 'ack')
-  const send = el('button'); send.type = 'submit'
+  const send = el('button', { text: 'Записать оплату' }); send.type = 'submit'
   let busy = false
-  const split = () => method.value === 'SPLIT'
+  const split = () => draft.method === 'SPLIT'
   const validation = () => {
     const parts: { method: string; amountMinor: number }[] = []
     const problems = new Map<string, string>()
     for (const key of split() ? Object.keys(paymentNames) : ['amount']) {
       const text = key === 'amount' ? draft.amount : draft.components[key] ?? ''
       if (split() && !text.trim()) continue
-      try { parts.push({ method: key === 'amount' ? method.value : key, amountMinor: key === 'amount' && !draft.partial ? remaining : accountingMinor(text) }) }
+      try { parts.push({ method: key === 'amount' ? draft.method : key, amountMinor: key === 'amount' && !draft.partial ? remaining : accountingMinor(text) }) }
       catch { problems.set(key, 'Введите допустимую сумму: рубли и не более двух знаков после запятой.') }
     }
     // An incomplete/invalid component makes the total unknown, never a valid zero.
@@ -99,8 +122,9 @@ export function accountingPaymentEditor(options: { remaining: number; draft: Pay
       }
     }
     syncErrors()
-    summary.textContent = sum == null ? 'Проверьте суммы оплаты.' : `Будет записано: ${money(sum)} · Остаток после записи: ${money(Math.max(0, remaining - sum))}`
-    send.textContent = `Записать ${sum == null ? 'оплату' : money(sum)} ${split() ? 'комбинированно' : actions[method.value]}`
+    badFigures.hidden = sum != null; figures.hidden = sum == null
+    written.textContent = sum == null ? '' : money(sum)
+    balance.textContent = sum == null || sum > remaining ? '—' : money(remaining - sum)
     send.disabled = busy || sum === 0 || (attempted && state.problems.has('total'))
     return state
   }
@@ -108,18 +132,18 @@ export function accountingPaymentEditor(options: { remaining: number; draft: Pay
     draft.acknowledge = false; ack.checked = false
     options.save(); update()
   }
-  method.onchange = () => { draft.method = method.value; changed() }
   partial.onchange = () => { draft.partial = partial.checked; draft.amount = accountingDecimal(remaining); amount.value = draft.amount; changed() }
   amount.oninput = () => { draft.amount = amount.value; changed() }
   ack.onchange = () => { draft.acknowledge = ack.checked; options.save(); update() }
-  append(form, el('h3', { text: 'Записать оплату' }), el('p', { text: 'Запишите уже полученную оплату. Приложение не списывает деньги.' }), add('Способ оплаты', method, 'method'), add('Частичная оплата', partial, 'partial'), amountRow, components, total, ackRow, error, progress, send)
+  append(form, methods, amountRow, components, add('Частичная оплата', partial, 'partial'), ackRow, total,
+    error, progress, send, el('p', { className: 'muted', text: 'Запись фактически полученных денег. Без списания, банковской сверки и фискализации.' }))
   form.onsubmit = event => {
     event.preventDefault(); if (busy) return
     attempted = true
     const state = update()
     if (state.problems.size) { focusError(state.problems.keys().next().value!); return }
     const { parts, sum } = state
-    options.submit(split() ? { action: 'PAY_SPLIT', paymentComponents: parts, ...(sum! < remaining ? { acknowledgePartial: true } : {}) } : { action: 'PAY', amountMinor: sum!, paymentMethod: method.value })
+    options.submit(split() ? { action: 'PAY_SPLIT', paymentComponents: parts, ...(sum! < remaining ? { acknowledgePartial: true } : {}) } : { action: 'PAY', amountMinor: sum!, paymentMethod: draft.method })
   }
   update()
   return { form, showError, setSaving(value: boolean) { busy = value; progress.textContent = value ? 'Записываем оплату…' : ''; form.setAttribute('aria-busy', String(value)); update() } }

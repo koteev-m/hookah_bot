@@ -4252,7 +4252,12 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 .accounting-payment-form .accounting-field:has([type="checkbox"]) { flex-wrap: wrap; }
 .accounting-payment-form .accounting-field:has([type="checkbox"]) .accounting-field-error { flex-basis: 100%; }
 .accounting-payment-preview, .accounting-settled { font-weight: 650; }
-.accounting-sales-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.accounting-sales-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.accounting-sales-filters button { min-height: 44px; min-width: 44px; padding: 6px 9px; font-size: .875rem; }
+.accounting-list-controls { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 8px; align-items: end; }
+.accounting-list-controls label { overflow-wrap: anywhere; font-size: .875rem; }
+.accounting-sale-actions > summary { cursor: pointer; min-height: 44px; align-content: center; }
+.accounting-sale-actions > button { margin-top: 6px; }
 .accounting-sales-filters [aria-pressed="true"] { outline: 2px solid var(--app-accent); outline-offset: -2px; }
 .accounting-payment-history > summary { cursor: pointer; min-height: 44px; padding-block: 12px; }
 .accounting-sale-balances { font-variant-numeric: tabular-nums; }
@@ -4261,7 +4266,7 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 /* Accounting presentation: venue dates and one logical payment operation per card. */
 .venue-accounting { width: 100%; max-width: 960px; margin-inline: auto; }
 .accounting-shift-summary :is(h3, p), .accounting-shift-totals h3 { margin-block: 0 8px; }
-.accounting-shift-summary [data-shift-count], .accounting-shift-summary [data-today-count] { font-weight: 650; }
+.accounting-shift-breakdown [data-shift-count], .accounting-shift-breakdown [data-today-count] { font-weight: 650; }
 .accounting-shift-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .accounting-shift-actions > button:first-child { grid-column: 1 / -1; }
 .accounting-list-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -4410,3 +4415,26 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 .venue-work-more-venue summary { cursor: pointer; min-height: 44px; padding-block: .6rem; }
 .venue-work-venue-choices { display: grid; gap: .5rem; }
 .venue-work-venue-choices p { margin: 0; color: var(--app-muted); }
+
+/* Order settlement and shift summaries use the existing Telegram theme tokens. */
+.accounting-payment-methods { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; }
+.accounting-payment-methods > legend { font-weight: 650; margin-bottom: 8px; padding: 0; }
+.accounting-payment-methods > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.accounting-payment-methods label { position: relative; display: grid; place-items: center; min-height: 44px; text-align: center; }
+.accounting-payment-methods input[type="radio"] { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.accounting-payment-methods label span { width: 100%; display: grid; place-items: center; min-height: inherit; box-sizing: border-box; padding: 8px 4px; border: 1px solid var(--app-border); border-radius: 12px; overflow-wrap: anywhere; background: var(--app-surface); }
+.accounting-payment-methods input:checked + span { border-color: var(--app-accent); box-shadow: inset 0 0 0 1px var(--app-accent); font-weight: 700; }
+.accounting-payment-methods input:focus-visible + span { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.accounting-payment-form > button[type="submit"] { width: 100%; }
+.accounting-sale-balances > dt:last-of-type { border-top: 1px solid var(--app-border); grid-column: 1 / -1; padding-top: 10px; }
+.accounting-sale-balances > dd:last-of-type { grid-column: 1 / -1; justify-self: start; font-size: clamp(1.4rem, 5vw, 2rem); font-weight: 750; }
+.accounting-settlement > p { margin-block: 6px; }
+.accounting-recorded-methods, .accounting-shift-methods { border-top: 1px solid var(--app-border); padding-top: 8px; }
+.accounting-row-totals { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; text-align: start; font-variant-numeric: tabular-nums; }
+.accounting-row-totals > strong { text-align: end; overflow-wrap: anywhere; }
+.accounting-row-open { display: block; text-align: center; padding-block: 7px; border-top: 1px solid var(--app-border); }
+.accounting-settlement .accounting-totals, .accounting-payment-preview .accounting-totals { margin-block: 10px; gap: 7px 10px; }
+.accounting-payment-form :is(.accounting-field, .accounting-payment-total) { margin-block: 6px; }
+.accounting-payment-form > p.muted { margin: 8px 0 0; font-size: .875rem; }
+.accounting-payment-form > [role="status"] { margin-block: 0; }
+.accounting-primary-totals > dd:nth-of-type(2) > button { font-size: 1.15rem; font-weight: 750; }

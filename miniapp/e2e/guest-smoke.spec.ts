@@ -16650,8 +16650,11 @@ test('venue staff sees only own shifts and safe overlapping colleagues', async (
   })
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-  await expect(page.getByRole('button', { name: 'Персонал', exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Мои смены', exact: true }).click()
+  await showVenueSections(page)
+  const more = page.locator('.venue-owner-more')
+  await expect(more.getByRole('link', { name: 'Команда', exact: true })).toHaveCount(0)
+  await more.getByRole('link', { name: 'Мои смены', exact: true }).click()
+  await expect(page).toHaveURL(/#\/shifts(?:\?|$)/)
 
   const schedule = page.locator('.venue-staff-schedule')
   await expect(schedule.getByRole('heading', { name: 'Мои смены', exact: true })).toBeVisible()
@@ -25190,7 +25193,7 @@ for (const index of [null, 'invalid']) {
     await description.fill('Неразмеченная история')
     await page.evaluate(() => history.back())
     // Back cannot be cancelled here: URL/screen move, the exact editor stays in memory.
-    await expect(page).toHaveURL(/#\/settings\?fromMore=1$/)
+    await expect(page).toHaveURL(/#\/settings$/)
     await expect(page.locator('.venue-settings-catalog')).toBeVisible()
     await expect(page.locator('.venue-draft-notice')).toContainText('Есть несохранённый черновик.')
     await page.goForward()
@@ -26529,33 +26532,44 @@ test('UX05 chat load error retries GET only and test errors never claim delivery
 })
 
 
-test('UX05 late staff chat generation cannot change the next venue or send automatically', async ({ page }) => {
-  await installTelegramWebApp(page, 123456789)
-  await mockVenueStaffChatApi(page, { role: 'OWNER', linked: false })
-  await page.route('**/api/venue/me', (route) => route.fulfill(jsonResponse({ userId: 123456789, venues: [1, 2].map((venueId) => ({
-    venueId, venueName: venueId === 1 ? 'Микс' : 'Второе заведение', venueCity: 'Москва', venueStatus: 'PUBLISHED', role: 'OWNER', permissions: ['STAFF_CHAT_LINK']
-  })) })))
-  await page.route('**/api/venue/2/staff-chat', (route) => route.fulfill(jsonResponse({ venueId: 2, isLinked: true, maskedChatId: '-100...2222' })))
-  let release: (() => void) | undefined
-  let calls = 0
-  await page.route('**/api/venue/1/staff-chat/link-code', async (route) => {
-    calls += 1
-    await new Promise<void>((resolve) => { release = resolve })
-    await route.fulfill(jsonResponse({ code: 'OLD111', expiresAt: '2030-01-10T19:00:00Z', linkCommand: '/link OLD111' }))
+for (const origin of ['more', 'team'] as const) {
+  test('UX05 late staff chat generation cannot change the next venue or send automatically (' + origin + ')', async ({ page }) => {
+    await installTelegramWebApp(page, 123456789)
+    await mockVenueStaffChatApi(page, { role: 'OWNER', linked: false })
+    await page.route('**/api/venue/me', (route) => route.fulfill(jsonResponse({ userId: 123456789, venues: [1, 2].map((venueId) => ({
+      venueId, venueName: venueId === 1 ? 'Микс' : 'Второе заведение', venueCity: 'Москва', venueStatus: 'PUBLISHED', role: 'OWNER', permissions: ['STAFF_CHAT_LINK']
+    })) })))
+    await page.route('**/api/venue/2/staff-chat', (route) => route.fulfill(jsonResponse({ venueId: 2, isLinked: true, maskedChatId: '-100...2222' })))
+    let release: (() => void) | undefined
+    let calls = 0
+    await page.route('**/api/venue/1/staff-chat/link-code', async (route) => {
+      calls += 1
+      await new Promise<void>((resolve) => { release = resolve })
+      await route.fulfill(jsonResponse({ code: 'OLD111', expiresAt: '2030-01-10T19:00:00Z', linkCommand: '/link OLD111' }))
+    })
+    await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+    if (origin === 'more') await openVenueSection(page, 'Чат персонала')
+    else {
+      await openVenueSection(page, 'Настройки')
+      await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
+      await page.getByRole('link', { name: 'Чат персонала', exact: true }).click()
+    }
+    await page.getByRole('button', { name: 'Сгенерировать код привязки' }).click()
+    await expect.poll(() => calls).toBe(1)
+    await page.locator('.venue-controls select.venue-select').selectOption('2')
+    await expect(page.getByText('Чат персонала подключён', { exact: true })).toBeVisible()
+    release!()
+    await expect(page.locator('.venue-chat-link')).toContainText('-100...2222')
+    await expect(page.locator('.venue-chat-link')).not.toContainText('OLD111')
+    await expect(page.getByRole('button', { name: 'Скопировать команду' })).not.toBeVisible()
+    await clickTelegramBackButton(page)
+    await expect(page.getByRole('heading', { name: origin === 'more' ? 'Ещё' : 'Команда и доступ', exact: true })).toBeVisible()
+    expect(new URL(page.url()).hash).toBe(origin === 'more' ? '#/more' : '#/settings/team')
+    expect(new URL(page.url()).searchParams.get('venueId')).toBe('2')
+    await expect(page.locator('.venue-select')).toHaveValue('2')
+    expect(calls).toBe(1)
   })
-  await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
-  await openVenueSection(page, 'Чат персонала')
-  await page.getByRole('button', { name: 'Сгенерировать код привязки' }).click()
-  await expect.poll(() => calls).toBe(1)
-  await page.locator('.venue-controls select.venue-select').selectOption('2')
-  await expect(page.getByText('Чат персонала подключён', { exact: true })).toBeVisible()
-  release!()
-  await expect(page.locator('.venue-chat-link')).toContainText('-100...2222')
-  await expect(page.locator('.venue-chat-link')).not.toContainText('OLD111')
-  await expect(page.getByRole('button', { name: 'Скопировать команду' })).not.toBeVisible()
-  await clickTelegramBackButton(page)
-  await expect(page.getByRole('heading', { name: 'Команда и доступ', exact: true })).toBeVisible()
-})
+}
 
 
 test('UX05 pending member card creation cannot replace an independent manual draft', async ({ page }) => {
