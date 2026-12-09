@@ -131,6 +131,11 @@ class StaffVisitOrdersHttpPostgresTest {
                 assertEquals("order:$orderId", initial.id)
                 assertEquals(200L, initial.payable)
                 assertTrue(request("/api/venue/orders/queue?venueId=$venue").contains("Без стола"))
+                ds.connection.use { c -> c.write("UPDATE menu_items SET is_available=FALSE WHERE id=?", menuItem) }
+                val staleMenu = request(path(), payload("stopped", 1), expected = HttpStatusCode.BadRequest)
+                assertTrue(staleMenu.contains("Some items are unavailable"))
+                assertEquals(200L, accounting().sales.single().payable)
+                ds.connection.use { c -> c.write("UPDATE menu_items SET is_available=TRUE WHERE id=?", menuItem) }
                 assertEquals(orderId, id(request(path(), payload("addon", 1)), "orderId"))
                 val blocked =
                     request(
@@ -176,6 +181,14 @@ class StaffVisitOrdersHttpPostgresTest {
                     request("/api/venue/orders/$orderId/status?venueId=$venue", """{"nextStatus":"$status"}""")
                 }
                 request("/api/venue/orders/$orderId/close?venueId=$venue", "{}")
+                val settledVisit =
+                    seatingJson.decodeFromString<HallState>(request("/api/venue/$venue/hall")).visits.single()
+                assertNull(settledVisit.activeOrderId)
+                assertEquals(orderId, settledVisit.latestClosedOrderId)
+                assertEquals(tables[2], settledVisit.seating?.tableId)
+                val otherHall =
+                    seatingJson.decodeFromString<HallState>(request("/api/venue/$otherVenue/hall"))
+                assertTrue(otherHall.visits.isEmpty())
                 val shift = accounting()
                 val payment =
                     AccountingCommand(
@@ -231,7 +244,18 @@ class StaffVisitOrdersHttpPostgresTest {
                         expectedVersion = withoutTable.version,
                     )
                 request("/api/venue/$venue/accounting/commands", seatingJson.encodeToString(cash), user = OWNER)
-                hall(cmd("LEAVE_VISIT").copy(id = walkIn.id))
+                val hallPath = "/api/venue/$venue/hall"
+                val beforeSeat =
+                    seatingJson.decodeFromString<HallState>(request(hallPath)).visits.single { it.id == walkIn.id }
+                assertNull(beforeSeat.seating)
+                assertEquals(unseated, beforeSeat.latestClosedOrderId)
+                val lateSeat = hall(cmd("SEAT").copy(id = walkIn.id, tableId = tables[0]))
+                val afterSeat =
+                    seatingJson.decodeFromString<HallState>(request(hallPath)).visits.single { it.id == walkIn.id }
+                assertEquals(tables[0], afterSeat.seating?.tableId)
+                assertEquals(unseated, afterSeat.latestClosedOrderId)
+                assertNull(accounting().sales.single { it.id == withoutTable.id }.tableId)
+                hall(cmd("RELEASE").copy(id = lateSeat.id, revision = lateSeat.revision))
                 request(
                     "/api/venue/visits/${walkIn.id}/order-submissions?venueId=$venue",
                     payload("after-leaving", 1),

@@ -1,3 +1,4 @@
+import { hallOrderContextKeys } from './venueHallWorkspace'
 import { accountingShiftEntries, type ShiftView } from './accountingShiftEntries'
 import { accountingStamp, orderedSales, paymentOperations, venueDay, type PaymentOperation } from './accountingPresentation'
 import { accountingPaymentEditor, paymentNames, type PaymentDraft } from './accountingPaymentEditor'
@@ -171,6 +172,16 @@ export function renderVenueAccountingScreen(options: Options) {
       state.scroll = 0; saveView()
     }
     const q = new URLSearchParams({ av: String(venueId), ...(report ? { shift: String(report.shiftId) } : {}), filter: salesFilter, list: listMode, ...params })
+    const currentSale = query.get('sale')
+    if (currentSale && q.get('sale') === currentSale && q.get('shift') === query.get('shift') &&
+      query.get('hallVenue') === String(venueId) && query.has('hallVisitId')) {
+      for (const key of hallOrderContextKeys) {
+        const value = query.get(key)
+        if (value) q.set(key, value)
+      }
+      q.delete('list')
+      q.delete('filter')
+    }
     const target = `#/accounting?${q}`
     if (location.hash === target) render()
     else location.hash = target
@@ -382,7 +393,7 @@ export function renderVenueAccountingScreen(options: Options) {
     const contextLabel = access.venueName?.trim() || `Заведение №${venueId}`
     if (sale.orderId && query.get('hallVenue') === String(venueId) && query.get('hallVisitId')) {
       const context = new URLSearchParams()
-      for (const key of ['hallVenue', 'hallVisitId', 'hallView', 'hallScroll', 'hallQueue', 'hallBookingId']) {
+      for (const key of hallOrderContextKeys) {
         const value = query.get(key)
         if (value) context.set(key, value)
       }

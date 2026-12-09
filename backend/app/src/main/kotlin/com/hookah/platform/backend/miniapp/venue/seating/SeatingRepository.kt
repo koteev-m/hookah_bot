@@ -128,7 +128,9 @@ class SeatingRepository(
             SELECT v.id, v.booking_id, b.display_number, COALESCE(b.offline_guest_name,u.guest_display_name) AS guest_name,
                    COALESCE(b.party_size,v.operational_party_size) AS party_size, b.table_id, COALESCE(v.operational_arrived_at,s.started_at) AS arrived_at,
                    (SELECT MIN(o.id) FROM orders o WHERE o.venue_id=v.venue_id
-                    AND (o.operational_visit_id=v.id OR o.table_session_id=s.table_session_id) AND o.status='ACTIVE') AS order_id
+                    AND (o.operational_visit_id=v.id OR o.table_session_id=s.table_session_id) AND o.status='ACTIVE') AS order_id,
+                   (SELECT MAX(o.id) FROM orders o WHERE o.venue_id=v.venue_id
+                    AND (o.operational_visit_id=v.id OR o.table_session_id=s.table_session_id) AND o.status='CLOSED') AS closed_order_id
             FROM visits v LEFT JOIN bookings b ON b.id=v.booking_id AND b.venue_id=v.venue_id
             LEFT JOIN users u ON u.telegram_user_id=v.user_id
             LEFT JOIN table_seatings s ON s.visit_id=v.id AND s.venue_id=v.venue_id AND s.released_at IS NULL
@@ -154,6 +156,7 @@ class SeatingRepository(
                         seat.tableSessionId,
                     ) { it.getLong(1) }
                 },
+                latestClosedOrderId = rs.longOrNull("closed_order_id"),
             )
         }
 

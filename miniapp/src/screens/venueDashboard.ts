@@ -83,6 +83,20 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     root.replaceChildren(home)
     return monitor?.subscribe(renderVenueState) ?? (() => undefined)
   }
+  const quick = el('div', { className: 'venue-work-quick' })
+  const quickLink = (label: string, href: string, primary = false) => {
+    const link = el('a', { className: primary ? 'button' : 'button-secondary', text: label })
+    link.href = venueHomeHref(href, venueId)
+    quick.append(link)
+  }
+  if (canAccessRoute('hall') && access.permissions.includes('SEATING_OPERATE')) {
+    quickLink('Посадить гостей', `#/hall?work=seat&tableVenue=${venueId}`, true)
+  }
+  if (canAccessRoute('bookings') && access.permissions.includes('BOOKING_MANUAL_CREATE')) {
+    quickLink('Новая бронь', `#/hall?addBooking=1&bookingVenue=${venueId}`)
+  }
+  if (canAccessRoute('hall')) quickLink('Рабочий зал', '#/hall')
+  quick.hidden = !quick.childElementCount
   const overview = el('section', { className: 'venue-home-overview' })
   const summary = el('div', { className: 'venue-dashboard-cards' })
   const status = el('p', { className: 'venue-home-status' })
@@ -92,12 +106,16 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
   refresh.onclick = () => monitor?.refresh()
   const top = el('div', { className: 'venue-home-overview-heading' })
   append(top, el('h2', { text: 'Ожидают действия' }), refresh)
-  append(overview, top, summary, status)
+  const overviewCounts = el('details', { className: 'venue-work-counts' })
+  append(overviewCounts, el('summary', { text: 'Показатели и правила подсчёта' }), summary,
+    el('p', { text: 'Заказы считаются по отправкам. Запросы счёта показаны отдельно от вызовов.' }))
+  append(overview, top, status)
   const tables = buildVenueHomeTables({
-    base: backendUrl, venueId, position,
+    base: backendUrl, venueId, position, canSeat: access.permissions.includes('SEATING_OPERATE'),
     canViewHall: canAccessRoute('hall'), canViewBookings: canAccessRoute('bookings'),
     canViewMessages: canAccessRoute('messages'), canViewCalls: canAccessRoute('calls'), canViewOrders: canAccessRoute('orders')
   })
+  overview.append(tables.queue, overviewCounts)
   const extras = el('details', { className: 'venue-dashboard-extras' })
   extras.append(el('summary', { text: 'Остальные показатели заведения' }))
   type Counter = (snapshot: DashboardSnapshot | null) => string
@@ -133,7 +151,7 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     ? '—' : s.staffChatLinked ? 'привязан' : 'не привязан — откройте настройки чата')
   extras.hidden = extras.children.length === 1
   root.replaceChildren(...(access.venueStatus === 'DRAFT'
-    ? [home, overview, tables.area, extras] : [overview, tables.area, home, extras]))
+    ? [quick, home, overview, tables.area, tables.upcoming, extras] : [quick, overview, tables.area, tables.upcoming, home, extras]))
   const update = (snapshot: DashboardSnapshot | null, stale: boolean) => {
     renderVenueState(snapshot)
     for (const { value, counter } of indicators) {
@@ -143,7 +161,7 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     const message = stale ? 'Обзор событий устарел. Обновите данные.'
       : !snapshot ? 'Оперативные данные пока недоступны.'
         : !snapshot.attentionComplete ? 'Список событий неполный. Откройте очередь.'
-          : 'Заказы считаются по отправкам. Запросы счёта показаны отдельно от вызовов.'
+          : ''
     if (status.textContent !== message) status.textContent = message
     tables.update(snapshot, stale)
   }
