@@ -80,6 +80,10 @@ export function renderVenueHall(options: Options) {
   const content = el('div')
   const form = el('section', { className: 'card hall-editor' })
   const header = el('section', { className: mode === 'settings' ? 'hall-settings-heading' : 'card' })
+  if (focusedAction === 'new') {
+    root.classList.add('hall-manual-screen')
+    header.className = 'hall-manual-toolbar'
+  }
   const title = mode === 'settings' ? 'Залы и столы' : mode === 'rules' ? 'Бронирование / Правила посадки'
     : workspace?.work === 'seat' ? 'Посадка гостей'
       : workspace?.work === 'table' ? 'Карточка стола'
@@ -95,7 +99,8 @@ export function renderVenueHall(options: Options) {
     append(header, back, heading)
     append(root, header, status, conflictNotice, content)
   } else {
-    append(header, el('h2', { text: title }), status)
+    if (focusedAction !== 'new') header.append(el('h2', { text: title }))
+    header.append(status)
     const destination = workspace && hallWorkspaceBack(query, venueId)
     if (destination) {
       const back = el('a', { className: 'button-secondary', text: destination.label })
@@ -215,6 +220,11 @@ export function renderVenueHall(options: Options) {
     busy = false; refresh.disabled = false
     if (!result.ok) {
       status.textContent = result.error.message ?? 'Не удалось сохранить.'
+      if (command.action === 'MANUAL_BOOKING' && [400, 409, 422].includes(result.error.status)) {
+        draft.values.manualConditions = 'true'
+        const conditions = form.querySelector<HTMLDetailsElement>('.hall-manual-conditions')
+        if (conditions) conditions.open = true
+      }
       if (result.error.status === 401 || result.error.status === 403) { revokeAccess(); return }
       if (result.error.status === 0 || result.error.status >= 500) {
         status.append(button('Проверить результат повтором', () => { if (draft.attempt) void send(draft.attempt) }))
@@ -1288,7 +1298,8 @@ export function renderVenueHall(options: Options) {
     tableHint.setAttribute('role', 'status')
     form.append(tableHint)
     const local = (v: string | null) => v ? new Intl.DateTimeFormat('sv-SE', { timeZone: state!.timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(v)).replace(' ', 'T') : ''
-    const start = seating ? null : input('Начало (время заведения)', 'localStart', local(booking?.scheduledAt ?? null), 'datetime-local')
+    const manualBooking = !seating && !booking
+    const start = seating ? null : input(manualBooking ? 'Дата и время прихода' : 'Начало (время заведения)', 'localStart', local(booking?.scheduledAt ?? null), 'datetime-local')
     const requiresEnd = focusedAction === 'terms' && booking?.agreedEndAt == null && booking?.openPeriodAgreed !== true
     const end = input(requiresEnd ? 'Согласованное окончание' : 'Согласованное окончание (необязательно)',
       'localEnd', local(booking?.agreedEndAt ?? null), 'datetime-local')
@@ -1306,10 +1317,28 @@ export function renderVenueHall(options: Options) {
     }
     const shorter = bookingSeat ? null : check('Гости предупреждены о сокращённом времени', 'shorter', false)
     const reconcile = seating && booking?.status !== 'SEATED' ? check('Лично сверил компанию: связать единственный прежний сеанс с этой посадкой', 'reconcile', false) : null
-    form.append(el('p', { text: booking || seating ? `Время заведения: ${state.timezone}.`
-      : `Время заведения: ${state.timezone}. Новая ручная бронь сразу подтверждается. Регистрация в Telegram не нужна.` }))
+    const guide = el('p', { text: manualBooking ? 'Ручная бронь подтверждается сразу. Регистрация в Telegram не нужна.'
+      : `Время заведения: ${state.timezone}.` })
+    form.append(guide)
     saveButton(seating ? 'Подтвердить посадку' : booking ? 'Сохранить условия и стол' : 'Создать подтверждённую бронь', () => ({ action: seating ? 'SEAT' : booking ? 'ASSIGN_BOOKING' : 'MANUAL_BOOKING', id: booking?.id, revision: booking?.revision, bookingId: seating ? booking?.id : undefined, tableId: tableSelect.value ? Number(tableSelect.value) : null, localStart: start?.value || undefined, localEnd: bookingSeat ? undefined : end.value || null, partySize: bookingSeat ? undefined : Number(party.value), name: name?.value, phone: phone?.value || null, comment: comment?.value || null, shorterVisitAcknowledged: shorter?.checked ?? false, reconcileLegacySession: reconcile?.checked ?? false }))
     const save = form.lastElementChild as HTMLButtonElement
+    if (manualBooking && start && name) {
+      save.classList.add('hall-manual-submit')
+      const timeZone = el('p', { className: 'hall-manual-timezone', text: `Время заведения: ${current.timezone}.` })
+      const terms = el('details', { className: 'hall-manual-conditions' })
+      terms.append(el('summary', { text: 'Дополнительные условия' }))
+      for (const field of [end, shorter, phone, comment]) if (field?.parentElement) terms.append(field.parentElement)
+      terms.open = draft.values.manualConditions === 'true'
+      terms.ontoggle = () => {
+        if (!terms.isConnected || draft.form !== 'booking') return
+        draft.values.manualConditions = String(terms.open)
+        persist()
+      }
+      append(form, timeZone, start.parentElement, party.parentElement, name.parentElement, tableSelect.parentElement,
+        tableHint, terms, guide, save)
+      save.classList.remove('button-secondary')
+      save.classList.add('button')
+    }
     if (quickSeat) {
       save.className = 'button'
       const terms = el('details')
@@ -1483,6 +1512,7 @@ export function renderVenueHall(options: Options) {
   }
   void load()
   return () => {
+    if (focusedAction === 'new') root.classList.remove('hall-manual-screen')
     disposed = true
     if (workspace) root.classList.remove('venue-hall-workspace')
     disposeStaffOrder?.()

@@ -28,7 +28,7 @@ async function shell(page: Page) {
     mountVenueApp({root:document.querySelector('#app'),backendUrl:location.origin});</script>` }))
 }
 async function tasks(page: Page) {
-  if (!await page.locator('.venue-alert-dialog').isVisible()) await page.getByRole('button', { name: /^Требуют внимания:/ }).click()
+  if (!await page.locator('.venue-alert-dialog').isVisible()) await page.getByRole('button', { name: /^(События и звук$|Требуют внимания:)/ }).click()
 }
 async function mock(page: Page) {
   await identity(page); await shell(page)
