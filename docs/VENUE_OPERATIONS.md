@@ -1413,6 +1413,20 @@ transactional venue lock allow only one open accounting shift per venue.
   editors, pending commands and calendar lifecycle retain their existing contracts. Archive uses
   the existing server history pages and exact frozen-report IDs. A failed refresh explicitly marks
   retained data as stale; it does not present the old report as a successful new snapshot.
+- Итоги смены ведут к неотменённым продажам, действующим записям оплаты или документам
+  с остатком. Активные цифровые заказы — подмножество продаж. Разрез оплат по способам
+  учитывает только действующий компонент, сохраняя ссылку на целую операцию. Даты списка
+  означают дату продажи или время записи оплаты в часовом поясе смены. Фильтр списка
+  не изменяет итог всей смены. Если начисления неполны, показывается известная часть
+  или отсутствие определённой суммы. Средняя рассчитывается только при известной
+  сумме по всем неотменённым документам, по числу этих документов.
+- Owner/Manager открывают историю исходной продажи. Страницы по 20 действий
+  читаются из существующего журнала выбранной смены. История показывает время,
+  тип и подтверждаемые суммы начисления и оплаты до и после. Проекция исключает
+  исходные JSON, свободный текст причины и идентификаторы участников. Staff
+  сохраняет существующий доступ к текущей смене и её записям оплат. Исправление
+  записи оплаты не подтверждает возврат средств. Контракта подтверждённых
+  возвратов в учёте смены пока нет.
 - Empty closed-period finance explains that no shifts closed in the selected period. A known open
   shift is outside that report even when it contains sales/payments; navigation uses the existing
   current-shift mode without applying an invalid closed-period draft.

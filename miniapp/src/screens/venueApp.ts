@@ -80,6 +80,7 @@ type Route = {
   linkedBookingId?: number
   bookingVenue?: number
   homeVenue?: number
+  accountingReturn?: { venueId: number; hash: string }
   callId?: number
   callVenue?: number
   previewOrigin?: 'settings' | 'venue'
@@ -171,7 +172,16 @@ function resolveRoute(): Route {
   const homeVenue = parsePositiveInt(query.get('homeVenue')) ?? undefined
   if (route === 'order' || route === 'orders' && segments.length === 2 && parsePositiveInt(segments[1])) {
     const orderId = parsePositiveInt(segments[1])
-    return { name: 'order', orderId: orderId ?? null, threadId: null, homeVenue }
+    const venueId = parsePositiveInt(query.get('accountingVenue'))
+    const shiftId = parsePositiveInt(query.get('accountingShift'))
+    const accountingReturn = venueId && shiftId && orderId ? {
+      venueId,
+      hash: '#/accounting?' + new URLSearchParams({
+        av: String(venueId), shift: String(shiftId), sale: `order:${orderId}`,
+        list: query.get('list') === 'payments' ? 'payments' : 'sales', filter: query.get('filter') ?? 'all'
+      })
+    } : undefined
+    return { name: 'order', orderId: orderId ?? null, threadId: null, homeVenue, accountingReturn }
   }
   return {
     name: route,
@@ -1001,8 +1011,8 @@ export function mountVenueApp(options: VenueAppOptions) {
           venueId,
           orderId: route.orderId,
           access,
-          onBack: () => navigate(route.homeVenue === venueId ? '#/dashboard' : '#/orders'),
-          backLabel: route.homeVenue === venueId ? 'Назад к обзору' : undefined
+          onBack: () => navigate(route.accountingReturn?.venueId === venueId ? route.accountingReturn.hash : route.homeVenue === venueId ? '#/dashboard' : '#/orders'),
+          backLabel: route.accountingReturn?.venueId === venueId ? 'Назад к продаже' : route.homeVenue === venueId ? 'Назад к обзору' : undefined
         })
       case 'calls':
         return renderVenueCallsScreen({
@@ -1298,6 +1308,11 @@ export function mountVenueApp(options: VenueAppOptions) {
     navigate,
     back: () => {
       if (currentSchedule?.controller.back()) return
+      const accountingReturn = currentRoute.name === 'order' ? currentRoute.accountingReturn : undefined
+      if (accountingReturn && accountingReturn.venueId === selectedVenueId && canAccessRoute('accounting')) {
+        navigate(accountingReturn.hash)
+        return
+      }
       if (currentRoute.homeVenue != null && currentRoute.homeVenue === selectedVenueId) {
         navigate('#/dashboard')
         return

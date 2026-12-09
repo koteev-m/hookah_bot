@@ -37,6 +37,15 @@ export function accountingState(url: string, venueId: number, deps: RequestDepen
 export function accountingReport(url: string, venueId: number, shiftId: number, deps: RequestDependencies, signal: AbortSignal) {
   return requestApi<AccountingReport>(url, `/api/venue/${venueId}/accounting/${shiftId}`, { signal }, deps)
 }
+type AccountingEventBalance = { accruedMinor: number | null; paidMinor: number }
+export type AccountingSaleHistory = {
+  events: { id: string; action: string; recordedAt: string; before: AccountingEventBalance | null; after: AccountingEventBalance | null }[]
+  nextBeforeId: string | null
+}
+export function accountingSaleHistory(url: string, venueId: number, shiftId: number, saleId: string, deps: RequestDependencies, signal: AbortSignal, beforeId?: string) {
+  const query = new URLSearchParams({ saleId, ...(beforeId ? { beforeId } : {}) })
+  return requestApi<AccountingSaleHistory>(url, `/api/venue/${venueId}/accounting/${shiftId}/sale-history?${query}`, { signal }, deps)
+}
 export function accountingCommand(url: string, venueId: number, body: AccountingCommand, deps: RequestDependencies) {
   return requestApi<AccountingReport>(url, `/api/venue/${venueId}/accounting/commands`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)

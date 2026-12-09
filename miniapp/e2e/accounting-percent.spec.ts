@@ -3,7 +3,7 @@ import { test, expect, type Page } from '@playwright/test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { statsResponse, midnight } from './fixtures/venue-stats'
-import type { AccountingCommand, AccountingReport, AccountingSale } from '../src/shared/api/accounting'
+import type { AccountingCommand, AccountingReport, AccountingSale, AccountingState } from '../src/shared/api/accounting'
 
 const categories = Array.from({ length: 3 }, (_, c) => ({ id: c + 1, name: ['Напитки', 'Еда', 'Другое'][c], isActive: true, items: Array.from({ length: 50 }, (_, i) => ({ id: 1000 + c * 50 + i, categoryId: c + 1, name: i === 0 ? 'Одинаковый товар' : `Товар ${c * 50 + i}`, priceMinor: 150000, currency: 'RUB', isAvailable: true, options: [] })) }))
 const empty = (): AccountingReport => ({ shiftId: 1, venueId: 1, status: 'OPEN', timezone: 'UTC', openedAt: new Date().toISOString(), closedAt: null, currency: 'RUB', sales: [], totals: { salesCount: 0, ordersCount: 0, grossMinor: 0, discountMinor: 0, giftMinor: 0, accruedMinor: 0, paidMinor: 0, unpaidMinor: 0, cashMinor: 0, cardMinor: 0, transferMinor: 0 }, byTable: [], byItem: [], bySource: [], unpaidSaleIds: [], disputedSaleIds: [], reportHash: 'synthetic-empty' })
@@ -216,11 +216,21 @@ test('real Bot Mini App PostgreSQL HTTP accounting and product adapters render d
     body.period = { ...body.period, from: midnight(url.searchParams.get('from')!, 'UTC'), to: midnight(url.searchParams.get('to')!, 'UTC') }
     return route.fulfill({ json: body })
   })
-  await page.goto('accounting-percent-test#/accounting?av=1')
+  const [reportResponse] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/venue/1/accounting' && response.request().method() === 'GET'),
+    page.goto('accounting-percent-test#/accounting?av=1')
+  ])
+  expect(reportResponse.ok()).toBe(true)
+  const state: AccountingState = await reportResponse.json()
+  const manualSales = state.current?.sales.filter(sale => sale.source === 'MANUAL' && sale.orderId === null) ?? []
+  expect(manualSales).toHaveLength(1)
   await expect(page.locator('.accounting-primary-totals')).toContainText('5 400'); await page.locator('.accounting-shift-breakdown > summary').click(); await expect(page.locator('.accounting-shift-breakdown > .accounting-totals')).toContainText('600')
   await expect(page.getByText('2 записей', { exact: false })).toHaveCount(0)
   await expect(page.getByText('1 записей без достоверного снимка', { exact: false })).toBeVisible()
-  await openAccountingSale(page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол.*Вручную/ })); await page.getByRole('button', { name: 'Исправить продажу', exact: true }).click()
+  const manualRow = page.locator(`.accounting-sales [data-sale-id=${JSON.stringify(manualSales[0].id)}]`)
+  await openAccountingSale(manualRow)
+  await expect(page.getByRole('heading', { name: /Стол.*Запись совершённой продажи/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Исправить продажу', exact: true }).click()
   await expect(page.getByLabel('Скидка, %', { exact: true })).toHaveValue('10')
   await expect(page.getByLabel('Причина исправления · обязательно')).toBeVisible()
   await page.screenshot({ path: info.outputPath('real-pg-accounting.png'), fullPage: true })

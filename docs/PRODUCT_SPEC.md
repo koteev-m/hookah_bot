@@ -67,6 +67,11 @@ The Owner Bot and the local Venue Mini App publication flow share a server check
 Owner-only `DRAFT → PUBLISHED` operation. Venue Mini App exposes the flow under Settings → Venue
 Card; staging and Telegram acceptance for this change remain pending (`VENUE-OWNER-PUBLISH-UX-001`).
 
+Hookah_Tootah — платформа управления заведениями. Первый законченный профиль — кальянные.
+Кафе и рестораны идут следующим продуктовым этапом. Компьютерные клубы остаются возможным
+отдельным направлением, веб-версия обсуждается. Себестоимость, склад, расширенная CRM и
+интеграции планируются отдельными объёмами.
+
 Owner-approved strategic direction: stabilize and launch the current Telegram Bot + Mini App product first, then gradually develop an independent Web version and separate iOS/Android apps. Telegram remains the starting and an additional channel.
 This does not expand the current MVP; implementation, timing, technologies, budget and sequencing require separate decisions. The deferred work is tracked as `PRODUCT-INDEPENDENT-CLIENTS-001` in [the master roadmap](UPDATED_PRODUCT_AI_ROADMAP.md).
 
@@ -642,6 +647,13 @@ Exact MVP prerequisites, correction boundaries and unpaid-close consequences are
 `docs/VENUE_OPERATIONS.md`; RBAC in `docs/SECURITY_RBAC_MATRIX.md`; formulas in
 `docs/ANALYTICS_EVENTS.md`. Main and reported staging contain the implementation; technical smoke
 does not establish the live accounting/Telegram acceptance described in the QA strategy.
+
+Оперативное обслуживание, учтённая продажа и зарегистрированная оплата — разные факты.
+Заказы гостей и сотрудника используют единый путь учёта, когда отражены каноническим заказом.
+QR — один канал заказа. Рабочий заказ сотрудника относится к обслуживанию, ручная продажа
+записывает уже совершённую операцию. Целевая модель текущего посещения допускает приход
+без брони, стола и идентифицированного гостя. Параллельный пакет HT2 ведёт реализацию
+посещений и рабочих заказов. Подробности учёта в [Venue Operations](VENUE_OPERATIONS.md#учёт-смены--ht-venue-shift-sales-mvp-01-in-main-live-acceptance-open).
 
 ### Paid venue/shift extension — P1 design
 
