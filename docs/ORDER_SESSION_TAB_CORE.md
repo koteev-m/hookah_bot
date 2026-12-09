@@ -136,6 +136,32 @@ Guest order/session/tab and historical snapshot invariant in this document.
 
 Analytics/event semantics for this core are defined in `docs/ANALYTICS_EVENTS.md`. Role, scope and trust-boundary decisions are defined in `docs/SECURITY_RBAC_MATRIX.md`. Structured menu, option/modifier and stop-list rules are defined in `docs/MENU_OPTIONS_STOPLIST.md`. Venue operational surfaces are defined in `docs/VENUE_OPERATIONS.md`. Booking seated/no-show lifecycle inputs are defined in `docs/BOOKING_LIFECYCLE.md`. Telegram fallback order and staff-chat behavior are defined in `docs/TELEGRAM_FALLBACK_STAFF_CHAT.md`. Testing/smoke strategy is defined in `docs/TESTING_QA_SMOKE_STRATEGY.md`. Release/deploy and incident operations are defined in `docs/DEPLOYMENT_RUNBOOK.md`.
 
+## Operational visits in the Hall
+
+PostgreSQL V154 and H2 V155 store explicit arrival and departure on the existing visit.
+The Hall also recognizes existing unreleased physical seating. Historical attendance and
+a historical purchase alone do not open an operational visit. A later seating uses the
+original visit and a real physical session. Closure attaches history to that exact session
+when there is a linked operational visit. Legacy date-based history reconciliation is limited
+to historical visits outside this operational path.
+
+The Hall opens the active order for the seating's verified session. Serving staff do not gain
+a purchase identity through attendance, seating, or moving guests. Current payment, personal
+and shared tab authority, accounting shift attachment and manual sale behavior are unchanged.
+
+### Work required for staff-originated orders
+
+The current order readers and bill writers require an order associated with a physical table.
+Off-table service needs a visit-bound order entry point and explicit support in the existing
+queue, bill and settlement readers. The proposed identity is a tenant-scoped operational visit
+with an optional physical session. Attachment at seating must preserve the order and its
+financial key. A staff batch needs canonical menu snapshots and its own source. The employee
+belongs in the operation audit, with no guest ownership inferred. For a mixed order use a
+staff-visible bill plus the existing authorized guest tabs. Guest access to staff-entered
+positions requires a verified relationship to that specific bill. Keep the same order key in
+shift accounting and distinguish sources at batch level. This contract and its end-to-end
+financial and access checks remain open.
+
 ## Core Rule
 
 The active order belongs to a verified table session/visit, not to a physical table forever. A physical table can have multiple sequential visits; a new visit must not accidentally continue an old active order, tab or bill.

@@ -151,12 +151,13 @@ class VisitRepository(private val dataSource: DataSource?) {
         connection: Connection,
         bookingId: Long,
         now: Instant = Instant.now(),
+        mergeSameServiceDate: Boolean = true,
     ): VisitRecord? {
         findVisitByBookingId(connection, bookingId)?.let { return it }
         val booking = loadSeatedBooking(connection, bookingId) ?: return null
 
         val mergeVisitId =
-            booking.userId?.let { guestId ->
+            booking.userId?.takeIf { mergeSameServiceDate }?.let { guestId ->
                 findSameServiceDateVisit(
                     connection = connection,
                     venueId = booking.venueId,
@@ -1115,6 +1116,7 @@ class VisitRepository(private val dataSource: DataSource?) {
             WHERE venue_id = ?
               AND user_id = ?
               AND $serviceDateCondition
+              AND operational_arrived_at IS NULL
               $bookingCondition
             ORDER BY id DESC
             LIMIT 1

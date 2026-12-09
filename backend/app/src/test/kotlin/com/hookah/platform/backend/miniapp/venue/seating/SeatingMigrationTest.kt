@@ -52,6 +52,66 @@ class SeatingMigrationTest {
             }
         }
 
+    @Test
+    fun `H2 operational visits upgrade leaves historical attendance unclassified`() =
+        runBlocking {
+            HikariDataSource(
+                HikariConfig().apply {
+                    jdbcUrl = "jdbc:h2:mem:operational_visit_${UUID.randomUUID()};MODE=PostgreSQL;" +
+                        "DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"
+                    username = "sa"
+                },
+            ).use { verifyOperationalVisits(it, "h2", "154", "155") }
+        }
+
+    @Test
+    fun `PostgreSQL operational visits upgrade leaves historical attendance unclassified`() =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase(), migrate = false).use {
+                verifyOperationalVisits(it, "postgresql", "153", "154")
+            }
+        }
+
+    private suspend fun verifyOperationalVisits(
+        ds: HikariDataSource,
+        dialect: String,
+        previous: String,
+        next: String,
+    ) {
+        val config = { Flyway.configure().dataSource(ds).locations("classpath:db/migration/$dialect") }
+        val earlier = config().target(previous).load()
+        earlier.migrate()
+
+        fun history(flyway: Flyway) = flyway.info().applied().map { Triple(it.version, it.script, it.checksum) }
+
+        val before = history(earlier)
+        val (venue, _) = seedSeating(ds)
+        ds.connection.use { c ->
+            val id =
+                c.insert(
+                    "INSERT INTO visits(venue_id,user_id,source,occurred_at) " +
+                        "VALUES (?,1003,'BOOKING_SEATED',CURRENT_TIMESTAMP)",
+                    venue,
+                )
+            val current = config().load()
+            assertEquals(1, current.migrate().migrationsExecuted)
+            current.validate()
+            assertEquals(before, history(current).dropLast(1))
+            assertEquals(next, current.info().current().version.version)
+            assertEquals(
+                Triple("BOOKING_SEATED", null, null),
+                c.rows(
+                    "SELECT source,operational_arrived_at,operational_ended_at FROM visits WHERE id=?",
+                    id,
+                ) { Triple(it.getString(1), it.getObject(2), it.getObject(3)) }.single(),
+            )
+            assertFailsWith<SQLException> {
+                c.write("UPDATE visits SET operational_ended_at=CURRENT_TIMESTAMP WHERE id=?", id)
+            }
+            assertEquals(emptyList(), SeatingRepository(ds, clock = seatingClock).state(venue, STAFF).visits)
+        }
+    }
+
     private suspend fun verifyOpenReservations(
         ds: HikariDataSource,
         dialect: String,
@@ -100,7 +160,7 @@ class SeatingMigrationTest {
         val historicalRows = rows()
         assertEquals(historicalIds.size, historicalRows.size)
         assertFailsWith<SQLException> { insert(tables.first(), "NULL", 3) }
-        val current = config().load()
+        val current = config().target(next).load()
         current.migrate()
         current.validate()
         assertEquals(existingHistory, history(current).dropLast(1))

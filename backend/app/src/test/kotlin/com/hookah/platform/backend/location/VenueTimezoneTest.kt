@@ -205,11 +205,12 @@ class VenueTimezoneTest {
                         "V151__billing_invoice_corrections.sql",
                         "V152__suspension_provenance.sql",
                         "V153__open_table_reservations.sql",
+                        "V154__operational_visits.sql",
                     ),
                     upgraded.info().pending().map { it.script },
                 )
-                assertEquals(6, upgraded.migrate().migrationsExecuted)
-                assertEquals("153", upgraded.info().current().version.version)
+                assertEquals(7, upgraded.migrate().migrationsExecuted)
+                assertEquals("154", upgraded.info().current().version.version)
                 assertEquals("Asia/Tomsk", VenueSettingsRepository(dataSource).find(venueId)?.timezone)
                 val publicCard = VenueRepository(dataSource)
                 val original = publicCard.findPublicCardSettings(venueId)

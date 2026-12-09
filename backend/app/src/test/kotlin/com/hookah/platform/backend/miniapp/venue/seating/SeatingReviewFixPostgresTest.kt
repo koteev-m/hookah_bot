@@ -82,6 +82,9 @@ class SeatingReviewFixPostgresTest {
                         c.rows("SELECT booking_id FROM visits ORDER BY booking_id") { it.getLong(1) }
                     }
                 assertEquals(listOf(ordinary.id, sameDay.id), visitBookingIds)
+                for (visit in repo.state(venue, STAFF).visits) {
+                    repo.command(venue, STAFF, cmd("LEAVE_VISIT").copy(id = visit.id))
+                }
 
                 prepareGuestChoice(ds, venue, tables)
                 val first =

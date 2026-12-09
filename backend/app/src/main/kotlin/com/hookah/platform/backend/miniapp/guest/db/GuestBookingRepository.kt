@@ -1687,6 +1687,7 @@ class GuestBookingRepository(
                             UPDATE bookings
                             SET status = ?,
                                 $timestampColumn = ?,
+                                seating_revision = seating_revision + 1,
                                 updated_at = CURRENT_TIMESTAMP
                             WHERE id = ? AND venue_id = ? AND status = 'CONFIRMED'
                             """.trimIndent(),
@@ -1700,7 +1701,23 @@ class GuestBookingRepository(
                     if (updated <= 0) return@bookingTransaction null
                     cancelPendingReminders(connection, bookingId)
                     if (nextStatus == BookingStatus.SEATED) {
-                        visitRepository?.recordBookingSeatedVisit(connection, bookingId, now)
+                        val visit =
+                            checkNotNull(
+                                (visitRepository ?: VisitRepository(ds)).recordBookingSeatedVisit(
+                                    connection,
+                                    bookingId,
+                                    now,
+                                    mergeSameServiceDate = false,
+                                ),
+                            )
+                        connection.prepareStatement(
+                            "UPDATE visits SET operational_arrived_at = ? WHERE id = ? " +
+                                "AND operational_arrived_at IS NULL",
+                        ).use { statement ->
+                            statement.setTimestamp(1, Timestamp.from(now))
+                            statement.setLong(2, visit.id)
+                            statement.executeUpdate()
+                        }
                     }
                     loadById(connection, bookingId)
                 }
@@ -1797,7 +1814,7 @@ class GuestBookingRepository(
         guestPartySize: Int? = null,
     ): BookingTimeAgreement {
         val rules = readSeatingRules(c, booking.venueId)
-        val savedOpen = booking.agreedEndAt == null && (booking.tableId != null || hasAgreedOpenPeriod(c, booking.id))
+        val savedOpen = booking.agreedEndAt == null && hasAgreedOpenPeriod(c, booking.id)
         if (booking.tableId == null && start == booking.scheduledAt) {
             return BookingTimeAgreement(booking.agreedEndAt, savedOpen)
         }
@@ -1826,8 +1843,9 @@ class GuestBookingRepository(
             booking.tableId,
             booking.venueId,
         ) { it.getLong(1) }
+        if (end == null && !savedOpen) conflict("У этой записи нет сохранённого окончания.")
         val interval =
-            if (end == null && start == booking.scheduledAt) {
+            if (savedOpen && start == booking.scheduledAt) {
                 savedOpenBookingInterval(c, booking.venueId, start, snapshot)
             } else {
                 reservationInterval(c, booking.venueId, start, snapshot, end, explicitShort = true)
@@ -2176,7 +2194,7 @@ class GuestBookingRepository(
         }
     }
 
-    private fun cancelPendingReminders(
+    internal fun cancelPendingReminders(
         connection: java.sql.Connection,
         bookingId: Long,
     ): Int = cancelPendingReminders(connection, listOf(bookingId))

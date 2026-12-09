@@ -11,6 +11,7 @@ import com.hookah.platform.backend.miniapp.venue.seating.conflict
 import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingRules
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.seatingPolicyTransaction
+import com.hookah.platform.backend.miniapp.venue.seating.tableBookingReserves
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -405,17 +406,6 @@ class VenueTableRepository(private val dataSource: DataSource?) {
             try {
                 tableMutation(ds, venueId) { connection ->
                     actorUserId?.let { authorizeSeating(connection, venueId, it, true) }
-                    val required =
-                        connection.rows(
-                            """
-                            SELECT party_size FROM bookings WHERE table_id = ? AND status IN ('PENDING','CONFIRMED','CHANGED')
-                            UNION ALL SELECT party_size FROM table_seatings WHERE table_id = ? AND released_at IS NULL
-                            """.trimIndent(),
-                            tableId, tableId,
-                        ) {
-                            it.getInt(1)
-                        }.maxOrNull() ?: 0
-                    if (capacity < required) conflict("Вместимость меньше числа гостей в действующих обязательствах.")
                     connection.prepareStatement(
                         """
                         UPDATE venue_tables
@@ -448,8 +438,7 @@ class VenueTableRepository(private val dataSource: DataSource?) {
                     actorUserId?.let { authorizeSeating(connection, venueId, it, true) }
                     if (!isActive && (
                             connection.rows(
-                                "SELECT id FROM bookings WHERE table_id = ? " +
-                                    "AND status IN ('PENDING','CONFIRMED','CHANGED')",
+                                "SELECT id FROM bookings WHERE table_id = ? AND $tableBookingReserves",
                                 tableId,
                             ) {
                                 it.getLong(1)

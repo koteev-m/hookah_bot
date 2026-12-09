@@ -76,6 +76,21 @@ data class TableBookingDto(
     val createdBy: Long?,
     val revision: Long,
     val displayNumber: Int? = null,
+    val openPeriodAgreed: Boolean = false,
+)
+
+@Serializable
+data class OperationalVisit(
+    val id: Long,
+    val bookingId: Long?,
+    val bookingNumber: Int?,
+    val guestName: String?,
+    val partySize: Int?,
+    val arrivedAt: String,
+    val reservedTableId: Long?,
+    val seating: SeatingDto?,
+    val activeOrderId: Long?,
+    val activeCallIds: List<Long>,
 )
 
 @Serializable
@@ -88,6 +103,7 @@ data class HallState(
     val bookings: List<TableBookingDto>,
     val unresolvedBookings: Int,
     val imageUploadAvailable: Boolean = false,
+    val visits: List<OperationalVisit> = emptyList(),
 )
 
 @Serializable

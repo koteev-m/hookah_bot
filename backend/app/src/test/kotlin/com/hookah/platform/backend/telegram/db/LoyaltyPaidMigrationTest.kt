@@ -359,6 +359,7 @@ class LoyaltyPaidMigrationTest {
                         "V151__billing_invoice_corrections.sql",
                         "V152__suspension_provenance.sql",
                         "V153__open_table_reservations.sql",
+                        "V154__operational_visits.sql",
                     )
                 } else {
                     listOf(
@@ -379,12 +380,13 @@ class LoyaltyPaidMigrationTest {
                         "V152__billing_invoice_corrections.sql",
                         "V153__suspension_provenance.sql",
                         "V154__open_table_reservations.sql",
+                        "V155__operational_visits.sql",
                     )
                 }
             assertEquals(expectedTail, current.info().pending().map { it.script })
             assertEquals(expectedTail.size, current.migrate().migrationsExecuted)
             current.validate()
-            assertEquals(if (dialect == "postgresql") "153" else "154", current.info().current().version.version)
+            assertEquals(if (dialect == "postgresql") "154" else "155", current.info().current().version.version)
             assertEquals(before, snapshot())
             assertEquals(
                 history,

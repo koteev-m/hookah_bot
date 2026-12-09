@@ -80,6 +80,12 @@ type Route = {
   linkedBookingId?: number
   bookingVenue?: number
   homeVenue?: number
+  hallVisit?: number
+  hallVenue?: number
+  hallScroll?: number
+  hallView?: 'list' | 'plan'
+  hallQueue?: string
+  hallBooking?: number
   accountingReturn?: { venueId: number; hash: string }
   callId?: number
   callVenue?: number
@@ -181,7 +187,15 @@ function resolveRoute(): Route {
         list: query.get('list') === 'payments' ? 'payments' : 'sales', filter: query.get('filter') ?? 'all'
       })
     } : undefined
-    return { name: 'order', orderId: orderId ?? null, threadId: null, homeVenue, accountingReturn }
+    return {
+      name: 'order', orderId: orderId ?? null, threadId: null, homeVenue, accountingReturn,
+      hallVisit: parsePositiveInt(query.get('hallVisitId')) ?? undefined,
+      hallVenue: parsePositiveInt(query.get('hallVenue')) ?? undefined,
+      hallScroll: parsePositiveInt(query.get('hallScroll')) ?? undefined,
+      hallView: query.get('hallView') === 'plan' ? 'plan' : 'list',
+      hallQueue: query.get('hallQueue') ?? undefined,
+      hallBooking: parsePositiveInt(query.get('hallBookingId')) ?? undefined
+    }
   }
   return {
     name: route,
@@ -911,6 +925,26 @@ export function mountVenueApp(options: VenueAppOptions) {
     }
   }
 
+  const orderBackTarget = (route: Route): { hash: string; label?: string } => {
+    const venueId = selectedVenueId
+    if (venueId != null && route.hallVenue === venueId && route.hallVisit && canAccessRoute('hall')) {
+      const back = new URLSearchParams({
+        visitId: String(route.hallVisit), bookingVenue: String(venueId),
+        view: route.hallView ?? 'list', scroll: String(route.hallScroll ?? 0)
+      })
+      if (route.hallQueue) back.set('queue', route.hallQueue)
+      if (route.hallBooking) back.set('visitBookingId', String(route.hallBooking))
+      return { hash: `#/hall?${back}`, label: 'Назад к посещению' }
+    }
+    if (route.accountingReturn && route.accountingReturn.venueId === venueId && canAccessRoute('accounting')) {
+      return { hash: route.accountingReturn.hash, label: 'Назад к продаже' }
+    }
+    if (route.homeVenue != null && route.homeVenue === venueId) {
+      return { hash: '#/dashboard', label: 'Назад к обзору' }
+    }
+    return { hash: canAccessRoute('orders') ? '#/orders' : '#/dashboard' }
+  }
+
   const renderRouteContent = (route: Route) => {
     const screenRoot = document.createElement('div')
     screenRoot.className = 'screen-root'
@@ -1011,8 +1045,8 @@ export function mountVenueApp(options: VenueAppOptions) {
           venueId,
           orderId: route.orderId,
           access,
-          onBack: () => navigate(route.accountingReturn?.venueId === venueId ? route.accountingReturn.hash : route.homeVenue === venueId ? '#/dashboard' : '#/orders'),
-          backLabel: route.accountingReturn?.venueId === venueId ? 'Назад к продаже' : route.homeVenue === venueId ? 'Назад к обзору' : undefined
+          onBack: () => navigate(orderBackTarget(route).hash),
+          backLabel: orderBackTarget(route).label
         })
       case 'calls':
         return renderVenueCallsScreen({
@@ -1308,9 +1342,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     navigate,
     back: () => {
       if (currentSchedule?.controller.back()) return
-      const accountingReturn = currentRoute.name === 'order' ? currentRoute.accountingReturn : undefined
-      if (accountingReturn && accountingReturn.venueId === selectedVenueId && canAccessRoute('accounting')) {
-        navigate(accountingReturn.hash)
+      if (currentRoute.name === 'order') {
+        navigate(orderBackTarget(currentRoute).hash)
         return
       }
       if (currentRoute.homeVenue != null && currentRoute.homeVenue === selectedVenueId) {
@@ -1333,10 +1366,6 @@ export function mountVenueApp(options: VenueAppOptions) {
       }
       if (currentRoute.name === 'my-profile') {
         navigate(canAccessRoute(ownProfileOrigin) ? `#/${ownProfileOrigin}` : '#/more')
-        return
-      }
-      if (currentRoute.name === 'order') {
-        navigate(canAccessRoute('orders') ? '#/orders' : '#/dashboard')
         return
       }
       if (currentRoute.showPlacements) {

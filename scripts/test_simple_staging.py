@@ -892,7 +892,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 154)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 155)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -941,6 +941,7 @@ class ContractTests(unittest.TestCase):
             'V151__billing_invoice_corrections.sql',
             'V152__suspension_provenance.sql',
             'V153__open_table_reservations.sql',
+            'V154__operational_visits.sql',
         ])
 
         self.assertEqual(current[147], {
@@ -978,6 +979,12 @@ class ContractTests(unittest.TestCase):
             'checksum': 616683255,
         })
 
+        self.assertEqual(current[153], {
+            'version': 154, 'script': 'V154__operational_visits.sql',
+            'sha256': '5f8e83d2d22213648bbb1f2400ce082ee4f141579b1507a3e01cbc90c6673321',
+            'checksum': -891596303,
+        })
+
         def reviewed(old, new):
             return dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
                         backward_compatible=True, reason='Synthetic exact compatibility fixture only.')
@@ -986,7 +993,9 @@ class ContractTests(unittest.TestCase):
             s.compatibility(current[:147], current[:150])
         v150, v151, v152 = current[:150], current[:151], current[:152]
         with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
-            s.compatibility(v152, current)
+            s.compatibility(v152, current[:153])
+        with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
+            s.compatibility(current[:153], current)
         with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
             s.compatibility(v151, v152)
         with self.assertRaisesRegex(s.Refused, 'BILLING_OFFLINE_CUTOVER_REQUIRED'):

@@ -13,6 +13,13 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 
+internal val tableBookingReserves =
+    """
+    (status IN ('PENDING','CONFIRMED','CHANGED') OR (status='SEATED' AND EXISTS (
+        SELECT 1 FROM visits v WHERE v.booking_id=bookings.id AND v.operational_arrived_at IS NOT NULL
+          AND v.operational_ended_at IS NULL AND v.table_session_id IS NULL)))
+    """.trimIndent()
+
 internal fun Connection.write(
     sql: String,
     vararg args: Any?,
