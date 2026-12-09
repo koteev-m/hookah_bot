@@ -154,7 +154,7 @@ test('one digital sale keeps its identity through order additions and mixed part
 })
 
 test('native item controls retain identity without focus restoration through selection discount gift and second row', async ({ page }) => {
-  await setup(page); await page.getByRole('button', { name: 'Добавить продажу', exact: true }).click()
+  await setup(page); await page.getByRole('button', { name: 'Записать отдельную продажу', exact: true }).click()
   await page.getByLabel('Категория меню').selectOption('1')
   const item = page.getByLabel('Товар', { exact: true }), handle = await item.elementHandle()
   await item.focus(); await page.evaluate(() => { (window as any).pickerFocusCalls = 0; const original = HTMLElement.prototype.focus; HTMLElement.prototype.focus = function(...args) { if (this.tagName === 'SELECT') (window as any).pickerFocusCalls++; return original.apply(this, args) } })
@@ -210,7 +210,7 @@ test('free canceled unknown and reconciliation remain honest in every sales filt
   await page.getByRole('button', { name: 'К отчёту', exact: true }).click()
   for (const filter of ['Не оплачены', 'Частично', 'Оплачены', 'Все']) { await page.getByRole('button', { name: filter, exact: true }).click(); await expect(page.locator('.accounting-sales button[data-sale-id]').filter({ hasText: 'Сумма неизвестна' })).toHaveCount(1) }
   await expect(page.locator('.accounting-sales button[data-sale-id]')).toHaveCount(5)
-  api.legacyResult(); api.concurrentCreate(); await page.getByRole('button', { name: 'Добавить продажу', exact: true }).click()
+  api.legacyResult(); api.concurrentCreate(); await page.getByRole('button', { name: 'Записать отдельную продажу', exact: true }).click()
   await page.getByLabel('Стол', { exact: true }).selectOption('11'); await page.getByLabel('Название', { exact: true }).fill('Чай'); await page.getByLabel('Цена за единицу, ₽').fill('990')
   await page.getByRole('button', { name: 'Сохранить продажу', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Выбрать продажу для оплаты', exact: true })).toBeVisible()
@@ -223,7 +223,7 @@ test('payment PostgreSQL UI POST restart exact replay accounting list current an
   await page.setViewportSize({ width: 390, height: 844 }); await page.emulateMedia({ colorScheme: 'dark' })
   const dir = process.env.ACCOUNTING_PAYMENT_LIVE_DIR, api = await setup(page, [], dir)
   for (const price of ['1905', '990']) {
-    await page.getByRole('button', { name: 'Добавить продажу', exact: true }).click(); await page.getByLabel('Стол', { exact: true }).selectOption('11')
+    await page.getByRole('button', { name: 'Записать отдельную продажу', exact: true }).click(); await page.getByLabel('Стол', { exact: true }).selectOption('11')
     await page.getByLabel('Название', { exact: true }).fill('Чай'); await page.getByLabel('Цена за единицу, ₽').fill(price); await page.getByRole('button', { name: 'Сохранить продажу', exact: true }).click()
     await expect(page.getByText('Продажа сохранена.', { exact: false })).toBeVisible()
   }
@@ -248,7 +248,7 @@ test('payment PostgreSQL UI POST restart exact replay accounting list current an
 test('review F1 CREATE replay identifies its original sale among identical concurrent sales and payment targets it', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 }); await page.emulateMedia({ colorScheme: 'dark' })
   const dir = process.env.ACCOUNTING_CREATE_LIVE_DIR, api = await setup(page, [], dir)
-  await page.getByRole('button', { name: 'Добавить продажу', exact: true }).click()
+  await page.getByRole('button', { name: 'Записать отдельную продажу', exact: true }).click()
   await page.getByLabel('Стол', { exact: true }).selectOption('11'); await page.getByLabel('Название', { exact: true }).fill('Чай'); await page.getByLabel('Цена за единицу, ₽').fill('990')
   api.loseCreate(); await page.getByRole('button', { name: 'Сохранить продажу', exact: true }).click()
   await expect(page.locator('.accounting-pending')).toBeVisible()
@@ -316,7 +316,7 @@ test('review F3 acknowledgment preserves amount and server errors through drafts
 
 test('review F1 legacy and missing limited result never substitute a different sale', async ({ page }) => {
   const api = await setup(page, [makeSale('manual:identical')]); api.legacyResult()
-  await page.getByRole('button', { name: 'Добавить продажу', exact: true }).click(); await page.getByLabel('Стол', { exact: true }).selectOption('11'); await page.getByLabel('Название', { exact: true }).fill('Чай'); await page.getByLabel('Цена за единицу, ₽').fill('990')
+  await page.getByRole('button', { name: 'Записать отдельную продажу', exact: true }).click(); await page.getByLabel('Стол', { exact: true }).selectOption('11'); await page.getByLabel('Название', { exact: true }).fill('Чай'); await page.getByLabel('Цена за единицу, ₽').fill('990')
   await page.getByRole('button', { name: 'Сохранить продажу', exact: true }).click(); await expect(page.getByRole('button', { name: 'Выбрать продажу для оплаты', exact: true })).toBeVisible(); await expect(pay(page)).toHaveCount(0)
   await page.evaluate(() => { sessionStorage.setItem(`hookah:accounting:${location.host}:101:1:saved-sale`, JSON.stringify('manual:outside-page')) }); await page.reload()
   await page.getByRole('button', { name: 'Перейти к записи оплаты', exact: true }).click(); await expect(page.getByText('Продажа недоступна в этом отчёте.', { exact: false })).toBeVisible(); await expect(pay(page)).toHaveCount(0)

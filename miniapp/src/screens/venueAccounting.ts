@@ -249,14 +249,18 @@ export function renderVenueAccountingScreen(options: Options) {
     void run({ body: { ...body, requestId: crypto.randomUUID() }, draftCopies })
   }
   const saleCommand = (sale: AccountingSale, action: string, extra: Partial<AccountingCommand> = {}) => submit({ action, shiftId: report!.shiftId, saleId: sale.id, expectedVersion: sale.version, ...extra })
-  const reasonAction = (sale: AccountingSale, action: string, title: string, explanation: string, extra: Partial<AccountingCommand> = {}) => {
+  const reasonAction = (sale: AccountingSale, action: string, title: string, explanation: string, extra: Partial<AccountingCommand> = {}, host: HTMLElement = content) => {
+    const previousFocus = document.activeElement
     const box = el('div', { className: 'card' })
     const reason = el('textarea'); reason.maxLength = 500
     append(box, el('h3', { text: title }), el('p', { text: explanation }), field('Причина', reason), button('Подтвердить', () => {
       if (!reason.value.trim()) { showError(new Error('Укажите причину.')); return }
       saleCommand(sale, action, { reason: reason.value, ...extra })
-    }, false), button('Отмена', () => box.remove()))
-    content.appendChild(box); reason.focus()
+    }, false), button('Отмена', () => {
+      box.remove()
+      if (previousFocus instanceof HTMLElement) previousFocus.focus()
+    }))
+    host.append(box); reason.focus()
   }
   const paymentBlock = (sale: AccountingSale, operation: PaymentOperation, corrections: boolean) => {
     const block = el('section', { className: 'card accounting-payment-operation' })
@@ -421,6 +425,7 @@ export function renderVenueAccountingScreen(options: Options) {
     if (sale.textReconciliationAvailable) saleDetails.append(el('p', { text: 'Текстовый заказ требует сверки. Состав или стоимость нельзя подтвердить автоматически.' }))
     if (report!.status === 'OPEN' && access.role !== 'STAFF' && !sale.cancelReason && (sale.textReconciliationAvailable || sale.textReconciliation)) saleDetails.append(button(sale.textReconciliation ? 'Исправить сверку' : 'Сверить заказ', () => navigate({ sale: sale.id, view: 'reconcile' })))
     if (report!.status === 'CLOSED') box.append(el('p', { className: 'muted', text: 'Смена закрыта. Запись доступна для просмотра.' }))
+    box.append(button('К отчёту', () => navigate()))
     content.appendChild(box)
     const editable = report!.status === 'OPEN' && sale.orderClosed && !sale.issue && !sale.sourceWarning
     if (!sale.orderClosed) append(box, el('p', { text: 'Сначала завершите заказ в разделе «Заказы», затем запишите оплату. Завершение заказа само по себе не подтверждает поступление денег.' }))
@@ -443,12 +448,22 @@ export function renderVenueAccountingScreen(options: Options) {
     }
     content.append(paymentHistory, saleDetails)
     if (access.role === 'OWNER' || access.role === 'MANAGER') content.append(saleHistory(sale, report!))
-    if (editable && !sale.cancelReason) {
-      if (!sale.textReconciliation) append(content, button('Исправить продажу', () => navigate({ sale: sale.id, view: 'edit' })), button('Отменить продажу', () => reasonAction(sale, 'CANCEL', 'Отменить продажу', 'Сумма записи станет нулевой; история сохранится. Сначала необходимо исправить её активные оплаты.')))
+    if (editable) {
+      const actions = el('details', { className: 'card accounting-sale-actions' })
+      actions.append(el('summary', { text: 'Действия с продажей' }))
+      if (!sale.cancelReason && !sale.textReconciliation) actions.append(button('Исправить продажу', () => navigate({ sale: sale.id, view: 'edit' })))
+      if (!sale.cancelReason) {
+        const explanation = sale.textReconciliation
+          ? 'Отменяется только учётная запись; исходный заказ и реальные деньги не меняются.'
+          : 'Сумма записи станет нулевой; история сохранится. Сначала необходимо исправить её активные оплаты.'
+        actions.append(button('Отменить продажу', () => reasonAction(sale, 'CANCEL', 'Отменить продажу', explanation, {}, actions)))
+      }
+      if (!sale.textReconciliation) actions.append(button(sale.disputeReason ? 'Разрешить спор' : 'Отметить спорной', () =>
+        reasonAction(sale, sale.disputeReason ? 'RESOLVE' : 'DISPUTE', 'Сверка записи', 'Укажите причину и результат сверки. Это не изменяет сумму или реальные деньги.', {}, actions)))
+      if (actions.childElementCount > 1) content.append(actions)
     }
-    if (editable && sale.textReconciliation && !sale.cancelReason) content.append(button('Отменить продажу', () => reasonAction(sale, 'CANCEL', 'Отменить продажу', 'Отменяется только учётная запись; исходный заказ и реальные деньги не меняются.')))
-    if (editable && !sale.textReconciliation) content.appendChild(button(sale.disputeReason ? 'Разрешить спор' : 'Отметить спорной', () => reasonAction(sale, sale.disputeReason ? 'RESOLVE' : 'DISPUTE', 'Сверка записи', 'Укажите причину и результат сверки. Это не изменяет сумму или реальные деньги.')))
-    append(content, button('Обновить запись', () => void load()), button('К отчёту', () => navigate()))
+    content.append(button('Обновить запись', () => void load()))
+
   }
   const render = () => {
     if (disposed || denied) return
@@ -483,7 +498,7 @@ export function renderVenueAccountingScreen(options: Options) {
     if (!report) {
       append(content, el('p', { text: 'Добавьте первую продажу. Учётная смена откроется автоматически при сохранении продажи или первом заказе гостя. Просмотр экрана смену не открывает.' }))
       if (view === 'new') { lineEditor(); return }
-      append(content, button('Добавить продажу', () => navigate({ view: 'new' }), false))
+      append(content, button('Записать отдельную продажу', () => navigate({ view: 'new' }), false))
       const totals = el('details', { className: 'card accounting-shift-breakdown' }); totals.dataset.accountingSection = 'totals'
       append(totals, el('summary', { text: 'Подробный итог текущей смены' }), el('p', { text: 'Итог появится после первой сохранённой продажи или заказа.' }))
       const entries = el('section'); entries.dataset.accountingSection = 'entries'
@@ -492,16 +507,9 @@ export function renderVenueAccountingScreen(options: Options) {
     } else {
       if (activeSale && !view) { detail(activeSale); return }
       const shift = el('section', { className: 'card accounting-shift-summary' })
-      append(shift, el('h3', { text: report.status === 'OPEN' ? 'Текущая смена · OPEN' : 'Закрытая смена · CLOSED' }), el('p', { text: `Открыта ${date(report.openedAt, report.timezone)}` }))
+      append(shift, el('h3', { text: report.status === 'OPEN' ? 'Смена открыта' : 'Смена закрыта' }), el('p', { text: `Открыта ${date(report.openedAt, report.timezone)}` }))
       if (report.closedAt) shift.append(el('p', { text: `Закрыта ${date(report.closedAt, report.timezone)}` }))
-      shift.append(el('p', { className: 'muted', text: `Время заведения: ${report.timezone || 'часовой пояс не передан'}` }))
       const today = calendarDay
-      const shiftCount = el('p', { text: `Продаж за всю смену: ${report.totals.salesCount}` }); shiftCount.dataset.shiftCount = String(report.totals.salesCount); shift.append(shiftCount)
-      if (report.status === 'OPEN') {
-        const daily = el('p'); updateDailyCount(daily, today); shift.append(daily)
-        shift.append(el('p', { className: 'muted', text: 'Счётчики не включают отменённые продажи. Смена охватывает всё время с открытия, даже несколько дат.' }))
-        if (report.sales.some(s => !venueDay(s.createdAt, report!.timezone))) shift.append(el('p', { className: 'muted', text: 'Записи без достоверной даты видны отдельно и не включены в счётчик за сегодня.' }))
-      }
       let drill: ((mode: ShiftView['mode'], filter: string) => void) | undefined
       const incomplete = report.sales.some(s => !s.cancelReason && (s.issue || s.sourceWarning))
       const primary = el('dl', { className: 'accounting-totals accounting-primary-totals' })
@@ -518,10 +526,6 @@ export function renderVenueAccountingScreen(options: Options) {
         action.hidden = Boolean(selectedSale || view)
         append(primary, el('dt', { text: label }), append(el('dd'), action, action.hidden ? el('span', { text: amount }) : null))
       }
-      if (report.status === 'OPEN' && !selectedSale && !view) {
-        const active = report.sales.filter(s => s.orderId !== null && !s.orderClosed && !s.cancelReason).length
-        shift.append(button(`Обслуживаются: ${active}`, () => drill?.('sales', 'open')))
-      }
       shift.append(primary)
       if (!selectedSale && !view) {
         const methods = el('dl', { className: 'accounting-totals accounting-shift-methods' })
@@ -532,8 +536,10 @@ export function renderVenueAccountingScreen(options: Options) {
         }
         shift.append(methods)
       }
-      shift.append(el('p', { className: 'muted', text: 'Сумма включает учтённые открытые заказы и учитывает скидки и подарки. Оплаты указаны по записям сотрудника. Банковская сверка недоступна.' }))
       content.append(shift)
+      if (report.status === 'OPEN' && report.sales.some(s => !venueDay(s.createdAt, report!.timezone))) {
+        content.append(el('p', { className: 'accounting-attention', text: 'Записи без достоверной даты видны отдельно и не включены в счётчик за сегодня.' }))
+      }
       if (report.unpaidSaleIds.length || report.disputedSaleIds.length || report.sales.some(s => s.issue || s.sourceWarning)) content.append(el('p', { className: 'accounting-attention', text: `Не оплачены полностью: ${report.unpaidSaleIds.length} · Спорных: ${report.disputedSaleIds.length} · Требуют сверки суммы: ${report.sales.filter(s => s.issue || s.sourceWarning).length}. Эти записи сохранены в списке.` }))
       if (report.status === 'CLOSED') content.append(el('p', { text: 'Сохранённый итог. Редактирование финансовых записей закрытой смены запрещено.' }))
       if (report.status === 'OPEN') {
@@ -551,14 +557,24 @@ export function renderVenueAccountingScreen(options: Options) {
       if (report.sales.some(s => s.sourceWarning)) content.append(el('p', { className: 'error-card', text: 'Есть текстовые части заказов без состава и цен. Итоги содержат известную часть; полнота суммы не подтверждена. Сверьте исходные заказы перед оплатой и закрытием.' }))
       if (report.status === 'OPEN') {
         const actions = el('div', { className: 'accounting-shift-actions' })
-        actions.append(button('Добавить продажу', () => navigate({ view: 'new' }), false))
+        actions.append(button('Записать отдельную продажу', () => navigate({ view: 'new' }), false))
         if (access.role !== 'STAFF') { const close = button('Сверить и закрыть смену', () => closePreview(close)); actions.append(close) }
         actions.append(button('Обновить отчёт', () => void load())); content.append(actions)
       }
       const summary = el('section', { className: 'accounting-shift-totals' })
       summary.dataset.accountingSection = 'totals'
       const more = el('details', { className: 'card accounting-shift-breakdown' }); more.open = state.totalsOpen; more.ontoggle = () => { state.totalsOpen = more.open; saveView() }; more.append(el('summary', { text: report.status === 'OPEN' ? 'Подробный итог текущей смены' : 'Итог закрытой смены' }), el('p', { text: `Цифровых заказов: ${t.ordersCount}` }))
-      more.append(el('p', { text: 'Период итогов — вся выбранная смена по времени заведения. Дата продажи — дата исходной записи, дата оплаты — время её регистрации.' }))
+      const shiftCount = el('p', { text: `Продаж за всю смену: ${t.salesCount}` })
+      shiftCount.dataset.shiftCount = String(t.salesCount)
+      more.append(shiftCount, el('p', { className: 'muted', text: `Время заведения: ${report.timezone || 'часовой пояс не передан'}` }))
+      if (report.status === 'OPEN') {
+        const daily = el('p'); updateDailyCount(daily, today); more.append(daily)
+        const active = report.sales.filter(s => s.orderId !== null && !s.orderClosed && !s.cancelReason).length
+        more.append(button(`Обслуживаются: ${active}`, () => drill?.('sales', 'open')))
+      }
+      more.append(el('p', { className: 'muted', text: 'Счётчики не включают отменённые продажи. Смена охватывает всё время с открытия, даже несколько дат.' }),
+        el('p', { className: 'muted', text: 'Сумма включает учтённые открытые заказы, скидки и подарки. Оплаты указаны по записям сотрудника. Банковская сверка недоступна.' }))
+      more.append(el('p', { text: 'Период итогов — вся выбранная смена по времени заведения. Дата продажи — дата исходной записи, дата оплаты — время её регистрации. Поиск и дата ограничивают список, итоги относятся ко всей смене.' }))
       more.append(el('p', { text: 'Подтверждённые возвраты в учёте смены не регистрируются. Исправленная запись оплаты сохраняется в истории учёта.' }))
       const detailMetrics = el('dl', { className: 'accounting-totals' })
       for (const [label, value] of [['Стоимость позиций', t.grossMinor], ['Скидки', t.discountMinor], ['Подарки / бесплатно', t.giftMinor]] as const) append(detailMetrics, el('dt', { text: label }), el('dd', { text: money(value) }))
@@ -588,7 +604,7 @@ export function renderVenueAccountingScreen(options: Options) {
       const drawHistory = () => {
         body.replaceChildren()
         if (!history.length) body.append(el('p', { text: report?.status === 'OPEN' ? 'Закрытых смен пока нет. Текущая смена открыта и появится здесь только после сверки и закрытия.' : 'Закрытых смен пока нет.' }))
-        history.forEach(shift => body.append(button(`${date(shift.openedAt, shift.timezone)} — ${shift.closedAt ? date(shift.closedAt, shift.timezone) : ''} · ${shift.status}`, () => navigate({ shift: String(shift.id), sale: '', view: '' }))))
+        history.forEach(shift => body.append(button(`${date(shift.openedAt, shift.timezone)} — ${shift.closedAt ? date(shift.closedAt, shift.timezone) : ''} · ${shift.status === 'OPEN' ? 'Открыта' : 'Закрыта'}`, () => navigate({ shift: String(shift.id), sale: '', view: '' }))))
         if (nextHistoryBeforeId) {
           const more = button('Ещё закрытые смены', () => {
             more.disabled = true

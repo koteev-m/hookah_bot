@@ -37,7 +37,6 @@ export function accountingShiftEntries(options: {
   const dateLabel = el('label', { text: 'Дата продажи' }); dateLabel.htmlFor = dates.id
   const paymentFilters = el('div', { className: 'accounting-sales-filters' })
   paymentFilters.setAttribute('role', 'group'); paymentFilters.setAttribute('aria-label', 'Способ и состояние записи оплаты')
-  const hint = el('p', { className: 'muted', text: 'Записи для сверки видны в фильтрах оплаты. Дата и поиск ограничивают список, итоги относятся ко всей смене.' })
   const count = el('p', { className: 'accounting-list-count' }); count.setAttribute('role', 'status')
   const body = el('div'), more = button('Показать ещё', () => {
     const limit = state.mode === 'sales' ? 'salesLimit' : 'paymentsLimit'
@@ -69,7 +68,7 @@ export function accountingShiftEntries(options: {
     const x = scrollX, y = scrollY
     body.replaceChildren()
     modes.querySelectorAll<HTMLButtonElement>('button').forEach(n => n.setAttribute('aria-pressed', String(n.dataset.mode === state.mode)))
-    filters.hidden = hint.hidden = state.mode !== 'sales'
+    filters.hidden = state.mode !== 'sales'
     filters.querySelectorAll<HTMLButtonElement>('button').forEach(n => n.setAttribute('aria-pressed', String(n.dataset.filter === state.filter)))
     const payments = state.mode === 'payments'
     body.className = payments ? 'accounting-shift-payments' : 'accounting-sales'
@@ -161,7 +160,9 @@ export function accountingShiftEntries(options: {
     save(); draw()
   }
   input.oninput = () => { state.search = input.value; state.salesLimit = state.paymentsLimit = 20; save(); draw() }
-  append(section, heading, modes, searchField, dateLabel, dates, filters, paymentFilters, hint, count, body, more); draw()
+  const dateField = append(el('div', { className: 'accounting-field' }), dateLabel, dates)
+  const controls = append(el('div', { className: 'accounting-list-controls' }), searchField, dateField)
+  append(section, heading, modes, controls, filters, paymentFilters, count, body, more); draw()
   return {
     section,
     drill(mode: ShiftView['mode'], filter: string) {
