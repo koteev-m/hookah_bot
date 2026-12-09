@@ -4324,3 +4324,89 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 .venue-notification-entry {
   overflow-wrap: anywhere;
 }
+
+.venue-work-quick {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .55rem;
+  margin-bottom: .8rem;
+}
+.venue-work-quick > :last-child:nth-child(3) { grid-column: 1 / -1; }
+.venue-work-quick a, .venue-work-table-card > a, .venue-work-order-summary > a {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.venue-work-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  margin-block: .65rem;
+}
+.venue-work-filters button { min-height: 44px; }
+.venue-work-filters [aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
+.venue-work-event {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .65rem;
+  border-bottom: 1px solid var(--app-border);
+  padding: .3rem 0;
+}
+.venue-work-event a { display: flex; align-items: center; min-height: 44px; }
+.venue-work-event time { white-space: nowrap; opacity: .8; }
+.venue-home-upcoming a, .venue-work-links a { display: block; padding: .7rem .65rem; }
+.venue-work-more-venue { display: flex; align-items: center; justify-content: space-between; gap: .65rem; margin-block: .8rem; }
+.venue-work-more-venue strong { overflow-wrap: anywhere; }
+.venue-work-settings-main { display: block; padding: .9rem; margin-bottom: 1rem; }
+.venue-work-table-card, .venue-work-order-summary, .venue-staff-catalog { display: grid; gap: .65rem; }
+.venue-work-table-actions { margin-block: 1rem; }
+.venue-staff-products article { padding-block: .7rem; }
+.venue-staff-products article + article { border-top: 1px solid var(--app-border); }
+.venue-staff-products article > button { margin-top: .4rem; min-height: 44px; }
+.venue-staff-basket { padding-block: .8rem; }
+.venue-staff-basket li { margin-block: .35rem; }
+.venue-staff-basket li > span { display: block; }
+@media (max-width: 540px) {
+  .venue-home-table-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .venue-home-table { min-width: 0; overflow-wrap: anywhere; }
+}
+
+.venue-owner-shell { display: flex; flex-direction: column; min-height: 100dvh; }
+.venue-owner-shell > .venue-content { flex: 1 0 auto; width: 100%; }
+.venue-owner-shell > .venue-owner-nav {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--app-surface);
+  border-top: 1px solid var(--app-border);
+  padding: .3rem max(1rem, env(safe-area-inset-right, 0px)) max(.3rem, env(safe-area-inset-bottom, 0px)) max(1rem, env(safe-area-inset-left, 0px));
+}
+.venue-owner-shell:has(.venue-staff-catalog) > .venue-owner-nav,
+.venue-owner-shell:has(.venue-work-seating) > .venue-owner-nav { position: static; }
+.venue-owner-shell :is(button, a, input, select, summary) { scroll-margin-bottom: 64px; }
+.venue-work-counts > summary { min-height: 44px; padding-block: .6rem; cursor: pointer; }
+.venue-work-quick a.button, .venue-work-table-card > a.button {
+  background: var(--app-accent);
+  color: var(--app-on-accent);
+  text-decoration: none;
+  border-radius: .65rem;
+  font-weight: 600;
+}
+.venue-work-event a { color: var(--app-text); text-decoration: none; }
+.venue-work-event a:hover { text-decoration: underline; }
+.venue-work-seating .hall-editor { padding: .65rem; }
+.venue-work-seating .hall-editor > h3 { display: none; }
+.venue-work-seating .hall-editor > .button { display: block; width: 100%; min-height: 44px; margin-block: .6rem; }
+
+.venue-owner-shell:has(.venue-hall-workspace) .venue-header .app-brand { display: none; }
+.venue-owner-shell:has(.venue-hall-workspace) .venue-alerts > [data-normal="true"] { display: none; }
+.venue-hall-workspace .card { margin-block: .55rem; }
+.venue-hall-workspace :is(.venue-work-table-card, .venue-work-order-summary) :is(h3, h4, p) { margin: 0; }
+.venue-work-quick > a { text-decoration: none; }
+
+.venue-work-more-venue summary { cursor: pointer; min-height: 44px; padding-block: .6rem; }
+.venue-work-venue-choices { display: grid; gap: .5rem; }
+.venue-work-venue-choices p { margin: 0; color: var(--app-muted); }

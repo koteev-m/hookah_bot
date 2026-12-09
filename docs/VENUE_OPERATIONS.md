@@ -418,6 +418,25 @@ Role behavior:
 
 ### Рабочий обзор на главной — HT-VENUE-HOME-ACTIVITY-UX-001
 
+Вверху главной доступны «Посадить гостей», «Новая бронь» и «Рабочий зал» по
+действующим правам. Очередь «Ожидают действия» сортируется по времени поступления
+каждого события, от более ранних к поздним. Фильтры разделяют отправки заказов,
+вызовы, запросы счёта, брони и входящие сообщения. Заказ и каждый дозаказ
+открываются по своему ID отправки. Ближайшие подтверждённые брони идут отдельно.
+
+Посадка с главной открывает отдельную форму выбора действующего свободного
+стола и количества гостей. Вместимость служит подсказкой. При сохранении
+действующий сервер проверяет стол, резервы, занятость и полномочия. Ранний
+приход и обслуживание без физической посадки доступны в рабочем зале.
+
+Карточка стола показывает фактическую посадку и отправки связанного заказа.
+«Принять заказ» и «Добавить позиции» открывают отдельный каталог с поиском,
+категориями, вариантами и пожеланиями. Черновик сохраняется для конкретного
+пользователя, заведения и посещения. При неизвестном результате повтор использует
+тот же ключ. «К расчёту» ведёт в действующий заказ: сначала завершение,
+затем расчёт в смене. После оплаты компания остаётся за столом до «Гости ушли».
+Из заказа остаются раздельные переходы к исходному посещению и к исходной продаже.
+
 На главной Venue Mode видны отправки заказов и дозаказов в статусе NEW, брони
 в статусе PENDING, новые вызовы и запросы счёта. Запрос счёта считается только
 в своей категории. Каждая отправка остаётся отдельным событием, включая
@@ -546,9 +565,10 @@ Local UI scope: OWNER sees the selected venue name, city and authoritative statu
 role label and the existing multi-venue selector. No readiness percentage or inferred completion
 state is displayed. This supersedes the UX01 DRAFT setup home and grouped More navigation.
 
-- Four primary entries retain the UX01 visual style: `Главная`, permission-gated `Заказы`,
-  `Настройки`, `Ещё`. Orders opens the existing queue; the header/navigation stay in document flow
-  with safe-area padding and do not overlay forms when the viewport shrinks.
+- The bottom navigation offers `Главная`, `Брони`, `Заказы`, and `Ещё`, using
+  existing permission checks. `Ещё` starts with the selected venue, `Мои заведения`,
+  and `Настройки заведения`. It keeps existing work, results, and service links.
+  Forms remain accessible with safe-area padding.
 - DRAFT and PUBLISHED share the operational home: orders, bookings, guest calls, conversations,
   extension requests, shift schedule and operational stop-list/menu, filtered by existing access.
   DRAFT adds a small unpublished notice and `Настроить заведение`, with no setup wizard.
@@ -558,8 +578,8 @@ state is displayed. This supersedes the UX01 DRAFT setup home and grouped More n
 - HIDDEN/PAUSED/SUSPENDED/ARCHIVED/DELETED/unknown home states show truthful restrictions and do not
   start operational polling or promise unavailable actions. Direct routes retain existing permission
   checks and server denials. No lifecycle, subscription, publication or recovery rules change.
-- Owner Settings is a compact catalog with eight permission-filtered entries: venue card, hours,
-  menu, tables/QR, team/access, booking, time extension and promotions. Existing editors are reused.
+- Owner Settings groups permission-filtered entries: venue card, hours, menu, halls and tables,
+  tables/QR, seating rules, team/access, notifications, booking, time extension and promotions. Existing editors are reused.
   `#/settings/card`, `/hours`, `/team`, `/booking`, `/extension` mount only the relevant settings
   form/API slice; menu/tables/promotions retain their existing direct routes. Team/access links to
   personnel/invites and staff-chat management and contains the existing team-module settings.

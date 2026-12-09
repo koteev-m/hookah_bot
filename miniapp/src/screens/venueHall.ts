@@ -1,11 +1,14 @@
 import { bookingTableAvailability, hallRead, hallCommand, seatingDeps, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type OperationalVisit, type Layout } from '../shared/api/seating'
-import { venueConfirmBooking, venueGetMenu } from '../shared/api/venueApi'
+import { venueConfirmBooking, venueGetOrderDetail } from '../shared/api/venueApi'
 import { requestApi } from '../shared/api/request'
-import type { VenueAccessDto, VenueMenuItemDto } from '../shared/api/venueDtos'
+import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { append, el } from '../shared/ui/dom'
 import { renderHallPlan } from '../shared/ui/hallPlan'
 import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/bookingLabel'
 import { parsePositiveInt } from '../shared/parse'
+import { hallWorkspaceBack, hallWorkspaceHref, readHallWorkspace } from './venueHallWorkspace'
+import { renderVenueStaffOrder } from './venueStaffOrder'
+import { formatPrice } from '../shared/ui/price'
 
 type Options = { root: HTMLDivElement | null; backendUrl: string; venueId: number; access: VenueAccessDto; userId: number | null; mode?: 'work' | 'settings' | 'rules' | 'bookings' }
 type Draft = { values: Record<string, string>; attempt?: SeatingCommand; selected?: number; form?: string; revision?: string; conflict?: string }
@@ -24,6 +27,9 @@ export function renderVenueHall(options: Options) {
   root.replaceChildren()
   const mode = options.mode ?? 'work'
   const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
+  const workspace = mode === 'work' ? readHallWorkspace(query, venueId) : null
+  if (workspace) root.classList.add('venue-hall-workspace')
+  const scopedHome = parsePositiveInt(query.get('homeVenue')) === venueId
   const bookingTarget = mode === 'work' && parsePositiveInt(query.get('bookingVenue')) === venueId
     ? parsePositiveInt(query.get('bookingId')) : null
   const tableTarget = mode === 'work' && parsePositiveInt(query.get('tableVenue')) === venueId
@@ -42,12 +48,12 @@ export function renderVenueHall(options: Options) {
     queue.set('bookingVenue', String(venueId))
   }
   if (query.has('queue')) queue.set('queue', query.get('queue')!)
-  const returnToBookings = `#/bookings${queue.size ? `?${queue}` : ''}`
+  const returnToBookings = focusedAction === 'new' && scopedHome ? '#/dashboard' : `#/bookings${queue.size ? `?${queue}` : ''}`
   let bookingFocused = false
   let tableShown = false
   let editorFocused = false
   const manages = access.role === 'OWNER' || access.role === 'MANAGER'
-  const key = userId ? `hookah:hall:${userId}:${venueId}:${mode}${focusedAction ? `:${focusedAction}:${bookingTarget ?? ''}` : ''}` : null
+  const key = userId ? `hookah:hall:${userId}:${venueId}:${mode}${workspace ? `:${workspace.work}:${workspace.tableId ?? ''}` : focusedAction ? `:${focusedAction}:${bookingTarget ?? ''}` : ''}` : null
   let draft: Draft = { values: {} }
   try { if (key) draft = JSON.parse(sessionStorage.getItem(key) ?? '{"values":{}}') } catch { /* No persisted draft. */ }
   let state: HallState | null = null
@@ -57,11 +63,11 @@ export function renderVenueHall(options: Options) {
   let revoked = false
   let filePreviewUrl: string | null = null
   let busy = false
-  let orderEditor: HTMLDialogElement | null = null
-  const orderAttempts = new Map<number, StaffSubmission>()
+  let disposeStaffOrder: (() => void) | null = null
   let loadVersion = 0
   let planDispose = () => undefined as void
-  let view: 'list' | 'plan' = exactVisit != null && query.get('view') === 'plan' ? 'plan' : 'list'
+  let view: 'list' | 'plan' = query.get('view') === 'plan' ? 'plan' : 'list'
+  let restoredHallScroll = false
   let hallId: number | undefined
   let layoutTableId: number | undefined
   let savedForm: { form?: string; selected?: number } | undefined
@@ -75,7 +81,9 @@ export function renderVenueHall(options: Options) {
   const form = el('section', { className: 'card hall-editor' })
   const header = el('section', { className: mode === 'settings' ? 'hall-settings-heading' : 'card' })
   const title = mode === 'settings' ? 'Залы и столы' : mode === 'rules' ? 'Бронирование / Правила посадки'
-    : focusedAction ? 'Бронирования' : 'Зал'
+    : workspace?.work === 'seat' ? 'Посадка гостей'
+      : workspace?.work === 'table' ? 'Карточка стола'
+        : workspace?.work === 'order' ? 'Рабочий заказ' : focusedAction ? 'Бронирования' : 'Зал'
   if (mode === 'settings') {
     content.classList.add('hall-settings')
     form.className = 'hall-editor hall-inline'
@@ -88,15 +96,21 @@ export function renderVenueHall(options: Options) {
     append(root, header, status, conflictNotice, content)
   } else {
     append(header, el('h2', { text: title }), status)
-    if ((bookingTarget != null || visitTarget != null || focusedAction) && access.permissions.includes('BOOKING_VIEW')) {
-      const back = el('a', { className: 'button-secondary', text: bookingTarget == null ? 'Вернуться к бронированиям' : 'Вернуться к брони' })
+    const destination = workspace && hallWorkspaceBack(query, venueId)
+    if (destination) {
+      const back = el('a', { className: 'button-secondary', text: destination.label })
+      back.href = destination.hash
+      header.prepend(back)
+    }
+    if (!workspace && (bookingTarget != null || visitTarget != null || focusedAction) && access.permissions.includes('BOOKING_VIEW')) {
+      const back = el('a', { className: 'button-secondary', text: focusedAction === 'new' && scopedHome ? 'К главной' : bookingTarget == null ? 'Вернуться к бронированиям' : 'Вернуться к брони' })
       back.href = returnToBookings
       header.append(back)
     }
     append(root, header, focusedAction ? form : content, focusedAction ? content : form)
   }
   const refresh = button('Обновить доступность', () => void load())
-  if (mode !== 'settings') header.append(refresh)
+  if (mode !== 'settings' && !workspace) header.append(refresh)
   if (mode !== 'settings') header.append(conflictNotice)
 
   if (mode === 'settings' && !manages) {
@@ -111,8 +125,7 @@ export function renderVenueHall(options: Options) {
   }
 
   function revokeAccess() {
-    orderEditor?.close()
-    orderAttempts.clear()
+    disposeStaffOrder?.()
     revoked = true; ++loadVersion; state = null; draft = { values: {} }
     if (key) sessionStorage.removeItem(key)
     if (mode === 'settings') header.after(status, conflictNotice)
@@ -132,7 +145,7 @@ export function renderVenueHall(options: Options) {
     target.scrollIntoView({ block: 'start' })
   }
   function placeTableEditor() {
-    if (focusedAction) return
+    if (focusedAction || workspace) return
     const row = !form.childElementCount ? null
       : draft.form === 'seat-booking' ? content.querySelector(`[data-visit-booking-id="${draft.selected}"]`)
       : draft.form === 'seat-visit' ? content.querySelector(`[data-hall-visit-id="${draft.selected}"]`)
@@ -145,7 +158,8 @@ export function renderVenueHall(options: Options) {
     if (busy || draft.attempt) return
     draft = { values: {} }; persist()
     form.replaceChildren(); conflictNotice.replaceChildren(); status.textContent = ''
-    if (focusedAction) window.location.hash = returnToBookings
+    if (workspace) window.location.hash = hallWorkspaceBack(query, venueId)!.hash
+    else if (focusedAction) window.location.hash = returnToBookings
     else if (table) {
       const trigger = content.querySelector<HTMLButtonElement>(`[data-hall-table-id="${table.id}"] button`)
       trigger?.focus({ preventScroll: true })
@@ -231,6 +245,10 @@ export function renderVenueHall(options: Options) {
     const top = form.parentElement?.getBoundingClientRect().top
     if (mode === 'settings') header.after(status, conflictNotice)
     draft = { values: {} }; persist(); form.replaceChildren(); status.textContent = 'Сохранено.'
+    if (workspace && command.tableId != null && (command.action === 'SEAT' || command.action === 'MOVE')) {
+      window.location.hash = hallWorkspaceHref(query, venueId, 'table', command.tableId)
+      return
+    }
     if (focusedAction === 'seat' && command.bookingId != null) {
       window.location.hash = `#/hall?bookingVenue=${venueId}&visitBookingId=${command.bookingId}${query.has('queue') ? `&queue=${query.get('queue')}` : ''}`
       return
@@ -317,6 +335,7 @@ export function renderVenueHall(options: Options) {
     if (content.contains(form)) content.after(form)
     planDispose(); content.replaceChildren()
     if (mode === 'settings') { renderSettings(state); return }
+    if (workspace) { renderWorkspace(); return }
     if (focusedAction) { renderFocusedBooking(); return }
     content.append(el('p', { text: `Время заведения: ${state.timezone}. Будущая бронь не означает занятость сейчас.` }))
     if (mode === 'rules') {
@@ -353,7 +372,18 @@ export function renderVenueHall(options: Options) {
       content.append(visits)
     }
     if (access.permissions.includes('SEATING_OPERATE')) {
-      content.append(button('Гости без брони', () => revealWorkForm(() => {
+      const seat = el('a', { className: 'button', text: 'Посадить гостей' })
+      const contextual = new URLSearchParams(query)
+      contextual.set('view', view)
+      seat.href = hallWorkspaceHref(contextual, venueId, 'seat')
+      seat.addEventListener('click', () => {
+        contextual.set('scroll', String(Math.round(window.scrollY)))
+        seat.href = hallWorkspaceHref(contextual, venueId, 'seat')
+      })
+      content.append(seat)
+      const exceptions = el('details')
+      exceptions.append(el('summary', { text: 'Обслуживание без стола' }))
+      exceptions.append(button('Гости без брони', () => revealWorkForm(() => {
         if (!begin('arrive-walk-in')) return
         form.append(el('h3', { text: 'Гости без брони' }))
         const size = input('Количество гостей', 'partySize', '', 'number')
@@ -364,6 +394,7 @@ export function renderVenueHall(options: Options) {
           return { action: 'ARRIVE_WALK_IN', partySize }
         })
       })))
+      content.append(exceptions)
     }
     if (access.permissions.includes('BOOKING_MANUAL_CREATE')) content.append(button('Добавить бронь', () => revealWorkForm(() => bookingForm())))
     if (state.unresolvedBookings) content.append(el('p', { text: `Брони без стола: ${state.unresolvedBookings}. Для назначения откройте нужную бронь ниже.` }))
@@ -374,7 +405,12 @@ export function renderVenueHall(options: Options) {
       const disposers: Array<() => void> = []
       for (const hall of state.halls.filter(h => h.active && h.planId)) {
         const panel = el('section', { className: 'card' }); panel.append(el('h3', { text: hall.name })); content.append(panel)
-        disposers.push(renderHallPlan(panel, { base: backendUrl, venue: venueId, hall, tables: state.tables, onSelect: table => revealWorkForm(() => tableCard(table)) }))
+        disposers.push(renderHallPlan(panel, { base: backendUrl, venue: venueId, hall, tables: state.tables, onSelect: table => {
+          const context = new URLSearchParams(query)
+          context.set('view', view)
+          context.set('scroll', String(Math.round(window.scrollY)))
+          window.location.hash = hallWorkspaceHref(context, venueId, 'table', table.id)
+        } }))
       }
       planDispose = () => disposers.forEach(d => d())
     }
@@ -386,7 +422,16 @@ export function renderVenueHall(options: Options) {
       if (table.reason) row.append(el('p', { text: table.reason }))
       if (table.seating) row.append(el('p', { text: `Посадка: ${venueDate(table.seating.startedAt, state.timezone)}. До: ${venueDate(table.seating.agreedEndAt, state.timezone)}` }))
       if (table.nextBooking) row.append(el('p', { text: `Ближайшая бронь: ${venueDate(table.nextBooking.scheduledAt, state.timezone)} — ${venueDate(table.nextBooking.agreedEndAt, state.timezone)}` }))
-      row.append(button('Действия со столом', () => revealWorkForm(() => tableCard(table)))); content.append(row)
+      const open = el('a', { className: 'button-secondary', text: 'Открыть стол' })
+      const contextual = new URLSearchParams(query)
+      contextual.set('view', view)
+      open.href = hallWorkspaceHref(contextual, venueId, 'table', table.id)
+      open.addEventListener('click', () => {
+        contextual.set('scroll', String(Math.round(window.scrollY)))
+        open.href = hallWorkspaceHref(contextual, venueId, 'table', table.id)
+      })
+      append(row, open, button('Действия со столом', () => revealWorkForm(() => tableCard(table))))
+      content.append(row)
       if (table.id === tableTarget) {
         row.classList.add('order-send-highlight')
         if (!tableShown) {
@@ -401,6 +446,10 @@ export function renderVenueHall(options: Options) {
     const activeBookings = state.bookings.filter(b => b.status !== 'SEATED')
     if (bookingTarget != null && !activeBookings.some(booking => booking.id === bookingTarget)) {
       content.prepend(el('p', { className: 'card', text: 'Эта бронь больше не ожидает посадки в зале.' }))
+    }
+    if (!restoredHallScroll && exactVisit == null && query.has('scroll')) {
+      restoredHallScroll = true
+      requestAnimationFrame(() => { if (!disposed) window.scrollTo(0, parsePositiveInt(query.get('scroll')) ?? 0) })
     }
     for (const booking of activeBookings) {
       const row = el('section', { className: 'card' })
@@ -959,141 +1008,137 @@ export function renderVenueHall(options: Options) {
     link.href = `#/hall?${params}`
     return link
   }
-  type StaffLine = { itemId: number; qty: number; selectedOptionId?: number }
-  type StaffSubmission = { requestId: string; items: StaffLine[] }
-
-  async function composeStaffOrder(visit: OperationalVisit, showOrder: (id: number) => void, trigger: HTMLButtonElement) {
-    if (orderEditor?.open) return
-    const editor = document.createElement('dialog')
-    orderEditor = editor
-    editor.className = 'card hall-editor hall-order-editor'
-    editor.setAttribute('aria-label', 'Рабочий заказ')
-    const heading = el('h3', { text: 'Рабочий заказ' })
-    const feedback = el('p', { className: 'status' }); feedback.setAttribute('role', 'status')
-    const result = el('div')
-    const formBody = el('div')
-    const dismiss = button('Вернуться к посещению', () => editor.close())
-    append(editor, heading, feedback, formBody, result, dismiss)
-    root!.append(editor)
-    editor.addEventListener('close', () => {
-      editor.remove()
-      if (orderEditor === editor) orderEditor = null
-      if (!disposed) trigger.focus({ preventScroll: true })
+  function orderContext(visit: OperationalVisit, table?: HallTable) {
+    const context = new URLSearchParams({
+      hallVisitId: String(visit.id), hallVenue: String(venueId), hallView: view
     })
-    editor.showModal()
-
-    const storageKey = `hookah:staff-order:${userId}:${venueId}:${visit.id}`
-    let prepared: StaffSubmission | null = orderAttempts.get(visit.id) ?? null
-    try { prepared ??= JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') } catch { /* Storage unavailable. */ }
-    const cart: Array<{ line: StaffLine; label: string }> = []
-    const send = button('Передать заказ', () => void submit())
-    let pending = false
-    editor.addEventListener('cancel', event => { if (pending) event.preventDefault() })
-
-    async function submit() {
-      if (pending) return
-      if (!prepared && !cart.length) return
-      prepared ??= { requestId: crypto.randomUUID(), items: cart.map(entry => entry.line) }
-      orderAttempts.set(visit.id, prepared)
-      try { sessionStorage.setItem(storageKey, JSON.stringify(prepared)) } catch { /* Keep attempt in memory. */ }
-      pending = true; send.disabled = true; dismiss.disabled = true
-      formBody.hidden = true
-      feedback.textContent = 'Передаём позиции…'
-      const response = await requestApi<{ orderId: number }>(backendUrl,
-        `/api/venue/visits/${visit.id}/order-submissions?venueId=${venueId}`,
-        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(prepared), signal: controller.signal },
-        seatingDeps)
-      pending = false; dismiss.disabled = false
-      if (response.ok || [400, 401, 403, 404, 409, 422].includes(response.error.status)) {
-        prepared = null
-        orderAttempts.delete(visit.id)
-        try { sessionStorage.removeItem(storageKey) } catch { /* Storage unavailable. */ }
-      }
-      if (!editor.open || disposed) return
-      if (response.ok) {
-        editor.close()
-        showOrder(response.data.orderId)
-        return
-      }
-      feedback.textContent = prepared
-        ? 'Результат неизвестен. Проверьте отправку тем же запросом.'
-        : response.error.message || 'Не удалось передать позиции.'
-      formBody.hidden = Boolean(prepared)
-      send.textContent = prepared ? 'Проверить отправку' : 'Передать заказ'
-      if (!prepared && !formBody.childElementCount) await loadMenu()
-      send.disabled = !prepared && cart.length === 0
+    if (table) {
+      context.set('hallTableId', String(table.id))
+      const savedView = query.get('view')
+      if (savedView) context.set('hallView', savedView)
     }
+    const filter = query.get('queue')
+    if (filter) context.set('hallQueue', filter)
+    if (visit.bookingId != null) context.set('hallBookingId', String(visit.bookingId))
+    const scroll = table ? query.get('scroll') : String(Math.round(window.scrollY))
+    if (scroll) context.set('hallScroll', scroll)
+    if (scopedHome) context.set('homeVenue', String(venueId))
+    return context
+  }
 
-    async function loadMenu() {
-      send.disabled = true
-      const menu = await venueGetMenu(backendUrl, venueId, seatingDeps, controller.signal)
-      if (!editor.open || disposed) return
-      if (!menu.ok) {
-        formBody.replaceChildren(button('Обновить меню', () => void loadMenu()))
-        feedback.textContent = 'Не удалось загрузить меню.'
+  function orderHref(id: number, visit: OperationalVisit, table?: HallTable) {
+    return `#/orders/${id}?${orderContext(visit, table)}`
+  }
+
+  function composerHref(visit: OperationalVisit, table?: HallTable) {
+    const parameters = new URLSearchParams(hallWorkspaceHref(query, venueId, 'order', table?.id).split('?')[1])
+    parameters.set('workVisitId', String(visit.id))
+    return `#/hall?${parameters}`
+  }
+
+  function renderWorkspace() {
+    if (!workspace || !state) return
+    const current = state
+    const table = current.tables.find(candidate => candidate.id === workspace.tableId)
+    const visit = current.visits?.find(candidate => table ? candidate.id === table.seating?.visitId : candidate.id === workspace.visitId)
+    disposeStaffOrder?.()
+    disposeStaffOrder = null
+    if (workspace.work === 'seat') {
+      if (access.permissions.includes('SEATING_OPERATE')) {
+        content.classList.add('venue-work-seating')
+        content.append(form)
+        bookingForm(table, undefined, true)
+        form.append(refresh)
+      }
+      else content.append(el('p', { text: 'У вас нет доступа к посадке.' }))
+      return
+    }
+    if (workspace.work === 'order') {
+      if ((workspace.tableId != null && !table) || !visit || visit.id !== workspace.visitId || !userId || !access.permissions.includes('ORDER_STATUS_UPDATE')) {
+        content.append(el('p', { text: 'Рабочий заказ недоступен для этого посещения.' }))
         return
       }
-      const items = menu.data.categories.filter(category => category.isActive !== false)
-        .flatMap(category => category.items).filter(item => item.isAvailable)
-      if (!items.length) {
-        formBody.replaceChildren(el('p', { text: 'В меню нет доступных позиций.' }))
-        return
-      }
-      const product = document.createElement('select')
-      const option = document.createElement('select')
-      const quantity = document.createElement('input')
-      quantity.type = 'number'; quantity.min = '1'; quantity.max = '100'; quantity.value = '1'
-      const money = (amount: number, currency: string) => new Intl.NumberFormat('ru', { style: 'currency', currency }).format(amount / 100)
-      const label = (name: string, control: HTMLElement) => {
-        control.className = 'venue-input'
-        const field = el('label', { text: name, className: 'hall-field' }); field.append(control); return field
-      }
-      for (const item of items) product.add(new Option(`${item.name} · ${money(item.priceMinor, item.currency)}`, String(item.id)))
-      const selectedProduct = (): VenueMenuItemDto => items.find(item => String(item.id) === product.value)!
-      const variant = label('Вариант позиции', option)
-      function changeOptions() {
-        const item = selectedProduct()
-        option.replaceChildren(new Option('Без варианта', ''))
-        for (const value of item.options.filter(value => value.isAvailable)) {
-          option.add(new Option(`${value.name} · ${money(item.priceMinor + value.priceDeltaMinor, item.currency)}`, String(value.id)))
+      disposeStaffOrder = renderVenueStaffOrder({ root: content, backendUrl, venueId, userId, visit, table: table ?? null,
+        onSaved: id => {
+          window.location.hash = table
+            ? `${hallWorkspaceHref(query, venueId, 'table', table.id)}&workVisitId=${visit.id}&savedOrderId=${id}`
+            : orderHref(id, visit)
         }
-        variant.hidden = option.options.length === 1
+      })
+      return
+    }
+    if (workspace.visitId != null && (!table || visit?.id !== workspace.visitId)) {
+      content.append(el('p', { text: 'Посещение больше не связано с этим столом.' }))
+      const savedOrderId = parsePositiveInt(query.get('savedOrderId'))
+      if (savedOrderId && access.permissions.includes('ORDER_QUEUE_VIEW')) {
+        const receipt = el('a', { text: 'Открыть отправленный заказ' })
+        receipt.href = `#/orders/${savedOrderId}`
+        content.append(receipt)
       }
-      product.addEventListener('change', changeOptions)
-      changeOptions()
-      const lines = el('ul')
-      function updateCart() {
-        lines.replaceChildren()
-        cart.forEach((entry, index) => {
-          const row = el('li', { text: `${entry.label} × ${entry.line.qty} ` })
-          row.append(button('Убрать', () => { cart.splice(index, 1); updateCart() }))
-          lines.append(row)
+      return
+    }
+    if (!table) {
+      content.append(el('p', { text: 'Стол недоступен в этом заведении.' }))
+      return
+    }
+    const card = el('section', { className: 'card venue-work-table-card' })
+    card.dataset.workTable = String(table.id)
+    append(card, el('h3', { text: `Стол №${table.number}` }),
+      el('p', { text: [tableStateLabel(table.state), current.halls.find(hall => hall.id === table.hallId)?.name].filter(Boolean).join(' · ') }))
+    if (table.seating) append(card,
+      el('p', { text: `Гостей: ${table.seating.partySize} · посажены ${venueDate(table.seating.startedAt, current.timezone)}` }))
+    if (table.reason) card.append(el('p', { text: table.reason }))
+    if (!table.seating && table.active && table.state === 'FREE' && access.permissions.includes('SEATING_OPERATE')) {
+      const seat = el('a', { className: 'button', text: 'Посадить гостей' })
+      seat.href = `${hallWorkspaceHref(query, venueId, 'seat', table.id)}&fromTable=1`
+      card.append(seat)
+    }
+    if (visit && access.permissions.includes('ORDER_STATUS_UPDATE')) {
+      const add = el('a', { className: 'button', text: visit.activeOrderId ? 'Добавить позиции' : 'Принять заказ' })
+      add.href = composerHref(visit, table)
+      card.append(add)
+    }
+    if (visit?.bookingId && access.permissions.includes('BOOKING_VIEW')) {
+      const bookingLink = el('a', { className: 'button-secondary', text: 'Открыть бронь' })
+      bookingLink.href = `#/bookings?bookingId=${visit.bookingId}&bookingVenue=${venueId}&${orderContext(visit, table)}`
+      card.append(bookingLink)
+    }
+    const orderId = visit?.activeOrderId ?? visit?.latestClosedOrderId
+    if (visit && orderId && access.permissions.includes('ORDER_QUEUE_VIEW')) {
+      const details = el('a', { className: 'button-secondary', text: 'Подробности заказа' })
+      details.href = orderHref(orderId, visit, table)
+      const calculation = el('a', { className: 'button-secondary', text: 'К расчёту' })
+      calculation.href = `${details.href}&settlement=1`
+      const order = el('section', { className: 'card venue-work-order-summary' })
+      const data = el('div')
+      append(order, data, details, calculation)
+      card.append(order)
+      void venueGetOrderDetail(backendUrl, { venueId, orderId }, seatingDeps, controller.signal).then(result => {
+        if (disposed || revoked || !order.isConnected) return
+        if (!result.ok) { data.textContent = 'Не удалось загрузить состав заказа.'; return }
+        const value = result.data.order
+        if (value.venueId !== venueId || value.orderId !== orderId) { order.hidden = true; return }
+        const batchStatus: Record<string, string> = { new: 'Новая', accepted: 'Принята', cooking: 'Готовится', delivering: 'Выдаётся', delivered: 'Выдана', closed: 'Завершена' }
+        const sources: Record<string, string> = { STAFF: 'Персонал', MINIAPP: 'Mini App', CHAT: 'Telegram' }
+        data.append(el('h4', { text: `Заказ №${value.displayNumber ?? value.orderId}` }))
+        const sorted = [...value.batches].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.batchId - b.batchId)
+        sorted.forEach((batch, index) => {
+          const link = el('a', { text: `${index ? 'Дозаказ' : 'Первая отправка'} · ${venueDate(batch.createdAt, current.timezone)}` })
+          link.href = `${details.href}&batchId=${batch.batchId}`
+          append(data, link, el('p', { text: `${sources[batch.source] ?? batch.source} · ${batchStatus[batch.status] ?? batch.status}` }))
         })
-        send.disabled = !cart.length
-      }
-      formBody.replaceChildren(label('Позиция меню', product), variant, label('Количество', quantity),
-        button('Добавить позицию', () => {
-          if (!quantity.reportValidity() || !quantity.value) return
-          if (cart.length >= 100) { feedback.textContent = 'В одной отправке доступно до 100 строк.'; return }
-          const item = selectedProduct()
-          const selected = item.options.find(value => String(value.id) === option.value)
-          cart.push({ line: { itemId: item.id, qty: Number(quantity.value), selectedOptionId: selected?.id },
-            label: selected ? `${item.name} · ${selected.name}` : item.name })
-          updateCart()
-        }), lines)
-      updateCart()
+        data.append(el('p', { text: `Итого по заказу: ${formatPrice(value.bill.finalPayableTotalMinor, value.bill.currency)}` }))
+      })
     }
-
-    result.append(send)
-    if (prepared) {
-      formBody.hidden = true
-      feedback.textContent = 'Есть отправка с неизвестным результатом.'
-      send.textContent = 'Проверить отправку'
-    } else {
-      feedback.textContent = 'Загружаем меню…'
-      await loadMenu()
-      if (feedback.textContent === 'Загружаем меню…') feedback.textContent = ''
+    if (visit?.activeCallIds.length && access.permissions.includes('ORDER_QUEUE_VIEW')) {
+      const calls = el('a', { text: 'Открыть активные вызовы' })
+      calls.href = `#/calls?callId=${visit.activeCallIds[0]}&callVenue=${venueId}&${orderContext(visit, table)}`
+      card.append(calls)
     }
+    const more = el('details', { className: 'venue-work-table-actions' })
+    more.append(el('summary', { text: 'Ещё по этому столу' }))
+    tableCard(table, true)
+    more.append(form); content.append(card, more)
   }
 
   function visitCard(visit: OperationalVisit) {
@@ -1111,29 +1156,16 @@ export function renderVenueHall(options: Options) {
         : `Стол №${seated} · посадка: ${venueDate(visit.seating!.startedAt, current.timezone)}` }))
     const booking = current.bookings.find(item => item.id === visit.bookingId)
     if (booking) row.append(el('p', { text: hallBookingLabel(booking, current.timezone) }))
-    const order = (id: number) => {
-      const link = el('a', { className: 'button-secondary', text: 'Открыть заказ' })
-      const context = new URLSearchParams({
-        hallVisitId: String(visit.id), hallVenue: String(venueId), hallView: view
-      })
-      const filter = query.get('queue')
-      if (filter) context.set('hallQueue', filter)
-      if (visit.bookingId != null) context.set('hallBookingId', String(visit.bookingId))
-      link.href = `#/orders/${id}?${context}`
-      link.addEventListener('click', () => {
-        context.set('hallScroll', String(Math.max(0, Math.round(window.scrollY))))
-        link.href = `#/orders/${id}?${context}`
-      })
-      return link
+    if (visit.activeOrderId && access.permissions.includes('ORDER_QUEUE_VIEW')) {
+      const order = el('a', { className: 'button-secondary', text: 'Открыть заказ' })
+      order.href = orderHref(visit.activeOrderId, visit)
+      order.onclick = () => { order.href = orderHref(visit.activeOrderId!, visit) }
+      row.append(order)
     }
-    if (visit.activeOrderId && access.permissions.includes('ORDER_QUEUE_VIEW')) row.append(order(visit.activeOrderId))
     if (access.permissions.includes('ORDER_STATUS_UPDATE')) {
-      const add = button(visit.activeOrderId ? 'Добавить в заказ' : 'Открыть заказ', () =>
-        void composeStaffOrder(visit, id => {
-          const link = order(id)
-          row.append(link)
-          link.click()
-        }, add))
+      const table = current.tables.find(candidate => candidate.id === visit.seating?.tableId)
+      const add = el('a', { className: 'button-secondary', text: visit.activeOrderId ? 'Добавить в заказ' : 'Принять заказ' })
+      add.href = composerHref(visit, table)
       row.append(add)
     }
     if (!access.permissions.includes('SEATING_OPERATE')) return row
@@ -1240,7 +1272,9 @@ export function renderVenueHall(options: Options) {
     form.append(el('h3', { text: seating ? 'Посадка гостей' : booking ? 'Условия брони' : 'Добавить согласованную бронь' }))
     if (booking) form.append(el('p', { text: hallBookingLabel(booking, state.timezone) }))
     const current = state
-    const tables = seating && booking?.tableId != null
+    const quickSeat = workspace?.work === 'seat' && !booking
+    const tables = quickSeat ? current.tables.filter(t => t.active && t.state === 'FREE')
+      : seating && booking?.tableId != null
       ? current.tables.filter(t => t.id === booking.tableId)
       : current.tables.filter(t => t.active || t.id === booking?.tableId || t.id === table?.id)
     const tableSelect = select('Стол для гостей', 'tableId', [['', seating || booking ? 'Выберите стол' : 'Без гарантии конкретного стола'],
@@ -1272,6 +1306,13 @@ export function renderVenueHall(options: Options) {
       : `Время заведения: ${state.timezone}. Новая ручная бронь сразу подтверждается. Регистрация в Telegram не нужна.` }))
     saveButton(seating ? 'Подтвердить посадку' : booking ? 'Сохранить условия и стол' : 'Создать подтверждённую бронь', () => ({ action: seating ? 'SEAT' : booking ? 'ASSIGN_BOOKING' : 'MANUAL_BOOKING', id: booking?.id, revision: booking?.revision, bookingId: seating ? booking?.id : undefined, tableId: tableSelect.value ? Number(tableSelect.value) : null, localStart: start?.value || undefined, localEnd: bookingSeat ? undefined : end.value || null, partySize: bookingSeat ? undefined : Number(party.value), name: name?.value, phone: phone?.value || null, comment: comment?.value || null, shorterVisitAcknowledged: shorter?.checked ?? false, reconcileLegacySession: reconcile?.checked ?? false }))
     const save = form.lastElementChild as HTMLButtonElement
+    if (quickSeat) {
+      save.className = 'button'
+      const terms = el('details')
+      terms.append(el('summary', { text: 'Условия посадки' }))
+      for (const field of [end, shorter, reconcile]) if (field?.parentElement) terms.append(field.parentElement)
+      form.insertBefore(terms, save)
+    }
     if (bookingSeat && booking?.status === 'CONFIRMED') {
       form.append(button('Отметить приход без посадки', () => void send({
         requestId: crypto.randomUUID(), action: 'ARRIVE', bookingId: booking.id
@@ -1284,7 +1325,11 @@ export function renderVenueHall(options: Options) {
     const explainTableChoice = () => {
       const selected = tables.find(t => String(t.id) === tableSelect.value)
       const hall = selected?.hallId == null ? null : current.halls.find(h => h.id === selected.hallId)
-      const reason = selected && (!selected.active || (selected.hallId != null && !hall?.active)) ? 'Стол или зал отключён. Выберите другой стол.'
+      if (quickSeat) save.textContent = selected ? `Посадить за стол ${selected.number}` : 'Посадить гостей'
+      const validParty = Number.isInteger(Number(party.value)) && Number(party.value) >= 1 && Number(party.value) <= 1000
+      const reason = quickSeat && !tables.length ? 'Сейчас нет свободных столов. Обновите доступность.'
+        : quickSeat && !validParty ? 'Укажите количество гостей от 1 до 1000.'
+        : selected && (!selected.active || (selected.hallId != null && !hall?.active)) ? 'Стол или зал отключён. Выберите другой стол.'
         : (seating || booking) && !selected ? 'Выберите стол для гостей.'
         : !seating && current.rules.guestTableChoice && !selected ? 'Выберите стол. Это требуется при включённом гостевом выборе на схеме.'
         : requiresEnd && !end.value ? 'Укажите согласованное время окончания.'
@@ -1300,15 +1345,16 @@ export function renderVenueHall(options: Options) {
     explainTableChoice()
 
   }
-  function tableCard(table: HallTable) {
+  function tableCard(table: HallTable, compact = false) {
     if (!state || !begin('operation', table.id, table.seating ? `${table.seating.id}:${table.seating.revision}` : 'empty')) return
     form.append(el('h3', { text: `Стол №${table.number} · ${tableStateLabel(table.state)}` }))
-    form.append(button('К списку столов', () => cancelWorkForm(table)))
+    if (!compact) form.append(button('К списку столов', () => cancelWorkForm(table)))
     if (table.reason) form.append(el('p', { text: table.reason }))
     if (access.permissions.includes('BOOKING_MANUAL_CREATE')) {
       form.append(button('Добавить бронь этого стола', () => revealWorkForm(() => bookingForm(table))))
     }
     if (!access.permissions.includes('SEATING_OPERATE')) return
+    if (!table.seating && compact) return
     if (!table.seating) { form.append(button('Посадить без брони', () => revealWorkForm(() => bookingForm(table, undefined, true)))); return }
     const seat = table.seating
     const end = input('Новое окончание (время заведения)', 'extendEnd', '', 'datetime-local')
@@ -1316,7 +1362,7 @@ export function renderVenueHall(options: Options) {
     const target = select('Новый стол', 'target', state.tables.filter(t => t.active && t.id !== table.id).map(t => [String(t.id), `Стол №${t.number}`]), '')
     saveButton('Пересадить гостей', () => ({ action: 'MOVE', id: seat.id, revision: seat.revision, tableId: Number(target.value) }))
     form.append(el('p', { text: 'Освобождение не является оплатой. Активный заказ сначала завершается штатным действием; неоплаченный долг сохраняется.' }))
-    form.append(button('Подтвердить освобождение', () => { if (window.confirm('Гости ушли, стол освобождён? Долг останется в учёте.')) void send({ requestId: crypto.randomUUID(), action: 'RELEASE', id: seat.id, revision: seat.revision }) }))
+    form.append(button(compact ? 'Гости ушли' : 'Подтвердить освобождение', () => { if (window.confirm('Гости ушли, стол освобождён? Долг останется в учёте.')) void send({ requestId: crypto.randomUUID(), action: 'RELEASE', id: seat.id, revision: seat.revision }) }))
   }
   function planForm(id: number) {
     const hall = state?.halls.find(h => h.id === id)
@@ -1432,7 +1478,15 @@ export function renderVenueHall(options: Options) {
     else if (draft.form === 'rules') rulesForm()
   }
   void load()
-  return () => { disposed = true; orderEditor?.close(); controller.abort(); planDispose(); if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl); persist() }
+  return () => {
+    disposed = true
+    if (workspace) root.classList.remove('venue-hall-workspace')
+    disposeStaffOrder?.()
+    controller.abort()
+    planDispose()
+    if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl)
+    persist()
+  }
 }
 
 function bounded(value: number, min: number, max: number) {

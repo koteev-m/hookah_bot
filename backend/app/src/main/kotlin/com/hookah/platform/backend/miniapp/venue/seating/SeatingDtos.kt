@@ -91,6 +91,7 @@ data class OperationalVisit(
     val seating: SeatingDto?,
     val activeOrderId: Long?,
     val activeCallIds: List<Long>,
+    val latestClosedOrderId: Long? = null,
 )
 
 @Serializable

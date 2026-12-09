@@ -1878,7 +1878,7 @@ async function navigateVenueSection(page: Page, name: string) {
   if (targets[name] && new URL(page.url()).hash.split('?')[0] === `#/${targets[name]}`) return
   const owner = await page.locator('.venue-owner-shell').count() > 0
   const label = owner && name === 'Обзор' ? 'Главная' : name
-  if (!owner || ['Главная', 'Заказы', 'Настройки'].includes(label)) {
+  if (!owner || ['Главная', 'Брони', 'Заказы'].includes(label)) {
     const button = label === 'Переписки' ? page.locator('[data-nav-route="messages"]') : page.locator('nav').getByRole('button', { name: label, exact: true })
     await button.click()
     return
@@ -1893,16 +1893,14 @@ async function navigateVenueSection(page: Page, name: string) {
     await page.evaluate(() => { window.location.hash = '#/guest-preview' })
     return
   }
-  const settings: Record<string, string> = { 'Заказное меню': 'Меню', 'Столы и QR': 'Столы и QR', 'Акции': 'Акции', 'Персонал': 'Команда и доступ', 'Чат персонала': 'Команда и доступ', 'Предпросмотр для гостя': 'Карточка заведения' }
-  if (settings[label] && await page.locator('[data-nav-route="settings"]').isVisible()) {
-    await page.locator('[data-nav-route="settings"]').click()
-    await page.getByRole('link', { name: settings[label], exact: true }).click()
-    if (label === 'Персонал') await page.getByRole('link', { name: 'Персонал и приглашения', exact: true }).click()
-    if (label === 'Чат персонала') await page.getByRole('link', { name: 'Чат персонала', exact: true }).click()
+  await page.locator('[data-nav-route="more"]').click()
+  const more = page.locator('.venue-owner-more')
+  if (label === 'Настройки' || label === 'Акции') {
+    await more.getByRole('link', { name: 'Настройки заведения', exact: true }).click()
+    if (label === 'Акции') await page.locator('.venue-settings-catalog').getByRole('link', { name: 'Акции', exact: true }).click()
     return
   }
-  await page.locator('[data-nav-route="more"]').click()
-  await page.locator('.venue-owner-more').getByRole('link', { name: label, exact: true }).click()
+  await more.getByRole('link', { name: label === 'Персонал' ? 'Команда' : label, exact: true }).click()
 }
 
 async function clickTelegramBackButton(page: Page) {
@@ -9023,7 +9021,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await expectNoHorizontalOverflow(page)
     const navBox = await page.locator('.venue-owner-nav').boundingBox()
     const contentBox = await page.locator('.venue-owner-home').boundingBox()
-    expect(contentBox!.y).toBeGreaterThanOrEqual(navBox!.y + navBox!.height)
+    expect(navBox!.y).toBeGreaterThan(contentBox!.y)
+    await expect(page.locator('.venue-owner-nav')).toBeInViewport()
     await page.screenshot({ path: testInfo.outputPath(`owner-draft-${viewport.width}.png`), fullPage: true, animations: 'disabled' })
   })
 }
@@ -9068,7 +9067,7 @@ test('owner UX all allowed routes, active navigation, browser and Telegram back'
   await page.goto('?mode=venue&venueId=1#/dashboard')
   await showVenueSections(page)
   const routes = ['ownership', 'stats', 'feedback', 'subscription', 'support']
-  await expect(page.locator('.venue-owner-more a')).toHaveCount(5)
+  for (const route of routes) await expect(page.locator('.venue-owner-more a').and(page.locator('[href="#/' + route + '"]'))).toBeVisible()
   await expect(page.locator('.venue-owner-nav [aria-current="page"]')).toHaveCount(1)
   await expect(page.locator('.venue-owner-nav [data-active="true"]')).toHaveCount(1)
   await page.screenshot({ path: testInfo.outputPath('owner-more-390.png'), fullPage: true, animations: 'disabled' })
@@ -9084,7 +9083,7 @@ test('owner UX all allowed routes, active navigation, browser and Telegram back'
   }
   await clickTelegramBackButton(page)
   await expect(page).toHaveURL(/#\/dashboard$/)
-  for (const route of ['orders', 'settings']) {
+  for (const route of ['orders', 'bookings']) {
     await page.locator(`[data-nav-route="${route}"]`).click()
     await expect(page.locator(`[data-nav-route="${route}"]`)).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('[data-nav-route="more"]')).not.toHaveAttribute('aria-current', 'page')
@@ -14771,8 +14770,11 @@ test('venue staff sees pending shift extension requests and can approve or rejec
   await expect(page.getByText('Гость ожидает подтверждения')).toBeVisible()
   await expect(page.getByRole('button', { name: '✅ Подтвердить продление' })).toBeVisible()
   await expect(page.getByRole('button', { name: '❌ Отказать' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toHaveCount(0)
+  await page.locator('[data-nav-route="more"]').click()
+  await expect(page.locator('.venue-owner-more').getByRole('link', { name: 'Настройки заведения', exact: true })).toHaveCount(0)
 
+  await page.goBack()
+  await expect(page.getByRole('heading', { name: 'Заказ №42' })).toBeVisible()
   await page.getByRole('button', { name: '✅ Подтвердить продление' }).click()
 
   await expect(page.getByRole('heading', { name: 'Запрос на продление работы заведения' })).toHaveCount(0)
@@ -14898,7 +14900,7 @@ test('venue owner links tests and unlinks staff chat from mini app', async ({ pa
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Команда и доступ', exact: true }).click()
+  await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
   await expect(page.getByRole('link', { name: 'Чат персонала', exact: true })).toBeVisible()
   await openVenueSection(page, 'Чат персонала')
   await expect(page.getByRole('heading', { name: 'Чат персонала' })).toBeVisible()
@@ -17526,7 +17528,7 @@ test('venue owner disables and re-enables staff module without resetting nested 
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Команда и доступ', exact: true }).click()
+  await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
 
   const card = page.getByTestId('staff-module-settings')
   const master = card.getByTestId('staff-module-master')
@@ -17578,7 +17580,7 @@ test('venue manager sees staff module settings through the narrow permission', a
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Команда и доступ', exact: true }).click()
+  await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
   await expect(page.getByTestId('staff-module-settings')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Команда и график смен' })).toBeVisible()
 })
@@ -17644,7 +17646,7 @@ test('staff module settings venue switch ignores a late response from the previo
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Команда и доступ', exact: true }).click()
+  await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
   await expect.poll(() => venueOneRequestStarted).toBe(true)
 
   const venueSelect = page.locator('.venue-controls select.venue-select')
@@ -17677,7 +17679,6 @@ test('venue manager configures public profile card settings', async ({ page }) =
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toBeVisible()
   await openVenueSection(page, 'Настройки')
   await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
   const publicCard = page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Публичная карточка' }) })
@@ -17755,7 +17756,6 @@ test('venue owner configures public review link settings', async ({ page }) => {
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toBeVisible()
   await openVenueSection(page, 'Настройки')
   const [brandingResponse] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/venue/1/branding' && response.request().method() === 'GET'),
@@ -17796,7 +17796,8 @@ test('venue staff does not see public card or staff module settings', async ({ p
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toHaveCount(0)
+  await page.locator('[data-nav-route="more"]').click()
+  await expect(page.locator('.venue-owner-more').getByRole('link', { name: 'Настройки заведения', exact: true })).toHaveCount(0)
   await page.evaluate(() => {
     window.location.hash = '#/settings'
   })
@@ -17913,7 +17914,6 @@ test('venue manager configures working hours and date exceptions', async ({ page
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toBeVisible()
   await openVenueSection(page, 'Настройки')
   await page.getByRole('link', { name: 'Часы работы', exact: true }).click()
   let scheduleCard = page.locator('.venue-settings > .card').filter({ has: page.getByTestId('schedule-exception-form') })
@@ -18044,7 +18044,6 @@ test('venue manager configures paid shift extension settings', async ({ page }) 
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toBeVisible()
   await openVenueSection(page, 'Настройки')
   await page.getByRole('link', { name: 'Продление времени', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Настройки брони' })).toHaveCount(0)
@@ -18080,9 +18079,8 @@ test('venue manager configures booking hold settings', async ({ page }) => {
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
-  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toBeVisible()
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Бронирование', exact: true }).click()
+  await page.getByRole('link', { name: 'Настройки бронирования', exact: true }).click()
   const bookingCard = page.locator('.venue-settings > .card').filter({ has: page.getByPlaceholder('15', { exact: true }) })
   await expect(bookingCard).toContainText('Держим бронь: 30 минут')
   await expect(bookingCard).toContainText('если бронь на 19:00')
@@ -24965,7 +24963,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     )
     await page.goto('?mode=venue#/settings')
     const catalog = page.locator('.venue-settings-catalog')
-    await expect(catalog.getByRole('link')).toHaveText(['Карточка заведения', 'Часы работы', 'Меню', 'Залы и столы', 'Правила посадки', 'Столы и QR', 'Команда и доступ', 'Уведомления', 'Бронирование', 'Продление времени', 'Акции'])
+    await expect(catalog.getByRole('link')).toHaveText(['Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки', 'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Команда и доступы', 'Уведомления'])
     await expect(page.locator('.venue-settings')).toHaveCount(0)
     await expectNoHorizontalOverflow(page)
     await page.screenshot({ path: testInfo.outputPath(`owner-catalog-${viewport.width}.png`), fullPage: true, animations: 'disabled' })
@@ -24974,16 +24972,16 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       ['Часы работы', 'settings/hours', 'Часы работы'],
       ['Меню', 'menu', 'Меню'],
       ['Столы и QR', 'tables', 'Столы'],
-      ['Команда и доступ', 'settings/team', 'Команда и доступ'],
+      ['Команда и доступы', 'settings/team', 'Команда и доступ'],
       ['Уведомления', 'settings/notifications', 'Уведомления'],
-      ['Бронирование', 'settings/booking', 'Бронирование'],
+      ['Настройки бронирования', 'settings/booking', 'Бронирование'],
       ['Продление времени', 'settings/extension', 'Продление времени'],
       ['Акции', 'promotions', 'Акции']
     ]) {
       await catalog.getByRole('link', { name: label, exact: true }).click()
       await expect(page).toHaveURL(new RegExp(`#/${route}$`))
       await expect(page.locator('.screen-root h2').first()).toContainText(heading)
-      await expect(page.locator('.venue-owner-nav [data-nav-route="settings"]')).toHaveAttribute('aria-current', 'page')
+      await expect(page.locator('.venue-owner-nav [data-nav-route="more"]')).toHaveAttribute('aria-current', 'page')
       if (route.startsWith('settings/')) {
         await expect(page.locator('.venue-settings.card, .venue-settings > section.card')).toHaveCount(route === 'settings/card' ? 2 : 1)
         await expect(page.getByText('Настройки загружены.', { exact: true })).toHaveCount(0)
@@ -25010,7 +25008,10 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await expect(catalog).toBeVisible()
     }
     await page.getByRole('button', { name: 'Ещё', exact: true }).click()
-    await expect(page.locator('.venue-owner-more a')).toHaveText(['Мои заведения', 'Статистика', 'Отзывы', 'Подписка', 'Поддержка'])
+    const more = page.locator('.venue-owner-more')
+    for (const name of ['Мои заведения', 'Настройки заведения', 'Статистика', 'Отзывы', 'Подписка', 'Поддержка']) {
+      await expect(more.getByRole('link', { name, exact: true })).toBeVisible()
+    }
     await expectNoHorizontalOverflow(page)
   })
 }
@@ -25112,7 +25113,7 @@ test('owner UX02 cancelled browser Back preserves subsequent Back and Forward hi
     if (request.method() === 'PUT' && request.url().includes('/public-card')) writes.push(request.url())
   })
   await page.goto('?mode=venue#/dashboard')
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  await openVenueSection(page, 'Настройки')
   await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
   const length = await page.evaluate(() => history.length)
   const description = page.getByPlaceholder(/авторские чаши/)
@@ -25133,10 +25134,14 @@ test('owner UX02 cancelled browser Back preserves subsequent Back and Forward hi
   expect(writes).toHaveLength(1)
   for (let cycle = 0; cycle < 2; cycle++) {
     await page.goBack()
-    await expect(page).toHaveURL(/#\/settings$/)
+    await expect(page).toHaveURL(/#\/settings\?fromMore=1$/)
     await expect(page.locator('.venue-settings-catalog')).toBeVisible()
     await page.goBack()
+    await expect(page).toHaveURL(/#\/more$/)
+    await page.goBack()
     await expect(page).toHaveURL(/#\/dashboard$/)
+    await page.goForward()
+    await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
     await page.goForward()
     await expect(page.locator('.venue-settings-catalog')).toBeVisible()
     await page.goForward()
@@ -25185,7 +25190,7 @@ for (const index of [null, 'invalid']) {
     await description.fill('Неразмеченная история')
     await page.evaluate(() => history.back())
     // Back cannot be cancelled here: URL/screen move, the exact editor stays in memory.
-    await expect(page).toHaveURL(/#\/settings$/)
+    await expect(page).toHaveURL(/#\/settings\?fromMore=1$/)
     await expect(page.locator('.venue-settings-catalog')).toBeVisible()
     await expect(page.locator('.venue-draft-notice')).toContainText('Есть несохранённый черновик.')
     await page.goForward()
@@ -25210,7 +25215,8 @@ test('owner UX02 harden overlapping Back never submits compensation and retains 
   await installTelegramWebApp(page, 123456789)
   await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
   await page.goto('?mode=venue&venueId=1#/dashboard')
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  // Build the three-entry history under test. The More link is covered by shell navigation.
+  await page.evaluate(() => { location.hash = '#/settings' })
   await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
   const description = page.getByPlaceholder(/авторские чаши/)
   await expect(description).toHaveValue('')
@@ -25251,7 +25257,7 @@ for (const traversal of ['double-back', 'multi-entry'] as const) {
     await installTelegramWebApp(page, 123456789)
     await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
     await page.goto('?mode=venue&venueId=1#/dashboard')
-    await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+    await openVenueSection(page, 'Настройки')
     await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
     const description = page.getByPlaceholder(/авторские чаши/)
     await expect(description).toHaveValue('')
@@ -25260,7 +25266,7 @@ for (const traversal of ['double-back', 'multi-entry'] as const) {
       if (traversal === 'double-back') { history.back(); history.back() }
       else history.go(-2)
     }, traversal)
-    await expect(page).toHaveURL(/#\/dashboard$/)
+    await expect(page).toHaveURL(/#\/more$/)
     await expect(page.locator('.venue-settings')).toHaveCount(0)
     await expect(page.locator('.venue-draft-notice')).toBeVisible()
     await page.evaluate(() => history.go(2))
@@ -25268,7 +25274,7 @@ for (const traversal of ['double-back', 'multi-entry'] as const) {
     await page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Публичная карточка', exact: true }) }).getByRole('button', { name: 'Сохранить', exact: true }).click()
     await expect(page.locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
     await page.evaluate(() => history.go(-2))
-    await expect(page).toHaveURL(/#\/dashboard$/)
+    await expect(page).toHaveURL(/#\/more$/)
     await expect(page.locator('.venue-settings')).toHaveCount(0)
     await page.evaluate(() => history.go(2))
     await expect(description).toHaveValue('Сразу на две записи')
@@ -25341,7 +25347,7 @@ test('owner UX02 document Back honours native discard confirmation for a direct 
   const api = await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
   const initialCard = api.getPublicCardSettings()
   await page.goto('?mode=venue#/dashboard')
-  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toBeVisible()
+  await expect(page.locator('[data-nav-route="more"]')).toBeVisible()
   // A full document navigation, unlike an in-app hash link, uses the native beforeunload guard.
   await page.goto('?mode=venue&venueId=1&historyDirect=1#/settings/card')
   const description = page.getByPlaceholder(/авторские чаши/)
@@ -28484,7 +28490,7 @@ for (const role of ['OWNER', 'MANAGER'] as const) {
     })
     page.on('popup', (popup) => popups.push(popup.url()))
     await page.goto('?mode=venue#/dashboard')
-    await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+    await openVenueSection(page, 'Настройки')
     await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
     const description = page.getByPlaceholder(/авторские чаши/)
     await expect(description).toBeEnabled()
@@ -28525,7 +28531,8 @@ test('venue card media guide STAFF has no settings entry or direct route', async
   await mockVenueShiftExtensionApi(page, { role: 'STAFF', permissions: [] })
   await page.goto('?mode=venue#/dashboard')
   await expect(page.locator('.venue-owner-home')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Настройки', exact: true })).toHaveCount(0)
+  await page.locator('[data-nav-route="more"]').click()
+  await expect(page.locator('.venue-owner-more').getByRole('link', { name: 'Настройки заведения', exact: true })).toHaveCount(0)
   await page.evaluate(() => { location.hash = '#/settings/card' })
   await expect(page.getByRole('heading', { name: 'Недостаточно прав', exact: true })).toBeVisible()
   await expect(page.getByTestId('venue-card-info-media')).toHaveCount(0)
@@ -28636,7 +28643,7 @@ for (const role of ['OWNER', 'MANAGER'] as const) {
     const cardApi = await mockVenueShiftExtensionApi(page, { role, permissions: role === 'OWNER' ? ownerUxPermissions : [] })
     const api = await mockDirectVenueInfoMedia(page)
     await page.goto('?mode=venue#/dashboard')
-    await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+    await openVenueSection(page, 'Настройки')
     await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
     const description = page.getByPlaceholder(/авторские чаши/)
     await description.fill('Черновик текста не связан с медиа')
@@ -28870,14 +28877,14 @@ test('direct venue info media History Back retains unknown file and idempotency 
     }
   })
   await page.goto('?mode=venue#/dashboard')
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click()
+  await openVenueSection(page, 'Настройки')
   await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
   await page.getByText('Управлять фотографиями и PDF', { exact: true }).click()
   const editor = page.locator('.venue-info-editor')
   await editor.getByLabel('Добавить файлы: О заведении').setInputFiles(syntheticUpload)
   await expect(editor.getByRole('button', { name: 'Повторить загрузку', exact: true })).toBeEnabled()
   await page.goBack()
-  await expect(page).toHaveURL(/#\/settings$/)
+  await expect(page).toHaveURL(/#\/settings\?fromMore=1$/)
   await page.goForward()
   await expect(editor.getByRole('button', { name: 'Повторить загрузку', exact: true })).toBeEnabled()
   await editor.getByRole('button', { name: 'Повторить загрузку', exact: true }).click()
@@ -36808,7 +36815,7 @@ test('venue notification settings are hidden for a manager and direct navigation
     return route.fulfill({ status: 403, json: {} })
   })
   await page.goto('?mode=venue#/settings')
-  await expect(page.getByRole('heading', { name: 'Настройки', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Настройки заведения', exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Уведомления', exact: true })).toHaveCount(0)
   await page.evaluate(() => { location.hash = '#/settings/notifications' })
   await expect(page.getByText('Уведомления заведения может менять только владелец.')).toBeVisible()

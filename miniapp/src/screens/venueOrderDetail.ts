@@ -1,3 +1,4 @@
+import { hallOrderContextKeys } from './venueHallWorkspace'
 import { getTelegramContext } from '../shared/telegram'
 import { requestApi } from '../shared/api/request'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
@@ -522,6 +523,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   let loadAbort: AbortController | null = null
   let loadSeq = 0
   let isLoading = false
+  let settlementFocused = false
   let highlightedTarget: string | null = null
   let isUpdating = false
   let lastSuccessfulRefreshAt: Date | null = null
@@ -581,14 +583,13 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     if (closedShift) {
       const target = new URLSearchParams({ av: String(venueId), shift: String(closedShift), sale: `order:${order.orderId}` })
       const context = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
-      if (context.get('accountingVenue') === String(venueId) && context.get('accountingShift') === String(closedShift)) {
-        for (const key of ['list', 'filter']) {
+      if (context.get('hallVenue') === String(venueId) && context.has('hallVisitId')) {
+        for (const key of hallOrderContextKeys) {
           const value = context.get(key)
           if (value) target.set(key, value)
         }
-      }
-      if (context.get('hallVenue') === String(venueId)) {
-        for (const key of ['hallVenue', 'hallVisitId', 'hallView', 'hallScroll', 'hallQueue', 'hallBookingId']) {
+      } else if (context.get('accountingVenue') === String(venueId) && context.get('accountingShift') === String(closedShift)) {
+        for (const key of ['list', 'filter']) {
           const value = context.get(key)
           if (value) target.set(key, value)
         }
@@ -1050,6 +1051,14 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         onDiscount: setItemDiscount
       }
     )
+    if (!settlementFocused && new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('settlement') === '1') {
+      settlementFocused = true
+      const next = refs.actions.querySelector<HTMLElement>(order.status === 'closed' ? 'a' : 'button:not([disabled])')
+      const target = next ?? refs.bill
+      if (!next) target.tabIndex = -1
+      target.focus({ preventScroll: true })
+      target.scrollIntoView({ block: 'nearest' })
+    }
     const targetBatch = new URL(window.location.href).hash.split('?')[1]
     const targetId = new URLSearchParams(targetBatch ?? '').get('batchId')
     if (targetId && /^\d+$/.test(targetId)) {

@@ -117,7 +117,7 @@ async function fixture(page: Page, role = 'STAFF', initialSales: AccountingSale[
     if (responseBarrier) { const barrier = responseBarrier; responseBarrier = undefined; await barrier }
     return route.fulfill({ json: body.action === 'CREATE' && identifyCreate ? { ...current, createdSaleId: createdResults.get(body.requestId) } : current })
   })
-  await page.goto(navigation?.hall ? 'accounting-test?venueId=1#/hall' : 'accounting-test?venueId=1#/accounting?av=1')
+  await page.goto(navigation?.hall ? 'accounting-test?venueId=1#/hall?homeVenue=1' : 'accounting-test?venueId=1#/accounting?av=1')
   if (navigation?.hall) {
     await expect(page.getByRole('heading', { name: 'Текущие посещения' })).toBeVisible()
   } else {
@@ -906,7 +906,13 @@ for (const back of ['screen', 'Telegram Back'] as const) {
     await page.getByRole('button', { name: 'Закрыть счёт', exact: true }).click()
     await page.getByRole('link', { name: 'Открыть расчёт в смене' }).click()
     await expect(page.getByRole('heading', { name: 'Без стола · Заказ персонала' })).toBeVisible()
-    await page.getByRole('link', { name: 'Вернуться к заказу посещения' }).click()
+    const visitOrder = page.getByRole('link', { name: 'Вернуться к заказу посещения' })
+    const returnParams = new URLSearchParams((await visitOrder.getAttribute('href'))?.split('?')[1])
+    expect(returnParams.get('hallVisitId')).toBe('42')
+    expect(returnParams.get('homeVenue')).toBe('1')
+    expect(returnParams.has('accountingShift')).toBe(false)
+    if (back === 'screen') await visitOrder.click()
+    else await page.getByRole('button', { name: back, exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Заказ №71' })).toBeVisible()
     await page.getByRole('button', { name: back === 'screen' ? 'Назад к посещению' : back, exact: true }).click()
     await expect(visit).toBeFocused()
