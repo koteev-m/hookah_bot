@@ -72,6 +72,105 @@ class SeatingMigrationTest {
             }
         }
 
+    @Test
+    fun `H2 keeps prior order and allows off table service`() =
+        runBlocking {
+            HikariDataSource(
+                HikariConfig().apply {
+                    jdbcUrl = "jdbc:h2:mem:staff_order_${UUID.randomUUID()};MODE=PostgreSQL;" +
+                        "DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"
+                    username = "sa"
+                    password = ""
+                },
+            ).use { verifyStaffOrders(it, "h2", "155", "156") }
+        }
+
+    @Test
+    fun `PostgreSQL keeps prior order and allows off table service`() =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase(), migrate = false).use {
+                verifyStaffOrders(it, "postgresql", "154", "155")
+            }
+        }
+
+    private suspend fun verifyStaffOrders(
+        ds: HikariDataSource,
+        dialect: String,
+        previous: String,
+        next: String,
+    ) {
+        fun config() = Flyway.configure().dataSource(ds).locations("classpath:db/migration/$dialect")
+        val old = config().target(previous).load()
+        old.migrate()
+
+        fun history(flyway: Flyway) = flyway.info().applied().map { Triple(it.version, it.script, it.checksum) }
+        val before = history(old)
+        val (venue, table) = seedSeating(ds)
+        val (other, _) = seedSeating(ds)
+        ds.connection.use { c ->
+            val session =
+                c.insert(
+                    """
+                    INSERT INTO table_sessions(venue_id,table_id,started_at,last_activity_at,expires_at,status)
+                    VALUES (?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,TIMESTAMP '2030-01-30 00:00:00','ACTIVE')
+                    """.trimIndent(),
+                    venue,
+                    table.first(),
+                )
+            val order =
+                c.insert(
+                    """
+                    INSERT INTO orders(venue_id,table_id,table_session_id,status,display_number,display_date)
+                    VALUES (?,?,?,'ACTIVE',1,DATE '2030-01-01')
+                    """.trimIndent(),
+                    venue,
+                    table.first(),
+                    session,
+                )
+            val current = config().load()
+            assertEquals(1, current.migrate().migrationsExecuted)
+            current.validate()
+            assertEquals(before, history(current).dropLast(1))
+            assertEquals(next, current.info().current().version.version)
+            assertEquals(
+                Triple(table.first(), session, null),
+                c.rows("SELECT * FROM orders WHERE id=?", order) {
+                    Triple(
+                        it.getLong("table_id"),
+                        it.getLong("table_session_id"),
+                        it.longOrNull("operational_visit_id"),
+                    )
+                }.single(),
+            )
+            val visit =
+                c.insert(
+                    """
+                    INSERT INTO visits(venue_id,source,occurred_at,operational_arrived_at,operational_party_size)
+                    VALUES (?,'WALK_IN',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,2)
+                    """.trimIndent(),
+                    venue,
+                )
+
+            fun offTable(
+                tenant: Long,
+                number: Int,
+            ) = c.insert(
+                """
+                INSERT INTO orders(venue_id,operational_visit_id,status,display_number,display_date)
+                VALUES (?,?,'ACTIVE',?,DATE '2030-01-01')
+                """.trimIndent(),
+                tenant,
+                visit,
+                number,
+            )
+            assertFailsWith<SQLException> { offTable(other, 1) }
+            val offTable = offTable(venue, 2)
+            assertFailsWith<SQLException> { offTable(venue, 3) }
+            c.write("UPDATE orders SET status='CLOSED' WHERE id=?", offTable)
+            offTable(venue, 3)
+        }
+    }
+
     private suspend fun verifyOperationalVisits(
         ds: HikariDataSource,
         dialect: String,
@@ -93,7 +192,7 @@ class SeatingMigrationTest {
                         "VALUES (?,1003,'BOOKING_SEATED',CURRENT_TIMESTAMP)",
                     venue,
                 )
-            val current = config().load()
+            val current = config().target(next).load()
             assertEquals(1, current.migrate().migrationsExecuted)
             current.validate()
             assertEquals(before, history(current).dropLast(1))
@@ -108,6 +207,7 @@ class SeatingMigrationTest {
             assertFailsWith<SQLException> {
                 c.write("UPDATE visits SET operational_ended_at=CURRENT_TIMESTAMP WHERE id=?", id)
             }
+            config().load().migrate()
             assertEquals(emptyList(), SeatingRepository(ds, clock = seatingClock).state(venue, STAFF).visits)
         }
     }

@@ -274,6 +274,14 @@ With an active seating, departure follows the table release checks. An active or
 remains available for processing in its own screen. Releasing the table leaves settlement to
 the existing payment operation.
 
+«Зал → Гости без брони» opens a walk-in with a party size. Its visit card offers
+«Открыть заказ» and «Добавить в заказ». Choose items and available options from the
+venue menu, then «Передать заказ». A lost response leaves an explicit retry with the
+original submission. An unseated order appears in the same queue and shift as «Без стола».
+Optional seating and moving preserve the existing active order. Authorized guest QR
+submissions after seating retain their guest tabs. Use the existing order status flow and
+shift settlement. The order can return to the visit, and the shift keeps its own navigation.
+
 The two switches default OFF for existing venues. From «Схема», adding a JPEG or PNG up to 10 MiB
 uses the existing validated private upload. «Включить схему» enables the same venue setting as
 «Правила посадки» and leaves guest table choice off. The list stays available without a hall or

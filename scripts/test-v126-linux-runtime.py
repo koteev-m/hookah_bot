@@ -109,6 +109,8 @@ REVIEWED_FORWARD_MIGRATIONS = (
      '96823fc2f7aad3d5892bb3e47e8bdc7cab13fc86cec71f29c57cfb92bd578b98', 616683255),
     ('154', 'V154__operational_visits.sql',
      '5f8e83d2d22213648bbb1f2400ce082ee4f141579b1507a3e01cbc90c6673321', -891596303),
+    ('155', 'V155__staff_visit_orders.sql',
+     'b4244cf982aac8eb8d2311d759995b3fa96d5e0c7b508686b8f166f1f92835f7', 766265550),
 )
 sys.dont_write_bytecode = True
 SPEC = importlib.util.spec_from_file_location('database_evidence', ROOT / 'scripts/v126-database-evidence.py')
@@ -132,8 +134,8 @@ def verify_historical_history(rows):
 
 def verify_forward_history(before, after):
     verify_historical_history(before)
-    require(len(after) == 154 and len(REVIEWED_FORWARD_MIGRATIONS) == 28,
-            'forward migration history must be exact V1-V154')
+    require(len(after) == 155 and len(REVIEWED_FORWARD_MIGRATIONS) == 29,
+            'forward migration history must be exact V1-V155')
     require(after[:126] == before, 'forward migration changed historical Flyway rows')
     for index, (version, script, _, checksum) in enumerate(REVIEWED_FORWARD_MIGRATIONS, start=126):
         row = after[index]
@@ -808,7 +810,7 @@ class Integration:
         # The current image's real Flyway validates every checksum and absence of pending SQL.
         validation = self.run(['docker', 'exec', cid, 'java', '-cp', '/app/app/lib/*:/fixture',
                                'V126RuntimeFixture', 'validateCurrent'], timeout=60)
-        require(b'FIXTURE_VALIDATED_CURRENT_154' in validation.stdout.splitlines(),
+        require(b'FIXTURE_VALIDATED_CURRENT_155' in validation.stdout.splitlines(),
                 'current Flyway did not confirm exact validated V154 head')
         require(self.sql("SELECT count(*) FROM information_schema.tables WHERE table_schema='public' "
                          "AND table_name IN ('staff_profile_photos','staff_profile_photo_state');") == b'2\n',
@@ -1132,6 +1134,7 @@ class MigrationRuntimeTest(unittest.TestCase):
                     ('152', 'V152__suspension_provenance.sql', 1486191707),
                     ('153', 'V153__open_table_reservations.sql', 616683255),
                     ('154', 'V154__operational_visits.sql', -891596303),
+                    ('155', 'V155__staff_visit_orders.sql', 766265550),
                 )]
         return before, before + tail
 
@@ -1152,7 +1155,7 @@ class MigrationRuntimeTest(unittest.TestCase):
     def test_forward_rejects_unreviewed_tail_fields(self):
         before, after = self.history_fixture()
         for index in range(126, len(after)):
-            for key, value in (('version', '155'), ('script', 'unknown.sql'), ('checksum', -1),
+            for key, value in (('version', '156'), ('script', 'unknown.sql'), ('checksum', -1),
                                ('success', False), ('type', 'BASELINE'), ('installed_rank', 999)):
                 changed = [dict(row) for row in after]
                 changed[index][key] = value
@@ -1161,7 +1164,7 @@ class MigrationRuntimeTest(unittest.TestCase):
 
     def test_forward_rejects_missing_reordered_and_unexpected_rows(self):
         before, after = self.history_fixture()
-        cases = [before, after + [dict(after[-1], version='155', installed_rank=155)], after[1:]]
+        cases = [before, after + [dict(after[-1], version='156', installed_rank=156)], after[1:]]
         cases.extend(after[:index] + after[index + 1:] for index in range(126, len(after)))
         cases.extend(after[:index] + [after[index + 1], after[index]] + after[index + 2:]
                      for index in range(126, len(after) - 1))
@@ -1173,16 +1176,16 @@ class MigrationRuntimeTest(unittest.TestCase):
 
     def test_forward_rejects_older_heads(self):
         before, after = self.history_fixture()
-        for head in range(141, 154):
-            with self.subTest(head=head), self.assertRaisesRegex(FixtureAssertionError, 'exact V1-V154'):
+        for head in range(141, 155):
+            with self.subTest(head=head), self.assertRaisesRegex(FixtureAssertionError, 'exact V1-V155'):
                 verify_forward_history(before, after[:head])
 
     def test_forward_rejects_incomplete_or_extra_reviewed_contract(self):
         before, after = self.history_fixture()
         for tail in (REVIEWED_FORWARD_MIGRATIONS[:-1],
-                     REVIEWED_FORWARD_MIGRATIONS + (('155', 'unknown.sql', '0' * 64, 0),)):
+                     REVIEWED_FORWARD_MIGRATIONS + (('156', 'unknown.sql', '0' * 64, 0),)):
             with self.subTest(size=len(tail)), patch(__name__ + '.REVIEWED_FORWARD_MIGRATIONS', tail), \
-                    self.assertRaisesRegex(FixtureAssertionError, 'exact V1-V154'):
+                    self.assertRaisesRegex(FixtureAssertionError, 'exact V1-V155'):
                 verify_forward_history(before, after)
 
     def assert_current_sql(self, location):
@@ -1248,7 +1251,7 @@ class MigrationRuntimeTest(unittest.TestCase):
                     self.assert_current_sql(location)
                 path.write_bytes(raw)
 
-    def forward_fixture(self, schema_exit=3, validation_output=b'FIXTURE_VALIDATED_CURRENT_154\n'):
+    def forward_fixture(self, schema_exit=3, validation_output=b'FIXTURE_VALIDATED_CURRENT_155\n'):
         fixture = Mock()
         fixture.root, fixture.token = Path('/unused-fixture'), 'synthetic'
         fixture.current_release, fixture.image_id = 'a' * 40, 'sha256:' + 'b' * 64
@@ -1268,8 +1271,8 @@ class MigrationRuntimeTest(unittest.TestCase):
                 if schema_exit == 3:
                     Integration.forward_sequence(fixture)
                     self.assertEqual(fixture.events[-1]['checkpoint'], 'ACTUAL_CURRENT_JVM_V126_TO_V154')
-                    self.assertEqual(fixture.events[-1]['forward_version'], '154')
-                    self.assertEqual(fixture.events[-1]['forward_checksum'], -891596303)
+                    self.assertEqual(fixture.events[-1]['forward_version'], '155')
+                    self.assertEqual(fixture.events[-1]['forward_checksum'], 766265550)
                 else:
                     with self.assertRaisesRegex(FixtureAssertionError, 'schema guard accepted forward schema'):
                         Integration.forward_sequence(fixture)
@@ -1279,8 +1282,8 @@ class MigrationRuntimeTest(unittest.TestCase):
                 self.assertIn('remote_assert_schema_v126\n', fixture.shell.call_args.args[0])
 
     def test_forward_rejects_missing_or_wrong_flyway_validation_before_success_checkpoint(self):
-        stale_markers = [f'FIXTURE_VALIDATED_CURRENT_{version}\n'.encode() for version in range(131, 154)]
-        for output in [b'', *stale_markers, b'prefix_FIXTURE_VALIDATED_CURRENT_154_suffix\n']:
+        stale_markers = [f'FIXTURE_VALIDATED_CURRENT_{version}\n'.encode() for version in range(131, 155)]
+        for output in [b'', *stale_markers, b'prefix_FIXTURE_VALIDATED_CURRENT_155_suffix\n']:
             with self.subTest(output=output):
                 fixture = self.forward_fixture(validation_output=output)
                 with self.assertRaisesRegex(FixtureAssertionError, 'exact validated V154 head'):

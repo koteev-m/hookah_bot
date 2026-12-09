@@ -11,7 +11,9 @@ import com.hookah.platform.backend.api.CartMenuSelectionReason
 import com.hookah.platform.backend.api.CartMenuSelectionUnavailableException
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.FinalOrderBatchRejection
+import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.api.OrderBatchRejection
 import com.hookah.platform.backend.api.OrderBatchTabAccessDeniedException
 import com.hookah.platform.backend.api.OrderIdempotencyPayloadMismatchException
@@ -22,9 +24,18 @@ import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionRepository
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
+import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingShiftOpening
 import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
+import com.hookah.platform.backend.miniapp.venue.seating.authorizeSeating
+import com.hookah.platform.backend.miniapp.venue.seating.conflict
+import com.hookah.platform.backend.miniapp.venue.seating.insert
+import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingVenue
+import com.hookah.platform.backend.miniapp.venue.seating.longOrNull
+import com.hookah.platform.backend.miniapp.venue.seating.rows
+import com.hookah.platform.backend.miniapp.venue.seating.seatingZone
+import com.hookah.platform.backend.miniapp.venue.seating.write
 import com.hookah.platform.backend.promotions.GiftDecisionCartItem
 import com.hookah.platform.backend.promotions.GiftDecisionCartScope
 import com.hookah.platform.backend.promotions.GiftDecisionCommand
@@ -2084,6 +2095,142 @@ class OrdersRepository(
         }
     }
 
+    internal fun submitStaffVisitOrder(
+        connection: Connection,
+        venueId: Long,
+        visitId: Long,
+        actor: Long,
+        requestId: String,
+        items: List<OrderBatchItemInput>,
+        audit: AuditLogRepository,
+        stageBatch: (Long, Long) -> Unit,
+    ): Pair<Long, Long> {
+        if (requestId.length !in 1..64 || requestId.isBlank() ||
+            items.size !in 1..100 ||
+            items.any {
+                it.itemId <= 0 || it.qty !in 1..100 || (it.preferenceNote?.length ?: 0) > 300
+            }
+        ) {
+            throw InvalidInputException("Проверьте состав и количество позиций.")
+        }
+        lockSeatingVenue(connection, venueId)
+        authorizeSeating(connection, venueId, actor)
+        if (connection.rows("SELECT id FROM venues WHERE id=? AND status <> 'DELETED'", venueId) {
+                it.getLong(1)
+            }.isEmpty()
+        ) {
+            throw ForbiddenException()
+        }
+        val fingerprint = sha256(Json.encodeToString(items))
+        val prior =
+            connection.rows(
+                """
+                SELECT r.request_hash, b.order_id, b.id FROM staff_order_submissions r
+                JOIN order_batches b ON b.id=r.batch_id JOIN orders o ON o.id=b.order_id
+                WHERE o.venue_id=? AND r.visit_id=? AND r.actor_user_id=? AND r.request_id=?
+                """.trimIndent(),
+                venueId,
+                visitId,
+                actor,
+                requestId,
+            ) { Triple(it.getString(1), it.getLong(2), it.getLong(3)) }.singleOrNull()
+        if (prior != null) {
+            if (prior.first != fingerprint) throw OrderIdempotencyPayloadMismatchException()
+            return prior.second to prior.third
+        }
+        val location =
+            connection.rows(
+                """
+                SELECT s.table_id, s.table_session_id FROM visits v
+                LEFT JOIN table_seatings s ON s.visit_id=v.id AND s.venue_id=v.venue_id AND s.released_at IS NULL
+                WHERE v.id=? AND v.venue_id=? AND v.operational_ended_at IS NULL AND
+                    (s.id IS NOT NULL OR (v.operational_arrived_at IS NOT NULL AND v.table_session_id IS NULL))
+                """.trimIndent(),
+                visitId, venueId,
+            ) { it.longOrNull("table_id") to it.longOrNull("table_session_id") }.singleOrNull()
+                ?: throw NotFoundException()
+        val (tableId, sessionId) = location
+        val attached =
+            connection.rows(
+                "SELECT id FROM orders WHERE venue_id=? AND operational_visit_id=? AND status='ACTIVE' FOR UPDATE",
+                venueId,
+                visitId,
+            ) { it.getLong(1) }.singleOrNull()
+        val existingOrder = attached ?: sessionId?.let { findActiveOrderForUpdate(connection, it) }
+        lockGuestOrderMenuSelections(connection, items)
+        validateCartMenuSelections(connection, venueId, items)
+        val catalogue = loadCheckoutMenuItems(connection, venueId, items.map { it.itemId }.toSet())
+        val options = resolveSelectedOptions(connection, venueId, items)
+        val orderId =
+            if (existingOrder != null) {
+                if (attached == null && connection.write(
+                        "UPDATE orders SET operational_visit_id=? " +
+                            "WHERE id=? AND venue_id=? AND operational_visit_id IS NULL",
+                        visitId, existingOrder, venueId,
+                    ) != 1
+                ) {
+                    conflict("Заказ уже связан с другим посещением.")
+                }
+                existingOrder
+            } else {
+                AccountingShiftOpening(clock).open(connection, venueId, actor, "DIGITAL_ORDER")
+                insertActiveOrder(connection, venueId, tableId, sessionId, seatingZone(connection, venueId), visitId)
+            }
+        val batchId =
+            connection.insert(
+                """
+                INSERT INTO order_batches (order_id, source, status, status_history_complete)
+                VALUES (?, 'STAFF', 'NEW', TRUE)
+                """.trimIndent(),
+                orderId,
+            )
+        insertBatchItems(connection, batchId, items, catalogue, options)
+        connection.write(
+            "INSERT INTO staff_order_submissions VALUES (?, ?, ?, ?, ?)",
+            visitId,
+            actor,
+            requestId,
+            fingerprint,
+            batchId,
+        )
+        audit.appendJson(
+            connection,
+            actor,
+            "STAFF_ORDER_SUBMITTED",
+            "order_batch",
+            batchId,
+            buildJsonObject {
+                put("venueId", venueId)
+                put("orderId", orderId)
+                put("visitId", visitId)
+            },
+        )
+        stageBatch(orderId, batchId)
+        analyticsEventRepository?.append(
+            connection = connection,
+            event =
+                AnalyticsEventRecord(
+                    eventType = "batch_created",
+                    payload =
+                        analyticsCorrelationPayload(
+                            venueId = venueId,
+                            tableId = tableId,
+                            tableSessionId = sessionId,
+                            orderId = orderId,
+                            batchId = batchId,
+                            extra = batchCreationContract(connection, batchId, AnalyticsChannel.MINIAPP),
+                        ),
+                    venueId = venueId,
+                    tableId = tableId,
+                    tableSessionId = sessionId,
+                    orderId = orderId,
+                    batchId = batchId,
+                    idempotencyKey = "batch_created:$venueId:$batchId",
+                ),
+        )
+        return orderId to batchId
+    }
+
     private fun findActiveOrderForUpdate(
         connection: Connection,
         tableSessionId: Long,
@@ -2099,9 +2246,10 @@ class OrdersRepository(
     private fun insertActiveOrder(
         connection: Connection,
         venueId: Long,
-        tableId: Long,
-        tableSessionId: Long,
+        tableId: Long?,
+        tableSessionId: Long?,
         venueZoneId: ZoneId = defaultVenueZoneId(),
+        operationalVisitId: Long? = null,
     ): Long {
         lockVenue(connection, venueId)
         val displayDate = LocalDate.ofInstant(clock.instant(), venueZoneId)
@@ -2109,19 +2257,21 @@ class OrdersRepository(
         return connection.prepareStatement(
             """
             INSERT INTO orders (
-                venue_id, table_id, table_session_id, status, display_number, display_date, acceptance_history_complete, accounting_shift_id
+                venue_id, table_id, table_session_id, status, display_number, display_date, acceptance_history_complete, accounting_shift_id,
+                operational_visit_id
             )
             VALUES (?, ?, ?, 'ACTIVE', ?, ?, TRUE,
-                (SELECT id FROM venue_accounting_shifts WHERE venue_id = ? AND status = 'OPEN'))
+                (SELECT id FROM venue_accounting_shifts WHERE venue_id = ? AND status = 'OPEN'), ?)
             """.trimIndent(),
             Statement.RETURN_GENERATED_KEYS,
         ).use { statement ->
             statement.setLong(1, venueId)
-            statement.setLong(2, tableId)
-            statement.setLong(3, tableSessionId)
+            statement.setObject(2, tableId, Types.BIGINT)
+            statement.setObject(3, tableSessionId, Types.BIGINT)
             statement.setInt(4, displayNumber)
             statement.setDate(5, Date.valueOf(displayDate))
             statement.setLong(6, venueId)
+            statement.setObject(7, operationalVisitId, Types.BIGINT)
             statement.executeUpdate()
             statement.generatedKeys.use { rs -> if (rs.next()) rs.getLong(1) else error("Failed to create order") }
         }

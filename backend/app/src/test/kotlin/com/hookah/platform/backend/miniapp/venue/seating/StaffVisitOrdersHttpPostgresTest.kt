@@ -1,0 +1,259 @@
+package com.hookah.platform.backend.miniapp.venue.seating
+
+import com.hookah.platform.backend.ModuleOverrides
+import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
+import com.hookah.platform.backend.miniapp.session.SessionTokenService
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingCommand
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingState
+import com.hookah.platform.backend.moduleWithOverrides
+import com.hookah.platform.backend.test.PostgresTestEnv
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class StaffVisitOrdersHttpPostgresTest {
+    @Test
+    fun `walk in staff and QR batches keep one order through seating move and payment`() =
+        testApplication {
+            val database = PostgresTestEnv.createDatabase()
+            val config = PostgresTestEnv.buildConfig(database)
+            environment { this.config = config }
+            application {
+                moduleWithOverrides(
+                    ModuleOverrides(seatingClock = seatingClock, enableCheckoutOutboxInTests = true),
+                )
+            }
+            val tokens = SessionTokenService(SessionTokenConfig.from(config, "test"))
+            assertEquals(HttpStatusCode.OK, client.get("/health").status)
+            PostgresTestEnv.createDataSource(database).use { ds ->
+                val (venue, tables) = seedSeating(ds)
+                val (otherVenue, _) = seedSeating(ds)
+                val menuItem =
+                    ds.connection.use { c ->
+                        c.write("UPDATE venues SET staff_chat_id=-601 WHERE id=?", venue)
+                        c.write("INSERT INTO users(telegram_user_id) VALUES (1004)")
+                        c.write(
+                            "INSERT INTO venue_subscriptions(venue_id,status,paid_start) " +
+                                "VALUES (?, 'ACTIVE', CURRENT_TIMESTAMP)",
+                            venue,
+                        )
+                        c.write(
+                            "UPDATE table_tokens SET token='staff-test-qr' WHERE table_id=? AND is_active",
+                            tables[0],
+                        )
+                        val category =
+                            c.insert("INSERT INTO menu_categories(venue_id,name,sort_order) VALUES (?,'Tea',0)", venue)
+                        c.insert(
+                            "INSERT INTO menu_items(venue_id,category_id,name,price_minor) VALUES (?,?,'Tea',100)",
+                            venue,
+                            category,
+                        )
+                    }
+
+                suspend fun request(
+                    path: String,
+                    body: String? = null,
+                    user: Long = STAFF,
+                    expected: HttpStatusCode = HttpStatusCode.OK,
+                ): String {
+                    val response =
+                        if (body == null) {
+                            client.get(path) { bearerAuth(tokens.issueToken(user).token) }
+                        } else {
+                            client.post(path) {
+                                bearerAuth(tokens.issueToken(user).token)
+                                contentType(ContentType.Application.Json)
+                                setBody(body)
+                            }
+                        }
+                    return response.bodyAsText().also { assertEquals(expected, response.status, "$path: $it") }
+                }
+
+                suspend fun hall(command: SeatingCommand): SeatingResult =
+                    seatingJson.decodeFromString(
+                        request("/api/venue/$venue/hall/commands", seatingJson.encodeToString(command)),
+                    )
+
+                fun id(
+                    response: String,
+                    field: String,
+                ) = Json.parseToJsonElement(response).jsonObject.getValue(field).jsonPrimitive.content.toLong()
+
+                suspend fun accounting() =
+                    seatingJson.decodeFromString<AccountingState>(
+                        request("/api/venue/$venue/accounting", user = OWNER),
+                    ).current!!
+
+                val arrived = hall(cmd("ARRIVE_WALK_IN").copy(partySize = 2))
+
+                fun path(tenant: Long = venue) = "/api/venue/visits/${arrived.id}/order-submissions?venueId=$tenant"
+
+                fun payload(
+                    key: String,
+                    qty: Int,
+                ) = """{"requestId":"$key","items":[{"itemId":$menuItem,"qty":$qty}]}"""
+
+                val original = payload("first", 2)
+                request(path(), original, user = 1003L, expected = HttpStatusCode.Forbidden)
+                request(path(otherVenue), original, expected = HttpStatusCode.NotFound)
+                val first =
+                    coroutineScope {
+                        val requests = List(2) { async { request(path(), original) } }
+                        requests.map { it.await() }.also { assertEquals(it.first(), it.last()) }.first()
+                    }
+                val orderId = id(first, "orderId")
+                assertEquals(
+                    accounting().shiftId,
+                    id(
+                        Json.parseToJsonElement(request("/api/venue/orders/$orderId?venueId=$venue"))
+                            .jsonObject.getValue("order").toString(),
+                        "accountingShiftId",
+                    ),
+                )
+                request(path(), payload("first", 1), expected = HttpStatusCode.Conflict)
+                val initial = accounting().sales.single()
+                assertNull(initial.tableId)
+                assertEquals("order:$orderId", initial.id)
+                assertEquals(200L, initial.payable)
+                assertTrue(request("/api/venue/orders/queue?venueId=$venue").contains("Без стола"))
+                assertEquals(orderId, id(request(path(), payload("addon", 1)), "orderId"))
+                val blocked =
+                    request(
+                        "/api/venue/$venue/hall/commands",
+                        seatingJson.encodeToString(cmd("LEAVE_VISIT").copy(id = arrived.id)),
+                        expected = HttpStatusCode.Conflict,
+                    )
+                assertTrue(blocked.contains("Сначала завершите активный заказ"))
+
+                val seated = hall(cmd("SEAT").copy(id = arrived.id, tableId = tables[0]))
+                val hallState = seatingJson.decodeFromString<HallState>(request("/api/venue/$venue/hall"))
+                val session = hallState.visits.single().seating!!.tableSessionId
+                assertEquals(orderId, hallState.visits.single().activeOrderId)
+                val tab =
+                    ds.connection.use { c ->
+                        c.insert(
+                            "INSERT INTO tab(venue_id,table_session_id,type,owner_user_id) " +
+                                "VALUES (?,?,'PERSONAL',1003)",
+                            venue,
+                            session,
+                        ).also { c.write("INSERT INTO tab_member(tab_id,user_id,role) VALUES (?,1003,'OWNER')", it) }
+                    }
+                val qr =
+                    """{"expectedVisitGeneration":"0","tableToken":"staff-test-qr",
+                    "tableSessionId":$session,"tabId":$tab,
+                    "idempotencyKey":"guest-qr","items":[{"itemId":$menuItem,"qty":1}]}"""
+                val guestResponse = request("/api/guest/order/add-batch", qr, user = 1003L)
+                assertEquals(orderId, id(guestResponse, "orderId"))
+                val guestOrderPath =
+                    "/api/guest/order/active?tableToken=staff-test-qr&tableSessionId=$session&tabId=$tab"
+                request(guestOrderPath, user = 1004L, expected = HttpStatusCode.Forbidden)
+                val active = request(guestOrderPath, user = 1003L)
+                val guestOrder = Json.parseToJsonElement(active).jsonObject.getValue("order").jsonObject
+                assertEquals(1, guestOrder.getValue("batches").let { it as kotlinx.serialization.json.JsonArray }.size)
+
+                hall(cmd("MOVE").copy(id = seated.id, revision = seated.revision, tableId = tables[2]))
+                val sale = accounting().sales.single()
+                assertEquals(initial.id, sale.id)
+                assertEquals(tables[2], sale.tableId)
+                assertEquals(listOf("MINIAPP", "STAFF", "STAFF"), sale.lines.map { it.source }.sorted())
+                assertEquals(400L, sale.payable)
+                for (status in listOf("accepted", "cooking", "delivering", "delivered")) {
+                    request("/api/venue/orders/$orderId/status?venueId=$venue", """{"nextStatus":"$status"}""")
+                }
+                request("/api/venue/orders/$orderId/close?venueId=$venue", "{}")
+                val shift = accounting()
+                val payment =
+                    AccountingCommand(
+                        requestId = "pay-staff-and-qr",
+                        action = "PAY",
+                        shiftId = shift.shiftId,
+                        saleId = sale.id,
+                        expectedVersion = shift.sales.single().version,
+                        paymentMethod = "CASH",
+                        amountMinor = 400,
+                    )
+                repeat(2) {
+                    request("/api/venue/$venue/accounting/commands", seatingJson.encodeToString(payment), user = OWNER)
+                }
+                val paid = accounting()
+                assertEquals(1, paid.sales.size)
+                assertEquals(400L, paid.sales.single().paid)
+                assertEquals(1, paid.sales.single().payments.size)
+                ds.connection.use { c ->
+                    assertEquals(
+                        2,
+                        c.rows(
+                            "SELECT COUNT(*) FROM order_batches " +
+                                "WHERE source='STAFF' AND author_user_id IS NULL AND tab_id IS NULL",
+                        ) { it.getInt(1) }.single(),
+                    )
+                    assertEquals(
+                        2,
+                        c.rows(
+                            "SELECT COUNT(*) FROM audit_log WHERE action='STAFF_ORDER_SUBMITTED'",
+                        ) { it.getInt(1) }.single(),
+                    )
+                }
+                val walkIn = hall(cmd("ARRIVE_WALK_IN").copy(partySize = 1))
+                val unseatedReceipt =
+                    request(
+                        "/api/venue/visits/${walkIn.id}/order-submissions?venueId=$venue",
+                        payload("unseated", 1),
+                    )
+                val unseated = id(unseatedReceipt, "orderId")
+                val unseatedPath = "/api/venue/orders/$unseated"
+                for (status in listOf("accepted", "cooking", "delivering", "delivered")) {
+                    request("$unseatedPath/status?venueId=$venue", """{"nextStatus":"$status"}""")
+                }
+                request("$unseatedPath/close?venueId=$venue", "{}")
+                val withoutTable = accounting().sales.single { it.id == "order:$unseated" }
+                assertNull(withoutTable.tableId)
+                val cash =
+                    payment.copy(
+                        requestId = "pay-only-staff-without-table",
+                        saleId = withoutTable.id,
+                        amountMinor = 100,
+                        expectedVersion = withoutTable.version,
+                    )
+                request("/api/venue/$venue/accounting/commands", seatingJson.encodeToString(cash), user = OWNER)
+                hall(cmd("LEAVE_VISIT").copy(id = walkIn.id))
+                request(
+                    "/api/venue/visits/${walkIn.id}/order-submissions?venueId=$venue",
+                    payload("after-leaving", 1),
+                    expected = HttpStatusCode.NotFound,
+                )
+                assertEquals(
+                    unseatedReceipt,
+                    request("/api/venue/visits/${walkIn.id}/order-submissions?venueId=$venue", payload("unseated", 1)),
+                )
+                val finalReport = accounting()
+                assertEquals(2, finalReport.sales.size)
+                assertEquals(500L, finalReport.totals.paidMinor)
+                ds.connection.use { c ->
+                    assertEquals(
+                        4,
+                        c.rows(
+                            "SELECT COUNT(*) FROM telegram_outbox WHERE method='guestCheckoutStaff'",
+                        ) { it.getInt(1) }.single(),
+                    )
+                }
+                ds.connection.use { c -> c.write("UPDATE venues SET status='DELETED' WHERE id=?", venue) }
+                request(path(), original, expected = HttpStatusCode.Forbidden)
+            }
+        }
+}

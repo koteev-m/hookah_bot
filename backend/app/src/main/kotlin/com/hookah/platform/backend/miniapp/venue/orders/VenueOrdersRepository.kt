@@ -70,7 +70,7 @@ data class OrderQueueCursor(
 data class OrderQueueItem(
     val orderId: Long,
     val batchId: Long,
-    val tableNumber: Int,
+    val tableNumber: Int?,
     val createdAt: Instant,
     val comment: String?,
     val itemsCount: Int,
@@ -94,12 +94,14 @@ data class OrderQueueResult(
 data class OrderDetail(
     val orderId: Long,
     val venueId: Long,
-    val tableId: Long,
-    val tableNumber: Int,
+    val tableId: Long?,
+    val tableNumber: Int?,
     val status: OrderWorkflowStatus,
     val createdAt: Instant,
     val updatedAt: Instant,
     val batches: List<OrderBatchDetail>,
+    val accountingShiftId: Long? = null,
+    val accountingShiftClosed: Boolean = false,
     val displayNumber: Int? = null,
     val displayDate: LocalDate? = null,
     val promotionDiscounts: List<OrderPromotionDiscount> = emptyList(),
@@ -479,7 +481,7 @@ class VenueOrdersRepository(
                                  AND COALESCE(obi_total.item_status, 'ACTIVE') = 'ACTIVE'
                            ) AS currency
                     FROM orders o
-                    JOIN venue_tables vt ON vt.id = o.table_id
+                    LEFT JOIN venue_tables vt ON vt.id = o.table_id AND vt.venue_id = o.venue_id
                     JOIN order_batches ob
                       ON ob.id = (
                           SELECT ob2.id
@@ -555,7 +557,7 @@ class VenueOrdersRepository(
                         OrderQueueItem(
                             orderId = rs.getLong("order_id"),
                             batchId = rs.getLong("batch_id"),
-                            tableNumber = rs.getInt("table_number"),
+                            tableNumber = rs.getObject("table_number", Int::class.javaObjectType),
                             createdAt = rs.getTimestamp("created_at").toInstant(),
                             comment = rs.getString("guest_comment"),
                             itemsCount = rs.getInt("items_count"),
@@ -621,7 +623,7 @@ class VenueOrdersRepository(
                            $itemsCountExpr AS items_count
                     FROM order_batches ob
                     JOIN orders o ON o.id = ob.order_id
-                    JOIN venue_tables vt ON vt.id = o.table_id
+                    LEFT JOIN venue_tables vt ON vt.id = o.table_id AND vt.venue_id = o.venue_id
                     LEFT JOIN users u
                       ON u.telegram_user_id = COALESCE(
                           ob.author_user_id,
@@ -678,7 +680,7 @@ class VenueOrdersRepository(
                         OrderQueueItem(
                             orderId = rs.getLong("order_id"),
                             batchId = rs.getLong("batch_id"),
-                            tableNumber = rs.getInt("table_number"),
+                            tableNumber = rs.getObject("table_number", Int::class.javaObjectType),
                             createdAt = rs.getTimestamp("created_at").toInstant(),
                             comment = rs.getString("guest_comment"),
                             itemsCount = rs.getInt("items_count"),
@@ -753,10 +755,13 @@ class VenueOrdersRepository(
                        o.created_at,
                        o.updated_at,
                        o.venue_id,
+                       o.accounting_shift_id,
+                       ash.status AS accounting_shift_status,
                        vt.id AS table_id,
                        vt.table_number
                 FROM orders o
-                JOIN venue_tables vt ON vt.id = o.table_id
+                LEFT JOIN venue_tables vt ON vt.id = o.table_id AND vt.venue_id = o.venue_id
+                LEFT JOIN venue_accounting_shifts ash ON ash.id=o.accounting_shift_id AND ash.venue_id=o.venue_id
                 WHERE o.id = ? AND o.venue_id = ?
                 """.trimIndent(),
             ).use { statement ->
@@ -774,8 +779,10 @@ class VenueOrdersRepository(
                             displayDate = rs.getDate("display_date")?.toLocalDate(),
                             createdAt = rs.getTimestamp("created_at").toInstant(),
                             updatedAt = rs.getTimestamp("updated_at").toInstant(),
-                            tableId = rs.getLong("table_id"),
-                            tableNumber = rs.getInt("table_number"),
+                            tableId = rs.getObject("table_id", Long::class.javaObjectType),
+                            accountingShiftId = rs.getObject("accounting_shift_id", Long::class.javaObjectType),
+                            accountingShiftClosed = rs.getString("accounting_shift_status") == "CLOSED",
+                            tableNumber = rs.getObject("table_number", Int::class.javaObjectType),
                         )
                     } else {
                         null
@@ -889,6 +896,8 @@ class VenueOrdersRepository(
             displayDate = orderHeader.displayDate,
             venueId = venueId,
             tableId = orderHeader.tableId,
+            accountingShiftId = orderHeader.accountingShiftId,
+            accountingShiftClosed = orderHeader.accountingShiftClosed,
             tableNumber = orderHeader.tableNumber,
             status = workflowStatus,
             createdAt = orderHeader.createdAt,
@@ -3114,8 +3123,10 @@ class VenueOrdersRepository(
         val displayDate: LocalDate?,
         val createdAt: Instant,
         val updatedAt: Instant,
-        val tableId: Long,
-        val tableNumber: Int,
+        val tableId: Long?,
+        val accountingShiftId: Long?,
+        val accountingShiftClosed: Boolean,
+        val tableNumber: Int?,
     )
 
     private data class BatchRow(

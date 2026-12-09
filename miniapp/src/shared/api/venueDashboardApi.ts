@@ -13,7 +13,7 @@ export type AttentionEvent = {
   scheduledAt?: string | null
   billRequest?: boolean
   tableId?: number | null
-  tableNumber: number
+  tableNumber: number | null
 }
 
 export type DashboardSnapshot = {

@@ -13,10 +13,14 @@ import com.hookah.platform.backend.miniapp.venue.appendStaffCallStatusAuditBestE
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import com.hookah.platform.backend.miniapp.venue.resolveVenueRole
+import com.hookah.platform.backend.miniapp.venue.seating.SeatingRepository
+import com.hookah.platform.backend.telegram.GuestCheckoutNotifications
 import com.hookah.platform.backend.telegram.StaffBillUpdateChange
 import com.hookah.platform.backend.telegram.StaffBillUpdateNotifier
 import com.hookah.platform.backend.telegram.StaffBillUpdatedNotification
 import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
+import com.hookah.platform.backend.telegram.db.OrderBatchItemInput
+import com.hookah.platform.backend.telegram.db.OrdersRepository
 import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.sanitizeTelegramForLog
@@ -28,6 +32,7 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
+import kotlinx.serialization.Serializable
 import org.slf4j.LoggerFactory
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -38,6 +43,12 @@ private const val DEFAULT_CURRENCY = "RUB"
 private val instantFormatter = DateTimeFormatter.ISO_OFFSET_DATE_TIME
 private val venueOrderRoutesLogger = LoggerFactory.getLogger("VenueOrderRoutes")
 
+@Serializable
+private data class StaffOrderSubmission(val requestId: String, val items: List<OrderBatchItemInput>)
+
+@Serializable
+private data class StaffOrderReceipt(val orderId: Long, val batchId: Long)
+
 fun Route.venueOrderRoutes(
     venueAccessRepository: VenueAccessRepository,
     venueOrdersRepository: VenueOrdersRepository,
@@ -45,8 +56,35 @@ fun Route.venueOrderRoutes(
     staffBillUpdateNotifier: StaffBillUpdateNotifier? = null,
     staffCallRepository: StaffCallRepository? = null,
     auditLogRepository: AuditLogRepository? = null,
+    staffOrders: OrdersRepository? = null,
+    seating: SeatingRepository? = null,
+    checkoutNotifications: GuestCheckoutNotifications? = null,
 ) {
     route("/venue") {
+        if (staffOrders != null && seating != null && auditLogRepository != null) {
+            post("/visits/{visitId}/order-submissions") {
+                val userId = call.requireUserId()
+                val venueId = call.requireVenueId()
+                val visitId = call.parameters["visitId"]?.toLongOrNull() ?: throw NotFoundException()
+                val payload = call.receive<StaffOrderSubmission>()
+                val (orderId, batchId) =
+                    seating.transaction { connection ->
+                        staffOrders.submitStaffVisitOrder(
+                            connection,
+                            venueId,
+                            visitId,
+                            userId,
+                            payload.requestId,
+                            payload.items,
+                            auditLogRepository,
+                        ) { order, batch ->
+                            checkoutNotifications?.stageStaff(connection, venueId, order, batch, liveCard = true)
+                        }
+                    }
+                call.respond(StaffOrderReceipt(orderId, batchId))
+            }
+        }
+
         get("/orders/queue") {
             val userId = call.requireUserId()
             val venueId = call.requireVenueId()
@@ -531,8 +569,8 @@ private fun OrderQueueItem.toQueueDto(includePendingShiftExtension: Boolean = tr
         batchId = batchId,
         displayNumber = displayNumber,
         activeBatchesCount = activeBatchesCount,
-        tableNumber = tableNumber.toString(),
-        tableLabel = tableNumber.toString(),
+        tableNumber = tableNumber?.toString().orEmpty(),
+        tableLabel = tableNumber?.toString() ?: "Без стола",
         createdAt = formatInstant(createdAt),
         comment = comment,
         itemsCount = itemsCount,
@@ -565,7 +603,7 @@ private suspend fun io.ktor.server.application.ApplicationCall.respondBillMutati
             venueId = venueId,
             orderId = orderId,
             displayNumber = detail.displayNumber,
-            tableLabel = detail.tableNumber.toString(),
+            tableLabel = detail.tableNumber?.toString() ?: "Без стола",
             change = staffBillUpdateChange,
             bill = detail.toOrderBillSnapshot(DEFAULT_CURRENCY),
             batches = detail.toStaffOrderBatchLiveBlocks(),
@@ -592,7 +630,7 @@ private suspend fun notifyStaffChatOrderLiveMessage(
             venueId = venueId,
             orderId = orderId,
             displayNumber = detail.displayNumber,
-            tableLabel = detail.tableNumber.toString(),
+            tableLabel = detail.tableNumber?.toString() ?: "Без стола",
             change = change,
             bill = detail.toOrderBillSnapshot(DEFAULT_CURRENCY),
             batches = detail.toStaffOrderBatchLiveBlocks(),
@@ -758,9 +796,11 @@ private fun OrderDetail.toDto(
         displayNumber = displayNumber,
         displayDate = displayDate?.toString(),
         venueId = venueId,
+        accountingShiftId = accountingShiftId,
+        accountingShiftClosed = accountingShiftClosed,
         tableId = tableId,
-        tableNumber = tableNumber.toString(),
-        tableLabel = tableNumber.toString(),
+        tableNumber = tableNumber?.toString().orEmpty(),
+        tableLabel = tableNumber?.toString() ?: "Без стола",
         status = status.toApi(),
         createdAt = formatInstant(createdAt),
         updatedAt = formatInstant(updatedAt),
@@ -806,8 +846,8 @@ private fun OrderPendingShiftExtension.toDto(): OrderPendingShiftExtensionDto =
         tableSessionId = tableSessionId,
         tabId = tabId,
         tableId = tableId,
-        tableNumber = tableNumber.toString(),
-        tableLabel = tableNumber.toString(),
+        tableNumber = tableNumber?.toString().orEmpty(),
+        tableLabel = tableNumber?.toString() ?: "Без стола",
         durationMinutes = durationMinutes,
         priceMinor = priceMinor,
         currency = currency,
@@ -966,9 +1006,10 @@ private fun tabDisplayLabelsById(batches: List<OrderBatchDetail>): Map<Long, Str
 }
 
 private fun OrderBatchDetail.fallbackTabDisplayLabel(): String? =
-    when (tabType?.uppercase()) {
-        "PERSONAL" -> "Личный счёт гостя"
-        "SHARED" -> "Общий счёт"
+    when {
+        tabType.equals("PERSONAL", ignoreCase = true) -> "Личный счёт гостя"
+        tabType.equals("SHARED", ignoreCase = true) -> "Общий счёт"
+        source == "STAFF" && tabId == null -> "Позиции, внесённые персоналом"
         else -> null
     }
 

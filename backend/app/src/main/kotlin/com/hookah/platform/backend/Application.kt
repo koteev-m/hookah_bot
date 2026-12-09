@@ -1796,6 +1796,9 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     staffBillUpdateNotifier = overrides.staffBillUpdateNotifier ?: staffChatNotifier,
                     staffCallRepository = staffCallRepository,
                     auditLogRepository = auditLogRepository,
+                    staffOrders = ordersRepository,
+                    seating = seatingRepository,
+                    checkoutNotifications = checkoutNotifications,
                 )
                 venueBookingRoutes(
                     venueAccessRepository = venueAccessRepository,

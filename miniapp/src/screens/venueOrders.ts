@@ -132,7 +132,7 @@ function renderOrderRow(item: OrderQueueItemDto, onOpenOrder: (orderId: number) 
   const row = el('div', { className: 'venue-order-row' })
   const meta = el('div', { className: 'venue-order-meta' })
   const title = el('strong', { text: orderNumberLabel(item) })
-  const table = el('p', { className: 'venue-order-sub', text: `Стол: ${item.tableLabel || item.tableNumber}` })
+  const table = el('p', { className: 'venue-order-sub', text: item.tableNumber ? `Стол: ${item.tableLabel || item.tableNumber}` : 'Без стола' })
   const activeBatchesCount = Math.max(1, item.activeBatchesCount ?? 1)
   const compositionLabel =
     activeBatchesCount > 1

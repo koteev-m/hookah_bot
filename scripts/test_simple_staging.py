@@ -892,7 +892,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 155)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 156)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -942,6 +942,7 @@ class ContractTests(unittest.TestCase):
             'V152__suspension_provenance.sql',
             'V153__open_table_reservations.sql',
             'V154__operational_visits.sql',
+            'V155__staff_visit_orders.sql',
         ])
 
         self.assertEqual(current[147], {
@@ -983,6 +984,12 @@ class ContractTests(unittest.TestCase):
             'version': 154, 'script': 'V154__operational_visits.sql',
             'sha256': '5f8e83d2d22213648bbb1f2400ce082ee4f141579b1507a3e01cbc90c6673321',
             'checksum': -891596303,
+        })
+
+        self.assertEqual(current[154], {
+            'version': 155, 'script': 'V155__staff_visit_orders.sql',
+            'sha256': 'b4244cf982aac8eb8d2311d759995b3fa96d5e0c7b508686b8f166f1f92835f7',
+            'checksum': 766265550,
         })
 
         def reviewed(old, new):

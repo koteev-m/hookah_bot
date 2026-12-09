@@ -527,7 +527,7 @@ class StaffChatNotifier(
                     orderId = orderId,
                     actionBatchId = staffOrderActivityActionBatchId(detail),
                     displayNumber = detail.displayNumber,
-                    tableLabel = detail.tableNumber.toString(),
+                    tableLabel = detail.tableNumber?.toString() ?: "Без стола",
                     status = detail.status,
                     bill = detail.toOrderBillSnapshot(),
                     batches = detail.toStaffOrderBatchLiveBlocks(),

@@ -1,6 +1,8 @@
 import { openAccountingSale } from './accounting-navigation'
 import { expect, test, type Page } from '@playwright/test'
 import httpContract from './fixtures/accounting-http.json' with { type: 'json' }
+import hallWire from './fixtures/seating-http.json' with { type: 'json' }
+import type { HallState } from '../src/shared/api/seating'
 import draftCommands from './fixtures/accounting-first-draft-commands.json' with { type: 'json' }
 import type { AccountingCommand, AccountingReport, AccountingSale } from '../src/shared/api/accounting'
 
@@ -21,7 +23,7 @@ function report(venueId = 1, sales: AccountingSale[] = []): AccountingReport {
       accruedMinor: gross, paidMinor: paid, unpaidMinor: gross - paid, cashMinor: 0, cardMinor: 0, transferMinor: 0 }, byTable: [], byItem: [], bySource: [],
     unpaidSaleIds: sales.filter(s => !s.payments.length).map(s => s.id), disputedSaleIds: [], reportHash: `hash-${venueId}-${paid}-${sales.length}` }
 }
-async function fixture(page: Page, role = 'STAFF', initialSales: AccountingSale[] = [], useHttpContract = false, noShift = false) {
+async function fixture(page: Page, role = 'STAFF', initialSales: AccountingSale[] = [], useHttpContract = false, noShift = false, navigation?: { hall?: HallState }) {
   // This capture is checked against real Ktor HTTP responses by AccountingHttpContractTest.
   const reports = new Map([[1, useHttpContract ? httpContract.created as AccountingReport : report(1, initialSales)], [2, report(2)]])
   const commands: AccountingCommand[] = []
@@ -36,18 +38,36 @@ async function fixture(page: Page, role = 'STAFF', initialSales: AccountingSale[
   let deny = false
   let identifyCreate = false
   const createdResults = new Map<string, string>()
-  await page.addInitScript(() => {
+  await page.addInitScript(testBackButton => {
     const user = Number(sessionStorage.getItem('accounting-test-actor') ?? 103)
-    Object.assign(window, { Telegram: { WebApp: { initDataUnsafe: { user: { id: user } }, ready() {}, expand() {} } } })
+    const sdk = { initDataUnsafe: { user: { id: user } }, ready() {}, expand() {}, BackButton: undefined as unknown }
+    if (testBackButton) {
+      const back = document.createElement('button')
+      back.textContent = 'Telegram Back'; back.hidden = true
+      back.style.cssText = 'position:fixed;top:0;right:0;z-index:10000'
+      document.addEventListener('DOMContentLoaded', () => document.body.append(back), { once: true })
+      sdk.BackButton = {
+        show: () => { back.hidden = false }, hide: () => { back.hidden = true },
+        onClick: (callback: () => void) => back.addEventListener('click', callback),
+        offClick: (callback: () => void) => back.removeEventListener('click', callback)
+      }
+    }
+    Object.assign(window, { Telegram: { WebApp: sdk } })
     sessionStorage.setItem(`hookah_session_token:${location.host}:user:${user}`, JSON.stringify({ token: 'synthetic-session', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600 }))
-  })
+  }, Boolean(navigation))
   await page.route('**/miniapp/accounting-test*', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/miniapp/src/style.css"></head><body><div id="app"></div><script type="module">import {mountVenueApp} from '/miniapp/src/screens/venueApp.ts'; mountVenueApp({root:document.querySelector('#app'),backendUrl:location.origin});</script></body></html>` }))
   await page.route('**/api/**', async route => {
     const req = route.request(); const url = new URL(req.url())
     if (!url.pathname.startsWith('/api/')) return route.fallback()
-    if (url.pathname === '/api/venue/me') return route.fulfill({ json: { userId: actor, venues: [1, 2].map(id => ({ venueId: id, venueName: `Заведение ${id}`, venueStatus: 'PUBLISHED', role, permissions: ['ORDER_QUEUE_VIEW', 'MENU_VIEW', 'TABLE_VIEW'] })) } })
+    if (url.pathname === '/api/venue/me') return route.fulfill({ json: { userId: actor, venues: [1, 2].map(id => ({ venueId: id, venueName: `Заведение ${id}`, venueStatus: 'PUBLISHED', role, permissions: ['ORDER_QUEUE_VIEW', 'MENU_VIEW', 'TABLE_VIEW', ...(navigation ? ['ORDER_STATUS_UPDATE'] : [])] })) } })
     if (url.pathname === '/api/venue/tables') return route.fulfill({ json: { tables: [{ tableId: Number(url.searchParams.get('venueId')) * 10 + 1, tableNumber: 1, tableLabel: 'Стол 1', isActive: true }] } })
     if (url.pathname === '/api/venue/menu') return route.fulfill({ json: { venueId: 1, categories: [{ id: 1, name: 'Меню', items: [{ id: 21, name: 'Чай из меню', priceMinor: 10000, currency: 'RUB', isAvailable: true, options: [] }] }] } })
+    if (url.pathname === '/api/venue/1/hall' && navigation?.hall) return route.fulfill({ json: navigation.hall })
+    if (url.pathname === '/api/venue/1/hall/1/plans/test-plan' && navigation?.hall) {
+      return route.fulfill({ contentType: 'image/png', body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64'
+      ) })
+    }
     const match = /^\/api\/venue\/(\d+)\/accounting(?:\/(commands|\d+))?$/.exec(url.pathname)
     if (!match) return route.fulfill({ json: { unreadCount: 0, calls: [], items: [], linked: false } })
     const venue = Number(match[1]); let current = reports.get(venue)!
@@ -97,9 +117,13 @@ async function fixture(page: Page, role = 'STAFF', initialSales: AccountingSale[
     if (responseBarrier) { const barrier = responseBarrier; responseBarrier = undefined; await barrier }
     return route.fulfill({ json: body.action === 'CREATE' && identifyCreate ? { ...current, createdSaleId: createdResults.get(body.requestId) } : current })
   })
-  await page.goto('accounting-test?venueId=1#/accounting?av=1')
-  await expect(page.getByRole('heading', { name: 'Учёт смены' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Добавить продажу', exact: true })).toBeVisible()
+  await page.goto(navigation?.hall ? 'accounting-test?venueId=1#/hall' : 'accounting-test?venueId=1#/accounting?av=1')
+  if (navigation?.hall) {
+    await expect(page.getByRole('heading', { name: 'Текущие посещения' })).toBeVisible()
+  } else {
+    await expect(page.getByRole('heading', { name: 'Учёт смены' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Добавить продажу', exact: true })).toBeVisible()
+  }
   return { commands, reports, identifyCreate() { identifyCreate = true }, loseNextResponse() { loseResponse = true }, deny() { deny = true },
     timeoutNextResponse() { timeoutResponse = true }, conflictNextSave() { conflict = true },
     failNextBeforeCommit() { failBeforeCommit = true },
@@ -797,3 +821,98 @@ test('legacy choice after uncertain CREATE preserves exact pending replay and no
   expect(api.commands).toHaveLength(2); expect(api.commands[1]).toEqual(api.commands[0]); expect(api.commands.every(c => c.action === 'CREATE')).toBe(true)
   expect(api.reports.get(1)!.sales).toHaveLength(2)
 })
+
+const visitOrderId = 71
+const recordedOrder = (): AccountingSale => ({
+  ...sale(), id: `order:${visitOrderId}`, orderId: visitOrderId, tableId: null,
+  tableLabel: 'Без стола', source: 'STAFF',
+  payments: [{ id: 'settlement-receipt', amountMinor: 3000, method: 'CASH', recordedAt: sale().createdAt, voidReason: null }]
+})
+async function stubVisitOrder(page: Page, onClose?: () => void) {
+  let status = onClose ? 'delivered' : 'closed'
+  if (onClose) await page.route('**/api/venue/orders/71/close?venueId=1', route => {
+    status = 'closed'
+    onClose()
+    return route.fulfill({ json: { orderId: visitOrderId, status } })
+  })
+  await page.route('**/api/venue/orders/71?venueId=1', route => route.fulfill({ json: { order: {
+    orderId: visitOrderId, accountingShiftId: 1, venueId: 1, tableId: null, tableLabel: 'Без стола', status,
+    createdAt: '2030-01-07T15:00:00Z', updatedAt: '2030-01-07T15:00:00Z', batches: [],
+    bill: {
+      currency: 'RUB', grossTotalMinor: 10000, manualDiscountTotalMinor: 0, promoDiscounts: [],
+      promoDiscountTotalMinor: 0, loyaltyDiscounts: [], loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 10000
+    }
+  } } }))
+}
+
+for (const back of ['screen', 'Telegram Back'] as const) {
+  test(`${back} returns from the order to the same payment sale and filter`, async ({ page }) => {
+    const api = await fixture(page, 'STAFF', [recordedOrder(), sale()], false, false, {})
+    await stubVisitOrder(page)
+    await page.getByRole('button', { name: /^Получено по учёту:/ }).click()
+    const payments = page.locator('.accounting-shift-payments')
+    const openSale = payments.getByRole('button', { name: /^Открыть продажу · Без стола/ })
+    await expect(page.getByRole('button', { name: 'Учтённые', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await openSale.click()
+    const openOrder = page.getByRole('link', { name: 'Открыть заказ №71' })
+    await expect(openOrder).toBeVisible()
+    await openOrder.click()
+    await expect(page.getByRole('heading', { name: 'Заказ №71' })).toBeVisible()
+    await page.getByRole('button', { name: back === 'screen' ? 'Назад к продаже' : back, exact: true }).click()
+    await expect(openOrder).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Без стола · Заказ персонала' })).toBeVisible()
+    const query = new URLSearchParams(new URL(page.url()).hash.split('?')[1])
+    expect(Object.fromEntries(query)).toMatchObject({ av: '1', shift: '1', sale: 'order:71', list: 'payments', filter: 'all' })
+    await page.getByRole('button', { name: 'К отчёту' }).click()
+    await expect(openSale).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Учтённые', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await page.route('**/api/venue/orders/queue?*', route => route.fulfill({ json: {
+      items: [{ orderId: visitOrderId, batchId: 72, tableNumber: '', tableLabel: 'Без стола',
+        createdAt: recordedOrder().createdAt, status: 'new', itemsCount: 1 }], nextCursor: null
+    } }))
+    await page.getByRole('button', { name: 'Заказы', exact: true }).click()
+    await page.getByRole('button', { name: 'Открыть', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Заказ №71' })).toBeVisible()
+    await page.getByRole('button', { name: back === 'screen' ? 'Назад к очереди' : back, exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Открыть', exact: true })).toBeVisible()
+    expect(api.commands).toEqual([])
+  })
+
+  test(`${back} returns through settlement to the same Hall visit, plan and position`, async ({ page }) => {
+    const hall = structuredClone(hallWire.empty) as HallState
+    hall.rules.usePlan = true
+    hall.halls = [{ id: 1, name: 'Основной зал', active: true, revision: 0, planId: 'test-plan', planWidth: 600, planHeight: 300 }]
+    hall.visits = Array.from({ length: 14 }, (_, index) => ({
+      id: 35 + index, bookingId: null, bookingDisplayNumber: null, guestName: `Компания ${35 + index}`,
+      partySize: 2, arrivedAt: '2030-01-07T15:00:00Z', reservedTableId: null, seating: null,
+      activeOrderId: index === 7 ? visitOrderId : null, activeCallIds: []
+    }))
+    const liveSale = { ...recordedOrder(), orderClosed: false, payments: [] }
+    const api = await fixture(page, 'STAFF', [liveSale, sale()], false, false, { hall })
+    await stubVisitOrder(page, () => {
+      liveSale.orderClosed = true
+      hall.visits![7].activeOrderId = null
+    })
+    await page.getByRole('button', { name: 'Схема', exact: true }).click()
+    const plan = page.locator('.hall-plan-canvas')
+    await expect(plan).toBeAttached()
+    const visit = page.locator('[data-hall-visit-id="42"]')
+    const openOrder = visit.getByRole('link', { name: 'Открыть заказ' })
+    await openOrder.scrollIntoViewIfNeeded()
+    const scroll = await page.evaluate(() => Math.round(window.scrollY))
+    expect(scroll).toBeGreaterThan(0)
+    await openOrder.click()
+    page.once('dialog', dialog => void dialog.accept())
+    await page.getByRole('button', { name: 'Закрыть счёт', exact: true }).click()
+    await page.getByRole('link', { name: 'Открыть расчёт в смене' }).click()
+    await expect(page.getByRole('heading', { name: 'Без стола · Заказ персонала' })).toBeVisible()
+    await page.getByRole('link', { name: 'Вернуться к заказу посещения' }).click()
+    await expect(page.getByRole('heading', { name: 'Заказ №71' })).toBeVisible()
+    await page.getByRole('button', { name: back === 'screen' ? 'Назад к посещению' : back, exact: true }).click()
+    await expect(visit).toBeFocused()
+    await expect(plan).toBeAttached()
+    await expect(visit).toBeInViewport()
+    await expect.poll(() => page.evaluate(() => Math.round(window.scrollY))).toBe(scroll)
+    expect(api.commands).toEqual([])
+  })
+}

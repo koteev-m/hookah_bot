@@ -145,26 +145,33 @@ original visit and a real physical session. Closure attaches history to that exa
 when there is a linked operational visit. Legacy date-based history reconciliation is limited
 to historical visits outside this operational path.
 
-The Hall opens the active order for the seating's verified session. Serving staff do not gain
-a purchase identity through attendance, seating, or moving guests. Current payment, personal
-and shared tab authority, accounting shift attachment and manual sale behavior are unchanged.
+### Staff orders for a current visit
 
-### Work required for staff-originated orders
+Venue Owner, Manager and Staff can submit catalogue positions from an active operational
+visit. A walk-in can start without a booking, table, scheme or known Telegram guest.
+A submission creates or continues the one active order for that visit. The server
+snapshots available items, options, prices and currency. Submit writes a `STAFF` batch,
+an operation audit naming the employee, and the normal staff handoff in one transaction.
+Retrying the same submission returns the original order and batch. A changed payload
+with the same key conflicts.
 
-The current order readers and bill writers require an order associated with a physical table.
-Off-table service needs a visit-bound order entry point and explicit support in the existing
-queue, bill and settlement readers. The proposed identity is a tenant-scoped operational visit
-with an optional physical session. Attachment at seating must preserve the order and its
-financial key. A staff batch needs canonical menu snapshots and its own source. The employee
-belongs in the operation audit, with no guest ownership inferred. For a mixed order use a
-staff-visible bill plus the existing authorized guest tabs. Guest access to staff-entered
-positions requires a verified relationship to that specific bill. Keep the same order key in
-shift accounting and distinguish sources at batch level. This contract and its end-to-end
-financial and access checks remain open.
+A visit order can precede physical seating. The first physical seating attaches the
+same active order to the verified session. Moving the seating keeps the order and bill
+identity. After seating, ordinary QR checkout can add to this order through the existing
+authorized personal or shared tab. Staff batches have no guest author or guest tab.
+Guest tab reads, purchases and bill actions use existing guest scope, so QR users see
+their own authorized batches. The booking creator does not acquire the company's bill.
+There is no mechanism to grant a guest access to staff-entered lines in this slice.
+
+Order workflow and shift settlement use the existing `order:<id>` sale. Accounting
+uses item snapshots and each batch's source. Closing a bill keeps its historical visit
+link and allows another active order if the visit continues. Leaving is blocked while
+an active order exists, including before seating. Staff entry is separate from recording
+a completed manual sale.
 
 ## Core Rule
 
-The active order belongs to a verified table session/visit, not to a physical table forever. A physical table can have multiple sequential visits; a new visit must not accidentally continue an old active order, tab or bill.
+A staff order belongs to a verified operational visit. Guest checkout uses a verified active table session and authorized tab. A physical table can have sequential visits, each with its own orders and bills.
 
 `table_token` and tab invite tokens are short pointers to context. They are not authorization by themselves. Every read/write still needs server-side user/session/venue/tab checks.
 
