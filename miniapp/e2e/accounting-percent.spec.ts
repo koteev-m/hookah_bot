@@ -230,6 +230,7 @@ test('real Bot Mini App PostgreSQL HTTP accounting and product adapters render d
   const manualRow = page.locator(`.accounting-sales [data-sale-id=${JSON.stringify(manualSales[0].id)}]`)
   await openAccountingSale(manualRow)
   await expect(page.getByRole('heading', { name: /Стол.*Запись совершённой продажи/ })).toBeVisible()
+  await page.getByText('Действия с продажей', { exact: true }).click()
   await page.getByRole('button', { name: 'Исправить продажу', exact: true }).click()
   await expect(page.getByLabel('Скидка, %', { exact: true })).toHaveValue('10')
   await expect(page.getByLabel('Причина исправления · обязательно')).toBeVisible()

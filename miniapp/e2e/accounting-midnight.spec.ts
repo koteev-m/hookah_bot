@@ -76,12 +76,12 @@ for (const event of ['visibilitychange', 'pageshow', 'activated']) test(`midnigh
 })
 
 test('midnight sale draft focus selection scroll and Back survive rollover', async ({ page }) => {
-  const api = await fixture(page); await page.getByRole('button', { name: 'Добавить продажу', exact: true }).click()
+  const api = await fixture(page); await page.getByRole('button', { name: 'Записать отдельную продажу', exact: true }).click()
   await page.getByLabel('Стол', { exact: true }).selectOption('11'); const name = page.getByLabel('Название', { exact: true }); await name.fill('Черновик после полуночи')
   await page.getByLabel('Цена за единицу, ₽').fill('1500'); await name.focus(); await name.press('ArrowLeft')
   const node = await name.elementHandle(), saved = await storage(page), url = page.url(), selection = await name.evaluate(n => (n as HTMLInputElement).selectionStart), scroll = await page.evaluate(() => ({ x: scrollX, y: scrollY }))
   await postMidnight(page); await expect(name).toBeFocused(); expect(await node!.evaluate(n => n.isConnected)).toBe(true); await expect(name).toHaveValue('Черновик после полуночи'); expect(await name.evaluate(n => (n as HTMLInputElement).selectionStart)).toBe(selection); expect(await storage(page)).toEqual(saved); expect(page.url()).toBe(url); expect(await page.evaluate(() => ({ x: scrollX, y: scrollY }))).toEqual(scroll)
-  await expect(today(page)).toHaveAttribute('data-today-count', '0'); await page.getByRole('button', { name: 'К отчёту', exact: true }).click(); await expect(today(page)).toHaveAttribute('data-today-count', '0'); await expect(page.locator('[data-sale-date]')).not.toContainText('Сегодня'); expect(api.commands).toEqual([])
+  await expect(today(page)).toHaveCount(0); await page.getByRole('button', { name: 'К отчёту', exact: true }).click(); await expect(today(page)).toHaveAttribute('data-today-count', '0'); await expect(page.locator('[data-sale-date]')).not.toContainText('Сегодня'); expect(api.commands).toEqual([])
 })
 
 test('midnight payment draft focus and uncertain pending request remain exact', async ({ page }) => {
@@ -108,7 +108,7 @@ for (const [label, before, next] of [['spring23h', '2026-03-28T22:59:59Z', '2026
 test('midnight venue switch late response and disposal remove scoped lifecycle handlers', async ({ page }) => {
   const api = await fixture(page), old = await today(page).elementHandle(); const release = api.hold()
   await page.getByRole('button', { name: 'Обновить отчёт', exact: true }).click(); await expect.poll(() => api.gets.length).toBe(2)
-  await page.getByLabel('Выбрать заведение').selectOption('2'); await expect(page.locator('.accounting-shift-summary')).toContainText('America/Los_Angeles'); release()
+  await page.getByLabel('Выбрать заведение').selectOption('2'); await expect(page.locator('.accounting-shift-breakdown')).toContainText('America/Los_Angeles'); release()
   await postMidnight(page); await expect(today(page)).toHaveAttribute('data-today-count', '2'); expect(await old!.evaluate(n => n.textContent)).toContain('2')
   await page.getByLabel('Выбрать заведение').selectOption('1'); await expect(today(page)).toHaveAttribute('data-today-count', '0')
   expect(await page.evaluate(() => (window as any).midnightHooks())).toEqual({ visibilitychange: 1, pageshow: 1, pagehide: 1 })
@@ -121,8 +121,8 @@ test('midnight venue switch late response and disposal remove scoped lifecycle h
 
 test('midnight filters corrections and explicit report refresh retain financial scope', async ({ page }) => {
   const one = sale('manual:one'), two = sale('manual:two'); two.disputeReason = 'Проверить источник'; two.payments = [{ id: 'voided-payment-00000001', method: 'CASH', amountMinor: 20000, recordedAt: midnight, voidReason: 'Неверный способ' }, { id: 'active-payment-00000001', method: 'CASH', amountMinor: 40000, recordedAt: midnight, voidReason: null }]
-  const api = await fixture(page, midnight, 'Europe/Moscow', [one, two]); await page.getByRole('button', { name: 'Частично', exact: true }).click(); const url = page.url(), totals = await page.locator('.accounting-shift-totals').textContent()
-  await postMidnight(page); await expect(today(page)).toHaveAttribute('data-today-count', '0'); expect(await page.locator('.accounting-shift-totals').textContent()).toBe(totals); expect(page.url()).toBe(url); await expect(page.locator('.accounting-sales button[data-sale-id]')).toHaveCount(1); await expect(page.locator('[data-sale-id="manual:two"]')).toContainText('Спорная')
+  const api = await fixture(page, midnight, 'Europe/Moscow', [one, two]); await page.getByRole('button', { name: 'Частично', exact: true }).click(); const url = page.url(), totals = await page.locator('.accounting-shift-totals .accounting-totals').textContent()
+  await postMidnight(page); await expect(today(page)).toHaveAttribute('data-today-count', '0'); expect(await page.locator('.accounting-shift-totals .accounting-totals').textContent()).toBe(totals); expect(page.url()).toBe(url); await expect(page.locator('.accounting-sales button[data-sale-id]')).toHaveCount(1); await expect(page.locator('[data-sale-id="manual:two"]')).toContainText('Спорная')
   await page.getByRole('button', { name: 'Оплаты смены', exact: true }).click(); await expect(page.locator('.accounting-shift-payments')).toContainText('Неверный способ'); await expect(page.locator('[data-payment-component]')).toHaveCount(2)
   api.reports.set(1, report(1, 'Europe/Moscow', [one, two, sale('manual:new-day', '2026-11-15T21:00:00Z')]))
   await page.getByRole('button', { name: 'Обновить отчёт', exact: true }).click(); await expect(today(page)).toHaveAttribute('data-today-count', '1'); await expect(shift(page)).toHaveAttribute('data-shift-count', '3'); await expect(page.locator('.accounting-shift-totals')).toContainText('2 970,00')
