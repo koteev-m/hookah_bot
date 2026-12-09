@@ -1,3 +1,4 @@
+import { openAccountingSale } from './accounting-navigation'
 import { test, expect, type Page } from '@playwright/test'
 import { salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingSale, type AccountingShiftHeader } from '../src/shared/api/accounting'
 
@@ -135,6 +136,9 @@ test('shift sections archive pages preserve current UI and open exact frozen rep
   await archive.locator('.accounting-archive-list > button').nth(25).click(); await expect(page).toHaveURL(/shift=875/)
   await expect(page.locator('.accounting-shift-breakdown > summary')).toHaveText('Итог закрытой смены')
   await expect(page.getByRole('button', { name: 'Добавить продажу', exact: true })).toHaveCount(0); await expect(page.getByRole('button', { name: 'Сверить и закрыть смену', exact: true })).toHaveCount(0)
+  await openAccountingSale(rows(page).first())
+  await expect(page.locator('.accounting-settlement')).toContainText('Смена закрыта. Запись доступна для просмотра.')
+  await expect(page.locator('.accounting-payment-form')).toHaveCount(0)
   expect(api.gets).toContain('/api/venue/1/accounting/875'); expect(api.commands).toEqual([])
 })
 

@@ -129,9 +129,17 @@ export function accountingShiftEntries(options: {
         const status = sale.cancelReason ? 'Отменено' : unknown ? 'Сумма не подтверждена · Требует сверки' : sale.disputeReason ? 'Спорная · Требует сверки' : total === 0 && paid === 0 ? 'Оплата не требуется' : paid >= total ? 'Оплачено' : paid > 0 ? 'Частично' : 'Не оплачено'
         const row = button('', () => openSale(sale.id)); row.dataset.saleId = sale.id; row.setAttribute('aria-describedby', `accounting-day-${day}`)
         if (sale.orderId !== null && !sale.orderClosed && !sale.cancelReason) row.append(el('span', { className: 'accounting-row-state', text: 'Заказ обслуживается' }))
-        const title = el('span', { className: 'accounting-row-top' }); append(title, el('span', { className: 'accounting-row-title', text: `${sale.tableLabel} · ${names[sale.source] ?? sale.source}` }), el('span', { className: 'accounting-row-amount', text: unknown ? 'Сумма неизвестна' : money(total) }))
-        append(row, title, el('span', { className: 'accounting-row-meta', text: `${reference(sale)} · ${accountingStamp(sale.createdAt, report.timezone, 'time')}` }), el('span', { className: sale.cancelReason || unknown || sale.disputeReason ? 'accounting-row-warning' : 'accounting-row-state', text: status }))
-        if (!unknown && !sale.cancelReason && paid > 0 && paid < total) row.append(el('span', { className: 'accounting-row-remainder', text: `Осталось ${money(total - paid)}` }))
+        const source = `${sale.tableLabel} · ${names[sale.source] ?? sale.source}`
+        const title = el('span', { className: 'accounting-row-top' })
+        append(title, el('span', { className: 'accounting-row-title', text: sale.orderId ? `Заказ №${sale.displayNumber ?? sale.orderId}` : source }),
+          el('span', { className: sale.cancelReason || unknown || sale.disputeReason ? 'accounting-row-warning' : 'accounting-row-state', text: status }))
+        const sums = el('span', { className: 'accounting-row-totals' })
+        append(sums, el('span', { text: 'Начислено' }), el('strong', { text: unknown ? 'Сумма неизвестна' : money(total) }),
+          el('span', { text: 'Оплачено по учёту' }), el('strong', { text: money(paid) }))
+        if (!unknown && !sale.cancelReason && total > paid) append(sums, el('span', { text: 'Осталось' }), el('strong', { className: 'accounting-row-remainder', text: money(total - paid) }))
+        append(row, title, sale.orderId ? el('span', { className: 'accounting-row-meta', text: source }) : null,
+          el('span', { className: 'accounting-row-meta', text: `${reference(sale)} · ${accountingStamp(sale.createdAt, report.timezone, 'time')}` }),
+          sums, el('span', { className: 'accounting-row-open', text: 'Открыть продажу' }))
         group.rows.append(row)
       }
     }

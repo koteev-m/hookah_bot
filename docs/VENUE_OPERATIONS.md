@@ -1319,6 +1319,19 @@ transactional venue lock allow only one open accounting shift per venue.
   charge. Operational completion and accounting snapshots lock the same order. An approval that
   commits first is included in the bill and unpaid balance; if completion wins, approval is refused
   without a charge or successful decision record. Replaying an already approved request adds nothing.
+- В Mini App расчёт открывает конкретную продажу заказа: заведение, номер заказа,
+  стол или «Без стола», сумма учёта, зарегистрированные компоненты и остаток.
+  Наличные, карта, перевод и смешанная оплата используют существующие команды
+  PAY/PAY_SPLIT. Перед сохранением видны сумма текущей записи и будущий остаток,
+  а для частичной оплаты требуется действующее подтверждение. При неизвестном
+  результате повтор использует тот же запрос. Полная оплата не освобождает стол
+  и не завершает посещение. Запись учёта не выполняет списание, банковскую
+  сверку, фискализацию или возврат денег.
+- Из продажи открывается исходный заказ. Возврат из заказа использует
+  `accountingVenue`, `accountingShift`, `list` и `filter`, восстанавливая ту же
+  продажу. Из неё можно вернуться к прежнему списку или в заказ посещения
+  при наличии валидного hall-контекста. Данные оплаты относятся к одной
+  продаже независимо от числа отправок и компонентов оплаты.
 - Manual sale: existing active own-venue table, one or more menu/custom lines, integer quantity and
   RUB minor units. Menu name/price are snapshotted by the server at creation; editing a saved
   manual line is an explicit reasoned correction, never an implicit menu-price refresh. It creates
