@@ -592,16 +592,18 @@ export function mountVenueApp(options: VenueAppOptions) {
     const count = Number.isSafeInteger(value) && value > 0 ? value : 0
     conversationUnreadCount = count
     const messageLink = refs.content.querySelector<HTMLElement>('[data-owner-messages]')
-    if (messageLink) messageLink.setAttribute('aria-label', count > 0 ? `Переписки, непрочитанных: ${count}` : 'Переписки')
+    if (messageLink) messageLink.setAttribute('aria-label', count > 0 ? `Сообщения, непрочитанных: ${count}` : 'Сообщения')
     let badge = messageLink?.querySelector<HTMLElement>('.nav-unread-badge')
     if (messageLink && !badge) {
       badge = el('span', { className: 'nav-unread-badge' })
       messageLink.appendChild(badge)
     }
     if (badge) { badge.hidden = count === 0; badge.textContent = count > 99 ? '99+' : String(count) }
-    refs.moreUnreadBadge.hidden = true
+    refs.moreUnreadBadge.hidden = count === 0
     refs.moreUnreadBadge.textContent = count > 99 ? '99+' : String(count)
     refs.moreButton.setAttribute('aria-label', 'Ещё')
+    if (count > 0) refs.moreButton.setAttribute('aria-description', `Непрочитанных сообщений: ${count}`)
+    else refs.moreButton.removeAttribute('aria-description')
     refs.messagesUnreadBadge.hidden = count === 0
     refs.messagesUnreadBadge.textContent = count > 99 ? '99+' : String(count)
     refs.navButtons.messages.dataset.unreadCount = String(count)
@@ -830,11 +832,14 @@ export function mountVenueApp(options: VenueAppOptions) {
     conversationUnreadAbort = null
     if (!result.ok) {
       const link = refs.content.querySelector<HTMLElement>('[data-owner-messages]')
+      refs.moreUnreadBadge.textContent = '?'
+      refs.moreUnreadBadge.hidden = false
+      refs.moreButton.setAttribute('aria-description', 'Число непрочитанных не удалось обновить')
       if (link) {
         const badge = link.querySelector('.nav-unread-badge')
         if (badge) badge.textContent = '?'
         if (badge instanceof HTMLElement) badge.hidden = false
-        link.setAttribute('aria-label', 'Переписки, число непрочитанных не удалось обновить')
+        link.setAttribute('aria-label', 'Сообщения, число непрочитанных не удалось обновить')
       }
       return
     }
@@ -1082,7 +1087,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         }
         const groups: Array<[string, Array<[RouteName, string]>]> = [
           ['Работа', [
-            ['accounting', 'Учёт смены'], ['hall', 'Рабочий зал'], ['calls', 'Вызовы персонала'],
+            ['accounting', 'Учёт смены'], ['hall', 'Рабочий зал'], ['menu', 'Стоп-лист и меню'], ['calls', 'Вызовы персонала'],
             ['messages', 'Сообщения'], ['extensions', 'Запросы продления'],
             ['shifts', currentRole === 'STAFF' ? 'Мои смены' : 'График смен']
           ]],
@@ -1098,6 +1103,7 @@ export function mountVenueApp(options: VenueAppOptions) {
             if (!canAccessRoute(name)) continue
             const link = el('a', { className: 'venue-owner-action', text: label })
             link.href = `#/${name}`
+            if (name === 'messages') link.dataset.ownerMessages = 'true'
             links.append(link)
           }
           if (links.childElementCount) append(screenRoot, el('h3', { text: title }), links)
@@ -1515,15 +1521,18 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (owner && previousRoute.name !== route.name && (['dashboard', 'more', 'settings'].includes(previousRoute.name))) {
       ownerSectionOrigin = previousRoute.name === 'settings' && previousRoute.settingsSection ? `settings/${previousRoute.settingsSection}` : previousRoute.name
     }
-    const settingsActive = currentRole !== 'STAFF' && ['settings', 'hall-settings', 'menu', 'tables', 'staff', 'chat', 'promotions', 'guest-preview'].includes(route.name) && !(route.name === 'menu' && ownerSectionOrigin === 'dashboard')
+    const settingsActive = currentRole !== 'STAFF' && ['settings', 'hall-settings', 'menu', 'tables', 'staff', 'chat', 'promotions', 'guest-preview'].includes(route.name) && !(route.name === 'menu' && ['dashboard', 'more'].includes(ownerSectionOrigin))
     if (owner && settingsActive) refs.navButtons.settings.setAttribute('aria-current', 'page')
     if (owner && settingsActive) refs.navButtons.settings.dataset.active = 'true'
-    const homeActive = ['dashboard', 'hall', 'calls', 'messages', 'extensions', 'shifts'].includes(route.name) || (route.name === 'menu' && !settingsActive)
-    if (owner && homeActive && !(currentRole === 'STAFF' && route.name === 'shifts')) {
+    const workFromMore = ['menu', 'hall', 'calls', 'messages', 'extensions', 'shifts'].includes(route.name) &&
+      ownerSectionOrigin === 'more' && route.homeVenue == null
+    const homeActive = !workFromMore && (['dashboard', 'hall', 'calls', 'messages', 'extensions', 'shifts'].includes(route.name) ||
+      route.name === 'menu' && ownerSectionOrigin === 'dashboard')
+    if (owner && homeActive) {
       refs.navButtons.dashboard.setAttribute('aria-current', 'page')
       refs.navButtons.dashboard.dataset.active = 'true'
     }
-    const moreActive = settingsActive || ['more', 'my-profile', 'ownership', 'accounting', 'stats', 'feedback', 'subscription', 'support'].includes(route.name) || (currentRole === 'STAFF' && ['my-profile', 'tables', 'settings', 'chat'].includes(route.name))
+    const moreActive = settingsActive || workFromMore || ['more', 'my-profile', 'ownership', 'accounting', 'stats', 'feedback', 'subscription', 'support'].includes(route.name) || (currentRole === 'STAFF' && ['my-profile', 'tables', 'settings', 'chat'].includes(route.name))
     refs.moreButton.dataset.active = String(moreActive)
     if (moreActive) refs.moreButton.setAttribute('aria-current', 'page')
     else refs.moreButton.removeAttribute('aria-current')
@@ -1565,11 +1574,13 @@ export function mountVenueApp(options: VenueAppOptions) {
     updateDraftNotice()
     setConversationUnreadCount(conversationUnreadCount)
     const showOverviewBack = route.homeVenue != null && route.homeVenue === selectedVenueId && route.name !== 'order'
+    const manualBookingBack = showOverviewBack && route.name === 'hall' && canAccessRoute('bookings')
+      && refs.content.querySelector('.hall-manual-screen') != null
     const workspaceBack = route.name === 'hall' && selectedVenueId != null
       && hallWorkspaceBack(new URLSearchParams(window.location.hash.split('?')[1] ?? ''), selectedVenueId)
     const settlementBack = route.name === 'accounting'
       ? hallSettlementBack(new URLSearchParams(window.location.hash.split('?')[1] ?? '')) : null
-    if (owner && !workspaceBack && (showOverviewBack || !['dashboard', 'orders', 'order', 'more', 'ownership', 'guest-preview', 'hall-settings'].includes(route.name) && (route.name !== 'settings' || route.settingsSection))) {
+    if (owner && !workspaceBack && !manualBookingBack && (showOverviewBack || !['dashboard', 'orders', 'order', 'more', 'ownership', 'guest-preview', 'hall-settings'].includes(route.name) && (route.name !== 'settings' || route.settingsSection))) {
       const back = el('button', { className: 'button-secondary', text: settlementBack?.label ??
         ((route.name === 'bookings' || route.name === 'calls') && tableBackTarget(route) ? '← К столу'
           : showOverviewBack ? '← К обзору'

@@ -8,6 +8,7 @@ import { EVENT_CAPACITY, VenueEventLedger, VenueLedgerBusyError, VenueLedgerCapa
 const POLL_MS = 15000
 export type VenueMonitor = {
   subscribe: (listener: (snapshot: DashboardSnapshot | null, stale: boolean) => void) => () => void
+  setCompact: (compact: boolean) => void
   refresh: () => void
   refreshAfterChange: () => void
   dispose: () => void
@@ -64,7 +65,17 @@ export function mountVenueEventMonitor(options: {
 
   const panel = el('section', { className: 'venue-alerts' })
   panel.setAttribute('aria-label', 'Оперативные события')
-  const heading = el('button', { className: 'button-secondary', text: 'Требуют внимания: —' })
+  const heading = el('button', { className: 'button-secondary' })
+  let compact = false
+  let attentionLabel = 'Требуют внимания: —'
+  const paintHeading = () => {
+    heading.textContent = compact ? 'События и звук' : attentionLabel
+    if (compact) heading.setAttribute('aria-description', attentionLabel)
+    else heading.removeAttribute('aria-description')
+  }
+  paintHeading()
+  const resumeSound = el('button', { className: 'button-secondary venue-alert-resume', text: 'Разрешить звук' })
+  resumeSound.hidden = true
   heading.setAttribute('aria-haspopup', 'dialog')
   const connection = el('p', { className: 'venue-alert-status', text: 'Обновление событий…' })
   connection.setAttribute('role', 'status')
@@ -105,7 +116,7 @@ export function mountVenueEventMonitor(options: {
   dialogConnection.textContent = connection.textContent
   heading.onclick = () => { if (!dialog.open) dialog.showModal() }
   list.addEventListener('click', event => { if ((event.target as Element).closest('a')) dialog.close() })
-  append(panel, heading, soundState, connection, dialog)
+  append(panel, heading, resumeSound, soundState, connection, dialog)
   root.replaceChildren(panel)
 
   const persistPreferences = () => {
@@ -124,6 +135,8 @@ export function mountVenueEventMonitor(options: {
     soundState.dataset.normal = String(hasLocks && !coordinationProblem && !audioProblem &&
       (!sound || volume === 0 || audio?.state === 'running'))
     dialogSound.textContent = soundState.textContent
+    resumeSound.hidden = !hasLocks || volume === 0 || Boolean(coordinationProblem) ||
+      !(audioProblem || sound && audio?.state !== 'running')
   }
   const foreground = () => active && !document.hidden && navigator.onLine
   const currentIdentity = () => getTelegramContext().telegramUserId === telegram.telegramUserId
@@ -182,6 +195,14 @@ export function mountVenueEventMonitor(options: {
     persistPreferences(); paintAudio()
     if (sound && snapshot?.attentionComplete) await consume(snapshot)
   }
+  resumeSound.onclick = async () => {
+    if (await tone(true)) {
+      sound = hasLocks
+      audioMessage = 'Звук включён на этом устройстве.'
+      persistPreferences(); paintAudio()
+      if (sound && snapshot?.attentionComplete) await consume(snapshot)
+    }
+  }
   testButton.onclick = async () => {
     if (await tone(true)) { audioMessage = sound ? 'Проверка звука выполнена. Звук включён.' : 'Проверка звука выполнена. Автоматический звук выключен.'; paintAudio() }
   }
@@ -201,7 +222,8 @@ export function mountVenueEventMonitor(options: {
   }
   let lastListSignature = ''
   const paintList = () => {
-    heading.textContent = `Требуют внимания: ${uncertain ? 'неизвестно' : snapshot && !snapshot.attentionComplete ? `≥${snapshot.attentionTotalAtLeast}` : snapshot?.attention.length ?? '—'}`
+    attentionLabel = `Требуют внимания: ${uncertain ? 'неизвестно' : snapshot && !snapshot.attentionComplete ? `≥${snapshot.attentionTotalAtLeast}` : snapshot?.attention.length ?? '—'}`
+    paintHeading()
     const signature = JSON.stringify([uncertain, snapshot?.attention, muted])
     if (signature === lastListSignature) {
       list.querySelectorAll<HTMLAnchorElement>('a[data-wait-since]').forEach(link => {
@@ -396,6 +418,7 @@ export function mountVenueEventMonitor(options: {
   activeDispose = dispose
   return {
     subscribe(listener) { listeners.add(listener); listener(snapshot, uncertain); return () => { listeners.delete(listener) } },
+    setCompact(value) { compact = value; paintHeading() },
     refresh: refreshNow, refreshAfterChange, dispose
   }
 }
