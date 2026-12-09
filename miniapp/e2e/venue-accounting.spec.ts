@@ -5,8 +5,9 @@ import draftCommands from './fixtures/accounting-first-draft-commands.json' with
 import type { AccountingCommand, AccountingReport, AccountingSale } from '../src/shared/api/accounting'
 
 test.use({ viewport: { width: 390, height: 844 } })
+const manualSaleId = 'manual:one'
 const sale = (): AccountingSale => ({
-  id: 'manual:one', tableId: 11, tableLabel: 'Стол 1', source: 'MANUAL', orderId: null, displayNumber: null,
+  id: manualSaleId, tableId: 11, tableLabel: 'Стол 1', source: 'MANUAL', orderId: null, displayNumber: null,
   orderClosed: true, createdAt: '2026-11-07T20:55:00Z', currency: 'RUB', version: 1, cancelReason: null, disputeReason: null,
   originalPayableMinor: null, issue: null, payments: [],
   lines: [{ id: 'line-one', name: 'Чай', qty: 1, unitPriceMinor: 10000, menuItemId: null, source: 'MANUAL', tabId: null,
@@ -158,7 +159,7 @@ test('gift requires reason and menu amount is sent in integer minor units', asyn
 
 test('manager records mixed payments and confirms frozen report hash before close', async ({ page }) => {
   const api = await fixture(page, 'MANAGER', [sale()])
-  await openAccountingSale(page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол 1 · Вручную/ }))
+  await openAccountingSale(page.locator(`.accounting-sales [data-sale-id="${manualSaleId}"]`))
   await page.getByLabel('Частичная оплата', { exact: true }).check()
   await page.getByLabel('Получено, ₽').fill('40.00')
   await page.getByLabel('Подтверждаю частичную оплату:', { exact: false }).check()
@@ -184,12 +185,17 @@ test('unfinished digital order explains prerequisite and cannot record an assume
   await openAccountingSale(page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол 1 · Mini App/ }))
   await expect(page.getByText(/Завершение заказа само по себе не подтверждает/)).toBeVisible()
   await expect(page.getByRole('button', { name: /^Записать .* (наличными|картой|переводом)$/ })).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Открыть заказ №7' })).toHaveAttribute('href', '#/order/31')
+  const href = await page.getByRole('link', { name: 'Открыть заказ №7', exact: true }).getAttribute('href')
+  const [hash, query] = href?.split('?') ?? []
+  expect(hash).toBe('#/order/31')
+  expect([...new URLSearchParams(query).entries()].sort()).toEqual([
+    ['accountingShift', '1'], ['accountingVenue', '1'], ['filter', 'all'], ['list', 'sales']
+  ])
 })
 
 test('revoked access reports denial and does not claim successful payment', async ({ page }) => {
   const api = await fixture(page, 'STAFF', [sale()])
-  await openAccountingSale(page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол 1 · Вручную/ }))
+  await openAccountingSale(page.locator(`.accounting-sales [data-sale-id="${manualSaleId}"]`))
   await expect(page.getByRole('button', { name: /^Записать .* (наличными|картой|переводом)$/ })).toBeVisible()
   api.deny()
   await page.getByRole('button', { name: /^Записать .* (наличными|картой|переводом)$/ }).click()
@@ -199,7 +205,7 @@ test('revoked access reports denial and does not claim successful payment', asyn
 
 test('stale persisted editor cannot silently overwrite another operator correction', async ({ page }) => {
   const api = await fixture(page, 'STAFF', [sale()])
-  await openAccountingSale(page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол 1 · Вручную/ }))
+  await openAccountingSale(page.locator(`.accounting-sales [data-sale-id="${manualSaleId}"]`))
   await page.getByRole('button', { name: 'Исправить продажу', exact: true }).click()
   await page.getByLabel('Название', { exact: true }).fill('Старый черновик')
   api.reports.get(1)!.sales[0].version = 2
@@ -216,7 +222,8 @@ test('real serialized HTTP contract displays 100 rubles and records partial and 
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   const api = await fixture(page, 'STAFF', [], true)
-  const saleButton = page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол 1 · Вручную/ })
+  const saleButton = page.locator(`.accounting-sales [data-sale-id="${httpContract.created.sales[0].id}"]`)
+  await expect(saleButton.locator('.accounting-row-title')).toHaveText('Стол 1 · Запись совершённой продажи')
   await expect(saleButton).toContainText('100,00')
   await page.screenshot({ path: info.outputPath('sales-list.png'), fullPage: true })
   await openAccountingSale(saleButton)

@@ -8,8 +8,10 @@ function sales(count: number): AccountingSale[] {
 }
 function report(items: AccountingSale[]): AccountingReport {
   const paid = items.reduce((n, s) => n + salePaid(s), 0), accrued = items.reduce((n, s) => n + salePayable(s), 0)
+  const receipts = items.flatMap(sale => sale.payments).filter(payment => !payment.voidReason)
+  const method = (name: string) => receipts.filter(payment => payment.method === name).reduce((sum, payment) => sum + payment.amountMinor, 0)
   return { shiftId: 1, venueId: 1, status: 'OPEN', timezone: 'Europe/Moscow', openedAt: '2026-11-13T00:00:00Z', closedAt: null, currency: 'RUB', sales: items,
-    totals: { salesCount: items.filter(s => !s.cancelReason).length, ordersCount: 0, grossMinor: accrued, discountMinor: 0, giftMinor: 0, accruedMinor: accrued, paidMinor: paid, unpaidMinor: accrued - paid, cashMinor: paid, cardMinor: 0, transferMinor: 0 },
+    totals: { salesCount: items.filter(s => !s.cancelReason).length, ordersCount: items.filter(s => s.orderId !== null && !s.cancelReason).length, grossMinor: accrued, discountMinor: 0, giftMinor: 0, accruedMinor: accrued, paidMinor: paid, unpaidMinor: accrued - paid, cashMinor: method('CASH'), cardMinor: method('CARD'), transferMinor: method('TRANSFER') },
     byTable: [{ label: 'Стол 1', qty: items.length, accruedMinor: accrued }], byItem: [{ label: 'Чай', qty: items.length, accruedMinor: accrued }], bySource: [{ label: 'MANUAL', qty: items.length, accruedMinor: accrued }], unpaidSaleIds: items.filter(s => salePaid(s) < salePayable(s)).map(s => s.id), disputedSaleIds: items.filter(s => s.issue || s.disputeReason).map(s => s.id), reportHash: 'sections-authoritative-hash' }
 }
 async function fixture(page: Page, options: { count?: number; items?: AccountingSale[]; role?: string; empty?: boolean; history?: number; width?: number } = {}) {
@@ -25,13 +27,20 @@ async function fixture(page: Page, options: { count?: number; items?: Accounting
   await page.route('**/api/**', async route => {
     const req = route.request(), url = new URL(req.url())
     if (!url.pathname.startsWith('/api/')) return route.fallback()
-    if (url.pathname === '/api/venue/me') return route.fulfill({ json: { userId: 105, venues: [1, 2].map(venueId => ({ venueId, venueName: `Заведение ${venueId}`, venueStatus: 'PUBLISHED', role: options.role ?? 'OWNER', permissions: ['MENU_VIEW', 'TABLE_VIEW'] })) } })
+    if (url.pathname === '/api/venue/me') return route.fulfill({ json: { userId: 105, venues: [1, 2].map(venueId => ({ venueId, venueName: `Заведение ${venueId}`, venueStatus: 'PUBLISHED', role: options.role ?? 'OWNER', permissions: ['MENU_VIEW', 'TABLE_VIEW', 'ORDER_QUEUE_VIEW'] })) } })
     if (url.pathname === '/api/venue/tables') return route.fulfill({ json: { tables: [{ tableId: 11, tableNumber: 1, tableLabel: 'Стол 1', isActive: true }] } })
     if (url.pathname === '/api/venue/menu') return route.fulfill({ json: { venueId: 1, categories: [] } })
+    if (url.pathname === '/api/venue/orders/31') return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND' } } })
     if (!url.pathname.includes('/accounting')) return route.fulfill({ json: { unreadCount: 0, calls: [], items: [], linked: false } })
     if (req.method() === 'POST') { commands.push(req.postDataJSON()); return route.fulfill({ status: 500, json: { error: { code: 'INTERNAL_ERROR', message: 'Результат неизвестен' } } }) }
     gets.push(url.pathname + url.search)
     if (failure) return route.fulfill({ status: failure, json: { error: { code: failure === 403 ? 'FORBIDDEN' : 'INTERNAL_ERROR' } } })
+    if (url.pathname.endsWith('/sale-history')) {
+      const older = url.searchParams.has('beforeId')
+      return route.fulfill({ json: { events: [{ id: older ? '1' : '20', action: older ? 'CREATE' : 'VOID_PAYMENT',
+        recordedAt: at, before: older ? null : { accruedMinor: 99000, paidMinor: 99000 },
+        after: { accruedMinor: 99000, paidMinor: 40000 } }], nextBeforeId: older ? null : '20' } })
+    }
     const id = /accounting\/(\d+)$/.exec(url.pathname)?.[1]
     if (id) return route.fulfill({ json: { ...report(sales(1)), shiftId: Number(id), status: 'CLOSED', closedAt: closed[0]?.closedAt } })
     const before = Number(url.searchParams.get('beforeShiftId')) || 901, history = options.role === 'STAFF' ? [] : closed.filter(s => s.id < before).slice(0, 20)
@@ -170,4 +179,53 @@ test('shift sections search caret disclosures and scroll survive non destructive
   await page.keyboard.press('Enter'); await expect(rows(page)).toHaveCount(40); await expect(page.getByRole('button', { name: 'Показать ещё', exact: true })).toBeFocused(); expect(await page.evaluate(() => scrollY)).toBe(scroll)
   expect(api.gets).toHaveLength(gets); expect(api.commands).toEqual([])
   await page.screenshot({ path: info.outputPath('desktop-light.png'), fullPage: true })
+})
+
+test('shift totals open matching payments and outstanding documents and preserve the return context', async ({ page }, info) => {
+  const [manual, order, open, voided] = sales(4)
+  order.id = 'order:31'; order.orderId = 31; order.displayNumber = 3; order.source = 'MIXED'
+  open.id = 'order:32'; open.orderId = 32; open.orderClosed = false; open.source = 'STAFF'
+  order.createdAt = '2026-11-14T20:00:00Z'
+  order.payments = [
+    { id: 'split-receipt-0001:CASH', method: 'CASH', amountMinor: 40000, recordedAt: '2026-11-14T22:00:00Z', voidReason: null },
+    { id: 'split-receipt-0001:CARD', method: 'CARD', amountMinor: 59000, recordedAt: '2026-11-14T22:00:00Z', voidReason: 'Неверный способ' }
+  ]
+  voided.payments = [{ id: 'full-void-receipt', method: 'TRANSFER', amountMinor: 99000, recordedAt: at, voidReason: 'Неверно' }]
+  const api = await fixture(page, { items: [manual, order, open, voided], width: 390 })
+  const summary = page.locator('.accounting-shift-summary')
+  await expect(summary).toContainText('Продаж за всю смену: 4')
+  await expect(summary.getByRole('button', { name: /^Получено по учёту: 400,00/u })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('shift-overview.png'), fullPage: true })
+  await summary.getByRole('button', { name: /^Получено по учёту:/u }).click()
+  const operations = page.locator('.accounting-shift-payments [data-payment-operation]')
+  await expect(operations).toHaveCount(1)
+  await expect(operations.first()).toContainText('Учтено по этому фильтру: 400,00')
+  await page.getByLabel('Дата записи оплаты', { exact: true }).selectOption('2026-11-15')
+  await expect(operations).toHaveCount(1)
+  await operations.first().getByRole('button', { name: /Открыть продажу/u }).click()
+  await page.getByText('История действий учёта', { exact: true }).click()
+  const timeline = page.locator('.accounting-sale-history')
+  await expect(timeline).toContainText('Запись оплаты исправлена')
+  await expect(timeline).toContainText('400,00')
+  await timeline.getByRole('button', { name: 'Показать ещё действий' }).click()
+  await expect(timeline).toContainText('Продажа записана')
+  await expect(timeline.getByRole('button', { name: 'Показать ещё действий' })).toBeHidden()
+  await page.screenshot({ path: info.outputPath('sale-history.png'), fullPage: true })
+  await page.getByRole('link', { name: 'Открыть заказ №3' }).click()
+  await expect(page).toHaveURL(/#\/order\/31\?/)
+  await page.getByRole('button', { name: 'Назад к продаже', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'Открыть заказ №3' })).toBeVisible()
+  await page.getByRole('button', { name: 'К отчёту', exact: true }).click()
+  await expect(page.getByLabel('Дата записи оплаты')).toHaveValue('2026-11-15')
+  await expect(operations).toHaveCount(1)
+  await summary.getByRole('button', { name: /^Обслуживаются:/u }).click()
+  await expect(rows(page)).toHaveCount(1)
+  await expect(rows(page).first()).toHaveAttribute('data-sale-id', 'order:32')
+  await summary.getByRole('button', { name: /^Осталось оплатить:/u }).click()
+  await expect(rows(page)).toHaveCount(4)
+  await page.getByText('Подробный итог текущей смены', { exact: true }).click()
+  await expect(page.locator('.accounting-shift-breakdown')).toContainText('Подтверждённые возвраты в учёте смены не регистрируются.')
+  await page.getByRole('button', { name: /^Наличные: 400,00/u }).click()
+  await expect(operations).toHaveCount(1)
+  expect(api.commands).toEqual([])
 })
