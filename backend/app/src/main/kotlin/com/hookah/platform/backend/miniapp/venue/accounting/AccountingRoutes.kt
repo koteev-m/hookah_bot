@@ -29,6 +29,19 @@ fun Route.accountingRoutes(repository: AccountingRepository) {
             val report = repository.detail(call.requireVenueId(), call.requireUserId(), shiftId)
             call.respond(accountingResponseJson.encodeToJsonElement(report))
         }
+        get("/{shiftId}/sale-history") {
+            val shiftId = call.parameters["shiftId"]?.toLongOrNull()?.takeIf { it > 0 } ?: throw InvalidInputException()
+            val saleId =
+                call.request.queryParameters["saleId"]
+                    ?.takeIf { it.matches(Regex("(?:order:[1-9][0-9]{0,18}|manual:[0-9a-f-]{36})")) }
+                    ?: throw InvalidInputException()
+            val beforeId =
+                call.request.queryParameters["beforeId"]?.let {
+                    it.toLongOrNull()?.takeIf { id -> id > 0 } ?: throw InvalidInputException()
+                }
+            val history = repository.saleHistory(call.requireVenueId(), call.requireUserId(), shiftId, saleId, beforeId)
+            call.respond(accountingResponseJson.encodeToJsonElement(history))
+        }
         post("/commands") {
             val report = repository.execute(call.requireVenueId(), call.requireUserId(), call.receive())
             call.respond(accountingResponseJson.encodeToJsonElement(report))

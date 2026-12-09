@@ -65,6 +65,7 @@
 | [`REPEAT-MANUAL-001`](#repeat-manual-001) | Repeat as Template Phase 1 | P1 | `BLOCKED_BY_ENVIRONMENT` | Repeat production-readiness remains open for environment-dependent parity/privacy/context scenarios; independent bounded development may continue. |
 | [`CATALOG-SEARCH-MANUAL-001`](#catalog-search-manual-001) | Catalog Search and Filter Phase 1 | P2 | `BLOCKED_BY_ENVIRONMENT` | Does not block the current MVP/release; required before catalog pagination, ranking, map/geo or a large pilot rollout. |
 | [`STAFF-IDENTITY-MANUAL-001`](#staff-identity-manual-001) | Staff Identity create-from-member free-account scenario | P2 | `BLOCKED_BY_ENVIRONMENT` | Non-blocking coverage gap only; Identity Linking remains `DONE / MVP / STAGING-SMOKE-PASSED`. |
+| [`HT-VENUE-SHIFT-SALES-MVP-01`](#ht-venue-shift-sales-mvp-01) | Итоги и история учёта смены | P1 | `PLANNED` | Проверка отчёта на iPhone после допуска кандидата. |
 
 ## Reused acceptance and specific remainders
 
@@ -97,6 +98,20 @@
 Для гостя проверить ближайшую бронь и переход к остальным, затем порядок блоков за столом,
 доступность корзины, возврат в меню после её восстановления и переход в текущий заказ. История оплаченного заказа и посещений
 повторно проверяется в [ORDER-CONTEXT-MANUAL-001](#order-context-manual-001).
+
+## HT-VENUE-SHIFT-SALES-MVP-01
+
+- **Статус** — `PLANNED`, технические проверки выполняются отдельно от реальной приёмки.
+- **На iPhone** — в тестовом заведении открыть смену с ручной продажей и цифровым
+  заказом с несколькими отправками. Сверить количество документов, обслуживаемые
+  заказы и начисления. Записать комбинированную частичную оплату и исправить один
+  компонент. Сверить «Получено», способ, остаток, исходный документ и историю действий.
+- **Период и доступ** — проверить время заведения через полночь, выбор даты продажи
+  и оплаты, возврат из заказа с прежними фильтрами, архив Owner/Manager и отказ
+  доступа Staff к закрытой смене и новой истории действий. Проверить изоляцию
+  второго заведения. Исправленная запись оплаты остаётся видна, подтверждённый
+  возврат не появляется. Зафиксировать SHA, роль, устройство и результат.
+  [Учёт смены](VENUE_OPERATIONS.md#учёт-смены--ht-venue-shift-sales-mvp-01-in-main-live-acceptance-open).
 
 ## HT-VENUE-HOME-ACTIVITY-UX-001
 

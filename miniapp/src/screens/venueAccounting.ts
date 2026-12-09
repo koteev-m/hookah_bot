@@ -3,7 +3,7 @@ import { accountingStamp, orderedSales, paymentOperations, venueDay, type Paymen
 import { accountingPaymentEditor, paymentNames, type PaymentDraft } from './accountingPaymentEditor'
 import { accountingTextReconciliation } from './accountingTextReconciliation'
 import { accountingSaleEditor, accountingDecimal as decimal, accountingMinor as minor, type LineDraft } from './accountingSaleEditor'
-import { accountingCommand, accountingReport, accountingState, linePayable, salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingSale, type AccountingShiftHeader } from '../shared/api/accounting'
+import { accountingCommand, accountingReport, accountingSaleHistory, accountingState, linePayable, salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingSale, type AccountingShiftHeader } from '../shared/api/accounting'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { venueGetMenu, venueGetTables } from '../shared/api/venueApi'
 import type { VenueAccessDto, VenueMenuCategoryDto, VenueTableDto } from '../shared/api/venueDtos'
@@ -17,7 +17,13 @@ type Draft = { version?: number; tableId: string; lines: LineDraft[]; reason: st
 type StoredCopy = { key: string; value: string }
 type StoredDraft = { draft: Draft; key: string; copies: StoredCopy[] }
 type PendingCommand = { body: AccountingCommand; draftCopies?: StoredCopy[]; draftKey?: string }
-const sourceNames: Record<string, string> = { MANUAL: 'Вручную', MINIAPP: 'Mini App', CHAT: 'Telegram', STAFF: 'Заказ персонала', MIXED: 'Смешанный заказ', SERVICE_CHARGE: 'Услуга в счёте' }
+const sourceNames: Record<string, string> = { MANUAL: 'Запись совершённой продажи', MINIAPP: 'Mini App', CHAT: 'Telegram', STAFF: 'Заказ персонала', MIXED: 'Смешанный заказ', SERVICE_CHARGE: 'Услуга в счёте' }
+const historyActions: Record<string, string> = {
+  CREATE: 'Продажа записана', EDIT: 'Продажа исправлена', PAY: 'Оплата записана',
+  PAY_SPLIT: 'Комбинированная оплата записана', VOID_PAYMENT: 'Запись оплаты исправлена',
+  CANCEL: 'Продажа отменена', DISPUTE: 'Запись отмечена спорной', RESOLVE: 'Спор разрешён',
+  RECONCILE_TEXT: 'Сумма сверена'
+}
 const money = (value: number) => formatPrice(value, 'RUB')
 function storageRead<T>(key: string): T | null { try { return JSON.parse(sessionStorage.getItem(key) ?? 'null') as T | null } catch { return null } }
 function storageWrite(key: string, value: unknown): boolean { try { sessionStorage.setItem(key, JSON.stringify(value)); return true } catch { return false } }
@@ -316,6 +322,44 @@ export function renderVenueAccountingScreen(options: Options) {
       submit: amountMinor => submit({ action: 'RECONCILE_TEXT', shiftId: report!.shiftId, saleId: sale.id, expectedVersion: sale.version, amountMinor, confirmationSource: draft.confirmationSource, reason: draft.reason }, copies) })
     content.append(editor.form)
   }
+  const saleHistory = (sale: AccountingSale, shift: AccountingReport) => {
+    const section = el('details', { className: 'card accounting-sale-history' })
+    const log = el('ol')
+    const status = el('p'); status.setAttribute('role', 'status')
+    let before: string | undefined
+    let loaded = false, pending = false
+    const more = button('Показать ещё действий', () => void read())
+    more.hidden = true
+    async function read() {
+      if (pending || disposed || denied || !currentActor()) return
+      pending = true; more.disabled = true; status.textContent = 'Загружаем историю…'
+      const result = await accountingSaleHistory(backendUrl, venueId, shift.shiftId, sale.id, deps, abort.signal, before)
+      pending = false; more.disabled = false
+      if (disposed || denied || !section.isConnected) return
+      if (!currentActor() || (!result.ok && [401, 403].includes(result.error.status))) { loseAccess(); return }
+      if (!result.ok) {
+        status.textContent = 'Не удалось загрузить историю.'
+        more.textContent = 'Повторить загрузку истории'; more.hidden = false
+        return
+      }
+      loaded = true
+      for (const event of result.data.events) {
+        const label = historyActions[event.action]
+        if (!label) continue
+        const item = el('li', { text: `${date(event.recordedAt, shift.timezone)} · ${label}` })
+        const amounts = (value: typeof event.before) => value
+          ? `начислено ${value.accruedMinor === null ? 'не определено' : money(value.accruedMinor)}, получено по учёту ${money(value.paidMinor)}`
+          : 'данные недоступны'
+        if (event.before || event.after) item.append(el('p', { text: event.action === 'CREATE' ? amounts(event.after) : `До: ${amounts(event.before)}. После: ${amounts(event.after)}.` }))
+        log.append(item)
+      }
+      status.textContent = log.children.length ? '' : 'Для этой продажи нет записанных действий учёта.'
+      before = result.data.nextBeforeId ?? undefined
+      more.textContent = 'Показать ещё действий'; more.hidden = before === undefined
+    }
+    section.ontoggle = () => { if (section.open && !loaded) void read() }
+    return append(section, el('summary', { text: 'История действий учёта' }), status, log, more)
+  }
   const detail = (sale: AccountingSale) => {
     const box = el('section', { className: 'card' })
     if (sale.orderId && query.get('hallVenue') === String(venueId) && query.get('hallVisitId')) {
@@ -341,7 +385,9 @@ export function renderVenueAccountingScreen(options: Options) {
       if (!sale.cancelReason && remaining === 0) box.append(el('p', { className: 'accounting-settled', text: salePayable(sale) === 0 && salePaid(sale) === 0 ? 'Оплата не требуется' : 'Оплачено полностью' }))
     }
     if (sale.orderId) {
-      const link = el('a', { text: `Открыть заказ №${sale.displayNumber ?? sale.orderId}` }); link.href = `#/order/${sale.orderId}`; box.appendChild(link)
+      const link = el('a', { text: `Открыть заказ №${sale.displayNumber ?? sale.orderId}` })
+      const returnScope = new URLSearchParams({ accountingVenue: String(venueId), accountingShift: String(report!.shiftId), list: listMode, filter: salesFilter })
+      link.href = `#/order/${sale.orderId}?${returnScope}`; box.appendChild(link)
       append(box, el('p', { text: `${sale.originalPayableMinor == null ? 'Исходная расчётная сумма не подтверждена.' : `${sale.sourceWarning || sale.textReconciliation?.originalSourceWarning ? 'Известная часть исходного счёта' : 'Исходный счёт'}: ${money(sale.originalPayableMinor)}.`} Изменения журнала не меняют счёт гостя.` }))
     }
     if (sale.textReconciliation) append(box, el('p', { text: `Сверка записана: подтверждённый неразнесённый итог ${money(sale.textReconciliation.confirmedAccruedMinor)}. Состав, полные скидки и подарки не установлены.` }), el('p', { text: `Основание: ${sale.textReconciliation.confirmationSource}. Причина: ${sale.textReconciliation.reason}. ${date(sale.textReconciliation.recordedAt, report!.timezone)}` }))
@@ -358,6 +404,7 @@ export function renderVenueAccountingScreen(options: Options) {
     operations.forEach(operation => paymentHistory.append(paymentBlock(sale, operation, editable)))
     if (!operations.length) paymentHistory.append(el('p', { text: 'По этой продаже оплата ещё не записана.' }))
     content.append(paymentHistory)
+    if (access.role === 'OWNER' || access.role === 'MANAGER') content.append(saleHistory(sale, report!))
     if (editable && !sale.cancelReason) {
       if (remaining > 0) {
         const key = `${scope}:draft:${report!.shiftId}:payment:${sale.id}`
@@ -421,10 +468,28 @@ export function renderVenueAccountingScreen(options: Options) {
         shift.append(el('p', { className: 'muted', text: 'Счётчики не включают отменённые продажи. Смена охватывает всё время с открытия, даже несколько дат.' }))
         if (report.sales.some(s => !venueDay(s.createdAt, report!.timezone))) shift.append(el('p', { className: 'muted', text: 'Записи без достоверной даты видны отдельно и не включены в счётчик за сегодня.' }))
       }
+      let drill: ((mode: ShiftView['mode'], filter: string) => void) | undefined
+      const incomplete = report.sales.some(s => !s.cancelReason && (s.issue || s.sourceWarning))
       const primary = el('dl', { className: 'accounting-totals accounting-primary-totals' })
-      for (const [label, value] of [['Сумма продаж', report.totals.accruedMinor], ['Получено по учёту', report.totals.paidMinor], ['Осталось оплатить', report.totals.unpaidMinor]] as const) append(primary, el('dt', { text: label }), el('dd', { text: money(value) }))
+      for (const [label, value, mode, filter] of [
+        ['Сумма продаж', report.totals.accruedMinor, 'sales', 'recognized'],
+        ['Получено по учёту', report.totals.paidMinor, 'payments', 'active'],
+        ['Осталось оплатить', report.totals.unpaidMinor, 'sales', 'outstanding']
+      ] as const) {
+        const amount = label !== 'Получено по учёту' && incomplete
+          ? value === 0 ? 'Не определено' : `Известно ${money(value)}`
+          : money(value)
+        const action = button(amount, () => drill?.(mode, filter))
+        action.setAttribute('aria-label', `${label}: ${amount}. Открыть записи`)
+        action.hidden = Boolean(selectedSale || view)
+        append(primary, el('dt', { text: label }), append(el('dd'), action, action.hidden ? el('span', { text: amount }) : null))
+      }
+      if (report.status === 'OPEN' && !selectedSale && !view) {
+        const active = report.sales.filter(s => s.orderId !== null && !s.orderClosed && !s.cancelReason).length
+        shift.append(button(`Обслуживаются: ${active}`, () => drill?.('sales', 'open')))
+      }
       shift.append(primary)
-      shift.append(el('p', { className: 'muted', text: 'Сумма — после скидок и подарков. Получено — записи сотрудника, не банковская сверка.' }))
+      shift.append(el('p', { className: 'muted', text: 'Сумма включает учтённые открытые заказы и учитывает скидки и подарки. Оплаты указаны по записям сотрудника. Банковская сверка недоступна.' }))
       content.append(shift)
       if (report.unpaidSaleIds.length || report.disputedSaleIds.length || report.sales.some(s => s.issue || s.sourceWarning)) content.append(el('p', { className: 'accounting-attention', text: `Не оплачены полностью: ${report.unpaidSaleIds.length} · Спорных: ${report.disputedSaleIds.length} · Требуют сверки суммы: ${report.sales.filter(s => s.issue || s.sourceWarning).length}. Эти записи сохранены в списке.` }))
       if (report.status === 'CLOSED') content.append(el('p', { text: 'Сохранённый итог. Редактирование финансовых записей закрытой смены запрещено.' }))
@@ -450,11 +515,21 @@ export function renderVenueAccountingScreen(options: Options) {
       const summary = el('section', { className: 'accounting-shift-totals' })
       summary.dataset.accountingSection = 'totals'
       const more = el('details', { className: 'card accounting-shift-breakdown' }); more.open = state.totalsOpen; more.ontoggle = () => { state.totalsOpen = more.open; saveView() }; more.append(el('summary', { text: report.status === 'OPEN' ? 'Подробный итог текущей смены' : 'Итог закрытой смены' }), el('p', { text: `Цифровых заказов: ${t.ordersCount}` }))
+      more.append(el('p', { text: 'Период итогов — вся выбранная смена по времени заведения. Дата продажи — дата исходной записи, дата оплаты — время её регистрации.' }))
+      more.append(el('p', { text: 'Подтверждённые возвраты в учёте смены не регистрируются. Исправленная запись оплаты сохраняется в истории учёта.' }))
       const detailMetrics = el('dl', { className: 'accounting-totals' })
-      for (const [label, value] of [['Стоимость позиций', t.grossMinor], ['Скидки', t.discountMinor], ['Подарки / бесплатно', t.giftMinor], ['Наличные', t.cashMinor], ['Карты', t.cardMinor], ['Переводы', t.transferMinor]] as const) append(detailMetrics, el('dt', { text: label }), el('dd', { text: money(value) }))
+      for (const [label, value] of [['Стоимость позиций', t.grossMinor], ['Скидки', t.discountMinor], ['Подарки / бесплатно', t.giftMinor]] as const) append(detailMetrics, el('dt', { text: label }), el('dd', { text: money(value) }))
       if (t.financialDetailIncomplete) { append(detailMetrics, el('dt', { text: 'Сверено без товарной расшифровки' }), el('dd', { text: money(t.unallocatedAccruedMinor ?? 0) })); summary.append(el('p', { text: 'Начисления включают подтверждённые неразнесённые итоги. Полнота товарной детализации не подтверждена.' })) }
-      more.append(detailMetrics)
-      for (const [label, rows] of [['По столам', report.byTable], ['По позициям', report.byItem], ['По источникам', report.bySource]] as const) {
+      for (const [label, value, filter] of [['Наличные', t.cashMinor, 'CASH'], ['Карты', t.cardMinor, 'CARD'], ['Переводы', t.transferMinor, 'TRANSFER']] as const) {
+        const action = button(money(value), () => drill?.('payments', filter))
+        action.setAttribute('aria-label', `${label}: ${money(value)}. Открыть записи`)
+        append(detailMetrics, el('dt', { text: label }), append(el('dd'), action))
+      }
+      if (t.salesCount > 0 && !report.sales.some(sale => !sale.cancelReason && (sale.issue || sale.sourceWarning))) {
+        append(detailMetrics, el('dt', { text: 'Средняя сумма продажи' }), el('dd', { text: `${money(Math.round(t.accruedMinor / t.salesCount))} · ${t.salesCount} неотменённых записей` }))
+      }
+      more.append(detailMetrics, button('Показать исправленные записи оплат', () => drill?.('payments', 'void')))
+      for (const [label, rows] of [['По столам', report.byTable], ['По позициям', report.byItem], ['По источникам позиций', report.bySource]] as const) {
         const section = el('details'); section.append(el('summary', { text: label }))
         rows.forEach(row => section.append(el('p', { text: row.label === 'TEXT_CONFIRMED_UNALLOCATED' ? `Сверено без товарной расшифровки · ${money(row.accruedMinor)}` : `${sourceNames[row.label] ?? row.label} · ${row.qty} · ${money(row.accruedMinor)}` }))); more.append(section)
       }
@@ -465,7 +540,7 @@ export function renderVenueAccountingScreen(options: Options) {
         },
         openSale: (id, operation) => { state.returnSale = id; state.returnOperation = operation; navigate({ sale: id }) }
       })
-      entries.dataset.accountingSection = 'entries'; content.append(entries)
+      drill = entries.drill; content.append(entries.section)
     }
     if (access.role !== 'STAFF') {
       const state = restoreView()
