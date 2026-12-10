@@ -1,3 +1,4 @@
+import { guestCount } from '../shared/ui/guestCount'
 import { hallRead, tableStateLabel, venueDate, type HallState, type HallTable, type TableBooking } from '../shared/api/seating'
 import type { AttentionEvent, DashboardSnapshot } from '../shared/api/venueDashboardApi'
 import { venueAttentionHref } from '../shared/venueEventMonitor'
@@ -11,8 +12,9 @@ export type VenueHomePosition = {
   scroll?: number
   eventFilter?: string
   queueExpanded?: boolean
+  unassignedExpanded?: boolean
   expandedTableEvents?: Set<number>
-  tableFilter?: 'occupied' | 'all'
+  tableFilter?: 'occupied' | 'free' | 'all'
 }
 
 type Options = {
@@ -155,7 +157,7 @@ export function buildVenueHomeTables(options: Options) {
   const tableModes = el('div', { className: 'venue-home-table-modes' })
   tableModes.setAttribute('role', 'group')
   tableModes.setAttribute('aria-label', 'Показать столы')
-  const tableModeButtons = ([['occupied', 'Занятые'], ['all', 'Все столы']] as const).map(([mode, label]) => {
+  const tableModeButtons = ([['occupied', 'Занятые'], ['free', 'Свободные'], ['all', 'Все столы']] as const).map(([mode, label]) => {
     const control = el('button', { className: 'button-secondary button-small', text: label })
     control.type = 'button'
     control.title = label
@@ -181,15 +183,27 @@ export function buildVenueHomeTables(options: Options) {
   const emptyText = el('p')
   const showAll = el('button', { className: 'button-secondary', text: 'Показать все столы' })
   showAll.type = 'button'
-  showAll.onclick = () => { position.tableFilter = 'all'; display() }
+  showAll.onclick = () => {
+    position.tableFilter = 'all'
+    display()
+    tableModeButtons.find(({ mode }) => mode === 'all')?.control.focus({ preventScroll: true })
+  }
   append(empty, emptyText, showAll)
   const unassigned = el('section', { className: 'card venue-home-unassigned' })
   const unassignedList = el('div', { className: 'venue-home-events' })
-  append(unassigned, el('h3', { text: 'Брони без стола' }), unassignedList)
+  const moreUnassigned = el('button', { className: 'button-secondary' })
+  moreUnassigned.type = 'button'
+  unassignedList.id = 'venue-home-unassigned-bookings'
+  moreUnassigned.setAttribute('aria-controls', unassignedList.id)
+  moreUnassigned.onclick = () => {
+    position.unassignedExpanded = !position.unassignedExpanded
+    display()
+  }
+  append(unassigned, el('h3', { text: 'Брони без стола' }), unassignedList, moreUnassigned)
   const loose = el('section', { className: 'card venue-home-loose' })
   const looseList = el('div', { className: 'venue-home-events' })
   append(loose, el('h3', { text: 'События вне списка столов' }), looseList)
-  append(controls, hallChoice, tableModes, scheme)
+  append(controls, hallChoice, scheme, tableModes)
   if (canViewHall) append(area, title, status, controls, map, empty, grid, unassigned)
   area.append(loose)
   controls.hidden = map.hidden = empty.hidden = unassigned.hidden = loose.hidden = true
@@ -203,7 +217,12 @@ export function buildVenueHomeTables(options: Options) {
   const more = el('button', { className: 'button-secondary' }); more.type = 'button'
   const upcoming = el('section', { className: 'venue-home-upcoming' })
   const upcomingList = el('div')
-  append(upcoming, el('h2', { text: 'Ближайшие подтверждённые брони' }), upcomingList)
+  const upcomingHeading = el('div', { className: 'venue-home-overview-heading venue-home-upcoming-heading' })
+  const allBookings = el('a', { className: 'venue-home-bookings-all', text: 'Все' })
+  allBookings.href = venueHomeHref('#/bookings', venueId)
+  allBookings.setAttribute('aria-label', 'Все брони')
+  append(upcomingHeading, el('h2', { text: 'Ближайшие подтверждённые брони' }), allBookings)
+  append(upcoming, upcomingHeading, upcomingList)
   append(queue, filters, queueList, more)
   const paintQueue = stableList(queueList)
   const paintUpcoming = stableList(upcomingList)
@@ -233,6 +252,7 @@ export function buildVenueHomeTables(options: Options) {
   let request: AbortController | null = null
   let disposed = false
   let hallStatus = ''
+  let hallNeedsRefresh = false
   let disposePlan: ReturnType<typeof renderHallPlan> | null = null
   let planKey = ''
   let selectorKey = ''
@@ -241,13 +261,10 @@ export function buildVenueHomeTables(options: Options) {
   let initialHallReady = false
   let byTable = new Map<number, AttentionEvent[]>()
 
-  function bookingLink(booking: TableBooking, title: string | null, timezone: string) {
-    const date = venueDate(booking.scheduledAt, timezone)
-    const label = bookingDisplayLabel({ bookingId: booking.id, displayNumber: booking.displayNumber, scheduledAtDisplay: date })
-    const link = el('a', { text: [title, label, venueBookingStatusLabel(booking.status)].filter(Boolean).join(' · ') })
-    link.href = venueHomeHref(`#/bookings?bookingId=${booking.id}&bookingVenue=${venueId}`, venueId)
-    return link
-  }
+  const bookingHref = (id: number) => venueHomeHref(`#/bookings?bookingId=${id}&bookingVenue=${venueId}`, venueId)
+  const bookingReference = (booking: TableBooking) => positiveId(booking.displayNumber) ? `Бронь №${booking.displayNumber}` : `Бронь #${booking.id}`
+  const bookingIdentity = (booking: TableBooking, date: string, time: string) =>
+    bookingDisplayLabel({ bookingId: booking.id, displayNumber: booking.displayNumber, scheduledAtDisplay: `${date}, ${time}` })
 
   function eventTarget(event: AttentionEvent) {
     let href = venueAttentionHref(event)
@@ -311,6 +328,7 @@ export function buildVenueHomeTables(options: Options) {
     const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone, dateStyle: 'short' })
     const today = dayKey.format(now)
     const localTime = new Intl.DateTimeFormat('ru', { timeZone: timezone, timeStyle: 'short' })
+    const localDate = new Intl.DateTimeFormat('ru-RU', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' })
     const expanded = position.queueExpanded === true
     const labelCounts = new Map<string, number>()
     const queueRows = filtered.map(event => {
@@ -320,10 +338,7 @@ export function buildVenueHomeTables(options: Options) {
       if (event.kind === 'BOOKING_PENDING' && Number.isFinite(scheduled) && state) {
         parts.push(dayKey.format(scheduled) === today ? `Сегодня, ${localTime.format(scheduled)}`
           : venueDate(new Date(scheduled).toISOString(), timezone))
-        if (positiveId(booking?.partySize)) {
-          const form = plural.select(booking.partySize)
-          parts.push(`${booking.partySize} ${form === 'one' ? 'гость' : form === 'few' ? 'гостя' : 'гостей'}`)
-        }
+        if (positiveId(booking?.partySize)) parts.push(guestCount(booking.partySize))
       } else if (positiveId(event.tableNumber)) parts.push(`Стол №${event.tableNumber}`)
       else if (booking?.displayNumber) parts.push(`Бронь №${booking.displayNumber}`)
       else if (event.orderId) parts.push(`Заказ №${event.orderId}`)
@@ -364,6 +379,7 @@ export function buildVenueHomeTables(options: Options) {
     const partial = !snapshot?.attentionComplete
     const stale = snapshotStale || Boolean(hallStatus)
     const sampled = partial || stale
+    const availabilityStale = stale || hallNeedsRefresh
     const message = !state && request ? 'Загружаем состояние залов и столов…'
       : hallStatus || (state ? '' : snapshotStale ? 'Данные залов и столов недоступны. Обновите обзор.'
         : 'Залы и столы появятся после обновления обзора.')
@@ -373,7 +389,7 @@ export function buildVenueHomeTables(options: Options) {
     if (!state) empty.hidden = true
     let displayed: HallTable[] = []
     let hasPlan = false
-    let unassignedBookings: TableBooking[] = []
+    const unassignedBookings: TableBooking[] = []
     byTable = new Map()
     const looseEvents: AttentionEvent[] = []
     const known = new Set(state?.tables.map(table => table.id))
@@ -433,9 +449,22 @@ export function buildVenueHomeTables(options: Options) {
       if (!position.tableFilter) position.tableFilter = occupiedHall ? 'occupied' : 'all'
       for (const { mode, control } of tableModeButtons) control.setAttribute('aria-pressed', String(mode === position.tableFilter))
       const hallTables = state.tables.filter(table => selected ? table.hallId === selected.id : withoutHall(table))
-      displayed = position.tableFilter === 'occupied' ? hallTables.filter(table => table.seating != null) : hallTables
-      emptyText.textContent = position.tableFilter === 'occupied' ? 'В этом зале нет занятых столов.' : 'В этом зале пока нет столов.'
-      showAll.hidden = position.tableFilter !== 'occupied'
+      switch (position.tableFilter) {
+        case 'occupied':
+          displayed = hallTables.filter(table => table.seating != null)
+          emptyText.textContent = 'В этом зале нет занятых столов.'
+          break
+        case 'free':
+          displayed = availabilityStale ? [] : hallTables.filter(table => table.active === true && table.state === 'FREE' && table.seating === null)
+          emptyText.textContent = availabilityStale ? 'Свободные столы не подтверждены. Обновите обзор.' : 'В этом зале нет свободных столов.'
+          break
+        case 'all':
+          displayed = hallTables
+          emptyText.textContent = 'В этом зале пока нет столов.'
+          break
+      }
+      showAll.textContent = position.tableFilter === 'free' ? 'Показать все' : 'Показать все столы'
+      showAll.hidden = position.tableFilter === 'all'
       const planned = state.rules.usePlan && selected?.active && selected.planId ? selected : null
       hasPlan = planned != null && Boolean(position.plan)
       scheme.hidden = !planned
@@ -535,18 +564,62 @@ export function buildVenueHomeTables(options: Options) {
             append(details, summary, links)
             card.append(details)
           }
-          if (booking) card.append(bookingLink(booking, 'Ближайшая бронь', timezone))
+          if (booking) {
+            const start = Date.parse(booking.scheduledAt)
+            const time = localTime.format(start), date = localDate.format(start)
+            const label = venueBookingStatusLabel(booking.status)
+            const link = el('a', { className: 'venue-home-table-booking' })
+            link.href = bookingHref(booking.id)
+            link.dataset.eventType = 'bookings'
+            link.setAttribute('aria-label', `${bookingIdentity(booking, date, time)} · ${label}`)
+            link.setAttribute('aria-description', 'Ближайшая бронь стола')
+            const icon = el('span', { className: 'venue-event-icon' }); icon.setAttribute('aria-hidden', 'true')
+            const clock = el('time', { text: time }); clock.dateTime = booking.scheduledAt
+            const top = append(el('span', { className: 'venue-home-booking-top' }), icon, clock,
+              el('span', { text: bookingReference(booking) }))
+            append(link, top, el('span', { className: 'venue-home-booking-meta', text: date }),
+              el('span', { className: 'venue-home-booking-meta', text: label[0].toUpperCase() + label.slice(1) }))
+            card.append(link)
+          }
           return card
         }
       }
     }))
 
+    const compactBooking = (booking: TableBooking, metadata: string, className = '') => {
+      const start = Date.parse(booking.scheduledAt)
+      const time = localTime.format(start), date = localDate.format(start)
+      const guest = booking.guestName?.trim() || 'Гость'
+      const name = positiveId(booking.partySize) ? `${guest} · ${guestCount(booking.partySize)}` : guest
+      const label = venueBookingStatusLabel(booking.status)
+      const reference = bookingReference(booking)
+      return {
+        key: String(booking.id),
+        signature: JSON.stringify([time, date, name, metadata, reference, label]),
+        build() {
+          const link = el('a', { className: `venue-home-upcoming-row ${className}`.trim() })
+          link.href = bookingHref(booking.id)
+          link.setAttribute('aria-label', `${bookingIdentity(booking, date, time)} · ${name} · ${metadata}${className ? '' : ` · ${label}`}`)
+          const clock = el('time', { text: time })
+          clock.dateTime = booking.scheduledAt
+          const details = append(el('span', { className: 'venue-home-upcoming-copy' }), el('strong', { text: name }),
+            el('span', { className: 'venue-home-booking-meta', text: className ? `${reference} · ${metadata}` : `${metadata} · ${reference}` }))
+          return append(link, clock, details)
+        }
+      }
+    }
+
     unassigned.hidden = !unassignedBookings.length
-    paintUnassigned(unassignedBookings.map(booking => ({
-      key: String(booking.id),
-      signature: JSON.stringify([booking.id, booking.status, booking.scheduledAt, booking.displayNumber, state!.timezone]),
-      build() { return bookingLink(booking, 'Без назначенного стола', state!.timezone) }
-    })))
+    unassignedBookings.sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt) || a.id - b.id)
+    const unassignedExpanded = position.unassignedExpanded === true
+    moreUnassigned.hidden = unassignedBookings.length <= 3
+    moreUnassigned.setAttribute('aria-expanded', String(unassignedExpanded))
+    moreUnassigned.textContent = unassignedExpanded ? 'Свернуть список' : 'Показать все брони без стола'
+    paintUnassigned((unassignedExpanded ? unassignedBookings : unassignedBookings.slice(0, 3)).map(booking => {
+      const label = venueBookingStatusLabel(booking.status)
+      const date = localDate.format(Date.parse(booking.scheduledAt))
+      return compactBooking(booking, `${date} · ${label[0].toUpperCase() + label.slice(1)}`, 'venue-home-unassigned-row')
+    }))
     loose.hidden = !looseEvents.length
     paintLoose(looseEvents.map(event => ({ key: event.id, signature: JSON.stringify(event), build: () => eventLink(event, true) })))
 
@@ -554,10 +627,23 @@ export function buildVenueHomeTables(options: Options) {
       ? state.bookings.filter(booking => booking.status === 'CONFIRMED' && Date.parse(booking.scheduledAt) >= now)
         .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt)).slice(0, 5) : []
     upcoming.hidden = !confirmed.length
-    paintUpcoming(confirmed.map(booking => ({
-      key: String(booking.id), signature: JSON.stringify([booking, state!.timezone]),
-      build: () => bookingLink(booking, booking.guestName, state!.timezone)
-    })))
+    const upcomingRows: Parameters<typeof paintUpcoming>[0] = []
+    let previousDay = ''
+    for (const booking of confirmed) {
+      const start = Date.parse(booking.scheduledAt)
+      const day = dayKey.format(start), date = localDate.format(start)
+      if (day !== previousDay) {
+        previousDay = day
+        const heading = day === today ? `Сегодня, ${date}` : date
+        upcomingRows.push({ key: `day-${day}`, signature: heading,
+          build: () => el('h3', { className: 'venue-home-booking-day', text: heading }) })
+      }
+      const table = state?.tables.find(item => item.id === booking.tableId)
+      const assignment = booking.tableId === null ? 'Без стола'
+        : positiveId(table?.number) ? `Стол №${table.number}` : 'Стол не уточнён'
+      upcomingRows.push(compactBooking(booking, assignment))
+    }
+    paintUpcoming(upcomingRows)
 
     if (restore != null && snapshot && (!canViewHall || initialHallReady)) {
       const top = restore
@@ -584,12 +670,14 @@ export function buildVenueHomeTables(options: Options) {
     update(next: DashboardSnapshot | null, stale: boolean) {
       snapshot = next
       snapshotStale = stale
+      if (stale) hallNeedsRefresh = true
       events = next?.attention.filter(allow) ?? []
       if (!next) {
         request?.abort()
         request = null
         hall = null
         hallStatus = ''
+        hallNeedsRefresh = false
         lastSnapshot = null
         initialHallReady = false
       }
@@ -610,6 +698,7 @@ export function buildVenueHomeTables(options: Options) {
         if (result.ok && hallResponseValid(result.data, venueId)) {
           hall = result.data
           hallStatus = ''
+          if (!snapshotStale) hallNeedsRefresh = false
         } else if ((result.ok && result.data?.venueId !== venueId) || (!result.ok && [401, 403].includes(result.error.status))) {
           hall = null
           hallStatus = 'Данные залов и столов недоступны для этого заведения.'

@@ -69,6 +69,9 @@ export function renderVenueHall(options: Options) {
     queue.set('bookingVenue', String(venueId))
   }
   if (query.has('queue')) queue.set('queue', query.get('queue')!)
+  if (bookingTarget != null && parsePositiveInt(query.get('bookingHomeVenue')) === venueId) {
+    queue.set('homeVenue', String(venueId))
+  }
   const returnToBookings = focusedAction === 'new' && scopedHome ? '#/dashboard' : `#/bookings${queue.size ? `?${queue}` : ''}`
   let bookingFocused = false
   let tableShown = false

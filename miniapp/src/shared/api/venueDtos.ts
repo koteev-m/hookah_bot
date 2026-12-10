@@ -676,6 +676,7 @@ export type VenueBookingDto = {
   guestDisplayName?: string | null
   lastGuestConfirmationAt?: string | null
   canceledByRole?: string | null
+  cancelReason?: string | null
   reminderHistory?: VenueBookingReminderDto[]
 }
 
@@ -686,9 +687,28 @@ export interface VenueBookingReminderDto {
   current: boolean
 }
 
+export type VenueBookingSection = 'requests' | 'expected' | 'history'
+export type VenueBookingOutcome = 'SEATED' | 'CANCELED' | 'NO_SHOW' | 'EXPIRED'
+
+export type VenueBookingQueueParams = {
+  section: VenueBookingSection
+  date?: string
+  outcome?: VenueBookingOutcome
+  unread?: boolean
+  cursor?: string
+}
+
+export type VenueBookingQueuePage = {
+  nextCursor?: string | null
+  pendingCount?: number | null
+  venueToday: string
+  asOf: string
+}
+
 export type VenueBookingListResponse = {
   items: VenueBookingDto[]
   guestTableChoice?: boolean
+  page?: VenueBookingQueuePage | null
 }
 
 export type VenueBookingChangeRequest = {

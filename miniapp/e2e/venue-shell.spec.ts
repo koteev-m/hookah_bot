@@ -125,8 +125,8 @@ async function installFixture(page: Page, options: {
       return route.fulfill({ json: { items: [{
         bookingId: 7, bookingNumber: 7, scheduledAt: '2030-01-10T16:00:00Z',
         scheduledLocalDate: '2030-01-10', scheduledLocalTime: '19:00', partySize: 2,
-        status: 'confirmed', name: 'Дмитрий'
-      }] } })
+        status: 'confirmed', guestDisplayName: 'Дмитрий'
+      }], page: { venueToday: '2030-01-10', asOf: '2030-01-10T11:00:00Z', pendingCount: 0 } } })
     }
     if (path === '/api/venue/orders/queue') return route.fulfill({
       json: { items: options.orders ?? (options.active ? [activeOrder] : []), nextCursor: null }
@@ -253,7 +253,7 @@ for (const dark of [true, false]) {
         await expect(booking).toBeInViewport()
         await expect(page.getByRole('link', { name: 'Новая бронь', exact: true })).toBeVisible()
         await expect(page.getByRole('button', { name: '← Назад', exact: true })).toHaveCount(0)
-        await expect(page.getByRole('combobox', { name: 'Фильтр броней' })).toHaveValue('active')
+        await expect(page.getByRole('button', { name: 'Ждём гостей', exact: true })).toHaveAttribute('aria-pressed', 'true')
       }
       if (name === 'Заказы') {
         await expect(page.getByRole('combobox', { name: 'Статус' })).toBeInViewport()
@@ -344,7 +344,7 @@ test('venue shell wraps a long name and reports partial or stale venue events se
   await tab(page, 'Брони').click()
   await expect(tab(page, 'Главная')).toHaveAccessibleDescription('Неполные данные о событиях всего заведения. Известно: 257')
   await expect(page.locator('.venue-alert-status')).toContainText('Список событий неполный')
-  await expect(page.getByRole('combobox', { name: 'Фильтр броней' })).toHaveValue('active')
+  await expect(page.getByRole('button', { name: 'Ждём гостей', exact: true })).toHaveAttribute('aria-pressed', 'true')
   const header = page.locator('.venue-header')
   const name = await header.getByRole('heading', { name: longName }).boundingBox()
   const modes = await header.getByRole('navigation').boundingBox()

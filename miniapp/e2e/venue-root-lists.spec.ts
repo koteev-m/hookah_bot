@@ -72,7 +72,7 @@ test('orders keeps active statuses and selects a new filter during a delayed ref
   await expect(delivered.getByRole('button', { name: 'Открыть' })).toBeVisible()
 })
 
-test('booking can be confirmed in attention and stays available in the remaining active list', async ({ page }) => {
+test('booking can be confirmed from requests and stays available in expected arrivals', async ({ page }) => {
   await venue(page, 'OWNER', ['BOOKING_VIEW', 'BOOKING_MANAGE', 'BOOKING_ARRIVAL_UPDATE', 'BOOKING_MANUAL_CREATE', 'TABLE_VIEW'])
   const booking: VenueBookingDto = { bookingId: 11, status: 'pending', source: 'GUEST',
     scheduledAt: '2030-01-10T19:00:00Z', guestDisplayName: 'Алексей', partySize: 2 }
@@ -81,9 +81,13 @@ test('booking can be confirmed in attention and stays available in the remaining
   const reads: string[] = []
   await page.route('**/api/venue/bookings?*', route => {
     const query = new URL(route.request().url()).searchParams
-    const view = query.get('view') ?? 'active'
-    reads.push(view)
-    return route.fulfill({ json: { items: view === 'history' ? [history] : [booking] } })
+    const section = query.get('section')
+    reads.push(section ?? 'exact')
+    const items = section === 'history' ? [history] : query.get('bookingId') === '11' ||
+      section === (booking.status === 'pending' ? 'requests' : 'expected') ? [booking] : []
+    return route.fulfill({ json: { items, page: section ? {
+      venueToday: '2030-01-10', asOf: '2030-01-10T12:00:00Z', pendingCount: booking.status === 'pending' ? 1 : 0
+    } : undefined } })
   })
   await page.route('**/api/venue/1/support/booking-threads?*', route => {
     const ids = new URL(route.request().url()).searchParams.get('bookingIds')!.split(',')
@@ -98,38 +102,45 @@ test('booking can be confirmed in attention and stays available in the remaining
   })
   await page.goto('?mode=venue&venueId=1#/bookings')
   const list = page.locator('.venue-bookings-screen')
-  const filter = list.getByLabel('Фильтр броней')
+  const sections = list.getByRole('group', { name: 'Разделы броней' })
+  const requests = sections.getByRole('button', { name: /^Заявки/ })
+  const expected = sections.getByRole('button', { name: 'Ждём гостей' })
   const card = list.locator('[data-booking-id="11"]')
   await expect(list.getByRole('heading', { name: 'Брони', exact: true })).toBeInViewport()
+  await expect(expected).toHaveAttribute('aria-pressed', 'true')
+  await expect(list.getByText('Подтверждённых броней пока нет.')).toBeVisible()
+  await requests.click()
   await expect(card).toBeInViewport()
-  await expect(filter.locator('option')).toHaveText([
-    'Все активные', 'Требуют внимания', 'Остальные активные', 'С непрочитанными', 'Завершённые'
-  ])
-  await filter.selectOption('attention')
+  await card.locator('summary').first().click()
   await card.getByRole('button', { name: 'Подтвердить бронь', exact: true }).click()
-  await expect(list.getByText('В этом разделе пока нет броней.')).toBeVisible()
-  await expect(filter).toHaveValue('attention')
-  await filter.selectOption('current')
   await expect(card.getByRole('button', { name: 'Гости пришли' })).toBeVisible()
-  await expect(list.getByRole('link', { name: 'Новая бронь' })).toHaveAttribute('href', '#/hall?addBooking=1&bookingVenue=1&queue=current')
-  await filter.selectOption('history')
+  await expect(expected).toHaveAttribute('aria-pressed', 'true')
+  await expect(requests).toHaveAccessibleName('Заявки, нужен ответ заведения: 0 по всем датам')
+  await expect(list.getByRole('link', { name: 'Новая бронь' })).toHaveAttribute('href', '#/hall?addBooking=1&bookingVenue=1&queue=expected')
+  await sections.getByRole('button', { name: 'История' }).click()
   await expect(list.locator('[data-booking-id="12"]')).toBeVisible()
   await expect(card).toHaveCount(0)
   expect(confirmCount).toBe(1)
-  expect(reads).toEqual(['active', 'active', 'history'])
+  expect(reads).toEqual(['expected', 'requests', 'exact', 'expected', 'history'])
 })
 
-test('read-only bookings retains only the existing Staff filters and actions', async ({ page }) => {
+test('read-only bookings retain active Staff sections without history or management actions', async ({ page }) => {
   await venue(page, 'STAFF', ['BOOKING_VIEW'])
-  await page.route('**/api/venue/bookings?*', route => route.fulfill({
-    json: { items: [{ bookingId: 13, status: 'pending', source: 'GUEST', scheduledAt: '2030-01-10T19:00:00Z', partySize: 2 }] }
-  }))
+  await page.route('**/api/venue/bookings?*', route => {
+    const section = new URL(route.request().url()).searchParams.get('section')
+    return route.fulfill({ json: { items: section === 'requests' ? [
+      { bookingId: 13, status: 'pending', source: 'GUEST', scheduledAt: '2030-01-10T19:00:00Z', partySize: 2 }
+    ] : [], page: { venueToday: '2030-01-10', asOf: '2030-01-10T12:00:00Z' } } })
+  })
   await page.goto('?mode=venue&venueId=1#/bookings?queue=history')
   const list = page.locator('.venue-bookings-screen')
-  const filter = list.getByLabel('Фильтр броней')
-  await expect(filter).toHaveValue('active')
-  await expect(filter.locator('option')).toHaveText(['Все активные', 'Требуют внимания', 'Остальные активные'])
-  await expect(list.locator('[data-booking-id="13"]')).toBeVisible()
+  const sections = list.getByRole('group', { name: 'Разделы броней' })
+  await expect(sections.getByRole('button', { name: 'Ждём гостей' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(sections.getByRole('button')).toHaveText(['Заявки', 'Ждём гостей'])
+  await sections.getByRole('button', { name: 'Заявки' }).click()
+  const card = list.locator('[data-booking-id="13"]')
+  await card.locator('summary').first().click()
+  await expect(card).toHaveAttribute('open', '')
   await expect(list.getByRole('link', { name: 'Новая бронь' })).toHaveCount(0)
   await expect(list.getByRole('button', { name: 'Подтвердить бронь' })).toHaveCount(0)
 })

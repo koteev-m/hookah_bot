@@ -32,8 +32,10 @@ import com.hookah.platform.backend.telegram.TelegramOutboxEnqueueOutcome
 import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -103,6 +105,15 @@ private data class VenueBookingMessageResponse(
 private data class VenueBookingListResponse(
     val items: List<VenueBookingDto>,
     val guestTableChoice: Boolean = false,
+    val page: VenueBookingPageDto? = null,
+)
+
+@Serializable
+private data class VenueBookingPageDto(
+    val nextCursor: String? = null,
+    val pendingCount: Long? = null,
+    val venueToday: String,
+    val asOf: String,
 )
 
 @Serializable
@@ -135,6 +146,7 @@ private data class VenueBookingDto(
     val guestDisplayName: String? = null,
     val lastGuestConfirmationAt: String? = null,
     val canceledByRole: String? = null,
+    val cancelReason: String? = null,
     val reminderHistory: List<VenueBookingReminderDto> = emptyList(),
 )
 
@@ -195,8 +207,23 @@ fun Route.venueBookingRoutes(
                 query["bookingId"]?.let {
                     it.toLongOrNull()?.takeIf { id -> id > 0 } ?: throw InvalidInputException("Invalid bookingId")
                 }
+            val zoneId = venueSettingsRepository.resolveZoneId(venueId, defaultBookingDisplayZoneId())
+            val queue =
+                if (query["section"] != null) {
+                    VenueBookingQueueRequest(venueId, userId, zoneId, query, canManage)
+                } else {
+                    if (listOf("date", "outcome", "unread", "cursor").any { query[it] != null }) {
+                        VenueBookingQueueRequest.invalidQueue()
+                    }
+                    null
+                }
+            val holdMinutes =
+                guestBookingRepository.getHoldMinutes(venueId, initialize = queue == null && bookingId == null)
+            val page =
+                queue?.let { guestBookingRepository.readVenueBookingQueue(venueId, it.query(holdMinutes), canManage) }
             val bookings =
                 when {
+                    page != null -> page.rows.take(VenueBookingQueueRequest.PAGE_SIZE).map { it.booking }
                     bookingId != null -> {
                         val booking =
                             guestBookingRepository.findByVenue(bookingId, venueId) ?: throw NotFoundException()
@@ -209,11 +236,23 @@ fun Route.venueBookingRoutes(
                     else -> guestBookingRepository.listActiveByVenue(venueId)
                 }
             val reminders = guestBookingRepository.listReminderHistory(venueId, bookings.map { it.id })
-            val zoneId = venueSettingsRepository.resolveZoneId(venueId, defaultBookingDisplayZoneId())
-            val holdMinutes = guestBookingRepository.getHoldMinutes(venueId)
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
             call.respond(
                 VenueBookingListResponse(
                     guestTableChoice = guestBookingRepository.guestTableChoiceEnabled(venueId),
+                    page =
+                        if (queue != null && page != null) {
+                            VenueBookingPageDto(
+                                nextCursor =
+                                    page.rows.takeIf { it.size > VenueBookingQueueRequest.PAGE_SIZE }
+                                        ?.get(VenueBookingQueueRequest.PAGE_SIZE - 1)?.cursor?.let(queue::encode),
+                                pendingCount = page.pendingCount,
+                                venueToday = queue.today.toString(),
+                                asOf = queue.asOf.toString(),
+                            )
+                        } else {
+                            null
+                        },
                     items =
                         bookings.map { booking ->
                             booking.toVenueBookingDto(zoneId, holdMinutes, reminders[booking.id].orEmpty())
@@ -530,6 +569,7 @@ private fun BookingRecord.toVenueBookingDto(
         guestDisplayName = guestDisplayName,
         lastGuestConfirmationAt = lastGuestConfirmationAt?.let { formatBookingNotificationTime(it, zoneId) },
         canceledByRole = canceledByRole?.takeIf { status == BookingStatus.CANCELED },
+        cancelReason = cancelReasonText?.takeIf { status == BookingStatus.CANCELED },
         reminderHistory =
             reminderHistory.map {
                 VenueBookingReminderDto(
