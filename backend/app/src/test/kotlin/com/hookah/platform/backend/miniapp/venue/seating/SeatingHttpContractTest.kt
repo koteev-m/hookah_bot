@@ -297,6 +297,57 @@ class SeatingHttpContractTest {
                     }.map { it.resolve("miniapp/e2e/fixtures/seating-http.json") }.firstOrNull { Files.exists(it) }
                 assertTrue(fixture != null, "Real HTTP fixture must be present for the Mini App contract")
                 assertEquals(Json.parseToJsonElement(Files.readString(fixture)), capture)
+
+                suspend fun rejected(
+                    command: SeatingCommand,
+                    actor: Long,
+                    message: String,
+                ) {
+                    val response =
+                        client.post("$root/commands") {
+                            bearerAuth(token(actor))
+                            contentType(ContentType.Application.Json)
+                            setBody(seatingJson.encodeToString(command))
+                        }
+                    assertEquals(HttpStatusCode.Conflict, response.status)
+                    val error = Json.parseToJsonElement(response.bodyAsText()).jsonObject.getValue("error").jsonObject
+                    assertEquals(JsonPrimitive("SEATING_CONFLICT"), error["code"])
+                    assertEquals(JsonPrimitive(message), error["message"])
+                    assertTrue(error["details"] == null || error["details"] == JsonNull)
+                }
+                val rules = reloaded.rules
+                send(cmd("RULES").copy(revision = rules.revision, rules = rules.copy(limitDuration = true)))
+                val shortened =
+                    cmd("MANUAL_BOOKING").copy(
+                        localStart = "2030-01-08T20:00",
+                        localEnd = "2030-01-08T21:00",
+                        partySize = 3,
+                        name = "Synthetic booking with shorter visit",
+                    )
+                rejected(
+                    shortened,
+                    STAFF,
+                    "Для сокращённого визита явно укажите окончание и подтвердите, что гости предупреждены.",
+                )
+                rejected(
+                    request.copy(requestId = UUID.randomUUID().toString()),
+                    STAFF,
+                    "Стол зарезервирован на этот интервал. Выберите другой стол или другое время.",
+                )
+                rejected(
+                    cmd("RULES").copy(revision = rules.revision, rules = rules),
+                    OWNER,
+                    "Состояние изменилось. Обновите данные; введённые значения сохранены.",
+                )
+                val afterRejections = seatingJson.decodeFromJsonElement(HallState.serializer(), read())
+                assertEquals(reloaded.bookings, afterRejections.bookings)
+                assertTrue(afterRejections.rules.limitDuration)
+                val corrected = shortened.copy(shorterVisitAcknowledged = true)
+                val shortBooking = send(corrected, STAFF)
+                assertEquals(shortBooking, send(corrected, STAFF))
+                val final = seatingJson.decodeFromJsonElement(HallState.serializer(), read())
+                assertEquals(reloaded.bookings.size + 1, final.bookings.size)
+                assertEquals("2030-01-08T18:00:00Z", final.bookings.single { it.id == shortBooking!!.id }.agreedEndAt)
             }
         }
 }

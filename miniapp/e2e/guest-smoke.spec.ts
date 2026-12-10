@@ -25437,7 +25437,7 @@ test('owner UX02 load errors do not become zero counts and denied settings do no
   await mockOwnerUx(page, 'DRAFT', ['ORDER_QUEUE_VIEW'])
   await page.route('**/api/venue/*/dashboard?monitoringVersion=3', (route) => route.fulfill(jsonResponse({ error: { code: 'INTERNAL_ERROR' } }, 500)))
   await page.goto('?mode=venue#/dashboard')
-  await expect(page.getByRole('heading', { name: 'Новых обращений нет' })).toHaveCount(0)
+  await expect(page.getByText('Новых обращений нет', { exact: true })).toHaveCount(0)
   await expect(page.locator('.venue-alert-status')).toContainText('Нет связи')
   const requests: string[] = []
   page.on('request', (request) => { if (request.url().includes('/api/venue/')) requests.push(request.url()) })
@@ -31312,11 +31312,20 @@ for (const role of ['GUEST', 'OWNER', 'MANAGER', 'STAFF', 'PLATFORM'] as const) 
           : role === 'PLATFORM' ? ['venues', 'venue/1', 'create', 'applications', 'application/701', 'owners', 'owner/501', 'placements', 'analytics', 'support']
           : role === 'STAFF' ? ['dashboard', 'orders', 'bookings', 'calls', 'menu', 'shifts', 'my-profile']
           : ['dashboard', 'orders', 'bookings', 'menu', 'settings', 'settings/card', 'settings/hours', 'staff', 'shifts', 'calls', 'extensions', 'messages', 'stats', 'feedback', 'promotions', 'support', ...(role === 'OWNER' ? ['ownership', 'subscription'] : ['my-profile'])]
-        for (const route of routes) {
-          await page.goto(`?mode=${mode}#/${route}`)
+        const content = page.locator('.app-content,.venue-content')
+        await page.goto(`?mode=${mode}#/${routes[0]}`)
+        for (const [index, route] of routes.entries()) {
+          if (index > 0) {
+            // Use the running shell, and wait for the previous screen to leave before measuring.
+            const previous = await content.locator(':scope > *').first().elementHandle()
+            await page.evaluate(hash => { window.location.hash = hash }, `#/${route}`)
+            await page.waitForFunction(node => !node.isConnected, previous)
+            await previous.dispose()
+          }
+          await expect(page).toHaveURL(url => url.hash.split('?')[0] === `#/${route}`)
           await expect(page.locator(role === 'GUEST' ? '.guest-shell' : role === 'PLATFORM' ? '.platform-shell' : '.venue-shell')).toBeVisible()
-          await expect(page.locator('.app-content,.venue-content')).not.toBeEmpty()
-          await expect(page.locator('.app-content,.venue-content')).not.toContainText(/Загрузка\.\.\.|Загружаем|Проверяем доступ/)
+          await expect(content).not.toBeEmpty()
+          await expect(content).not.toContainText(/Загрузка\.\.\.|Загружаем|Проверяем доступ/)
           if (route === 'dashboard') {
             await expect(page.locator('.venue-home-tables').getByRole('link', { name: 'Стол №3', exact: true })).toBeVisible()
           }
@@ -34310,7 +34319,7 @@ test('guest venue application opens the linked OWNER cabinet when another STAFF 
   const staffResponse = await staffDashboard
   expect(staffResponse.status()).toBe(200)
   expect(await staffResponse.json()).toMatchObject({ venueId: 10, userId: 123456789, role: 'STAFF' })
-  await expect(home.getByRole('heading', { name: 'Новых обращений нет', exact: true })).toBeVisible()
+  await expect(home.getByText('Новых обращений нет', { exact: true })).toBeVisible()
   await expect(role).toHaveText('Роль: персонал')
   await expect(select.locator('option:checked')).toContainText('Юг')
   await expect(home.getByRole('link', { name: 'Настроить заведение', exact: true })).toHaveCount(0)

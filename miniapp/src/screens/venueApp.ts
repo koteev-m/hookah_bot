@@ -642,7 +642,10 @@ export function mountVenueApp(options: VenueAppOptions) {
     }
     refs.nav.hidden = hasVenue
     if (selectedVenueId && currentRole) {
-      refs.accessState.textContent = `Роль: ${venueRoleLabel(currentRole)}`
+      refs.accessState.replaceChildren(el('span', { className: 'venue-role-prefix', text: 'Роль: ' }), venueRoleLabel(currentRole))
+      refs.accessState.dataset.homeLocation = [access?.venueCity?.trim(),
+        access?.venueStatus?.toUpperCase() === 'PUBLISHED' ? null : venueStatusLabel(access?.venueStatus)
+      ].filter(Boolean).join(' · ')
     } else {
       refs.accessState.textContent = 'Выберите заведение'
     }
@@ -1122,7 +1125,14 @@ export function mountVenueApp(options: VenueAppOptions) {
         const key = accessContextKey(currentUserId ?? 0, access)
         const position = homePositions.get(key) ?? {}
         homePositions.set(key, position)
-        return renderVenueDashboardScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, canAccessRoute, monitor: eventMonitor, position })
+        const dispose = renderVenueDashboardScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, canAccessRoute, monitor: eventMonitor, position })
+        const modes = refs.app.closest('.home-entry')?.querySelector<HTMLElement>(':scope > .home-modes')
+        if (!modes || !screenRoot.querySelector('.venue-home-overview')) return dispose
+        // Keep the original mode buttons and their access checks in the compact header.
+        const next = modes.nextElementSibling
+        const parent = modes.parentElement!
+        refs.header.append(modes)
+        return () => { parent.insertBefore(modes, next); dispose() }
       }
       case 'orders':
         return renderVenueOrdersScreen({

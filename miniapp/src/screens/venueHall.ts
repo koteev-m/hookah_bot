@@ -1,6 +1,7 @@
 import { bookingTableAvailability, hallRead, hallCommand, seatingDeps, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type OperationalVisit, type Layout } from '../shared/api/seating'
 import { venueConfirmBooking, venueGetOrderDetail } from '../shared/api/venueApi'
 import { requestApi } from '../shared/api/request'
+import type { ApiErrorInfo } from '../shared/api/types'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { append, el } from '../shared/ui/dom'
 import { renderHallPlan } from '../shared/ui/hallPlan'
@@ -12,6 +13,26 @@ import { formatPrice } from '../shared/ui/price'
 
 type Options = { root: HTMLDivElement | null; backendUrl: string; venueId: number; access: VenueAccessDto; userId: number | null; mode?: 'work' | 'settings' | 'rules' | 'bookings' }
 type Draft = { values: Record<string, string>; attempt?: SeatingCommand; selected?: number; form?: string; revision?: string; conflict?: string }
+
+type ManualConditionField = 'end' | 'shorter' | 'contact'
+
+function manualConditionField(command: SeatingCommand, error: ApiErrorInfo): ManualConditionField | null {
+  if (command.action !== 'MANUAL_BOOKING') return null
+  // SeatingConflictException has no reason discriminator. Match only verified responses
+  // from interval validation with the corresponding submitted field. Unknown conflicts retain reconciliation.
+  if (error.status === 409 && error.code === 'SEATING_CONFLICT' && command.localEnd) {
+    if (!command.shorterVisitAcknowledged && error.message ===
+      'Для сокращённого визита явно укажите окончание и подтвердите, что гости предупреждены.') return 'shorter'
+    if (error.message === 'Весь визит должен помещаться в рабочий интервал заведения.' ||
+      error.message === 'Визит пересекает закрытое время.') return 'end'
+  }
+  if (error.status !== 400 || error.code !== 'INVALID_INPUT') return null
+  if (command.localEnd && (error.message === 'Окончание должно быть позже начала.' ||
+    error.message === 'Согласованный визит не может превышать 31 день.')) return 'end'
+  if (error.message === 'Телефон: до 40 символов; комментарий: до 500.' &&
+    ((command.phone?.length ?? 0) > 40 || (command.comment?.length ?? 0) > 500)) return 'contact'
+  return null
+}
 
 function hallBookingLabel(booking: TableBooking, timezone: string) {
   return bookingDisplayLabel({
@@ -73,6 +94,7 @@ export function renderVenueHall(options: Options) {
   let savedForm: { form?: string; selected?: number } | undefined
   let settingsNeedsReload = false
   let revalidateSettings = () => {}
+  let showManualConditionsError: ((field: ManualConditionField, message: string) => void) | undefined
   const controller = new AbortController()
   const status = el('p', { className: 'status' }); status.setAttribute('role', 'status')
   const conflictNotice = el('section', { className: 'hall-conflict' })
@@ -196,6 +218,7 @@ export function renderVenueHall(options: Options) {
     }
     draft.revision = revision; persist()
     revalidateSettings = () => {}
+    showManualConditionsError = undefined
     form.replaceChildren(); return true
   }
   function saveButton(text: string, get: () => Omit<SeatingCommand, 'requestId'> | null) {
@@ -207,6 +230,18 @@ export function renderVenueHall(options: Options) {
     form.append(save)
   }
   function fieldLock(locked: boolean) { form.querySelectorAll<HTMLInputElement | HTMLButtonElement>('input,select,textarea,button').forEach(x => { x.disabled = locked }) }
+  function showManualNameError(message = 'Укажите имя или обозначение гостя.') {
+    const name = form.querySelector<HTMLInputElement>('input[name="name"]')
+    const error = form.querySelector<HTMLElement>('.hall-manual-name-error')
+    if (!name || !error) return false
+    error.textContent = message
+    error.hidden = false
+    name.setAttribute('aria-invalid', 'true')
+    name.setAttribute('aria-describedby', error.id)
+    name.focus({ preventScroll: true })
+    name.scrollIntoView({ block: 'nearest' })
+    return true
+  }
   async function send(command: SeatingCommand) {
     if (busy || disposed || revoked || draft.conflict || settingsNeedsReload) return
     if (draft.attempt && draft.attempt.requestId !== command.requestId) return
@@ -220,11 +255,6 @@ export function renderVenueHall(options: Options) {
     busy = false; refresh.disabled = false
     if (!result.ok) {
       status.textContent = result.error.message ?? 'Не удалось сохранить.'
-      if (command.action === 'MANUAL_BOOKING' && [400, 409, 422].includes(result.error.status)) {
-        draft.values.manualConditions = 'true'
-        const conditions = form.querySelector<HTMLDetailsElement>('.hall-manual-conditions')
-        if (conditions) conditions.open = true
-      }
       if (result.error.status === 401 || result.error.status === 403) { revokeAccess(); return }
       if (result.error.status === 0 || result.error.status >= 500) {
         status.append(button('Проверить результат повтором', () => { if (draft.attempt) void send(draft.attempt) }))
@@ -239,6 +269,13 @@ export function renderVenueHall(options: Options) {
           }
           return
         }
+        const field = manualConditionField(command, result.error)
+        if (field && showManualConditionsError && result.error.message) {
+          status.textContent = ''
+          fieldLock(false); revalidateSettings()
+          showManualConditionsError(field, result.error.message)
+          return
+        }
         if (result.error.status === 409) {
           draft.conflict = result.error.message ?? 'Данные на сервере изменились.'
           persist(); await load()
@@ -248,6 +285,11 @@ export function renderVenueHall(options: Options) {
         fieldLock(false); revalidateSettings()
       }
       persist()
+      if (command.action === 'MANUAL_BOOKING' && result.error.code === 'INVALID_INPUT'
+        && result.error.message === 'Укажите имя или обозначение гостя.' && showManualNameError()) {
+        status.textContent = ''
+        return
+      }
       if (focusedAction) focusWork(status)
       return
     }
@@ -1320,21 +1362,86 @@ export function renderVenueHall(options: Options) {
     const guide = el('p', { text: manualBooking ? 'Ручная бронь подтверждается сразу. Регистрация в Telegram не нужна.'
       : `Время заведения: ${state.timezone}.` })
     form.append(guide)
-    saveButton(seating ? 'Подтвердить посадку' : booking ? 'Сохранить условия и стол' : 'Создать подтверждённую бронь', () => ({ action: seating ? 'SEAT' : booking ? 'ASSIGN_BOOKING' : 'MANUAL_BOOKING', id: booking?.id, revision: booking?.revision, bookingId: seating ? booking?.id : undefined, tableId: tableSelect.value ? Number(tableSelect.value) : null, localStart: start?.value || undefined, localEnd: bookingSeat ? undefined : end.value || null, partySize: bookingSeat ? undefined : Number(party.value), name: name?.value, phone: phone?.value || null, comment: comment?.value || null, shorterVisitAcknowledged: shorter?.checked ?? false, reconcileLegacySession: reconcile?.checked ?? false }))
+    saveButton(seating ? 'Подтвердить посадку' : booking ? 'Сохранить условия и стол' : 'Создать подтверждённую бронь', () => {
+      if (name) {
+        const trimmedName = name.value.trim()
+        if (!trimmedName || trimmedName.length > 100) {
+          showManualNameError(trimmedName ? 'Сократите имя или обозначение гостя до 100 символов.' : undefined)
+          return null
+        }
+      }
+      return { action: seating ? 'SEAT' : booking ? 'ASSIGN_BOOKING' : 'MANUAL_BOOKING', id: booking?.id, revision: booking?.revision, bookingId: seating ? booking?.id : undefined, tableId: tableSelect.value ? Number(tableSelect.value) : null, localStart: start?.value || undefined, localEnd: bookingSeat ? undefined : end.value || null, partySize: bookingSeat ? undefined : Number(party.value), name: name?.value, phone: phone?.value || null, comment: comment?.value || null, shorterVisitAcknowledged: shorter?.checked ?? false, reconcileLegacySession: reconcile?.checked ?? false }
+    })
     const save = form.lastElementChild as HTMLButtonElement
     if (manualBooking && start && name) {
       save.classList.add('hall-manual-submit')
+      name.required = true
+      name.before(el('span', { className: 'venue-order-sub', text: 'Обязательное поле' }))
+      const nameError = el('p', { className: 'hall-manual-name-error error-text' })
+      nameError.id = 'hall-manual-name-error'
+      nameError.hidden = true
+      nameError.setAttribute('role', 'alert')
+      name.addEventListener('input', () => {
+        nameError.hidden = true
+        name.removeAttribute('aria-invalid')
+        name.removeAttribute('aria-describedby')
+      })
       const timeZone = el('p', { className: 'hall-manual-timezone', text: `Время заведения: ${current.timezone}.` })
       const terms = el('details', { className: 'hall-manual-conditions' })
       terms.append(el('summary', { text: 'Дополнительные условия' }))
       for (const field of [end, shorter, phone, comment]) if (field?.parentElement) terms.append(field.parentElement)
+      const conditionError = el('p', { className: 'error-text' })
+      conditionError.id = 'hall-manual-condition-error'
+      conditionError.hidden = true
+      conditionError.setAttribute('role', 'alert')
+      conditionError.tabIndex = -1
+      terms.querySelector('summary')?.after(conditionError)
+      const endLabel = end.parentElement?.firstChild
+      const optionalEnd = 'Согласованное окончание (необязательно)'
+      const conditionFields = [end, shorter, phone, comment].filter(field => field != null)
+      const clearConditionError = () => {
+        conditionError.hidden = true
+        if (endLabel) endLabel.textContent = optionalEnd
+        end.setAttribute('aria-label', optionalEnd)
+        for (const field of conditionFields) {
+          field.removeAttribute('aria-invalid')
+          field.removeAttribute('aria-describedby')
+        }
+      }
+      for (const field of conditionFields) {
+        field.addEventListener('input', () => {
+          if (field.hasAttribute('aria-invalid') || field === end) clearConditionError()
+        })
+      }
+      showManualConditionsError = (field, message) => {
+        clearConditionError()
+        draft.values.manualConditions = 'true'
+        persist()
+        terms.open = true
+        const targets = field === 'contact'
+          ? conditionFields.filter(control => control === phone && control.value.length > 40 ||
+            control === comment && control.value.length > 500)
+          : field === 'shorter' && shorter ? [end, shorter] : [end]
+        if (field === 'shorter') {
+          const label = 'Согласованное окончание сокращённого визита'
+          if (endLabel) endLabel.textContent = label
+          end.setAttribute('aria-label', label)
+        }
+        for (const target of targets) target.setAttribute('aria-describedby', conditionError.id)
+        const invalid = field === 'shorter' && shorter ? [shorter] : targets
+        for (const target of invalid) target.setAttribute('aria-invalid', 'true')
+        conditionError.textContent = message
+        conditionError.hidden = false
+        conditionError.focus({ preventScroll: true })
+        conditionError.scrollIntoView({ block: 'nearest' })
+      }
       terms.open = draft.values.manualConditions === 'true'
       terms.ontoggle = () => {
         if (!terms.isConnected || draft.form !== 'booking') return
         draft.values.manualConditions = String(terms.open)
         persist()
       }
-      append(form, timeZone, start.parentElement, party.parentElement, name.parentElement, tableSelect.parentElement,
+      append(form, timeZone, start.parentElement, party.parentElement, name.parentElement, nameError, tableSelect.parentElement,
         tableHint, terms, guide, save)
       save.classList.remove('button-secondary')
       save.classList.add('button')
