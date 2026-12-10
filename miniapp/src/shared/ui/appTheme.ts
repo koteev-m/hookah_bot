@@ -81,7 +81,9 @@ export function bindAppTheme(element: HTMLElement): () => void {
   const viewport = window.visualViewport
   const keyboard = () => {
     const active = document.activeElement
-    const editing = active instanceof HTMLElement && active.matches('textarea, input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=file])')
+    // Venue-hours controls open a native picker. Its viewport changes must not scroll the page as a keyboard would.
+    const editing = active instanceof HTMLElement && !active.hasAttribute('data-venue-hours-time')
+      && active.matches('textarea, input:not([type=button]):not([type=checkbox]):not([type=radio]):not([type=file])')
     const open = Boolean(editing && viewport && viewport.scale === 1 && window.innerHeight - viewport.height > 120)
     element.toggleAttribute('data-keyboard-open', open)
     if (open) active?.scrollIntoView({ block: 'nearest' })

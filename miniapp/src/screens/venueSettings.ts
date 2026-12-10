@@ -513,11 +513,13 @@ function buildDom(root: HTMLDivElement, compact = false): VenueSettingsRefs {
   const overrideOpensInput = document.createElement('input')
   overrideOpensInput.className = 'venue-input'
   overrideOpensInput.type = 'time'
+  overrideOpensInput.dataset.venueHoursTime = ''
   overrideOpensInput.value = '18:00'
   const overrideClosesLabel = el('p', { className: 'field-label', text: 'Закрываемся' })
   const overrideClosesInput = document.createElement('input')
   overrideClosesInput.className = 'venue-input'
   overrideClosesInput.type = 'time'
+  overrideClosesInput.dataset.venueHoursTime = ''
   overrideClosesInput.value = '00:00'
   const overrideNoteLabel = el('p', { className: 'field-label', text: 'Причина' })
   const overrideNoteInput = document.createElement('textarea')
@@ -958,11 +960,13 @@ function renderScheduleDay(
   const opensInput = document.createElement('input')
   opensInput.className = 'venue-input'
   opensInput.type = 'time'
+  opensInput.dataset.venueHoursTime = ''
   opensInput.value = day.opensAt
   opensInput.setAttribute('aria-label', 'Открываемся')
   const closesInput = document.createElement('input')
   closesInput.className = 'venue-input'
   closesInput.type = 'time'
+  closesInput.dataset.venueHoursTime = ''
   closesInput.value = day.closesAt
   closesInput.setAttribute('aria-label', 'Закрываемся')
   const saveButton = el('button', {
@@ -976,8 +980,11 @@ function renderScheduleDay(
   }
   const dirtyLabel = el('span', { className: 'venue-day-dirty', text: 'Не сохранено' })
   dirtyLabel.hidden = true
+  let dirty = false
   const notifyDirtyState = () => {
-    const dirty = closedInput.checked !== day.isClosed || opensInput.value !== day.opensAt || closesInput.value !== day.closesAt
+    const nextDirty = closedInput.checked !== day.isClosed || opensInput.value !== day.opensAt || closesInput.value !== day.closesAt
+    if (nextDirty === dirty) return
+    dirty = nextDirty
     row.dataset.dirty = String(dirty)
     dirtyLabel.hidden = !dirty
     callbacks.onDayDirtyChange(day.weekday, dirty)
@@ -988,6 +995,8 @@ function renderScheduleDay(
   })
   opensInput.addEventListener('input', notifyDirtyState)
   closesInput.addEventListener('input', notifyDirtyState)
+  opensInput.addEventListener('change', notifyDirtyState)
+  closesInput.addEventListener('change', notifyDirtyState)
   saveButton.addEventListener('click', () => {
     callbacks.onSaveDay(day.weekday, closedInput.checked, opensInput.value, closesInput.value)
   })
@@ -1015,7 +1024,7 @@ function renderScheduleDay(
       toggle.setAttribute('aria-expanded', String(open))
       editLabel.textContent = open ? 'Свернуть' : 'Изменить'
     })
-    append(row, toggle, dirtyLabel, editor)
+    append(row, toggle, editor, dirtyLabel)
   } else {
     append(row, title, dirtyLabel, closedLabel, opensInput, closesInput, saveButton)
   }
@@ -1231,12 +1240,8 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
   }
 
   const updateOverrideSaveButton = () => {
-    if (scheduleSaving) {
-      refs.overrideSaveButton.disabled = true
-      refs.overrideSaveButton.textContent = 'Сохраняем…'
-      return
-    }
-    refs.overrideSaveButton.textContent = 'Сохранить'
+    const label = scheduleSaving ? 'Сохраняем…' : 'Сохранить'
+    if (refs.overrideSaveButton.textContent !== label) refs.overrideSaveButton.textContent = label
     const mode = overrideFormMode
     const fromDate = refs.overrideFromDateInput.value.trim()
     const toDate = refs.overrideToDateInput.value.trim()
@@ -1247,7 +1252,8 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     const timesValid =
       mode === 'closed' ||
       (mode === 'hours' && isValidScheduleTime(refs.overrideOpensInput.value) && isValidScheduleTime(refs.overrideClosesInput.value))
-    refs.overrideSaveButton.disabled = !mode || !datesValid || !timesValid
+    const disabled = scheduleSaving || !mode || !datesValid || !timesValid
+    if (refs.overrideSaveButton.disabled !== disabled) refs.overrideSaveButton.disabled = disabled
   }
 
   const syncOverrideFormMode = () => {
@@ -2356,10 +2362,11 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     refs.overrideClosesInput,
     refs.overrideNoteInput
   ].forEach((input) => {
-    disposables.push(on(input, 'input', () => {
+    const update = () => {
       overrideFormDirty = true
       updateOverrideSaveButton()
-    }))
+    }
+    disposables.push(on(input, 'input', update), on(input, 'change', update))
   })
   disposables.push(on(refs.overrideSaveButton, 'click', () => void saveScheduleOverride()))
   disposables.push(on(refs.overrideCancelButton, 'click', () => closeOverrideForm()))

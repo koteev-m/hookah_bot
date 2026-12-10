@@ -534,6 +534,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   draftNotice.setAttribute('aria-label', 'Несохранённые черновики')
   draftNotice.hidden = true
   refs.content.before(draftNotice)
+  let draftNoticeContent = ''
   const needsRetention = (draft: SettingsDraft) => draft.state.hasFormDraft() || draft.state.hasPendingMedia() || draft.state.isSaving()
   options.registerModeExitGuard?.(() => {
     const guards = new Set<() => boolean>([
@@ -562,9 +563,17 @@ export function mountVenueApp(options: VenueAppOptions) {
       .filter((draft) => draft.venueId === selectedVenueId && draft.role === currentRole && draft.userId === currentUserId)
     const retainedSchedules = [...scheduleSessions.values()].filter((draft) => draft.venueId === selectedVenueId && draft.controller.hasUnsavedChanges())
     const retainedPhotos = [...photoSessions.values()].filter((session) => session.venueId === selectedVenueId && session.controller.hasPending())
-    draftNotice.hidden = relevant.length === 0 && retainedSchedules.length === 0 && retainedPhotos.length === 0
+    const settingsLinks = relevant.filter(draft => draft !== currentSettings).map(draft => ({
+      title: draft.root.querySelector('h2')?.textContent ?? 'Настройки',
+      href: `#/settings${draft.section ? `/${draft.section}` : ''}`
+    }))
+    const visible = relevant.length > 0 || retainedSchedules.length > 0 || retainedPhotos.length > 0
+    const nextContent = JSON.stringify([visible, retainedSchedules.length, retainedPhotos.map(session => session.route), settingsLinks])
+    if (nextContent === draftNoticeContent) return
+    draftNoticeContent = nextContent
+    draftNotice.hidden = !visible
     draftNotice.replaceChildren()
-    if (!relevant.length && !retainedSchedules.length && !retainedPhotos.length) return
+    if (!visible) return
     for (const session of retainedPhotos) {
       const link = el('a', { text: 'Вернуться к фотографии сотрудника' }); link.href = `#/${session.route}`
       append(draftNotice, el('p', { text: 'Выбранное фото и незавершённая операция сохранены в памяти этого окна. После возврата проверьте состояние.' }), link)
@@ -575,10 +584,9 @@ export function mountVenueApp(options: VenueAppOptions) {
       link.href = '#/shifts'
       draftNotice.appendChild(link)
     }
-    for (const draft of relevant) {
-      if (draft === currentSettings) continue
-      const link = el('a', { text: `Вернуться к черновику: ${draft.root.querySelector('h2')?.textContent ?? 'Настройки'}` })
-      link.href = `#/settings${draft.section ? `/${draft.section}` : ''}`
+    for (const { title, href } of settingsLinks) {
+      const link = el('a', { text: `Вернуться к черновику: ${title}` })
+      link.href = href
       draftNotice.appendChild(link)
     }
   }
@@ -1571,6 +1579,12 @@ export function mountVenueApp(options: VenueAppOptions) {
     currentSettings = null
     canLeaveScreen = null
     currentDispose = renderRouteContent(route)
+    // Keep draft feedback below the hours editor so its first appearance cannot move the time input.
+    if (route.name === 'settings' && route.settingsSection === 'hours') {
+      if (draftNotice.previousElementSibling !== refs.content) refs.content.after(draftNotice)
+    } else if (draftNotice.nextElementSibling !== refs.content) {
+      refs.content.before(draftNotice)
+    }
     updateDraftNotice()
     setConversationUnreadCount(conversationUnreadCount)
     const showOverviewBack = route.homeVenue != null && route.homeVenue === selectedVenueId && route.name !== 'order'

@@ -1250,6 +1250,7 @@ Closed card-preview slice:
 - `PRIVATE_DRAFT` is allowlisted to saved guest-facing card/location/contact/description, weekly schedule and date exceptions, visible info sections and authenticated scoped representations of existing guest-visible media, published Today Staff and current `ACTIVE` promotions. Hidden sections/media, unpublished staff, `DRAFT`/`PAUSED`/`ARCHIVED` or non-current promotions, private fields and raw provider/storage refs are absent.
 - STAFF has no entry and direct access is forbidden; foreign venue users and Platform-only access receive no Venue preview authority. Archived/deleted/missing venues fail safely.
 - Settings blocks preview while public-card, weekly-schedule or date-exception values are unsaved and shows `Есть несохранённые изменения. Сначала сохраните их, затем откройте предпросмотр.`. It never auto-saves; after an explicit save, preview reads the new saved state.
+- In «Часы работы», weekly and exception time inputs retain the native picker. Picker changes update the local draft. Keyboard-driven scrolling is suppressed for those controls, and the draft notice appears after the hours editor without shifting the active field. Explicit save and the unsaved-exit guard remain in effect.
 - Every preview response is `no-store`. Venue switching clears the old content, aborts the previous request and ignores late responses across both modes. Booking, favorite, chat, support, staff-call, extension, cart, order and other Guest mutations/actions are absent.
 
 ## Venue / Menu Media Status
