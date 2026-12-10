@@ -25475,6 +25475,115 @@ test('owner UX02 reduced-height schedule keeps focused fields and save reachable
   expect(api.getScheduleSettings().weeklyHours[0].closesAt).toBe('02:00')
 })
 
+test('venue hours keeps the active time field stable while picker events update a draft', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 600 })
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockVenueShiftExtensionApi(page, { role: 'OWNER' })
+  await page.goto('?mode=venue#/dashboard')
+  await openVenueSection(page, 'Настройки')
+  await page.getByRole('link', { name: 'Часы работы', exact: true }).click()
+  const monday = page.locator('[data-weekday="1"]')
+  await monday.getByRole('button', { name: /Изменить/ }).click()
+  const venueRequests: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/api/venue/') && !path.endsWith('/dashboard')) venueRequests.push(`${request.method()} ${path}`)
+  })
+  const pickerEvents = async (field: ReturnType<typeof monday.getByLabel>, changes: string[]) => {
+    await field.scrollIntoViewIfNeeded()
+    await field.focus()
+    return field.evaluate(async (input: HTMLInputElement, values) => {
+      const notice = document.querySelector('.venue-draft-notice')!
+      const fieldTop = input.getBoundingClientRect().top
+      const scrollTop = window.scrollY
+      const scrollIntoView = input.scrollIntoView
+      let scrollCalls = 0
+      input.scrollIntoView = () => { scrollCalls++ }
+      const viewport = window.visualViewport!
+      Object.defineProperty(viewport, 'height', { configurable: true, value: window.innerHeight - 170 })
+      const send = (type: 'input' | 'change', value: string) => {
+        input.value = value
+        input.dispatchEvent(new Event(type, { bubbles: true }))
+        viewport.dispatchEvent(new Event('resize'))
+      }
+      try {
+        send('input', values[0])
+        await Promise.resolve()
+        const message = notice.firstChild
+        for (const value of values.slice(1)) {
+          send('input', value)
+          await Promise.resolve()
+        }
+        send('change', values[values.length - 1])
+        await Promise.resolve()
+        return {
+          fieldStable: input.isConnected && document.activeElement === input,
+          topChange: Math.round(input.getBoundingClientRect().top - fieldTop),
+          scrollChange: Math.round(window.scrollY - scrollTop),
+          scrollCalls,
+          keyboardOpen: document.documentElement.hasAttribute('data-keyboard-open'),
+          noticeStable: message != null && notice.firstChild === message
+        }
+      } finally {
+        Reflect.deleteProperty(viewport, 'height')
+        input.scrollIntoView = scrollIntoView
+        viewport.dispatchEvent(new Event('resize'))
+      }
+    }, changes)
+  }
+  const closes = monday.getByLabel('Закрываемся', { exact: true })
+  expect(await pickerEvents(closes, ['23:00', '23:30', '01:00', '02:00'])).toEqual({
+    fieldStable: true, topChange: 0, scrollChange: 0, scrollCalls: 0, keyboardOpen: false, noticeStable: true
+  })
+  await expect(page.locator('.venue-draft-notice')).toBeVisible()
+  await expect(closes).toHaveValue('02:00')
+  expect(venueRequests).toEqual([])
+  page.once('dialog', dialog => void dialog.dismiss())
+  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await expect(page).toHaveURL(/#\/settings\/hours$/)
+  await expect(closes).toHaveValue('02:00')
+  await monday.getByRole('button', { name: 'Сохранить день', exact: true }).click()
+  await expect(page.locator('p.status')).toHaveText('Часы работы сохранены.')
+  expect(api.getScheduleSettings().weeklyHours[0]).toMatchObject({ opensAt: '18:00', closesAt: '02:00', isClosed: false })
+
+  await monday.getByRole('button', { name: /Изменить/ }).click()
+  const opens = monday.getByLabel('Открываемся', { exact: true })
+  await opens.evaluate((input: HTMLInputElement) => {
+    input.value = '00:00'
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await expect(monday.getByText('Не сохранено')).toBeVisible()
+  await closes.fill('00:00')
+  await monday.getByRole('button', { name: 'Сохранить день', exact: true }).click()
+  await expect(monday).toContainText('Круглосуточно')
+  expect(api.getScheduleSettings().weeklyHours[0]).toMatchObject({ opensAt: '00:00', closesAt: '00:00', isClosed: false })
+
+  const tuesday = page.locator('[data-weekday="2"]')
+  await tuesday.getByRole('button', { name: /Изменить/ }).click()
+  await tuesday.getByLabel('Открываемся', { exact: true }).fill('02:00')
+  await tuesday.getByLabel('Закрываемся', { exact: true }).fill('12:00')
+  await tuesday.getByRole('button', { name: 'Сохранить день', exact: true }).click()
+  await expect(tuesday.getByRole('button', { name: /02:00.*12:00/ })).toBeVisible()
+  expect(api.getScheduleSettings().weeklyHours[1]).toMatchObject({ opensAt: '02:00', closesAt: '12:00', isClosed: false })
+
+  await page.getByRole('button', { name: 'Изменить часы на период' }).click()
+  const exception = page.getByTestId('schedule-exception-form')
+  await exception.locator('input[type="date"]').nth(0).fill('2030-01-20')
+  await exception.locator('input[type="date"]').nth(1).fill('2030-01-20')
+  const exceptionClose = exception.locator('input[type="time"]').nth(1)
+  expect(await pickerEvents(exceptionClose, ['01:00', '02:00'])).toEqual({
+    fieldStable: true, topChange: 0, scrollChange: 0, scrollCalls: 0, keyboardOpen: false, noticeStable: true
+  })
+  expect(venueRequests.filter(request => !request.startsWith('GET '))).toEqual([
+    'PUT /api/venue/1/schedule/weekly/1', 'PUT /api/venue/1/schedule/weekly/1', 'PUT /api/venue/1/schedule/weekly/2'
+  ])
+  await exception.getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect(page.locator('p.status')).toHaveText('Особые часы сохранены.')
+  expect(api.getScheduleSettings().dateOverrides).toEqual([
+    expect.objectContaining({ serviceDate: '2030-01-20', opensAt: '18:00', closesAt: '02:00', isClosed: false })
+  ])
+})
+
 test('owner UX02 pending save blocks venue switch and additional edits', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   const api = await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
@@ -31343,11 +31452,23 @@ for (const role of ['OWNER', 'PLATFORM'] as const) {
     const fields = content.locator('input:not([type=checkbox]):not([type=radio]):not([readonly]):visible')
     const field = fields.first()
     await field.focus()
-    await page.evaluate(() => {
+    const didScroll = await field.evaluate(input => {
       const viewport = window.visualViewport!
       Object.defineProperty(viewport, 'height', { configurable: true, get: () => window.innerHeight - 300 })
-      viewport.dispatchEvent(new Event('resize'))
+      const scrollIntoView = input.scrollIntoView
+      let called = false
+      input.scrollIntoView = (options) => {
+        called = true
+        scrollIntoView.call(input, options)
+      }
+      try {
+        viewport.dispatchEvent(new Event('resize'))
+        return called
+      } finally {
+        input.scrollIntoView = scrollIntoView
+      }
     })
+    expect(didScroll).toBe(true)
     await expect(page.locator(':root')).toHaveAttribute('data-keyboard-open', '')
     await expect(field).toBeFocused()
     const nextField = fields.nth(1)
