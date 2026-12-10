@@ -4068,37 +4068,6 @@ input[type="number"] {
 }
 .venue-home-plan .hall-plan-message { min-block-size: 1.5em; }
 .venue-home-plan .hall-plan-canvas { background: var(--app-surface); }
-@media (max-width: 480px) {
-  .venue-owner-shell:has(.venue-home-overview) .venue-header {
-    padding-block: max(.4rem, env(safe-area-inset-top, 0px)) .35rem;
-    gap: .25rem;
-  }
-  .venue-owner-shell:has(.venue-home-overview) .venue-header:has(.venue-select option:nth-child(2)) .app-brand {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  .venue-owner-shell:has(.venue-home-overview) .venue-select:has(option:only-child) { display: none; }
-  .venue-owner-shell:has(.venue-home-overview) .venue-controls { gap: .2rem; }
-  .venue-owner-shell:has(.venue-home-overview) .venue-select { order: -1; min-height: 44px; }
-  .venue-owner-shell:has(.venue-home-overview) .venue-content { padding-block-start: .5rem; }
-  .venue-shell:has(.venue-home-overview) .venue-alerts { padding-block: .25rem; }
-  .venue-shell:has(.venue-home-overview) .venue-alerts > button { min-height: 44px; }
-  .venue-shell:has(.venue-home-overview) .venue-alerts > [data-normal="true"] { display: none; }
-  .venue-home-overview, .venue-home-tables { margin-block: .5rem; gap: .45rem; }
-  .venue-home-overview .venue-dashboard-cards { gap: .45rem; }
-  .venue-home-overview-heading button { min-height: 44px; }
-  .venue-home-overview .venue-dashboard-card {
-    min-height: 52px;
-    justify-content: center;
-    padding: .45rem .55rem;
-    gap: .15rem;
-  }
-  .venue-home-overview .venue-dashboard-card strong { font-size: .875rem; }
-  .venue-home-overview .venue-dashboard-card > span { font-size: 1.125rem; }
-}
 .venue-has-alerts .venue-content :is(input, select, textarea, button, a) { scroll-margin-top: calc(1rem + var(--app-safe-top, 0px)); }
 
 .menu-item-description, .menu-item-description-full {
@@ -4439,13 +4408,11 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 .accounting-payment-form > [role="status"] { margin-block: 0; }
 .accounting-primary-totals > dd:nth-of-type(2) > button { font-size: 1.15rem; font-weight: 750; }
 
-.venue-alerts > .venue-alert-resume { display: none; }
 .venue-owner-shell:has(:is(.venue-home-overview, .hall-manual-screen)) .venue-alerts {
   gap: .25rem .55rem;
   padding-block: .15rem;
 }
 .venue-owner-shell:has(:is(.venue-home-overview, .hall-manual-screen)) .venue-alerts > [data-normal="true"] { display: none; }
-.venue-owner-shell:has(.venue-home-overview) .venue-alerts > .venue-alert-resume:not([hidden]) { display: inline-flex; }
 .venue-owner-shell:has(.venue-home-overview) .venue-alert-status { flex-basis: 100%; }
 .venue-owner-home > .venue-owner-context { margin-bottom: .5rem; }
 .venue-home-overview .venue-home-status { min-block-size: 0; }
@@ -4473,7 +4440,8 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
   flex-wrap: wrap;
   gap: .35rem;
 }
-.hall-manual-toolbar > .status { order: 1; flex-basis: 100%; margin: 0; }
+.hall-manual-toolbar > .status { font-family: inherit; order: 1; flex-basis: 100%; margin: 0; }
+.hall-manual-toolbar > .hall-conflict { order: 2; }
 .hall-manual-toolbar > :is(.status, .hall-conflict):empty { display: none; }
 .hall-manual-toolbar > a { color: var(--app-text); text-decoration: none; padding: .55rem .65rem; }
 .hall-manual-screen > .hall-editor { margin-block: .55rem; padding-block: .75rem; }
@@ -4490,3 +4458,237 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 .hall-manual-conditions > summary { display: list-item; padding: .75rem 0; min-height: 44px; cursor: pointer; }
 .hall-manual-timezone { color: var(--app-muted); }
 .hall-manual-submit { min-height: 44px; }
+
+/* Venue home uses the shell's existing identity, monitor and navigation. */
+.venue-owner-shell:has(.venue-home-overview) {
+  position: relative;
+  --home-surface: var(--app-surface);
+  background: var(--home-surface);
+  --home-gutter: max(1rem, var(--app-safe-left), var(--app-safe-right));
+  --home-sound-width: 0px;
+}
+@supports (color: oklch(from black l 0 h)) {
+  :root[data-color-scheme="dark"] .venue-owner-shell:has(.venue-home-overview) {
+    --home-surface: oklch(from var(--app-surface) l 0 h);
+  }
+}
+.venue-owner-shell:has(.venue-home-overview):has(.venue-alerts) { --home-sound-width: 44px; }
+.venue-owner-shell:has(.venue-home-overview) > .venue-header {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 .5rem;
+  align-items: center;
+  border: 0;
+  background: var(--home-surface, var(--app-surface));
+  padding: max(.85rem, var(--app-safe-top)) calc(var(--home-gutter) + var(--home-sound-width)) .4rem var(--home-gutter);
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-header .app-brand {
+  position: static; inline-size: auto; block-size: auto; overflow: visible; clip-path: none;
+  grid-area: 1 / 1;
+}
+.venue-owner-shell:has(.venue-home-overview) .app-brand h1 { font-size: 1.125rem; font-weight: 650; line-height: 1.35; }
+.venue-owner-shell:has(.venue-home-overview) .app-brand .app-subtitle { display: none; }
+.venue-owner-shell:has(.venue-home-overview) .venue-header .venue-controls { display: contents; }
+.venue-owner-shell:has(.venue-home-overview) .venue-access-state { grid-area: 2 / 1; font-size: .875rem; line-height: 1.45; }
+.venue-owner-shell:has(.venue-home-overview) .venue-access-state::first-letter { text-transform: uppercase; }
+.venue-owner-shell:has(.venue-home-overview) .venue-access-state:not([data-home-location=""])::after { content: " · " attr(data-home-location); }
+.venue-owner-shell:has(.venue-home-overview) .venue-role-prefix,
+.venue-owner-shell:has(.venue-home-overview) .venue-alert-launcher-label {
+  position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden;
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-select:has(option:only-child) { display: none; }
+.venue-owner-shell:has(.venue-home-overview) .venue-select:has(option:nth-child(2)) {
+  grid-area: 1 / 1 / 3 / 2;
+  align-self: stretch;
+  z-index: 1;
+  opacity: 0;
+  cursor: pointer;
+  width: 100%;
+  height: 100%;
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-header:has(.venue-select option:nth-child(2)) .app-brand h1::after {
+  content: ''; display: inline-block; width: .34em; height: .34em; margin: 0 0 .18em .4em;
+  border: solid var(--app-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-header:has(.venue-select:focus-visible) .app-brand {
+  outline: 2px solid var(--app-accent); outline-offset: 2px;
+}
+.home-entry .venue-header > .home-modes {
+  grid-area: 1 / 2 / 3 / 3;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: end;
+  background: transparent; gap: 0; padding: 0; max-width: 10rem;
+}
+.home-entry .venue-header > .home-modes button {
+  border: 0; border-radius: 0; padding: 0 .33rem;
+  background: transparent; color: var(--app-muted); font-size: .8125rem; font-weight: 400;
+}
+.home-entry .venue-header > .home-modes button[aria-pressed="true"] {
+  background: transparent; color: var(--app-text); font-weight: 600;
+  box-shadow: none; text-decoration: underline; text-underline-offset: .26em;
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-alerts {
+  padding: 0 var(--home-gutter); border: 0; align-items: center; background: transparent;
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-alerts > button[aria-haspopup] {
+  position: absolute; top: max(.8rem, var(--app-safe-top)); right: var(--home-gutter);
+  display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  background: transparent; color: var(--app-text); border: 0;
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-alerts[data-sound="off"] .venue-alert-icon { color: var(--app-muted); }
+.venue-owner-shell:has(.venue-home-overview):has(.venue-alerts[data-sound="activation"]) { --home-sound-width: 4.9rem; }
+.venue-owner-shell:has(.venue-home-overview) .venue-alerts[data-sound="activation"] .venue-alert-launcher {
+  width: var(--home-sound-width); height: auto; min-height: 44px; grid-template-columns: 1fr; gap: 0;
+  padding: .2rem; text-align: center; color: var(--app-text); background: var(--app-soft);
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-alerts[data-sound="activation"] .venue-alert-icon {
+  position: absolute; left: .36rem; bottom: .45rem; width: .8rem; height: .8rem;
+}
+.venue-owner-shell:has(.venue-home-overview):has(.venue-alerts[data-sound="activation"]) > .venue-header { column-gap: 0; }
+.venue-owner-shell:has(.venue-home-overview):has(.venue-alerts[data-sound="activation"]) .venue-header > .home-modes button { padding-inline: .15rem; }
+.venue-owner-shell:has(.venue-home-overview) .venue-alerts[data-sound="activation"] .venue-alert-launcher-label {
+  position: static; inline-size: auto; block-size: auto; clip-path: none; overflow: visible;
+  font-size: .8125rem; line-height: 1.2; overflow-wrap: normal; word-break: normal;
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-alerts[data-sound="activation"] > .venue-alert-sound {
+  position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden;
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-content {
+  padding: .25rem var(--home-gutter) max(1rem, var(--app-safe-bottom));
+}
+.venue-owner-home .venue-work-quick { gap: .4rem; margin: 0; }
+.venue-owner-home .venue-work-quick a {
+  background: transparent; border: 0; border-radius: .75rem; color: var(--app-text);
+  font-size: .9375rem; line-height: 1.25; font-weight: 400; padding: .4rem .55rem;
+}
+.venue-owner-home .venue-work-quick a.button { background: var(--app-text); color: var(--app-surface); font-weight: 550; }
+.venue-owner-home :is(.venue-home-overview, .venue-home-tables, .venue-home-upcoming) { margin: 0; gap: 0; }
+.venue-owner-home :is(.venue-home-tables, .venue-home-upcoming) { padding-top: .7rem; border-top: 1px solid var(--app-border); }
+.venue-owner-home .venue-home-overview { padding-block: .25rem .85rem; }
+.venue-owner-home :is(.venue-home-overview, .venue-home-tables, .venue-home-upcoming) h2 {
+  font-size: 1rem; line-height: 1.35; font-weight: 650; margin: 0;
+}
+.venue-owner-home .venue-home-overview-heading { flex-wrap: nowrap; min-height: 44px; }
+.venue-owner-home .venue-home-overview-heading > :is(button, a) {
+  background: transparent; color: var(--app-muted); border: 0; padding: .25rem 0 .25rem .5rem; font-size: .875rem; font-weight: 450;
+}
+.venue-owner-home .venue-home-overview-heading > a::after { content: ''; width: .34em; height: .34em; border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg); margin-inline-start: .35rem; }
+.venue-owner-home .venue-home-refresh { display: grid; width: 44px; height: 44px; place-items: center end; }
+.venue-owner-home .venue-home-status { padding-block: .2rem; line-height: 1.45; }
+.venue-home-overview[data-state="empty"] .venue-home-status { display: flex; align-items: center; min-height: 30px; gap: .5rem; }
+.venue-work-filters { align-items: center; padding: 0; margin: 0; }
+.venue-work-filters select {
+  flex: 1; color: var(--app-muted); padding: .3rem 2.2rem .3rem 0; font-size: .875rem;
+  border: 0; border-radius: 0; background: transparent; appearance: none; cursor: pointer;
+}
+.venue-work-filters::after { margin-inline-start: -2rem; margin-inline-end: .3rem; pointer-events: none; color: var(--app-muted); }
+.venue-work-event { display: block; border: 0; padding: 0; }
+.venue-work-event [data-work-event] {
+  display: grid; align-items: center; grid-template-columns: 1.5rem minmax(0, 1fr) auto; gap: .5rem;
+  min-height: 54px; margin: 0; padding: .28rem 0; text-decoration: none;
+}
+.venue-event-copy { display: grid; gap: .12rem; min-width: 0; line-height: 1.35; font-size: .875rem; }
+.venue-event-copy > strong { font-weight: 500; }
+.venue-event-copy > span, .venue-work-event time { color: var(--app-muted); }
+.venue-work-event time { text-align: right; font-size: .8125rem; opacity: 1; }
+.venue-work-event a time::after { content: ''; display: block; width: .35em; height: .35em; margin: .3rem .16em 0 auto; border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg); }
+.venue-event-icon { justify-self: start; color: var(--app-accent); }
+[data-event-type="calls"] .venue-event-icon, [data-event-type="bills"] .venue-event-icon { color: var(--app-warning); }
+.venue-home-queue > button { width: 100%; background: transparent; color: var(--app-muted); border: 0; font-size: .875rem; }
+.venue-home-queue > button::after, .venue-home-hall-choice::after { content: ''; display: inline-block; width: .4em; height: .4em; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); margin: 0 0 .18em .4rem; }
+.venue-home-queue > button[aria-expanded="true"]::after { transform: rotate(225deg); }
+.venue-home-hall-controls { justify-content: start; gap: .25rem; }
+.venue-home-hall-choice { position: relative; flex: 1 1 7rem; display: flex; align-items: center; gap: .3rem; min-width: 0; min-height: 44px; }
+.venue-home-hall-choice > span { font-size: .875rem; color: var(--app-muted); }
+.venue-home-hall-choice select { position: absolute; inset: 0; opacity: 0; cursor: pointer; min-width: 0; width: 100%; height: 100%; }
+.venue-home-hall-choice:focus-within { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.venue-home-table-modes { flex-basis: auto; gap: 0; }
+.venue-home-table-modes button, .venue-home-hall-controls > button {
+  min-height: 44px; padding: .25rem .38rem; border: 0; background: transparent; color: var(--app-muted);
+  font-size: .8125rem; font-weight: 450;
+}
+.venue-home-table-modes [aria-pressed="true"] { outline: 0; color: var(--app-text); font-weight: 600; text-decoration: underline; text-underline-offset: .25em; }
+.venue-home-hall-controls > button { display: grid; place-items: center; width: 44px; font-size: 0; }
+.venue-home-hall-controls > button[aria-pressed="true"] { background: var(--app-soft); color: var(--app-text); }
+.venue-home-table-grid { gap: .3rem; align-items: start; }
+.venue-owner-home .venue-home-table {
+  display: flex; flex-direction: column; gap: .1rem; padding: .48rem .5rem .2rem; border-radius: .7rem;
+  background: transparent; border: 1px solid var(--app-border); font-size: .875rem;
+}
+.venue-home-table h3 { font-size: 1rem; font-weight: 650; }
+.venue-home-table h3 a { color: var(--app-text); min-height: 44px; margin-block: -.35rem; }
+.venue-home-table-state { font-weight: 450; color: var(--app-muted); }
+.venue-home-table[data-table-state="FREE"] .venue-home-table-state { color: var(--app-success); }
+.venue-home-table > .venue-home-table-action { border: 0; margin-top: auto; background: transparent; font-size: .875rem; font-weight: 500; }
+.venue-home-table-activity { border-top: 1px solid var(--app-border); }
+.venue-home-table-activity > summary {
+  cursor: pointer; min-height: 44px; padding: .6rem .1rem; font-size: .875rem; color: var(--app-text);
+}
+.venue-home-table-activity .venue-home-events { margin-bottom: .3rem; }
+.venue-home-upcoming { margin-top: 1rem !important; }
+.venue-owner-shell:has(.venue-home-overview) > .venue-owner-nav {
+  padding: .25rem var(--home-gutter) max(.25rem, var(--app-safe-bottom));
+  background: var(--home-surface, var(--app-surface)); border-color: var(--app-border);
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-owner-nav .nav-button {
+  display: grid; justify-items: center; align-content: center; gap: .2rem; padding: .25rem;
+  color: var(--app-muted); background: transparent; border: 0; font-size: .8125rem; font-weight: 450;
+}
+.venue-owner-shell:has(.venue-home-overview) .venue-owner-nav .nav-button[data-active="true"] { color: var(--app-text); font-weight: 650; box-shadow: none; }
+.hall-manual-screen .hall-manual-name-error, .hall-manual-conditions .error-text {
+  margin: .2rem 0; color: var(--app-danger); font-family: inherit; font-size: .875rem;
+}
+.hall-manual-screen input[aria-invalid="true"] { border-color: var(--app-danger); }
+
+.venue-home-refresh::before {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 7v5h-5 M4 17v-5h5 M19 11a7 7 0 0 0-12-5L4 9 M5 13a7 7 0 0 0 12 5l3-3'/%3E%3C/svg%3E");
+}
+
+.venue-home-overview[data-state="empty"] .venue-home-status::before {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M7.5 12l3 3 6-7'/%3E%3C/svg%3E");
+}
+
+.venue-work-filters::after {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4h18v3l-7 8v5l-4-2v-3L3 7Z'/%3E%3C/svg%3E");
+}
+
+.venue-home-hall-controls > button::before {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5l6-2 6 3 6-2v15l-6 2-6-3-6 2Z M9 3v15 M15 6v15'/%3E%3C/svg%3E");
+}
+
+[data-event-type="orders"] .venue-event-icon, .venue-owner-nav [data-nav-route="orders"]::before {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 5H6a2 2 0 0 0-2 2v13a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V7a2 2 0 0 0-2-2h-2 M9 3h6v4H9z M8 11h1m3 0h4m-8 5h1m3 0h4'/%3E%3C/svg%3E");
+}
+
+[data-event-type="calls"] .venue-event-icon {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 17h16l-2-3v-4a6 6 0 0 0-12 0v4L4 17z M10 20a2 2 0 0 0 4 0 M3 7l1-2m16 0 1 2'/%3E%3C/svg%3E");
+}
+
+[data-event-type="bills"] .venue-event-icon {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 3l2 1 3-1 2 1 2-1 3 1 2-1v18l-2-1-3 1-2-1-2 1-3-1-2 1z M9 8h6m-6 4h6m-6 4h3'/%3E%3C/svg%3E");
+}
+
+[data-event-type="bookings"] .venue-event-icon, .venue-owner-nav [data-nav-route="bookings"]::before {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18 M7 3v4m10-4v4'/%3E%3C/svg%3E");
+}
+
+[data-event-type="messages"] .venue-event-icon {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4h18v13H9l-5 4v-4H3Z M7 9h10m-10 4h7'/%3E%3C/svg%3E");
+}
+
+.venue-owner-nav [data-nav-route="dashboard"]::before {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m2 11 10-8 10 8 M5 10v11h14V10 M10 21v-6h4v6'/%3E%3C/svg%3E");
+}
+
+.venue-owner-nav [data-nav-route="more"]::before {
+  --home-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 12a1 1 0 1 1 2 0 1 1 0 1 1-2 0 M11 12a1 1 0 1 1 2 0 1 1 0 1 1-2 0 M18 12a1 1 0 1 1 2 0 1 1 0 1 1-2 0'/%3E%3C/svg%3E");
+}
+
+.venue-home-refresh::before, .venue-work-filters::after, .venue-event-icon,
+.venue-home-overview[data-state="empty"] .venue-home-status::before,
+.venue-home-hall-controls > button::before,
+.venue-owner-shell:has(.venue-home-overview) .venue-owner-nav .nav-button::before {
+  content: ""; display: inline-block; width: 1rem; height: 1rem; flex: none;
+  background: currentColor; -webkit-mask: var(--home-icon) center / contain no-repeat; mask: var(--home-icon) center / contain no-repeat;
+}
+.venue-home-overview[data-state="empty"] .venue-home-status::before { color: var(--app-success); }

@@ -10,6 +10,8 @@ export type VenueHomePosition = {
   plan?: boolean
   scroll?: number
   eventFilter?: string
+  queueExpanded?: boolean
+  expandedTableEvents?: Set<number>
   tableFilter?: 'occupied' | 'all'
 }
 
@@ -34,7 +36,7 @@ const eventLabels = {
   BATCH_ADDED: 'Дозаказ',
   ORDER_SEND_UNKNOWN: 'Новые позиции · счёт не определён',
   STAFF_CALL_CREATED: 'Вызов персонала',
-  BOOKING_PENDING: 'Бронь ожидает решения',
+  BOOKING_PENDING: 'Новая бронь',
   BOOKING_MESSAGE: 'Сообщение по брони'
 }
 
@@ -51,11 +53,17 @@ const activityTypeByEvent = {
 } satisfies Record<AttentionEvent['kind'], keyof typeof activityTypes>
 const plural = new Intl.PluralRules('ru')
 
-function hallActions(count: number, sampled: boolean): string {
+function actionCount(count: number): string {
   const form = plural.select(count)
-  const noun = form === 'one' ? 'действие' : form === 'few' ? 'действия' : 'действий'
-  if (sampled) return `${count} ${noun} в выборке`
-  return `${count} ${noun} ${form === 'one' ? 'ждёт' : 'ждут'}`
+  return `${count} ${form === 'one' ? 'действие' : form === 'few' ? 'действия' : 'действий'}`
+}
+
+function hallActions(count: number, partial: boolean, stale: boolean, short = false): string {
+  if (!count && (partial || stale)) return stale ? 'данные устарели' : 'неполные данные'
+  const amount = partial ? `${short ? count : actionCount(count)} в выборке` : actionCount(count)
+  if (stale) return `${amount} ранее`
+  if (short || partial) return amount
+  return `${amount} ${plural.select(count) === 'one' ? 'ждёт' : 'ждут'}`
 }
 
 function activityMarks(events: AttentionEvent[]) {
@@ -87,11 +95,14 @@ function stableList(root: HTMLElement) {
           const wasNext = entry.node === next
           entry.node.replaceWith(node)
           if (wasNext) next = node
-          if (focused === entry.node) node.focus({ preventScroll: true })
+          if (focused?.tagName === 'SUMMARY') (node.querySelector('summary') ?? node).focus({ preventScroll: true })
+          else if (focused === entry.node) node.focus({ preventScroll: true })
           else if (href) {
             const target = node.getAttribute('href') === href ? node
               : Array.from(node.querySelectorAll('a')).find(link => link.getAttribute('href') === href)
-            target?.focus({ preventScroll: true })
+            const fallback = focused?.closest('.venue-home-table-activity') ? node.querySelector('summary') ?? node : null
+            const nextFocus = target ?? fallback
+            nextFocus?.focus({ preventScroll: true })
           }
         }
         entry = { node, signature: row.signature }
@@ -147,6 +158,10 @@ export function buildVenueHomeTables(options: Options) {
   const tableModeButtons = ([['occupied', 'Занятые'], ['all', 'Все столы']] as const).map(([mode, label]) => {
     const control = el('button', { className: 'button-secondary button-small', text: label })
     control.type = 'button'
+    control.title = label
+    control.setAttribute('aria-label', label)
+    control.dataset.tableMode = mode
+    control.replaceChildren(el('span', { text: mode === 'all' ? 'Все' : label }))
     control.onclick = () => { position.tableFilter = mode; display() }
     tableModes.append(control)
     return { mode, control }
@@ -154,6 +169,10 @@ export function buildVenueHomeTables(options: Options) {
   const selector = document.createElement('select')
   selector.setAttribute('aria-label', 'Зал для обзора')
   selector.className = 'venue-input'
+  const hallChoice = el('div', { className: 'venue-home-hall-choice' })
+  const hallLabel = el('span')
+  hallLabel.setAttribute('aria-hidden', 'true')
+  append(hallChoice, hallLabel, selector)
   const scheme = el('button', { className: 'button-secondary', text: 'Схема' })
   scheme.type = 'button'
   const map = el('div', { className: 'card venue-home-plan' })
@@ -170,14 +189,16 @@ export function buildVenueHomeTables(options: Options) {
   const loose = el('section', { className: 'card venue-home-loose' })
   const looseList = el('div', { className: 'venue-home-events' })
   append(loose, el('h3', { text: 'События вне списка столов' }), looseList)
-  append(controls, selector, scheme, tableModes)
+  append(controls, hallChoice, tableModes, scheme)
   if (canViewHall) append(area, title, status, controls, map, empty, grid, unassigned)
   area.append(loose)
   controls.hidden = map.hidden = empty.hidden = unassigned.hidden = loose.hidden = true
 
   const queue = el('section', { className: 'venue-home-queue' })
   const filters = el('div', { className: 'venue-work-filters' })
-  filters.setAttribute('aria-label', 'Тип события')
+  const category = el('select')
+  category.setAttribute('aria-label', 'Тип события')
+  filters.append(category)
   const queueList = el('div', { className: 'venue-work-events' })
   const more = el('button', { className: 'button-secondary' }); more.type = 'button'
   const upcoming = el('section', { className: 'venue-home-upcoming' })
@@ -186,21 +207,20 @@ export function buildVenueHomeTables(options: Options) {
   append(queue, filters, queueList, more)
   const paintQueue = stableList(queueList)
   const paintUpcoming = stableList(upcomingList)
-  let expanded = false
   const eventFilters = [
-    ['all', 'Все'], ['orders', 'Заказы'], ['calls', 'Вызовы'], ['bills', 'Запросы счёта'],
+    ['all', 'Все события'], ['orders', 'Заказы'], ['calls', 'Вызовы'], ['bills', 'Запросы счёта'],
     ['bookings', 'Брони'], ['messages', 'Сообщения']
   ] as const
   const eventType = (event: AttentionEvent) => event.billRequest ? 'bills' : activityTypeByEvent[event.kind]
-  const filterButtons = eventFilters.map(([key, label]) => {
-    const control = el('button', { className: 'button-secondary button-small', text: label })
-    control.type = 'button'
-    control.onclick = () => { position.eventFilter = key; expanded = false; display() }
-    filters.append(control)
-    return { key, label, control }
+  const filterOptions = eventFilters.map(([key, label]) => {
+    const option = new Option(label, key)
+    category.add(option)
+    return { key, label, option }
   })
-  more.onclick = () => { expanded = !expanded; display() }
+  category.onchange = () => { position.eventFilter = category.value; position.queueExpanded = false; display() }
+  more.onclick = () => { position.queueExpanded = !position.queueExpanded; display() }
 
+  const expandedTableEvents = position.expandedTableEvents ??= new Set<number>()
   const paintCards = stableList(grid)
   const paintUnassigned = stableList(unassignedList)
   const paintLoose = stableList(looseList)
@@ -229,12 +249,7 @@ export function buildVenueHomeTables(options: Options) {
     return link
   }
 
-  function eventLink(event: AttentionEvent, includeTable: boolean) {
-    const text = event.billRequest ? 'Запрос счёта' : eventLabels[event.kind]
-    const reference = event.batchId ? `отправка №${event.batchId}` : event.callId ? `№${event.callId}`
-      : event.bookingId ? `бронь #${event.bookingId}` : ''
-    const label = [text, reference, includeTable && event.tableNumber != null && event.tableNumber > 0 ? `стол №${event.tableNumber}` : '']
-      .filter(Boolean).join(' · ')
+  function eventTarget(event: AttentionEvent) {
     let href = venueAttentionHref(event)
     if (href && event.bookingId && (event.kind === 'BOOKING_PENDING' || event.kind === 'BOOKING_MESSAGE')) {
       const query = new URLSearchParams(href.split('?')[1])
@@ -242,10 +257,33 @@ export function buildVenueHomeTables(options: Options) {
       query.set('bookingVenue', String(venueId))
       href = `${href.split('?')[0]}?${query}`
     }
-    if (!href) return el('p', { text: label })
-    const link = el('a', { text: label })
+    if (!href) return el('p')
+    const link = el('a')
     link.href = venueHomeHref(href, venueId)
-    link.dataset.homeEvent = event.id
+    return link
+  }
+
+  function eventLink(event: AttentionEvent, includeTable: boolean) {
+    const link = eventTarget(event)
+    const reference = event.batchId ? `отправка №${event.batchId}` : event.callId ? `№${event.callId}`
+      : event.bookingId ? `бронь #${event.bookingId}` : ''
+    link.textContent = [event.billRequest ? 'Запрос счёта' : eventLabels[event.kind], reference,
+      includeTable && positiveId(event.tableNumber) ? `стол №${event.tableNumber}` : ''].filter(Boolean).join(' · ')
+    if (link instanceof HTMLAnchorElement) link.dataset.homeEvent = event.id
+    return link
+  }
+
+  function queueLink(event: AttentionEvent, context: string, time: HTMLTimeElement) {
+    const link = eventTarget(event)
+    const type = eventType(event)
+    link.dataset.workEvent = event.id
+    link.dataset.eventType = type
+    const icon = el('span', { className: 'venue-event-icon' })
+    icon.setAttribute('aria-hidden', 'true')
+    const copy = el('span', { className: 'venue-event-copy' })
+    copy.append(el('strong', { text: event.billRequest ? 'Запрос счёта' : eventLabels[event.kind] }))
+    if (context) copy.append(el('span', { text: context }))
+    append(link, icon, copy, time)
     return link
   }
 
@@ -261,28 +299,59 @@ export function buildVenueHomeTables(options: Options) {
     const filter = position.eventFilter ?? 'all'
     const ordered = [...events].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id))
     const filtered = filter === 'all' ? ordered : ordered.filter(event => eventType(event) === filter)
-    for (const { key, label, control } of filterButtons) {
-      const picked = key === filter
+    for (const { key, label, option } of filterOptions) {
       const count = key === 'all' ? ordered.length : ordered.filter(event => eventType(event) === key).length
       const text = snapshot?.attentionComplete && !snapshotStale ? `${label} ${count}` : label
-      if (control.textContent !== text) control.textContent = text
-      control.setAttribute('aria-pressed', String(picked))
+      if (option.textContent !== text) option.textContent = text
     }
-    const queued = (expanded ? filtered : filtered.slice(0, 4)).map(event => ({
-      key: event.id, signature: JSON.stringify([event, state?.timezone]),
-      build() {
-        const row = el('div', { className: 'venue-work-event' })
-        const time = el('time', { text: new Intl.DateTimeFormat('ru', {
-          hour: '2-digit', minute: '2-digit', timeZone: state?.timezone || 'Europe/Moscow'
-        }).format(Date.parse(event.createdAt)) })
-        time.dateTime = event.createdAt
-        const link = eventLink(event, true)
-        delete link.dataset.homeEvent
-        link.dataset.workEvent = event.id
-        append(row, link, time)
-        return row
+    category.value = filter
+    const bookingById = new Map(canViewBookings ? state?.bookings.map(booking => [booking.id, booking]) : [])
+    const now = Date.parse(snapshot?.refreshedAt ?? '') || Date.now()
+    const timezone = state?.timezone ?? 'UTC'
+    const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone, dateStyle: 'short' })
+    const today = dayKey.format(now)
+    const localTime = new Intl.DateTimeFormat('ru', { timeZone: timezone, timeStyle: 'short' })
+    const expanded = position.queueExpanded === true
+    const labelCounts = new Map<string, number>()
+    const queueRows = filtered.map(event => {
+      const booking = event.bookingId ? bookingById.get(event.bookingId) : undefined
+      const scheduled = Date.parse(event.scheduledAt ?? booking?.scheduledAt ?? '')
+      const parts: string[] = []
+      if (event.kind === 'BOOKING_PENDING' && Number.isFinite(scheduled) && state) {
+        parts.push(dayKey.format(scheduled) === today ? `Сегодня, ${localTime.format(scheduled)}`
+          : venueDate(new Date(scheduled).toISOString(), timezone))
+        if (positiveId(booking?.partySize)) {
+          const form = plural.select(booking.partySize)
+          parts.push(`${booking.partySize} ${form === 'one' ? 'гость' : form === 'few' ? 'гостя' : 'гостей'}`)
+        }
+      } else if (positiveId(event.tableNumber)) parts.push(`Стол №${event.tableNumber}`)
+      else if (booking?.displayNumber) parts.push(`Бронь №${booking.displayNumber}`)
+      else if (event.orderId) parts.push(`Заказ №${event.orderId}`)
+      const context = parts.join(' · ')
+      const clock = localTime.format(Date.parse(event.createdAt))
+      const timeText = state ? clock : `${clock} UTC`
+      const labelKey = JSON.stringify([event.kind, event.billRequest === true, context, timeText])
+      labelCounts.set(labelKey, (labelCounts.get(labelKey) ?? 0) + 1)
+      return { event, context, timeText, labelKey }
+    })
+    const queued = (expanded ? queueRows : queueRows.slice(0, 4)).map(({ event, context, timeText, labelKey }) => {
+      const reference = (labelCounts.get(labelKey) ?? 0) < 2 ? ''
+        : event.batchId ? `Отправка №${event.batchId}`
+          : event.callId ? `№${event.callId}`
+            : event.bookingId ? `Бронь #${event.bookingId}`
+              : event.orderId ? `Заказ №${event.orderId}` : ''
+      const detail = [context, reference].filter(Boolean).join(' · ')
+      return {
+        key: event.id, signature: JSON.stringify([event, detail, timeText]),
+        build() {
+          const row = el('div', { className: 'venue-work-event' })
+          const time = el('time', { text: timeText })
+          time.dateTime = event.createdAt
+          row.append(queueLink(event, detail, time))
+          return row
+        }
       }
-    }))
+    })
     const complete = Boolean(snapshot?.attentionComplete && !snapshotStale)
     queue.hidden = !ordered.length
     paintQueue(queued.length ? queued : [{
@@ -292,7 +361,9 @@ export function buildVenueHomeTables(options: Options) {
     more.hidden = filtered.length <= 4
     more.setAttribute('aria-expanded', String(expanded))
     more.textContent = expanded ? 'Свернуть очередь' : 'Показать всю очередь'
-    const sampled = snapshotStale || !snapshot?.attentionComplete || Boolean(hallStatus)
+    const partial = !snapshot?.attentionComplete
+    const stale = snapshotStale || Boolean(hallStatus)
+    const sampled = partial || stale
     const message = !state && request ? 'Загружаем состояние залов и столов…'
       : hallStatus || (state ? '' : snapshotStale ? 'Данные залов и столов недоступны. Обновите обзор.'
         : 'Залы и столы появятся после обновления обзора.')
@@ -315,7 +386,7 @@ export function buildVenueHomeTables(options: Options) {
       }
     }
     const unassignedIds = new Set(unassignedBookings.map(booking => booking.id))
-    for (const event of events) {
+    for (const event of ordered) {
       const booking = event.kind === 'BOOKING_PENDING' && event.bookingId != null ? hallBookings.get(event.bookingId) : undefined
       if (booking && unassignedIds.has(booking.id)) continue
       const tableId = booking ? booking.tableId : event.tableId
@@ -345,7 +416,7 @@ export function buildVenueHomeTables(options: Options) {
       }
       for (const [index, [key, name]] of choices.entries()) {
         const count = activityByHall.get(key) ?? 0
-        const label = `${name} · ${hallActions(count, sampled)}`
+        const label = `${name} · ${hallActions(count, partial, stale)}`
         if (selector.options[index].textContent !== label) selector.options[index].textContent = label
       }
       const occupiedHall = state.tables.find(table => table.seating != null)
@@ -354,6 +425,10 @@ export function buildVenueHomeTables(options: Options) {
           : (choices.find(([key]) => activityByHall.get(key)) ?? choices[0])?.[0]
       }
       selector.value = position.hall ?? ''
+      const selectedName = choices.find(([key]) => key === position.hall)?.[1] ?? ''
+      const selectedCount = activityByHall.get(position.hall ?? '') ?? 0
+      const compactLabel = selectedCount || sampled ? `${selectedName} · ${hallActions(selectedCount, partial, stale, true)}` : selectedName
+      if (compactLabel !== hallLabel.textContent) hallLabel.textContent = compactLabel
       const selected = named.find(item => String(item.id) === position.hall)
       if (!position.tableFilter) position.tableFilter = occupiedHall ? 'occupied' : 'all'
       for (const { mode, control } of tableModeButtons) control.setAttribute('aria-pressed', String(mode === position.tableFilter))
@@ -365,7 +440,8 @@ export function buildVenueHomeTables(options: Options) {
       hasPlan = planned != null && Boolean(position.plan)
       scheme.hidden = !planned
       scheme.setAttribute('aria-pressed', String(Boolean(planned && position.plan)))
-      scheme.textContent = hasPlan ? 'Скрыть схему' : 'Схема'
+      scheme.title = hasPlan ? 'Скрыть схему' : 'Схема'
+      scheme.setAttribute('aria-label', scheme.title)
       const nextPlanKey = planned && position.plan ? `${planned.id}:${planned.planId}` : ''
       map.hidden = !nextPlanKey
       planTables.splice(0, planTables.length, ...displayed)
@@ -402,7 +478,6 @@ export function buildVenueHomeTables(options: Options) {
     }
 
     const nearest = new Map<number, TableBooking>()
-    const now = Date.parse(snapshot?.refreshedAt ?? '') || Date.now()
     if (state && canViewBookings) {
       for (const booking of hallBookings.values()) {
         const start = Date.parse(booking.scheduledAt)
@@ -412,16 +487,12 @@ export function buildVenueHomeTables(options: Options) {
       }
     }
 
-    const timezone = state?.timezone ?? 'UTC'
-    const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: timezone, dateStyle: 'short' })
-    const today = dayKey.format(new Date(now))
-    const localTime = new Intl.DateTimeFormat('ru', { timeZone: timezone, timeStyle: 'short' })
     paintCards(displayed.map(table => {
       const rows = byTable.get(table.id) ?? []
       const booking = nearest.get(table.id)
       return {
         key: String(table.id),
-        signature: JSON.stringify([table.number, table.state, table.seating, table.capacity, table.reason, hasPlan && !table.layout, timezone, today, rows, booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
+        signature: JSON.stringify([table.number, table.state, table.seating, table.capacity, table.reason, hasPlan && !table.layout, partial, stale, timezone, today, rows, booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
         build() {
           const card = el('article', { className: 'card venue-home-table' })
           card.dataset.homeTable = String(table.id)
@@ -433,7 +504,9 @@ export function buildVenueHomeTables(options: Options) {
           action.href = venueHomeHref(canSeat ? tableRoute.replace('work=table', 'work=seat') : tableRoute, venueId)
           action.setAttribute('aria-label', `${action.textContent} · ${tableName}`)
           const heading = el('h3')
-          const open = el('a', { text: tableName })
+          const open = el('a', { text: `№${table.number}` })
+          open.setAttribute('aria-label', tableName)
+          card.dataset.tableState = table.state
           open.href = venueHomeHref(tableRoute, venueId)
           heading.append(open)
           append(card, heading, el('p', { className: 'venue-home-table-state', text: tableStateLabel(table.state) }))
@@ -446,13 +519,23 @@ export function buildVenueHomeTables(options: Options) {
           card.append(action)
           if (table.reason) card.append(el('p', { className: 'venue-order-sub', text: table.reason }))
           if (hasPlan && !table.layout) card.append(el('p', { className: 'venue-order-sub', text: 'Стол не размещён на схеме' }))
-          const links = el('div', { className: 'venue-home-events' })
-          for (const event of rows) {
-            if (booking && event.kind === 'BOOKING_PENDING' && event.bookingId === booking.id) continue
-            links.append(eventLink(event, false))
+          if (rows.length) {
+            const details = el('details', { className: 'venue-home-table-activity' })
+            details.open = expandedTableEvents.has(table.id)
+            details.ontoggle = () => {
+              if (!details.isConnected) return
+              if (details.open) expandedTableEvents.add(table.id)
+              else expandedTableEvents.delete(table.id)
+            }
+            const count = hallActions(rows.length, partial, stale, true)
+            const summary = el('summary', { text: count })
+            summary.setAttribute('aria-label', `${count} · ${tableName}`)
+            const links = el('div', { className: 'venue-home-events' })
+            for (const event of rows) links.append(eventLink(event, false))
+            append(details, summary, links)
+            card.append(details)
           }
-          if (booking) links.append(bookingLink(booking, 'Ближайшая бронь', timezone))
-          if (links.childElementCount) card.append(links)
+          if (booking) card.append(bookingLink(booking, 'Ближайшая бронь', timezone))
           return card
         }
       }
@@ -497,7 +580,7 @@ export function buildVenueHomeTables(options: Options) {
 
   return {
     area, queue, upcoming,
-    hasEvents(next: DashboardSnapshot) { return next.attention.some(allow) },
+    eventCount(next: DashboardSnapshot) { return next.attention.filter(allow).length },
     update(next: DashboardSnapshot | null, stale: boolean) {
       snapshot = next
       snapshotStale = stale

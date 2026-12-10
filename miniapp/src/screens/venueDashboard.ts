@@ -78,8 +78,9 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
   const overview = el('section', { className: 'venue-home-overview' })
   const status = el('p', { className: 'venue-home-status' })
   status.setAttribute('role', 'status')
-  const refresh = el('button', { className: 'button-secondary button-small', text: 'Обновить' })
+  const refresh = el('button', { className: 'button-secondary venue-home-refresh' })
   refresh.setAttribute('aria-label', 'Обновить обзор')
+  refresh.title = 'Обновить обзор'
   refresh.type = 'button'
   refresh.onclick = () => monitor.refresh()
   const top = el('div', { className: 'venue-home-overview-heading' })
@@ -95,14 +96,14 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
   root.replaceChildren(venueState, quick, overview, tables.area, tables.upcoming)
   const update = (snapshot: DashboardSnapshot | null, stale: boolean) => {
     renderVenueState(snapshot)
-    overview.dataset.state = !snapshot || stale || !snapshot.attentionComplete ? 'uncertain'
-      : tables.hasEvents(snapshot) ? 'active' : 'empty'
+    const count = snapshot ? tables.eventCount(snapshot) : 0
+    overview.dataset.state = !snapshot || stale || !snapshot.attentionComplete ? 'uncertain' : count ? 'active' : 'empty'
     const empty = overview.dataset.state === 'empty'
-    queueHeading.textContent = empty ? 'Новых обращений нет' : 'Ожидают действия'
+    queueHeading.textContent = empty ? 'События' : overview.dataset.state === 'active' ? `Ожидают действия · ${count}` : 'Ожидают действия'
     const message = stale ? 'Обзор событий устарел. Обновите данные.'
       : !snapshot ? 'Загружаем обращения…'
         : !snapshot.attentionComplete ? 'Список событий неполный. Обновите обзор или откройте монитор.'
-          : ''
+          : empty ? 'Новых обращений нет' : ''
     if (status.textContent !== message) status.textContent = message
     status.hidden = !message
     const queueHadFocus = tables.queue.contains(document.activeElement)
