@@ -44,6 +44,7 @@ export type VenueAppOptions = {
   root: HTMLDivElement | null
   backendUrl: string
   registerModeExitGuard?: (guard: () => boolean) => void
+  modeControls?: HTMLElement
 }
 
 type RouteName =
@@ -87,6 +88,7 @@ type Route = {
   hallScroll?: number
   hallView?: 'list' | 'plan'
   hallQueue?: string
+  bookingQueue?: string
   hallBooking?: number
   accountingReturn?: { venueId: number; hash: string }
   callId?: number
@@ -106,6 +108,7 @@ type VenueShellRefs = {
   subtitle: HTMLParagraphElement
   nav: HTMLElement
   ownerNav: HTMLElement
+  homeEventBadge: HTMLSpanElement
   ownerPortfolio: HTMLElement
   moreButton: HTMLButtonElement
   moreUnreadBadge: HTMLSpanElement
@@ -209,6 +212,7 @@ function resolveRoute(): Route {
     threadId: parsePositiveInt(query.get('threadId')) ?? null,
     linkedBookingId: parsePositiveInt(query.get('bookingId')) ?? undefined,
     bookingVenue: parsePositiveInt(query.get('bookingVenue')) ?? undefined,
+    bookingQueue: query.get('queue') ?? undefined,
     homeVenue,
     hallVisit: parsePositiveInt(query.get('hallVisitId')) ?? undefined,
     hallTable: parsePositiveInt(query.get('hallTableId')) ?? undefined,
@@ -239,8 +243,8 @@ function renderErrorActions(container: HTMLElement, actions: ApiErrorAction[]) {
   })
 }
 
-function buildVenueShell(root: HTMLDivElement): VenueShellRefs {
-  const app = el('div', { className: 'venue-shell' })
+function buildVenueShell(root: HTMLDivElement, modeControls?: HTMLElement): VenueShellRefs {
+  const app = el('div', { className: 'venue-shell venue-owner-shell' })
   const header = el('header', { className: 'venue-header' })
   const brand = el('div', { className: 'app-brand' })
   const title = el('h1', { text: 'Панель заведения' })
@@ -251,14 +255,16 @@ function buildVenueShell(root: HTMLDivElement): VenueShellRefs {
   const accessState = el('p', { className: 'venue-access-state', text: 'Загрузка доступа...' })
   const venueSelect = document.createElement('select')
   venueSelect.className = 'venue-select'
+  venueSelect.hidden = true
   venueSelect.disabled = true
   venueSelect.setAttribute('aria-label', 'Выбрать заведение')
   append(controls, accessState, venueSelect)
 
   const nav = el('nav', { className: 'venue-nav' })
+  nav.hidden = true
   nav.setAttribute('aria-label', 'Разделы заведения')
   const navButtons = {
-    dashboard: el('button', { className: 'nav-button', text: 'Обзор' }) as HTMLButtonElement,
+    dashboard: el('button', { className: 'nav-button', text: 'Главная' }) as HTMLButtonElement,
     ownership: el('button', { className: 'nav-button', text: 'Мои заведения' }) as HTMLButtonElement,
     orders: el('button', { className: 'nav-button', text: 'Заказы' }) as HTMLButtonElement,
     bookings: el('button', { className: 'nav-button', text: 'Брони' }) as HTMLButtonElement,
@@ -348,6 +354,10 @@ function buildVenueShell(root: HTMLDivElement): VenueShellRefs {
   const ownerNav = el('nav', { className: 'venue-owner-nav' })
   ownerNav.setAttribute('aria-label', 'Основная навигация')
   ownerNav.hidden = true
+  const homeEventBadge = el('span', { className: 'nav-unread-badge venue-home-event-badge' })
+  homeEventBadge.hidden = true
+  homeEventBadge.setAttribute('aria-hidden', 'true')
+  navButtons.dashboard.append(homeEventBadge)
   const moreButton = el('button', { className: 'nav-button', text: 'Ещё' })
   moreButton.dataset.navRoute = 'more'
   const moreUnreadBadge = el('span', { className: 'nav-unread-badge' })
@@ -367,6 +377,7 @@ function buildVenueShell(root: HTMLDivElement): VenueShellRefs {
 
   const content = el('div', { className: 'container venue-content' })
   append(header, brand, controls, nav)
+  if (modeControls) header.append(modeControls)
   append(app, header, errorCard, backButton, content, ownerNav)
   root.replaceChildren(app)
 
@@ -377,6 +388,7 @@ function buildVenueShell(root: HTMLDivElement): VenueShellRefs {
     subtitle,
     nav,
     ownerNav,
+    homeEventBadge,
     ownerPortfolio,
     moreButton,
     moreUnreadBadge,
@@ -462,7 +474,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   ensureDefaultHash()
   const isDebug = isDebugEnabled()
   const deps = buildApiDeps(isDebug)
-  const refs = buildVenueShell(root)
+  const refs = buildVenueShell(root, options.modeControls)
 
   let disposed = false
   let accessAbort: AbortController | null = null
@@ -472,8 +484,11 @@ export function mountVenueApp(options: VenueAppOptions) {
   let currentRole: VenueAccessDto['role'] | null = null
   let currentPermissions: string[] = []
   let currentUserId: number | null = null
+  let unavailableVenueRequested = false
   const homePositions = new Map<string, NonNullable<Parameters<typeof renderVenueDashboardScreen>[0]['position']>>()
   let eventMonitor: VenueMonitor | null = null
+  let unsubscribeEvents: (() => void) | undefined
+  let eventSummary: { badge: string; description: string } | null = null
   let eventMonitorKey = ''
   let deniedEventScope = ''
   let contextEpoch = 0
@@ -482,12 +497,27 @@ export function mountVenueApp(options: VenueAppOptions) {
     JSON.stringify([userId, access.venueId, access.role, [...access.permissions].sort()])
   const eventRoot = el('div', { className: 'venue-event-root' })
   refs.content.before(eventRoot)
+  const paintHomeEventBadge = () => {
+    const summary = currentRoute.name === 'dashboard' ? null : eventSummary
+    refs.homeEventBadge.hidden = !summary?.badge
+    refs.homeEventBadge.textContent = summary?.badge ?? ''
+    if (summary) refs.navButtons.dashboard.setAttribute('aria-description', summary.description)
+    else refs.navButtons.dashboard.removeAttribute('aria-description')
+  }
+  const disposeEventMonitor = () => {
+    unsubscribeEvents?.()
+    unsubscribeEvents = undefined
+    eventMonitor?.dispose()
+    eventMonitor = null
+    eventSummary = null
+    paintHomeEventBadge()
+  }
   const syncEventMonitor = () => {
     const access = accessList.find(item => item.venueId === selectedVenueId)
     const key = access && currentUserId && access.permissions.includes('ORDER_QUEUE_VIEW')
       ? accessContextKey(currentUserId, access) : ''
     if (key === eventMonitorKey) return
-    eventMonitor?.dispose(); eventMonitor = null; eventMonitorKey = key; eventRoot.replaceChildren()
+    disposeEventMonitor(); eventMonitorKey = key; eventRoot.replaceChildren()
     refs.app.classList.toggle('venue-has-alerts', Boolean(key && key !== deniedEventScope))
     if (key && key === deniedEventScope) {
       const message = el('p', { text: 'Оповещения остановлены: доступ изменился или потерян. Обновите доступ перед продолжением.' })
@@ -496,14 +526,28 @@ export function mountVenueApp(options: VenueAppOptions) {
       eventRoot.append(message, retry)
       return
     }
-    if (key && access && currentUserId) eventMonitor = mountVenueEventMonitor({
-      root: eventRoot, backendUrl, isDebug, access, userId: currentUserId,
-      onAccessChanged: reason => {
-        if (reason === 'denied') { deniedEventScope = key; revokedContexts.add(key) }
-        invalidateVenueContext()
-        void loadAccess()
-      }
-    })
+    if (key && access && currentUserId) {
+      eventMonitor = mountVenueEventMonitor({
+        root: eventRoot, backendUrl, isDebug, access, userId: currentUserId,
+        onAccessChanged: reason => {
+          if (reason === 'denied') { deniedEventScope = key; revokedContexts.add(key) }
+          invalidateVenueContext()
+          void loadAccess()
+        }
+      })
+      eventMonitor.setCompact(true)
+      unsubscribeEvents = eventMonitor.subscribe((snapshot, stale) => {
+        if (!snapshot || stale) {
+          eventSummary = { badge: '?', description: 'События всего заведения: данные пока недоступны' }
+        } else {
+          const count = snapshot.attentionComplete ? snapshot.attention.length : snapshot.attentionTotalAtLeast
+          eventSummary = snapshot.attentionComplete
+            ? { badge: count ? (count > 99 ? '99+' : String(count)) : '', description: `Ожидают действия во всём заведении: ${count}` }
+            : { badge: count ? `≥${count}` : '?', description: `Неполные данные о событиях всего заведения. Известно: ${count}` }
+        }
+        paintHomeEventBadge()
+      })
+    }
   }
   let canLeaveScreen: ((url?: string) => boolean) | null = null
   let renderedUrl = window.location.href
@@ -622,16 +666,15 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
 
   const updateAccessState = () => {
+    refs.accessState.removeAttribute('role')
     const access = accessList.find((item) => item.venueId === selectedVenueId)
     const hasVenue = Boolean(access && currentRole)
-    refs.app.classList.toggle('venue-owner-shell', hasVenue)
     refs.title.textContent = hasVenue ? access?.venueName?.trim() || `Заведение #${selectedVenueId}` : 'Панель заведения'
     refs.subtitle.textContent = hasVenue
       ? [access?.venueCity?.trim(), venueStatusLabel(access?.venueStatus) || 'Статус не указан'].filter(Boolean).join(' · ')
       : 'Операционный режим'
     refs.ownerNav.hidden = !hasVenue
     refs.ownerPortfolio.hidden = !hasVenue
-    refs.navButtons.dashboard.textContent = 'Главная'
     refs.navSections.forEach((section) => {
       const actions = section.element.querySelector<HTMLElement>('.venue-nav-section-actions')!
       append(actions, ...section.buttons)
@@ -640,14 +683,14 @@ export function mountVenueApp(options: VenueAppOptions) {
       refs.ownerPortfolio.appendChild(refs.navButtons.ownership)
       append(refs.ownerNav, refs.navButtons.dashboard, refs.navButtons.bookings, refs.navButtons.orders, refs.moreButton)
     }
-    refs.nav.hidden = hasVenue
     if (selectedVenueId && currentRole) {
       refs.accessState.replaceChildren(el('span', { className: 'venue-role-prefix', text: 'Роль: ' }), venueRoleLabel(currentRole))
       refs.accessState.dataset.homeLocation = [access?.venueCity?.trim(),
         access?.venueStatus?.toUpperCase() === 'PUBLISHED' ? null : venueStatusLabel(access?.venueStatus)
       ].filter(Boolean).join(' · ')
     } else {
-      refs.accessState.textContent = 'Выберите заведение'
+      refs.accessState.replaceChildren()
+      delete refs.accessState.dataset.homeLocation
     }
   }
 
@@ -674,11 +717,11 @@ export function mountVenueApp(options: VenueAppOptions) {
   const settingsDraftKey = (access: VenueAccessDto, section?: VenueSettingsSection) =>
     JSON.stringify([currentUserId, access.venueId, access.role, [...access.permissions].sort(), section ?? 'all'])
 
-  const invalidateVenueContext = () => {
+  const invalidateVenueContext = (warn = true) => {
     contextEpoch++
     accessAbort?.abort(); accessAbort = null
     conversationUnreadAbort?.abort(); conversationUnreadAbort = null
-    eventMonitor?.dispose(); eventMonitor = null; eventMonitorKey = ''
+    disposeEventMonitor(); eventMonitorKey = ''
     currentDispose?.(); currentDispose = null
     const privateDisposables = new Set([
       ...[...drafts.values(), ...(currentSettings ? [currentSettings] : [])].map(draft => draft.dispose),
@@ -689,18 +732,20 @@ export function mountVenueApp(options: VenueAppOptions) {
     drafts.clear(); scheduleSessions.clear(); photoSessions.clear()
     currentSettings = null; currentSchedule = null; currentPhotos = null; canLeaveScreen = null
     accessList = []; selectedVenueId = null; currentUserId = null; currentRole = null; currentPermissions = []
-    refs.content.replaceChildren(el('p', { text: 'Доступ изменился или потерян. Приватный экран закрыт, несохранённые черновики этого окна очищены. Проверяем разрешения.' }))
+    refs.content.replaceChildren()
     draftNotice.replaceChildren(); draftNotice.hidden = true
-    refs.venueSelect.replaceChildren(); refs.venueSelect.disabled = true
+    refs.venueSelect.replaceChildren(); refs.venueSelect.disabled = true; refs.venueSelect.hidden = true
     refs.app.classList.remove('venue-has-alerts')
     clearAccessError(); refs.errorTitle.textContent = ''; refs.errorMessage.textContent = ''
     eventRoot.replaceChildren()
-    const message = el('p', { text: 'Оповещения остановлены: доступ изменился или потерян. Обновите доступ перед продолжением.' })
-    const retry = el('button', { text: 'Обновить доступ к оповещениям' })
-    retry.onclick = () => { revokedContexts.clear(); deniedEventScope = ''; void loadAccess() }
-    eventRoot.append(message, retry)
+    if (warn) {
+      const message = el('p', { text: 'Оповещения остановлены: доступ изменился или потерян. Обновите доступ перед продолжением.' })
+      message.setAttribute('role', 'status')
+      const retry = el('button', { text: 'Обновить доступ к оповещениям' })
+      retry.onclick = () => { revokedContexts.clear(); deniedEventScope = ''; void loadAccess() }
+      eventRoot.append(message, retry)
+    }
     setConversationUnreadCount(0); updateAccessState(); updateNavVisibility()
-    refs.nav.hidden = true
   }
 
   const loadAccess = async () => {
@@ -711,7 +756,10 @@ export function mountVenueApp(options: VenueAppOptions) {
     const epoch = contextEpoch
     const requestActor = getTelegramContext().telegramUserId
     accessAbort = controller
+    clearAccessError()
+    if (currentRole === null) refs.content.replaceChildren()
     refs.accessState.textContent = 'Загрузка доступа...'
+    refs.accessState.setAttribute('role', 'status')
     refs.venueSelect.disabled = true
     refs.venueSelect.replaceChildren()
     const result = await venueGetMe(backendUrl, deps, controller.signal)
@@ -727,14 +775,17 @@ export function mountVenueApp(options: VenueAppOptions) {
       if (result.error.code === REQUEST_ABORTED_CODE) {
         return
       }
-      invalidateVenueContext()
+      invalidateVenueContext(currentRole !== null || eventRoot.hasChildNodes())
       showAccessError(result.error)
       return
     }
     clearAccessError()
     if (requestActor != null && result.data.userId !== requestActor) {
-      invalidateVenueContext(); clearSession()
+      invalidateVenueContext(false); clearSession()
       refs.accessState.textContent = 'Аккаунт изменился. Обновите доступ или откройте Mini App заново.'
+      const retry = el('button', { text: 'Обновить доступ' })
+      retry.onclick = () => void loadAccess()
+      refs.content.append(retry)
       return
     }
     accessList = result.data.venues.filter(access => !revokedContexts.has(accessContextKey(result.data.userId, access)))
@@ -757,6 +808,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       return
     }
     const requestedVenueId = parsePositiveInt(params.get('venueId')) ?? parsePositiveInt(telegramContext.startParam)
+    unavailableVenueRequested = requestedVenueId !== null && !accessList.some(access => access.venueId === requestedVenueId)
     selectedVenueId = null
     if (requestedVenueId && accessList.some((venue) => venue.venueId === requestedVenueId)) {
       selectedVenueId = requestedVenueId
@@ -1044,8 +1096,11 @@ export function mountVenueApp(options: VenueAppOptions) {
         : null
     if (!venueId || !access) {
       const placeholder = el('section', { className: 'card' })
-      const text = venueId ? 'Недостаточно прав.' : 'Выберите заведение.'
-      append(placeholder, el('h2', { text: 'Доступ' }), el('p', { text }))
+      append(placeholder, el('h2', { text: unavailableVenueRequested ? 'Нет доступа к заведению' : 'Доступных заведений нет' }),
+        el('p', { text: 'Если ваши права изменились, обновите доступ.' }))
+      const retry = el('button', { text: 'Обновить доступ' })
+      retry.onclick = () => void loadAccess()
+      placeholder.append(retry)
       refs.content.replaceChildren(placeholder)
       return () => undefined
     }
@@ -1089,19 +1144,15 @@ export function mountVenueApp(options: VenueAppOptions) {
           }
           append(myVenues, el('summary', { text: 'Мои заведения' }), choices)
         }
-        append(venue, el('strong', { text: access.venueName ?? 'Заведение' }), myVenues)
+        append(venue, myVenues)
         append(screenRoot, el('h2', { text: 'Ещё' }), venue)
-        if (canAccessRoute('settings')) {
-          const settings = el('a', { className: 'venue-owner-action venue-work-settings-main', text: 'Настройки заведения' })
-          settings.href = '#/settings?fromMore=1'
-          screenRoot.append(settings)
-        }
         const groups: Array<[string, Array<[RouteName, string]>]> = [
           ['Работа', [
-            ['accounting', 'Учёт смены'], ['hall', 'Рабочий зал'], ['menu', 'Стоп-лист и меню'], ['calls', 'Вызовы персонала'],
+            ['accounting', 'Учёт смены'], ['menu', 'Стоп-лист и меню'], ['hall', 'Рабочий зал'], ['calls', 'Вызовы персонала'],
             ['messages', 'Сообщения'], ['extensions', 'Запросы продления'],
             ['shifts', currentRole === 'STAFF' ? 'Мои смены' : 'График смен']
           ]],
+          ['Настройки', [['settings', 'Настройки заведения']]],
           ['Результаты', [['stats', 'Статистика'], ['feedback', 'Отзывы']]],
           ['Сервис', [
             ['subscription', 'Подписка'], ['support', 'Поддержка'], ['my-profile', 'Мой профиль'],
@@ -1113,7 +1164,7 @@ export function mountVenueApp(options: VenueAppOptions) {
           for (const [name, label] of items) {
             if (!canAccessRoute(name)) continue
             const link = el('a', { className: 'venue-owner-action', text: label })
-            link.href = `#/${name}`
+            link.href = name === 'settings' ? '#/settings?fromMore=1' : `#/${name}`
             if (name === 'messages') link.dataset.ownerMessages = 'true'
             links.append(link)
           }
@@ -1125,14 +1176,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         const key = accessContextKey(currentUserId ?? 0, access)
         const position = homePositions.get(key) ?? {}
         homePositions.set(key, position)
-        const dispose = renderVenueDashboardScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, canAccessRoute, monitor: eventMonitor, position })
-        const modes = refs.app.closest('.home-entry')?.querySelector<HTMLElement>(':scope > .home-modes')
-        if (!modes || !screenRoot.querySelector('.venue-home-overview')) return dispose
-        // Keep the original mode buttons and their access checks in the compact header.
-        const next = modes.nextElementSibling
-        const parent = modes.parentElement!
-        refs.header.append(modes)
-        return () => { parent.insertBefore(modes, next); dispose() }
+        return renderVenueDashboardScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, canAccessRoute, monitor: eventMonitor, position })
       }
       case 'orders':
         return renderVenueOrdersScreen({
@@ -1188,6 +1232,7 @@ export function mountVenueApp(options: VenueAppOptions) {
           screenMode: 'bookingMessages',
           initialThreadId: route.bookingVenue == null || route.bookingVenue === venueId ? route.threadId : null,
           initialBookingId: route.bookingVenue === venueId ? route.linkedBookingId : undefined,
+          initialBookingQueue: route.bookingVenue === venueId ? route.bookingQueue : undefined,
           onConversationUnreadChanged: () => void refreshConversationUnreadCount()
         })
       case 'guest-preview':
@@ -1489,7 +1534,9 @@ export function mountVenueApp(options: VenueAppOptions) {
       if ((currentRoute.name === 'messages' || currentRoute.name === 'hall') &&
         currentRoute.bookingVenue === selectedVenueId && currentRoute.linkedBookingId != null &&
         canAccessRoute('bookings')) {
-        navigate(`#/bookings?bookingId=${currentRoute.linkedBookingId}&bookingVenue=${selectedVenueId}`)
+        const target = new URLSearchParams({ bookingId: String(currentRoute.linkedBookingId), bookingVenue: String(selectedVenueId) })
+        if (currentRoute.bookingQueue) target.set('queue', currentRoute.bookingQueue)
+        navigate(`#/bookings?${target}`)
         return
       }
       if (currentRoute.name === 'my-profile') {
@@ -1528,6 +1575,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     const route = resolveRoute()
     const previousRoute = currentRoute
     currentRoute = route
+    refs.app.dataset.route = route.name
+    paintHomeEventBadge()
     if (route.name === 'my-profile' && previousRoute.name !== 'my-profile') {
       ownProfileOrigin = previousRoute.name === 'staff' ? 'staff' : 'more'
     }
@@ -1555,9 +1604,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (moreActive) refs.moreButton.setAttribute('aria-current', 'page')
     else refs.moreButton.removeAttribute('aria-current')
     refs.backButton.hidden = true
-    // The common shell retains the existing permission-filtered route contracts.
-    refs.header.appendChild(refs.nav)
-    refs.nav.hidden = owner || (contextEpoch > 0 && currentRole === null)
+    if (accessAbort && !owner) return
     const scheduleAccess = selectedAccess()
     if (currentSchedule && scheduleAccess && currentSchedule.key === scheduleKey(scheduleAccess) && route.name === 'shifts') {
       currentSchedule.controller.applyRoute()
@@ -1604,7 +1651,8 @@ export function mountVenueApp(options: VenueAppOptions) {
       && hallWorkspaceBack(new URLSearchParams(window.location.hash.split('?')[1] ?? ''), selectedVenueId)
     const settlementBack = route.name === 'accounting'
       ? hallSettlementBack(new URLSearchParams(window.location.hash.split('?')[1] ?? '')) : null
-    if (owner && !workspaceBack && !manualBookingBack && (showOverviewBack || !['dashboard', 'orders', 'order', 'more', 'ownership', 'guest-preview', 'hall-settings'].includes(route.name) && (route.name !== 'settings' || route.settingsSection))) {
+    if (owner && !workspaceBack && !manualBookingBack && (showOverviewBack || route.name === 'bookings' && tableBackTarget(route) ||
+      !['dashboard', 'bookings', 'orders', 'order', 'more', 'ownership', 'guest-preview', 'hall-settings'].includes(route.name) && (route.name !== 'settings' || route.settingsSection))) {
       const back = el('button', { className: 'button-secondary', text: settlementBack?.label ??
         ((route.name === 'bookings' || route.name === 'calls') && tableBackTarget(route) ? '← К столу'
           : showOverviewBack ? '← К обзору'
@@ -1668,7 +1716,7 @@ export function mountVenueApp(options: VenueAppOptions) {
 
   return () => {
     disposed = true
-    eventMonitor?.dispose()
+    disposeEventMonitor()
     accessAbort?.abort()
     accessAbort = null
     conversationUnreadAbort?.abort()

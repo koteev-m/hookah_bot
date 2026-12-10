@@ -111,7 +111,6 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     if (queueHadFocus && tables.queue.hidden) refresh.focus({ preventScroll: true })
   }
   update(null, false)
-  monitor.setCompact(true)
   const unsubscribe = monitor.subscribe(update)
-  return () => { unsubscribe(); monitor.setCompact(false); tables.dispose() }
+  return () => { unsubscribe(); tables.dispose() }
 }

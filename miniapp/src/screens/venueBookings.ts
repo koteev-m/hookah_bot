@@ -27,11 +27,12 @@ import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/booki
 import { append, el, on } from '../shared/ui/dom'
 import { showToast } from '../shared/ui/toast'
 import { parsePositiveInt } from '../shared/parse'
+import './venueRootLists.css'
 
 const queueFilters = {
   active: 'Все активные',
   attention: 'Требуют внимания',
-  current: 'Текущие',
+  current: 'Остальные активные',
   unread: 'С непрочитанными',
   history: 'Завершённые'
 } as const
@@ -51,7 +52,7 @@ type VenueBookingsRefs = {
   refreshButton: HTMLButtonElement
   addBooking: HTMLAnchorElement
   list: HTMLDivElement
-  filters: Map<QueueFilter, HTMLButtonElement>
+  filter: HTMLSelectElement
 }
 
 function buildApiDeps(isDebug: boolean) {
@@ -96,30 +97,30 @@ function renderApiError(status: HTMLParagraphElement, error: ApiErrorInfo, isDeb
 
 function buildDom(root: HTMLDivElement, access: VenueAccessDto, canManage: boolean): VenueBookingsRefs {
   const wrapper = el('div', { className: 'venue-bookings-screen' })
-  const header = el('section', { className: 'card' })
+  const header = el('header', { className: 'venue-root-list-header' })
   const title = el('h2', { text: 'Брони' })
-  const status = el('p', { className: 'status', text: '' })
+  const status = el('p', { className: 'venue-root-list-status', text: 'Загружаем брони…' })
   status.setAttribute('role', 'status')
-  const refreshButton = el('button', { className: 'button-secondary', text: '🔄 Обновить' }) as HTMLButtonElement
-  const addBooking = el('a', { className: 'venue-booking-add', text: 'Добавить бронь' })
-  const actions = el('div', { className: 'venue-inline-actions' })
+  const refreshButton = el('button', { className: 'button-secondary venue-home-refresh venue-root-list-refresh' })
+  refreshButton.type = 'button'
+  refreshButton.setAttribute('aria-label', 'Обновить')
+  refreshButton.title = 'Обновить'
+  const addBooking = el('a', { className: 'venue-booking-add', text: 'Новая бронь' })
+  const actions = el('div', { className: 'venue-root-list-heading' })
+  append(actions, title)
   if (access.permissions.includes('BOOKING_MANUAL_CREATE') && access.permissions.includes('TABLE_VIEW')) actions.append(addBooking)
   actions.append(refreshButton)
-  const filterRow = el('div', { className: 'venue-booking-filters' })
-  filterRow.setAttribute('role', 'group')
-  filterRow.setAttribute('aria-label', 'Фильтр броней')
-  const filters = new Map<QueueFilter, HTMLButtonElement>()
+  const filter = el('select', { className: 'venue-select' })
+  filter.setAttribute('aria-label', 'Фильтр броней')
   for (const key of Object.keys(queueFilters) as QueueFilter[]) {
     if (!canManage && (key === 'history' || key === 'unread')) continue
-    const button = el('button', { className: 'button-secondary button-small', text: queueFilters[key] })
-    filterRow.append(button)
-    filters.set(key, button)
+    filter.add(new Option(queueFilters[key], key))
   }
-  append(header, title, status, actions, filterRow)
+  append(header, actions, filter, status)
   const list = el('div', { className: 'venue-bookings-list' })
   append(wrapper, header, list)
   root.replaceChildren(wrapper)
-  return { status, refreshButton, addBooking, list, filters }
+  return { status, refreshButton, addBooking, list, filter }
 }
 
 const reminderStatusLabels: Record<string, string> = {
@@ -518,7 +519,10 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   let targetId = routeTargetId
   let highlightedTarget: number | null = null
   const returnFilter = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('queue') as QueueFilter | null
-  let filter: QueueFilter = returnFilter && refs.filters.has(returnFilter) ? returnFilter : 'active'
+  let filter: QueueFilter = returnFilter && Array.from(refs.filter.options).some(option => option.value === returnFilter)
+    ? returnFilter
+    : 'active'
+  refs.filter.value = filter
   refs.addBooking.href = `#/hall?addBooking=1&bookingVenue=${venueId}&queue=${filter}`
   let abortController: AbortController | null = null
   let bookingMessageModal: ReturnType<typeof openBookingMessageModal> | null = null
@@ -531,12 +535,12 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   const setLoading = (loading: boolean) => {
     isLoading = loading
     refs.refreshButton.disabled = loading
-    refs.filters.forEach(button => { button.disabled = loading })
-    refs.refreshButton.textContent = loading ? 'Обновляем…' : '🔄 Обновить'
+    refs.filter.disabled = loading
+    refs.refreshButton.setAttribute('aria-busy', String(loading))
   }
 
   const renderCurrentBookings = () => {
-    refs.filters.forEach((button, key) => button.setAttribute('aria-pressed', String(key === filter)))
+    refs.filter.value = filter
     refs.addBooking.href = `#/hall?addBooking=1&bookingVenue=${venueId}&queue=${filter}`
     refs.list.replaceChildren()
     const now = Date.now()
@@ -614,6 +618,9 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
     const controller = new AbortController()
     abortController = controller
     setLoading(true)
+    refs.refreshButton.setAttribute('aria-label', 'Обновить')
+    refs.refreshButton.title = 'Обновить'
+    refs.status.textContent = 'Загружаем брони…'
     bookingThreadReconciliation = bookingThreadStates(currentBookings.map((booking) => booking.bookingId), 'LOADING')
     bookingMessageModal?.setReconciliationState(bookingThreadLoading())
     if (currentBookings.length) renderCurrentBookings()
@@ -705,8 +712,9 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
         setLoading(false)
         bookingThreadReconciliation = bookingThreadStates(currentBookings.map((booking) => booking.bookingId), 'ERROR')
         bookingMessageModal?.setReconciliationState(bookingThreadError())
-        refs.status.textContent = 'Не удалось достоверно сверить переписку. Отправка сообщений заблокирована.'
-        refs.refreshButton.textContent = 'Обновить переписку'
+        refs.status.textContent = 'Не удалось достоверно сверить переписку. Отправка сообщений заблокирована. Обновите список броней.'
+        refs.refreshButton.setAttribute('aria-label', 'Обновить переписку')
+        refs.refreshButton.title = 'Обновить переписку'
         renderCurrentBookings()
         return
       }
@@ -821,7 +829,8 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   }
 
   const openThread = (thread: SupportThreadDto) => {
-    window.location.hash = `#/messages?threadId=${thread.threadId}&bookingId=${thread.bookingId}&bookingVenue=${venueId}`
+    const queue = filter === 'active' ? '' : `&queue=${filter}`
+    window.location.hash = `#/messages?threadId=${thread.threadId}&bookingId=${thread.bookingId}&bookingVenue=${venueId}${queue}`
   }
 
   const seatBooking = async (booking: VenueBookingDto) => {
@@ -883,7 +892,8 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   }
 
   disposables.push(on(refs.refreshButton, 'click', () => void loadBookings()))
-  refs.filters.forEach((button, next) => disposables.push(on(button, 'click', () => {
+  disposables.push(on(refs.filter, 'change', () => {
+    const next = refs.filter.value as QueueFilter
     if (filter === next || isLoading) return
     const changeView = (filter === 'history') !== (next === 'history')
     filter = next
@@ -891,10 +901,9 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
     if (changeView) {
       currentBookings = []
       refs.list.replaceChildren()
-      refs.status.textContent = 'Загружаем брони…'
       void loadBookings()
     } else renderCurrentBookings()
-  })))
+  }))
   void loadBookings()
 
   return () => {

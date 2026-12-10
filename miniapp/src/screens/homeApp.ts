@@ -28,6 +28,14 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
   actions.setAttribute('aria-label', 'Режим приложения')
   const content = el('div')
   const frame = el('div', { className: 'home-entry' })
+  const requested = new URLSearchParams(window.location.search).get('entry')
+  const pendingVenueTitle = requested === 'venue' ? el('h1', { text: 'Панель заведения' }) : null
+  if (pendingVenueTitle) {
+    frame.classList.add('home-venue-pending')
+    frame.append(pendingVenueTitle)
+    status.setAttribute('role', 'status')
+  }
+  actions.hidden = true
   append(frame, status, actions, content)
   root.replaceChildren(frame)
 
@@ -35,6 +43,7 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
     status.textContent = message
     const retry = el('button', { text: 'Повторить' })
     retry.addEventListener('click', () => window.location.reload())
+    actions.hidden = false
     actions.replaceChildren(retry)
   }
   const start = async () => {
@@ -64,7 +73,6 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
     const explicitTable = getTelegramContext().tableTokenStatus !== 'missing'
     const activeVisit = visit === 'active'
     const params = new URLSearchParams(window.location.search)
-    const requested = params.get('entry')
     if (requested === 'venue' && params.get('from') === 'venue-application' &&
         (!venue.ok || !venue.data.venues.some(item => item.role === 'OWNER' && String(item.venueId) === params.get('venueId')))) {
       returnToGuestApplication()
@@ -77,6 +85,8 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
       : workModes.length > 1 ? null : workModes[0] ?? 'guest'
     status.textContent = ''
     status.hidden = true
+    frame.classList.remove('home-venue-pending')
+    pendingVenueTitle?.remove()
     let switching = false
     const buttons: HTMLButtonElement[] = []
     for (const mode of allowed) {
@@ -112,7 +122,7 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
       buttons.push(button)
       append(actions, button)
     }
-    if (allowed.length === 1) actions.hidden = true
+    actions.hidden = allowed.length === 1
     if (requested && !allowed.includes(requested as Mode) && !activeVisit && !explicitTable) {
       status.hidden = false
       status.textContent = 'Выбранный режим больше недоступен. Доступные режимы проверены заново.'
@@ -136,7 +146,7 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
         }
       })
     } else if (selected === 'venue') {
-      disposeApp = mountVenueApp({ root: content, backendUrl, registerModeExitGuard: guard => { canLeaveMode = guard } })
+      disposeApp = mountVenueApp({ root: content, backendUrl, modeControls: actions, registerModeExitGuard: guard => { canLeaveMode = guard } })
     } else {
       disposeApp = mountPlatformApp({ root: content, backendUrl })
     }

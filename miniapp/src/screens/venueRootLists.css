@@ -1,0 +1,77 @@
+.venue-root-list-header {
+  display: grid;
+  gap: .5rem;
+  margin-block: .5rem .75rem;
+}
+
+.venue-root-list-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .5rem;
+}
+
+.venue-root-list-heading h2 {
+  flex: 1;
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.venue-root-list-heading .venue-booking-add {
+  padding: .25rem .75rem;
+}
+
+.venue-root-list-heading .venue-root-list-refresh {
+  display: grid;
+  place-items: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  margin-inline-start: auto;
+  padding: 0;
+  background: transparent;
+  color: var(--app-muted);
+}
+
+.venue-root-list-filter {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: .5rem;
+}
+
+.venue-root-list-header .venue-select {
+  min-inline-size: 0;
+  min-block-size: 44px;
+  inline-size: 100%;
+  box-sizing: border-box;
+}
+
+.venue-root-list-status {
+  margin: 0;
+}
+
+.venue-root-list-status:empty {
+  display: none;
+}
+
+.venue-root-list-updated {
+  color: var(--app-muted);
+  font-size: .875rem;
+}
+
+@media (max-width: 600px) {
+  .venue-orders-list > .venue-order-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: .5rem;
+  }
+
+  .venue-orders-list .venue-order-meta {
+    overflow-wrap: anywhere;
+  }
+
+  .venue-orders-list .venue-order-actions > button {
+    min-height: 44px;
+    white-space: nowrap;
+  }
+}
