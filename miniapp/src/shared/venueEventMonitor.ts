@@ -6,6 +6,7 @@ import { append, el } from './ui/dom'
 import { EVENT_CAPACITY, VenueEventLedger, VenueLedgerBusyError, VenueLedgerCapacityError, type DeliveryLease } from './venueEventLedger'
 
 const POLL_MS = 15000
+const AUDIO_RESUME_MS = 2000
 export type VenueMonitor = {
   subscribe: (listener: (snapshot: DashboardSnapshot | null, stale: boolean) => void) => () => void
   setCompact: (compact: boolean) => void
@@ -49,6 +50,7 @@ export function mountVenueEventMonitor(options: {
   let controller: AbortController | null = null
   let lastSuccess: number | null = null
   let audio: AudioContext | null = null
+  let audioAttempt: AbortController | null = null
   let soundWanted = false
   let audioReady = false
   let coordinationProblem = ''
@@ -56,6 +58,7 @@ export function mountVenueEventMonitor(options: {
   let desktop = false
   let muted: string[] = []
   let audioMessage = 'Звук выключен. Включите его на этом устройстве.'
+  let showAudioMessage = false
   const hasLocks = Boolean(navigator.locks?.request)
   const Audio = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   try {
@@ -86,6 +89,7 @@ export function mountVenueEventMonitor(options: {
   let attentionLabel = 'Требуют внимания: —'
   const soundDisplay = {
     off: { label: 'Звук выключен', mark: 'M3 3l18 18' },
+    muted: { label: 'Громкость звука 0', mark: 'M16 9l6 6m0-6-6 6' },
     ready: { label: 'Звук включён', mark: 'M16 9a5 5 0 0 1 0 6 M19 6a9 9 0 0 1 0 12' },
     activation: { label: 'Разрешить звук', mark: 'M18 5v9 M18 18v.5' },
     unavailable: { label: 'Звук недоступен', mark: 'M16 9l6 6m0-6-6 6' }
@@ -109,6 +113,7 @@ export function mountVenueEventMonitor(options: {
   soundState.className = 'venue-alert-sound'
   const dialogConnection = el('p', { className: 'venue-alert-help' })
   const dialogSound = el('p', { className: 'venue-alert-help' })
+  dialogSound.setAttribute('role', 'status')
   const soundButton = el('button', { text: 'Включить звук' })
   const dialogResumeSound = el('button', { text: 'Разрешить звук' })
   const testButton = el('button', { className: 'button-secondary', text: 'Проверить звук' })
@@ -148,51 +153,64 @@ export function mountVenueEventMonitor(options: {
   const persistPreferences = () => {
     try { localStorage.setItem(audioKey, JSON.stringify({ volume, enabled: soundWanted })) } catch { /* no automatic audio without ledger */ }
   }
-  const canPlaySound = () => soundWanted && audioReady && volume > 0 && audio?.state === 'running' && hasLocks
+  const foreground = () => active && !document.hidden && navigator.onLine
+  const currentIdentity = () => getTelegramContext().telegramUserId === telegram.telegramUserId
+  const audioAllowed = () => !disposed && !denied && foreground() && currentIdentity()
+  const canPlaySound = () => audioAllowed() && soundWanted && audioReady && volume > 0 && audio?.state === 'running' && hasLocks
   const paintAudio = () => {
     soundButton.textContent = soundWanted ? 'Выключить звук' : 'Включить звук'
     soundButton.setAttribute('aria-pressed', String(soundWanted))
     const needsActivation = soundWanted && hasLocks && Boolean(Audio) && volume > 0 && !coordinationProblem && !canPlaySound()
-    soundMode = coordinationProblem || !hasLocks || !Audio ? 'unavailable'
-      : needsActivation ? 'activation' : canPlaySound() ? 'ready' : 'off'
-    panel.dataset.sound = soundMode
+    soundMode = !soundWanted ? 'off' : volume === 0 ? 'muted'
+      : coordinationProblem || !hasLocks || !Audio ? 'unavailable'
+        : needsActivation ? 'activation' : canPlaySound() ? 'ready' : 'off'
+    panel.dataset.sound = soundMode === 'muted' ? 'off' : soundMode
     paintHeading()
-    const state = !hasLocks ? 'недоступен — только визуальные оповещения'
-      : coordinationProblem ? coordinationProblem
-      : !soundWanted ? 'выключен' : volume === 0 ? 'выключен — громкость сигнала 0'
+    const state = !soundWanted ? 'выключен' : volume === 0 ? 'выключен — громкость сигнала 0'
+      : !hasLocks ? 'недоступен — только визуальные оповещения'
+        : coordinationProblem ? coordinationProblem
         : !Audio ? 'недоступен в этом браузере'
           : canPlaySound() ? 'включён'
-            : audio ? 'приостановлен — нужно разрешить звук' : 'нужно разрешить звук после открытия Mini App'
+            : audioAttempt ? 'восстанавливается'
+              : !foreground() || audio ? 'приостановлен — нужно разрешить звук' : 'нужно разрешить звук после открытия Mini App'
     soundState.textContent = `Звук на этом устройстве: ${state}.`
     soundState.title = audioMessage
     soundState.dataset.normal = String(panel.dataset.sound === 'off' || panel.dataset.sound === 'ready')
-    dialogSound.textContent = soundState.textContent
+    dialogSound.textContent = soundState.textContent + (showAudioMessage && !audioAttempt ? ` ${audioMessage}` : '')
     dialogResumeSound.hidden = !needsActivation
+    dialogResumeSound.disabled = Boolean(audioAttempt)
   }
-  const foreground = () => active && !document.hidden && navigator.onLine
-  const currentIdentity = () => getTelegramContext().telegramUserId === telegram.telegramUserId
+  const discardAudio = () => {
+    const context = audio
+    audio = null; audioReady = false
+    if (context) {
+      context.onstatechange = null
+      void context.close().catch(() => undefined)
+    }
+  }
+  const interruptAudio = (close: boolean) => {
+    const interrupted = Boolean(audioAttempt)
+    audioAttempt?.abort(); audioAttempt = null
+    cancelTones.forEach(cancel => cancel())
+    if (close || interrupted) discardAudio()
+  }
   let playing = false
-  const tone = async (gesture = false) => {
-    if (playing || volume === 0) return false
+  const tone = async () => {
+    const context = audio
+    if (playing || volume === 0 || !audioAllowed() || context?.state !== 'running') return false
     playing = true
     try {
-      if (gesture) {
-        if (!Audio) return false
-        if (!audio) { audio = new Audio(); audio.onstatechange = () => { if (!disposed) paintAudio() } }
-        await audio.resume()
-      }
-      if (disposed || !foreground() || !currentIdentity() || !audio || audio.state !== 'running') throw new Error('blocked')
-      const oscillator = audio.createOscillator()
-      const gain = audio.createGain()
-      oscillator.frequency.setValueAtTime(660, audio.currentTime)
-      oscillator.frequency.setValueAtTime(880, audio.currentTime + 0.3)
-      oscillator.frequency.setValueAtTime(990, audio.currentTime + 0.6)
+      const oscillator = context.createOscillator()
+      const gain = context.createGain()
+      oscillator.frequency.setValueAtTime(660, context.currentTime)
+      oscillator.frequency.setValueAtTime(880, context.currentTime + 0.3)
+      oscillator.frequency.setValueAtTime(990, context.currentTime + 0.6)
       for (const offset of [0, 0.3, 0.6]) {
-        gain.gain.setValueAtTime(0, audio.currentTime + offset)
-        gain.gain.linearRampToValueAtTime(volume * 0.12, audio.currentTime + offset + 0.035)
-        gain.gain.linearRampToValueAtTime(0, audio.currentTime + offset + 0.26)
+        gain.gain.setValueAtTime(0, context.currentTime + offset)
+        gain.gain.linearRampToValueAtTime(volume * 0.12, context.currentTime + offset + 0.035)
+        gain.gain.linearRampToValueAtTime(0, context.currentTime + offset + 0.26)
       }
-      oscillator.connect(gain); gain.connect(audio.destination)
+      oscillator.connect(gain); gain.connect(context.destination)
       return await new Promise<boolean>(resolve => {
         let settled = false
         let timeout: number | undefined
@@ -205,50 +223,69 @@ export function mountVenueEventMonitor(options: {
         }
         const cancel = () => finish(false)
         cancelTones.add(cancel)
-        oscillator.onended = () => finish(foreground() && currentIdentity() && audio?.state === 'running')
+        oscillator.onended = () => finish(audioAllowed() && audio === context && context.state === 'running')
         timeout = window.setTimeout(cancel, 2000)
-        try { oscillator.start(); oscillator.stop(audio!.currentTime + 0.9) }
+        try { oscillator.start(); oscillator.stop(context.currentTime + 0.9) }
         catch { finish(false) }
       })
     } catch {
       return false
     } finally { playing = false }
   }
-  const activateSound = async () => {
-    if (playing || !soundWanted || volume === 0) return
-    const played = await tone(true)
-    if (disposed || !soundWanted) return
-    audioReady = played && hasLocks
-    audioMessage = audioReady ? 'Звук включён на этом устройстве.'
-      : played ? 'Проверка звука выполнена.' : 'Браузер не разрешил или прервал звук. Повторите попытку.'
+  const activateSound = async (purpose: 'recover' | 'enable' | 'test') => {
+    const manualTest = purpose === 'test'
+    if (!Audio || playing || audioAttempt || volume === 0 || !audioAllowed() ||
+      (!manualTest && !soundWanted) || (purpose === 'recover' && (!hasLocks || coordinationProblem))) return
+    const attempt = new AbortController()
+    audioAttempt = attempt
+    let succeeded = false
+    let timeout: number | undefined
+    try {
+      if (!audio || audio.state === 'closed') {
+        audio = new Audio()
+        const context = audio
+        context.onstatechange = () => { if (audio === context && !disposed) paintAudio() }
+      }
+      const context = audio
+      const deadline = new Promise<boolean>(resolve => {
+        attempt.signal.addEventListener('abort', () => resolve(false), { once: true })
+        timeout = window.setTimeout(() => resolve(false), AUDIO_RESUME_MS)
+      })
+      // Call resume directly in the initiating click, before yielding to a promise.
+      const resuming = context.resume()
+      paintAudio()
+      const resumed = await Promise.race([resuming.then(() => context.state === 'running'), deadline])
+      if (resumed && audioAttempt === attempt && audioAllowed()) {
+        succeeded = purpose === 'recover' || await tone()
+      }
+    } catch { /* denial remains retryable without changing preferences */ }
+    finally { window.clearTimeout(timeout) }
+    if (audioAttempt !== attempt) return
+    audioAttempt = null
+    if (!succeeded || !audioAllowed()) discardAudio()
+    audioReady = succeeded && soundWanted && hasLocks && audioAllowed()
+    showAudioMessage = !succeeded || manualTest
+    audioMessage = !succeeded ? 'Браузер не разрешил или прервал звук. Повторите попытку.'
+      : audioReady ? 'Звук включён на этом устройстве.' : 'Проверка звука выполнена. Автоматический звук выключен.'
     paintAudio()
-    if (canPlaySound() && snapshot?.attentionComplete) await consume(snapshot)
+    if (canPlaySound() && snapshot?.attentionComplete && !uncertain && snapshot.attention.length) {
+      refreshAfterChange()
+    }
   }
-  soundButton.onclick = async () => {
+  soundButton.onclick = () => {
     soundWanted = !soundWanted
     persistPreferences()
-    if (soundWanted) { await activateSound(); paintAudio(); return }
-    audioReady = false
-    cancelTones.forEach(cancel => cancel())
-    audioMessage = 'Звук выключен на этом устройстве.'
+    if (soundWanted) void activateSound('enable')
+    else { interruptAudio(true); showAudioMessage = false; audioMessage = 'Звук выключен на этом устройстве.' }
     paintAudio()
-    await audio?.suspend().catch(() => undefined)
   }
   heading.onclick = () => {
-    if (compact && soundMode === 'activation') void activateSound()
+    if (compact && soundMode === 'activation') void activateSound('enable')
     if (!dialog.open) dialog.showModal()
   }
-  dialogResumeSound.onclick = activateSound
-  testButton.onclick = async () => {
-    if (playing || volume === 0) return
-    const played = await tone(true)
-    if (disposed) return
-    if (soundWanted) audioReady = played && hasLocks
-    audioMessage = !played ? 'Браузер не разрешил или прервал звук.'
-      : canPlaySound() ? 'Проверка звука выполнена. Звук включён.' : 'Проверка звука выполнена. Автоматический звук выключен.'
-    paintAudio()
-  }
-  volumeInput.oninput = () => { volume = Number(volumeInput.value) / 100; if (volume === 0) cancelTones.forEach(cancel => cancel()); persistPreferences(); paintAudio() }
+  dialogResumeSound.onclick = () => { void activateSound('enable') }
+  testButton.onclick = () => { void activateSound('test') }
+  volumeInput.oninput = () => { volume = Number(volumeInput.value) / 100; if (volume === 0) interruptAudio(false); persistPreferences(); paintAudio() }
   notifications.onclick = async () => {
     if (desktop) { desktop = false; notifications.textContent = 'Включить системные уведомления'; return }
     try {
@@ -309,26 +346,28 @@ export function mountVenueEventMonitor(options: {
       ;(replacement ?? close).focus({ preventScroll: true })
     }
   }
-  const consume = async (next: DashboardSnapshot) => {
+  const consume = async (next: DashboardSnapshot, isCurrentPoll: () => boolean) => {
     monitoringProblem = ''
     recent.textContent = ''
     if (!next.attentionComplete) {
-      monitoringProblem = `Больше ${EVENT_CAPACITY} необработанных событий. Показана часть списка; автоматические сигналы приостановлены. Откройте очередь заказов и вызовов.`
+      monitoringProblem = `Список событий неполный: больше ${EVENT_CAPACITY} необработанных событий. Автоматические сигналы приостановлены. Откройте очередь заказов и вызовов.`
       return
     }
     let lease: DeliveryLease | null = null
     try {
-      const result = await ledger.observe(next.attention.map(event => event.id), canPlaySound() && !playing && foreground() && currentIdentity(), desktop && hasLocks && foreground() && currentIdentity())
+      const result = await ledger.observe(next.attention.map(event => event.id), canPlaySound() && !playing && !audioAttempt, desktop && hasLocks && audioAllowed())
       lease = result.lease
-      if (disposed || !foreground() || !currentIdentity()) { if (lease) await ledger.release(lease); return }
+      if (!isCurrentPoll()) { if (lease) await ledger.release(lease); return }
       coordinationProblem = ''; paintAudio()
       muted = result.muted
       recent.textContent = result.created ? `Новых ожидающих событий после предыдущего обновления: ${result.created}.` : ''
       if (!lease) return
       pendingLeases.add(lease)
-      const audioSucceeded = lease.audio.length > 0 && canPlaySound() && Date.now() < lease.expires ? await tone() : false
+      const deliveryContext = audio
+      const deliverAudio = lease.audio.length > 0 && canPlaySound() && !playing && !audioAttempt && Date.now() < lease.expires
+      const audioSucceeded = deliverAudio && await tone()
       let desktopSucceeded = false
-      if (lease.desktop.length && desktop && supportsNotifications && Notification.permission === 'granted' && !disposed && foreground() && currentIdentity() && Date.now() < lease.expires) {
+      if (lease.desktop.length && desktop && supportsNotifications && Notification.permission === 'granted' && isCurrentPoll() && Date.now() < lease.expires) {
         try {
           const notice = new Notification('Событие заведения', { body: 'Проверьте оперативный экран Mini App.', tag: 'hookah-venue-attention', silent: true })
           window.setTimeout(() => notice.close(), 5000)
@@ -336,12 +375,15 @@ export function mountVenueEventMonitor(options: {
         } catch { /* unsupported WebViews keep the visual list and pending desktop receipt */ }
       }
       await ledger.finish(lease, audioSucceeded, desktopSucceeded)
-      if (lease.audio.length && !audioSucceeded && !disposed && soundWanted && volume > 0 && foreground() && currentIdentity()) {
+      if (!isCurrentPoll()) return
+      if (deliverAudio && !audioSucceeded && deliveryContext === audio && audioAllowed() && soundWanted && volume > 0) {
         audioReady = false
+        showAudioMessage = true
         audioMessage = 'Браузер не разрешил или прервал звук. Нажмите «Разрешить звук» для повторной попытки.'
         paintAudio()
       }
     } catch (error) {
+      if (!isCurrentPoll()) return
       if (!(error instanceof VenueLedgerCapacityError)) { audioReady = false; desktop = false }
       monitoringProblem = error instanceof VenueLedgerCapacityError ? error.message : 'Хранилище недоступно или повреждено, либо синхронизация окон недоступна. Автоматический звук недоступен; список продолжает обновляться. Проверьте разрешения браузера.'
       coordinationProblem = 'недоступна координация — только визуальные оповещения'
@@ -352,10 +394,11 @@ export function mountVenueEventMonitor(options: {
   const clearSnapshot = () => { snapshot = null; muted = []; recent.textContent = ''; paintList(); notify() }
   const poll = async () => {
     if (disposed || denied || controller || !foreground()) return
-    if (!currentIdentity()) { denied = true; clearSnapshot(); options.onAccessChanged('changed'); return }
+    if (!currentIdentity()) { denied = true; interruptAudio(true); clearSnapshot(); options.onAccessChanged('changed'); return }
     await (async () => {
       if (disposed || denied || controller || !foreground()) return
       const request = new AbortController(); controller = request
+      const isCurrentPoll = () => controller === request && audioAllowed()
       refresh.disabled = true
       let timeout: number | undefined
       try {
@@ -363,11 +406,11 @@ export function mountVenueEventMonitor(options: {
           venueGetDashboard(backendUrl, access.venueId, { isDebug, getAccessToken, clearSession }, request.signal),
           new Promise<null>(resolve => { timeout = window.setTimeout(() => { request.abort(); resolve(null) }, 10000) })
         ])
-        if (disposed || controller !== request || !currentIdentity()) return
+        if (!isCurrentPoll()) return
         if (!response) { uncertain = true; paintList(); notify(); status('Нет связи: превышено время ожидания. Повторим автоматически.'); return }
         if (!response.ok) {
           if (response.error.status === 401 || response.error.status === 403) {
-            denied = true; audioReady = false; desktop = false; clearSnapshot(); paintAudio()
+            denied = true; interruptAudio(true); desktop = false; clearSnapshot(); paintAudio()
             status('Доступ потерян. Откройте выбор заведения или войдите заново.'); options.onAccessChanged('denied')
           } else {
             uncertain = true; paintList(); notify()
@@ -384,14 +427,13 @@ export function mountVenueEventMonitor(options: {
           (event.kind === 'BOOKING_MESSAGE' && (!Number.isSafeInteger(event.threadId) || (event.threadId ?? 0) <= 0)) ||
           !Number.isFinite(Date.parse(event.createdAt)))) throw new VenueLedgerCapacityError('Неподдерживаемые задачи. Полнота списка не подтверждена.')
         if (next.userId !== userId || next.venueId !== access.venueId || next.role !== access.role) {
-          denied = true; clearSnapshot(); status('Доступ изменился. Обновляем разрешения.'); options.onAccessChanged('denied'); return
+          denied = true; interruptAudio(true); clearSnapshot(); status('Доступ изменился. Обновляем разрешения.'); options.onAccessChanged('denied'); return
         }
-        if (!foreground()) return
-        await consume(next)
-        if (disposed || refreshPending) return
+        await consume(next, isCurrentPoll)
+        if (!isCurrentPoll() || refreshPending) return
         snapshot = next; uncertain = false; lastSuccess = Date.now(); paintList(); notify(); status(monitoringProblem ? `Связь есть. Мониторинг ограничен: ${monitoringProblem}` : 'Связь есть.', !monitoringProblem && next.attentionComplete)
       } catch (error) {
-        if (!disposed) {
+        if (isCurrentPoll()) {
           uncertain = true; paintList(); notify()
           status(error instanceof VenueLedgerCapacityError ? `Мониторинг ограничен: ${error.message}` : 'Нет связи: обновление не завершено. Повторим автоматически.')
         }
@@ -420,18 +462,32 @@ export function mountVenueEventMonitor(options: {
     else refreshNow()
   }
   const lifecycle = () => {
-    if (!currentIdentity()) { denied = true; clearSnapshot(); options.onAccessChanged('changed'); return }
+    if (!currentIdentity()) { denied = true; interruptAudio(true); clearSnapshot(); options.onAccessChanged('changed'); return }
     if (!foreground()) {
-      cancelTones.forEach(cancel => cancel())
+      interruptAudio(false)
       pendingLeases.forEach(lease => { void ledger.release(lease).catch(() => undefined) })
       window.clearTimeout(timer); controller?.abort(); controller = null; refreshPending = false; refresh.disabled = false
-      uncertain = true; notify()
+      uncertain = true; paintList(); notify()
       status(navigator.onLine ? 'Mini App неактивен: обновление и звук приостановлены.' : 'Нет связи: устройство offline. Данные могут быть устаревшими.')
-    } else refreshNow()
+    } else {
+      if (audio && audioReady && !['running', 'closed'].includes(audio.state)) void activateSound('recover')
+      refreshNow()
+    }
+    paintAudio()
+  }
+  const shell = root.closest('.venue-owner-shell') ?? root
+  const recoverOnGesture = (event: Event) => {
+    if (!event.isTrusted || canPlaySound() || !(event.target instanceof Element)) return
+    const control = event.target.closest('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), summary')
+    // Refresh can be used to inspect availability without waking sound. Dedicated audio
+    // controls manage their own activation and mode/venue switches can replace this monitor.
+    if (!control || panel.contains(control) || control.closest('.venue-home-refresh, .home-modes, .venue-header .venue-select')) return
+    void activateSound('recover')
   }
   const activated = () => { active = true; lifecycle() }
   const deactivated = () => { active = false; lifecycle() }
   refresh.onclick = refreshNow
+  shell.addEventListener('click', recoverOnGesture, true)
   document.addEventListener('visibilitychange', lifecycle)
   window.addEventListener('online', lifecycle); window.addEventListener('offline', lifecycle)
   telegram.webApp?.onEvent?.('activated', activated); telegram.webApp?.onEvent?.('deactivated', deactivated)
@@ -440,19 +496,21 @@ export function mountVenueEventMonitor(options: {
     try {
       const preferences = JSON.parse(event.newValue ?? '{}')
       soundWanted = preferences.enabled === true
-      if (!soundWanted) { audioReady = false; cancelTones.forEach(cancel => cancel()) }
-      if (Number.isFinite(preferences.volume)) { volume = Math.max(0, Math.min(1, preferences.volume)); volumeInput.value = String(volume * 100); if (volume === 0) cancelTones.forEach(cancel => cancel()) }
-    } catch { audioReady = false; cancelTones.forEach(cancel => cancel()) }
+      if (Number.isFinite(preferences.volume)) { volume = Math.max(0, Math.min(1, preferences.volume)); volumeInput.value = String(volume * 100) }
+      if (!soundWanted || volume === 0) interruptAudio(!soundWanted)
+    } catch { soundWanted = false; interruptAudio(true) }
+    showAudioMessage = false
     paintAudio()
   }
   window.addEventListener('storage', audioPreferences)
   paintAudio(); refreshNow()
   const dispose = () => {
     if (disposed) return
-    disposed = true; window.clearTimeout(timer); controller?.abort(); cancelTones.forEach(cancel => cancel()); void audio?.close()
+    disposed = true; interruptAudio(true); window.clearTimeout(timer); controller?.abort()
     pendingLeases.forEach(lease => { void ledger.release(lease).catch(() => undefined) })
     snapshot = null; notify()
     document.removeEventListener('visibilitychange', lifecycle)
+    shell.removeEventListener('click', recoverOnGesture, true)
     window.removeEventListener('online', lifecycle); window.removeEventListener('offline', lifecycle)
     telegram.webApp?.offEvent?.('activated', activated); telegram.webApp?.offEvent?.('deactivated', deactivated)
     window.removeEventListener('storage', audioPreferences)

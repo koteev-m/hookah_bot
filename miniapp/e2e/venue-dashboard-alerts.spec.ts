@@ -32,7 +32,7 @@ async function fixture(page: Page, initial = empty(), initialHall?: HallState, i
     const handlers = new Map<string, Set<() => void>>()
     const telegramBack = document.createElement('button')
     telegramBack.textContent = 'Telegram Back'; telegramBack.hidden = true
-    telegramBack.style.cssText = 'position:fixed;top:0;right:0;z-index:10000'
+    telegramBack.style.cssText = 'position:fixed;top:0;left:0;height:12px;min-height:0;padding:0;font-size:10px;z-index:10000'
     if (!appEntry) document.addEventListener('DOMContentLoaded', () => document.body.append(telegramBack), { once: true })
     const user = Number(sessionStorage.getItem('dashboard-user') ?? initialUserId)
     Object.assign(window, { Telegram: { WebApp: { initData: appEntry ? 'synthetic' : undefined, initDataUnsafe: { user: { id: user } }, ready() {}, expand() {},
@@ -345,6 +345,32 @@ test('unsupported Web Locks keeps visual detection and explicitly disables autom
   await expect.poll(() => tones(page)).toBe(1)
 })
 
+test('deactivation during delivery invalidates the count until a current foreground response', async ({ page }) => {
+  const api = await fixture(page)
+  await enableSound(page)
+  await page.getByRole('button', { name: 'Заказы', exact: true }).click()
+  const home = page.getByRole('button', { name: 'Главная', exact: true })
+  const unknown = 'События всего заведения: данные пока недоступны'
+  await expect(home).toHaveAccessibleDescription('Ожидают действия во всём заведении: 0')
+  api.set({ ...empty(), attention: [event('call:93', 'STAFF_CALL_CREATED')] })
+  await page.evaluate(() => { (window as unknown as { holdDelivery: boolean }).holdDelivery = true })
+  await taskAction(page, 'Обновить события')
+  await expect.poll(() => tones(page)).toBe(2)
+  await page.evaluate(() => (window as unknown as { emit: (name: string) => void }).emit('deactivated'))
+  await expect.poll(() => page.evaluate(() =>
+    JSON.parse(localStorage.getItem('hookah:venue-events:v2')!).scopes[0].lease
+  )).toBeNull()
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await expect(home).toHaveAccessibleDescription(unknown)
+  await expect(page.locator('.venue-alert-status')).toContainText('Mini App неактивен')
+  await page.evaluate(() => {
+    const fixture = window as unknown as { holdDelivery: boolean; emit: (name: string) => void }
+    fixture.holdDelivery = false
+    fixture.emit('activated')
+  })
+  await expect(home).toHaveAccessibleDescription('Ожидают действия во всём заведении: 1')
+})
+
 test('Web Locks rejection falls back to visual updates without automatic signals', async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: { request: async () => { throw new Error('SecurityError') } } }))
   const api = await fixture(page)
@@ -458,7 +484,7 @@ test('stale me actor after account change stays invalid until matching access is
   await expect(page.locator('.venue-owner-home')).toHaveCount(0)
   api.set(empty(1, 'OWNER', 104))
   await page.evaluate(() => sessionStorage.setItem(`hookah_session_token:${location.host}:user:104`, JSON.stringify({ token: 'synthetic-104', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600 })))
-  await page.getByRole('button', { includeHidden: true, name: 'Обновить доступ к оповещениям', exact: true }).click()
+  await page.getByRole('button', { name: 'Обновить доступ', exact: true }).click()
   await expect(monitorButton(page, 'Требуют внимания: 0')).toBeVisible()
 })
 

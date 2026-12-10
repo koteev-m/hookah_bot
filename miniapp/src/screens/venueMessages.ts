@@ -30,6 +30,7 @@ type VenueMessagesOptions = {
   screenMode: 'bookingMessages' | 'supportTickets'
   initialThreadId?: number | null
   initialBookingId?: number
+  initialBookingQueue?: string
   onConversationUnreadChanged?: () => void
 }
 
@@ -227,6 +228,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     screenMode,
     initialThreadId,
     initialBookingId,
+    initialBookingQueue,
     onConversationUnreadChanged
   } = options
   if (!root) return () => undefined
@@ -581,7 +583,9 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
         className: 'button-small button-secondary venue-booking-link',
         text: thread.bookingId === initialBookingId ? 'Вернуться к брони' : 'Открыть бронь'
       })
-      bookingLink.href = `#/bookings?bookingId=${thread.bookingId}&bookingVenue=${venueId}`
+      const target = new URLSearchParams({ bookingId: String(thread.bookingId), bookingVenue: String(venueId) })
+      if (thread.bookingId === initialBookingId && initialBookingQueue) target.set('queue', initialBookingQueue)
+      bookingLink.href = `#/bookings?${target}`
       meta.after(bookingLink)
     }
     refs.detail.replaceChildren(card)

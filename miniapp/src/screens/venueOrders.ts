@@ -7,8 +7,10 @@ import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
+import './venueRootLists.css'
 
 const POLL_INTERVAL_MS = 12000
+const orderCreatedAt = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
 const STATUS_LABELS: Record<OrderQueueItemDto['status'], string> = {
   new: 'новый',
   accepted: 'принят',
@@ -59,10 +61,10 @@ function renderErrorActions(container: HTMLElement, actions: ApiErrorAction[]) {
 
 function buildOrdersDom(root: HTMLDivElement): OrdersRefs {
   const wrapper = el('div', { className: 'venue-orders' })
-  const header = el('div', { className: 'card venue-orders-header' })
-  const title = el('h2', { text: 'Очередь заказов' })
-  const controls = el('div', { className: 'venue-orders-controls' })
-  const filterLabel = el('label', { className: 'field-label', text: 'Статус' })
+  const header = el('header', { className: 'venue-root-list-header venue-orders-header' })
+  const heading = el('div', { className: 'venue-root-list-heading' })
+  const title = el('h2', { text: 'Заказы' })
+  const controls = el('label', { className: 'venue-root-list-filter', text: 'Статус' })
   const filter = document.createElement('select')
   filter.className = 'venue-select'
   filter.appendChild(new Option('Все', 'all'))
@@ -71,11 +73,16 @@ function buildOrdersDom(root: HTMLDivElement): OrdersRefs {
   filter.appendChild(new Option('Готовятся', 'cooking'))
   filter.appendChild(new Option('Доставляются', 'delivering'))
   filter.appendChild(new Option('Доставлены', 'delivered'))
-  const refreshButton = el('button', { className: 'button-secondary', text: 'Обновить' }) as HTMLButtonElement
-  append(controls, filterLabel, filter, refreshButton)
-  append(header, title, controls)
+  const refreshButton = el('button', { className: 'button-secondary venue-home-refresh venue-root-list-refresh' })
+  refreshButton.type = 'button'
+  refreshButton.setAttribute('aria-label', 'Обновить')
+  refreshButton.title = 'Обновить'
+  append(controls, filter)
+  append(heading, title, refreshButton)
 
-  const status = el('p', { className: 'status', text: '' })
+  const status = el('p', { className: 'venue-root-list-status', text: '' })
+  status.setAttribute('role', 'status')
+  append(header, heading, controls, status)
   const list = el('div', { className: 'venue-orders-list' })
   const empty = el('p', { className: 'venue-empty', text: 'Очередь пуста.' })
   empty.hidden = true
@@ -88,7 +95,7 @@ function buildOrdersDom(root: HTMLDivElement): OrdersRefs {
   const errorDetails = el('div')
   append(error, errorTitle, errorMessage, errorActions, errorDetails)
 
-  append(wrapper, header, status, error, list, empty)
+  append(wrapper, header, error, list, empty)
   root.replaceChildren(wrapper)
 
   return {
@@ -142,7 +149,14 @@ function renderOrderRow(item: OrderQueueItemDto, onOpenOrder: (orderId: number) 
     className: 'venue-order-sub',
     text: `Статус: ${orderStatusLabel(item.status)} · ${compositionLabel}`
   })
-  const created = el('p', { className: 'venue-order-sub', text: `Создан: ${new Date(item.createdAt).toLocaleString()}` })
+  const created = el('p', { className: 'venue-order-sub', text: 'Создан: ' })
+  const createdAt = new Date(item.createdAt)
+  if (Number.isNaN(createdAt.getTime())) created.append('—')
+  else {
+    const time = el('time', { text: orderCreatedAt.format(createdAt) })
+    time.dateTime = item.createdAt
+    created.append(time)
+  }
   const comment = el('p', { className: 'venue-order-sub', text: item.comment ? `Комментарий: ${item.comment}` : 'Комментарий: —' })
   append(meta, title)
   if (item.pendingShiftExtension) {
@@ -173,8 +187,9 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
 
   const canView = access.permissions.includes('ORDER_QUEUE_VIEW')
 
-  const setStatus = (text: string) => {
+  const setStatus = (text: string, updated = false) => {
     refs.status.textContent = text
+    refs.status.classList.toggle('venue-root-list-updated', updated)
   }
 
   const hideError = () => {
@@ -212,15 +227,19 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     })
   }
 
-  const load = async () => {
+  const load = async (filterChanged = false) => {
     if (!canView) {
       setStatus('Недостаточно прав для просмотра очереди.')
       refs.list.replaceChildren()
-      refs.empty.hidden = false
+      refs.empty.hidden = true
       return
     }
-    if (inFlight) return
+    if (inFlight && !filterChanged) return
     inFlight = true
+    refs.refreshButton.disabled = true
+    refs.refreshButton.setAttribute('aria-busy', 'true')
+    if (filterChanged) refs.list.replaceChildren()
+    refs.empty.hidden = true
     hideError()
     setStatus('Загрузка...')
     if (loadAbort) {
@@ -240,6 +259,8 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     )
     if (disposed || loadSeq !== seq) return
     inFlight = false
+    refs.refreshButton.disabled = false
+    refs.refreshButton.removeAttribute('aria-busy')
     loadAbort = null
     if (!response.ok && response.error.code === REQUEST_ABORTED_CODE) return
     if (!response.ok) {
@@ -250,7 +271,7 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     results = dedupeByOrderId(sortByCreatedAt(response.data.items))
 
     renderOrders(results)
-    setStatus(`Обновлено: ${new Date().toLocaleTimeString()}`)
+    setStatus(`Обновлено: ${new Date().toLocaleTimeString('ru-RU')}`, true)
   }
 
   const startPolling = () => {
@@ -264,7 +285,7 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
 
   const disposables: Array<() => void> = []
   disposables.push(on(refs.refreshButton, 'click', () => void load()))
-  disposables.push(on(refs.filter, 'change', () => void load()))
+  disposables.push(on(refs.filter, 'change', () => void load(true)))
 
   void load()
   startPolling()
