@@ -259,12 +259,19 @@ class GuestBookingRepository(
         }
     }
 
-    suspend fun getHoldMinutes(venueId: Long): Int {
+    suspend fun getHoldMinutes(
+        venueId: Long,
+        initialize: Boolean = true,
+    ): Int {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
             return withContext(Dispatchers.IO) {
                 ds.connection.use { connection ->
-                    getOrCreateHoldMinutes(connection, venueId)
+                    if (initialize) {
+                        getOrCreateHoldMinutes(connection, venueId)
+                    } else {
+                        findHoldMinutes(connection, venueId)?.takeIf(::isValidHoldMinutes) ?: DEFAULT_HOLD_MINUTES
+                    }
                 }
             }
         } catch (_: SQLException) {
@@ -1559,6 +1566,128 @@ class GuestBookingRepository(
 
     suspend fun listCompletedByVenue(venueId: Long): List<BookingRecord> =
         listVenueBookings(venueId, limit = 50, completed = true)
+
+    internal suspend fun readVenueBookingQueue(
+        venueId: Long,
+        query: VenueBookingQueue,
+        countPending: Boolean,
+    ): VenueBookingPage {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        val statuses = (query.outcome?.let(::setOf) ?: query.section.statuses).joinToString(", ") { "'${it.name}'" }
+        val priority =
+            when (query.section) {
+                VenueBookingSection.REQUESTS -> "CASE WHEN b.status = 'PENDING' THEN 0 ELSE 1 END"
+                VenueBookingSection.EXPECTED ->
+                    """
+                    CASE WHEN b.arrival_deadline_at < ?
+                            OR (b.arrival_deadline_at IS NULL AND b.scheduled_at < ?)
+                        THEN 0 ELSE 1 END
+                    """.trimIndent()
+                VenueBookingSection.HISTORY -> "0"
+            }
+        val history = query.section == VenueBookingSection.HISTORY
+        val sortTime = if (history) "b.updated_at" else "b.scheduled_at"
+        val direction = if (history) "DESC" else "ASC"
+        val comparison = if (history) "<" else ">"
+        val unread =
+            """
+            AND EXISTS (
+                SELECT 1
+                FROM support_threads st
+                JOIN support_messages sm ON sm.thread_id = st.id
+                LEFT JOIN support_thread_reads sr ON sr.thread_id = st.id AND sr.user_id = ?
+                WHERE st.booking_id = b.id AND st.venue_id = b.venue_id AND st.guest_user_id = b.user_id
+                  AND st.thread_type = 'BOOKING_THREAD'
+                  AND sm.author_user_id IS DISTINCT FROM ?
+                  AND (sr.last_read_message_id IS NULL OR sm.id > sr.last_read_message_id)
+            )
+            """.trimIndent()
+        val cursorCondition =
+            """
+            WHERE priority > ? OR (priority = ? AND (sort_time $comparison ?
+                OR (sort_time = ? AND id $comparison ?)))
+            """.trimIndent()
+        try {
+            return withContext(Dispatchers.IO) {
+                ds.connection.use { connection ->
+                    val rows =
+                        connection.prepareStatement(
+                            """
+                            SELECT * FROM (
+                                SELECT b.*,
+                                       COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name,
+                                       t.table_number AS seating_table_number,
+                                       $priority AS priority, $sortTime AS sort_time
+                                FROM bookings b
+                                LEFT JOIN users u ON u.telegram_user_id = b.user_id
+                                LEFT JOIN venue_tables t ON t.id = b.table_id AND t.venue_id = b.venue_id
+                                WHERE b.venue_id = ? AND b.status IN ($statuses)
+                                ${if (query.from != null) "AND b.scheduled_at >= ?" else ""}
+                                ${if (query.until != null) "AND b.scheduled_at < ?" else ""}
+                                ${if (query.unreadBy != null) unread else ""}
+                            ) ordered_bookings
+                            ${if (query.after != null) cursorCondition else ""}
+                            ORDER BY priority, sort_time $direction, id $direction
+                            LIMIT ?
+                            """.trimIndent(),
+                        ).use { statement ->
+                            var index = 1
+                            if (query.section == VenueBookingSection.EXPECTED) {
+                                statement.setTimestamp(index++, Timestamp.from(query.asOf))
+                                val fallbackThreshold = query.asOf.minus(Duration.ofMinutes(query.holdMinutes.toLong()))
+                                statement.setTimestamp(index++, Timestamp.from(fallbackThreshold))
+                            }
+                            statement.setLong(index++, venueId)
+                            query.from?.let { statement.setTimestamp(index++, Timestamp.from(it)) }
+                            query.until?.let { statement.setTimestamp(index++, Timestamp.from(it)) }
+                            query.unreadBy?.let {
+                                statement.setLong(index++, it)
+                                statement.setLong(index++, it)
+                            }
+                            query.after?.let {
+                                statement.setInt(index++, it.priority)
+                                statement.setInt(index++, it.priority)
+                                statement.setTimestamp(index++, Timestamp.from(it.time))
+                                statement.setTimestamp(index++, Timestamp.from(it.time))
+                                statement.setLong(index++, it.id)
+                            }
+                            statement.setInt(index, query.limit + 1)
+                            statement.executeQuery().use { rs ->
+                                buildList {
+                                    while (rs.next()) {
+                                        val booking = mapBooking(rs)
+                                        val cursor =
+                                            VenueBookingCursor(
+                                                rs.getInt("priority"),
+                                                rs.getTimestamp("sort_time").toInstant(),
+                                                booking.id,
+                                            )
+                                        add(VenueBookingQueueRow(booking, cursor))
+                                    }
+                                }
+                            }
+                        }
+                    val pendingCount =
+                        if (countPending) {
+                            connection.prepareStatement(
+                                "SELECT COUNT(*) FROM bookings WHERE venue_id = ? AND status = 'PENDING'",
+                            ).use { statement ->
+                                statement.setLong(1, venueId)
+                                statement.executeQuery().use { rs ->
+                                    check(rs.next())
+                                    rs.getLong(1)
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                    VenueBookingPage(rows, pendingCount)
+                }
+            }
+        } catch (_: SQLException) {
+            throw DatabaseUnavailableException()
+        }
+    }
 
     private suspend fun listVenueBookings(
         venueId: Long,

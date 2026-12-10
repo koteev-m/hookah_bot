@@ -31,6 +31,7 @@ type VenueMessagesOptions = {
   initialThreadId?: number | null
   initialBookingId?: number
   initialBookingQueue?: string
+  initialBookingHome?: boolean
   onConversationUnreadChanged?: () => void
 }
 
@@ -229,6 +230,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     initialThreadId,
     initialBookingId,
     initialBookingQueue,
+    initialBookingHome,
     onConversationUnreadChanged
   } = options
   if (!root) return () => undefined
@@ -584,7 +586,10 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
         text: thread.bookingId === initialBookingId ? 'Вернуться к брони' : 'Открыть бронь'
       })
       const target = new URLSearchParams({ bookingId: String(thread.bookingId), bookingVenue: String(venueId) })
-      if (thread.bookingId === initialBookingId && initialBookingQueue) target.set('queue', initialBookingQueue)
+      if (thread.bookingId === initialBookingId) {
+        if (initialBookingQueue) target.set('queue', initialBookingQueue)
+        if (initialBookingHome) target.set('homeVenue', String(venueId))
+      }
       bookingLink.href = `#/bookings?${target}`
       meta.after(bookingLink)
     }

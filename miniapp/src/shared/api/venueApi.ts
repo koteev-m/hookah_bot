@@ -8,6 +8,7 @@ import type {
   VenueBookingChangeRequest,
   VenueBookingCancelRequest,
   VenueBookingListResponse,
+  VenueBookingQueueParams,
   VenueBookingMessageRequest,
   VenueBookingMessageResponse,
   VenueBookingSettingsResponse,
@@ -541,13 +542,21 @@ export async function venueCompleteMenuShiftCheck(
 
 export async function venueGetBookings(
   backendUrl: string,
-  params: { venueId: number; view?: 'history'; bookingId?: number },
+  params: { venueId: number; view?: 'history'; bookingId?: number; queue?: VenueBookingQueueParams },
   deps: RequestDependencies,
   signal?: AbortSignal
 ) {
   const search = new URLSearchParams({ venueId: String(params.venueId) })
   if (params.view) search.set('view', params.view)
   if (params.bookingId != null) search.set('bookingId', String(params.bookingId))
+  if (params.queue) {
+    const { section, date, outcome, unread, cursor } = params.queue
+    search.set('section', section)
+    if (date) search.set('date', date)
+    if (outcome) search.set('outcome', outcome)
+    if (unread) search.set('unread', '1')
+    if (cursor) search.set('cursor', cursor)
+  }
   return requestApi<VenueBookingListResponse>(
     backendUrl,
     `/api/venue/bookings?${search.toString()}`,

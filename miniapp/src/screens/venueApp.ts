@@ -1220,6 +1220,7 @@ export function mountVenueApp(options: VenueAppOptions) {
           isDebug,
           venueId,
           access,
+          userId: currentUserId,
           onConversationUnreadChanged: () => void refreshConversationUnreadCount()
         })
       case 'messages':
@@ -1233,6 +1234,8 @@ export function mountVenueApp(options: VenueAppOptions) {
           initialThreadId: route.bookingVenue == null || route.bookingVenue === venueId ? route.threadId : null,
           initialBookingId: route.bookingVenue === venueId ? route.linkedBookingId : undefined,
           initialBookingQueue: route.bookingVenue === venueId ? route.bookingQueue : undefined,
+          initialBookingHome: route.bookingVenue === venueId &&
+            parsePositiveInt(new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('bookingHomeVenue')) === venueId,
           onConversationUnreadChanged: () => void refreshConversationUnreadCount()
         })
       case 'guest-preview':
@@ -1536,7 +1539,17 @@ export function mountVenueApp(options: VenueAppOptions) {
         canAccessRoute('bookings')) {
         const target = new URLSearchParams({ bookingId: String(currentRoute.linkedBookingId), bookingVenue: String(selectedVenueId) })
         if (currentRoute.bookingQueue) target.set('queue', currentRoute.bookingQueue)
+        const bookingHome = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('bookingHomeVenue')
+        if (parsePositiveInt(bookingHome) === selectedVenueId) {
+          target.set('homeVenue', String(selectedVenueId))
+        }
         navigate(`#/bookings?${target}`)
+        return
+      }
+      if (currentRoute.name === 'hall' && currentRoute.bookingVenue === selectedVenueId &&
+        currentRoute.bookingQueue && new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('addBooking') === '1' &&
+        canAccessRoute('bookings')) {
+        navigate(`#/bookings?queue=${encodeURIComponent(currentRoute.bookingQueue)}`)
         return
       }
       if (currentRoute.name === 'my-profile') {
