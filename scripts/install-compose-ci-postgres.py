@@ -7,16 +7,105 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 
 LIBPQ_PACKAGES = ("libpq5", "libpq-dev")
 APT_GET = ("sudo", "-n", "env", "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", "apt-get")
 APT_INSTALL = (*APT_GET, "--no-install-recommends", "--no-remove")
+APT_UPDATE = (*APT_GET, "-o", "APT::Update::Error-Mode=any", "update")
 INSTALL_LINE = re.compile(r"^Inst (\S+)(?: \[([^\]]+)\])? \((\S+)")
+UBUNTU_KEYRING = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
+UBUNTU_SOURCE = "/etc/apt/sources.list.d/hookah-compose-ci-ubuntu.sources"
+UBUNTU_ARCHIVE = {
+    "amd64": "archive.ubuntu.com/ubuntu",
+    "arm64": "ports.ubuntu.com/ubuntu-ports",
+}
+BOOTSTRAP_PACKAGES = ("postgresql-common", "ca-certificates", "curl")
+PG_TOOLS = ("postgresql-17", "postgresql-client-17", "postgresql-client-18")
 
 
 def run(*args, capture=False):
     return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE if capture else None).stdout
+
+
+def ubuntu_codename(os_release):
+    if not re.search(r'(?m)^ID=(?:ubuntu|"ubuntu")$', os_release):
+        raise ValueError("Compose CI package preparation requires Ubuntu")
+    match = re.search(r'(?m)^VERSION_CODENAME=(?:([a-z]+)|"([a-z]+)")$', os_release)
+    if match is None:
+        raise ValueError("Ubuntu VERSION_CODENAME is missing or invalid")
+    return match.group(1) or match.group(2)
+
+
+def apt_candidate(package):
+    policy = run("apt-cache", "policy", package, capture=True)
+    match = re.search(r"(?m)^ +Candidate: (\S+)$", policy)
+    return match.group(1) if match and match.group(1) != "(none)" else None
+
+
+def ubuntu_universe_indexes(codename, arch):
+    suites = {codename, f"{codename}-updates", f"{codename}-security", f"{codename}-backports"}
+    arches = {arch, "amd64v3"} if arch == "amd64" else {arch}
+    # Use APT's index descriptions so mirror lists work like direct archive URLs.
+    targets = run(
+        "apt-get", "indextargets", "--format", "$(RELEASE)|$(ARCHITECTURE)|$(DESCRIPTION)",
+        "Identifier: Packages", "Origin: Ubuntu", "Trusted: yes", f"Codename: {codename}", "Component: universe",
+        capture=True,
+    )
+    return {
+        description for suite, index_arch, description in (line.split("|", 2) for line in targets.splitlines())
+        if suite in suites and index_arch in arches
+    }
+
+
+def ubuntu_universe_candidate(package, indexes):
+    candidate = apt_candidate(package)
+    if candidate is None or not indexes:
+        return False
+    return any(
+        version == candidate and source in indexes
+        for _, version, source in (
+            (part.strip() for part in line.split("|", 2))
+            for line in run("apt-cache", "madison", package, capture=True).splitlines()
+        )
+    )
+
+
+def add_ubuntu_archive(codename, arch):
+    if not UBUNTU_KEYRING.is_file():
+        raise ValueError(f"missing Ubuntu archive signing keyring: {UBUNTU_KEYRING}")
+    source = (
+        f"Types: deb\nURIs: https://{UBUNTU_ARCHIVE[arch]}/\n"
+        f"Suites: {codename} {codename}-updates {codename}-security\n"
+        f"Components: main universe\nArchitectures: {arch}\nSigned-By: {UBUNTU_KEYRING}\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="hookah-compose-apt-") as tmp:
+        path = Path(tmp) / "ubuntu.sources"
+        path.write_text(source, encoding="utf-8")
+        run("sudo", "-n", "install", "-m", "0644", str(path), UBUNTU_SOURCE)
+
+
+def missing_universe_packages(codename, arch, packages):
+    indexes = ubuntu_universe_indexes(codename, arch)
+    return [package for package in packages if not ubuntu_universe_candidate(package, indexes)]
+
+
+def prepare_ubuntu_packages(codename, arch, universe):
+
+    def missing():
+        bootstrap = [package for package in (*BOOTSTRAP_PACKAGES, "openssh-server") if not apt_candidate(package)]
+        return bootstrap + missing_universe_packages(codename, arch, universe)
+
+    run(*APT_UPDATE)
+    unavailable = missing()
+    if unavailable:
+        print(f"Restoring signed Ubuntu {codename} {arch} APT sources for: {', '.join(unavailable)}", flush=True)
+        add_ubuntu_archive(codename, arch)
+        run(*APT_UPDATE)
+        unavailable = missing()
+    if unavailable:
+        raise ValueError(f"missing usable APT candidates on Ubuntu {codename} {arch}: {', '.join(unavailable)}")
 
 
 def newer(left, right):
@@ -72,18 +161,25 @@ def install_tools(with_age):
     ) or not sys.platform.startswith("linux"):
         raise ValueError("requires an isolated GitHub-hosted Linux runner")
     os.environ["LC_ALL"] = "C"
-    codename = re.search(r"(?m)^VERSION_CODENAME=([a-z]+)$", Path("/etc/os-release").read_text()).group(1)
+    codename = ubuntu_codename(Path("/etc/os-release").read_text())
     arch = run("dpkg", "--print-architecture", capture=True).strip()
-    run(*APT_GET, "-o", "APT::Update::Error-Mode=any", "update")
-    run(*APT_INSTALL, "-y", "install", "postgresql-common", "ca-certificates", "curl")
+    if arch not in UBUNTU_ARCHIVE:
+        raise ValueError(f"unsupported Ubuntu runner architecture: {arch}")
+    universe = ("age", "caddy") if with_age else ("caddy",)
+    prepare_ubuntu_packages(codename, arch, universe)
+    run(*APT_INSTALL, "-y", "install", *BOOTSTRAP_PACKAGES)
     run("sudo", "-n", "/usr/share/postgresql-common/pgdg/apt.postgresql.org.sh", "-y", "-c", "18")
+    missing = [package for package in PG_TOOLS if not apt_candidate(package)]
+    missing.extend(missing_universe_packages(codename, arch, universe))
+    if missing:
+        raise ValueError(f"missing APT candidates after PGDG setup on Ubuntu {codename} {arch}: {', '.join(missing)}")
     version = libpq18_version(codename, arch)
     installed = installed_libpq(arch)
     requested = {"libpq5": version}
     if "libpq-dev" in installed:
         # libpq-dev depends on exactly the same libpq5 version.
         requested["libpq-dev"] = version
-    packages = ["postgresql-17", "postgresql-client-17", "postgresql-client-18", "openssh-server"]
+    packages = [*PG_TOOLS, "openssh-server"]
     if with_age:
         packages.append("age")
     packages.extend(f"{package}={target}" for package, target in requested.items())
