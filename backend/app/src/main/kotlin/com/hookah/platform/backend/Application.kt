@@ -234,7 +234,6 @@ import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.jwt.jwt
 import io.ktor.server.auth.principal
 import io.ktor.server.config.ApplicationConfig
-import io.ktor.server.http.content.staticFiles
 import io.ktor.server.metrics.micrometer.MicrometerMetrics
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.ContentTransformationException
@@ -250,7 +249,6 @@ import io.ktor.server.request.uri
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
-import io.ktor.server.response.respondFile
 import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
@@ -1959,28 +1957,7 @@ private fun Route.miniAppRoutes(
 
         val staticFolder = staticDir?.let { File(it) }?.takeIf { file -> file.exists() && file.isDirectory }
         if (staticFolder != null) {
-            val indexFile = File(staticFolder, "index.html")
-            get("/") {
-                if (indexFile.exists() && indexFile.isFile) {
-                    call.respondFile(indexFile)
-                } else {
-                    call.respond(HttpStatusCode.NotFound)
-                }
-            }
-            head("/") {
-                if (indexFile.exists() && indexFile.isFile) {
-                    call.respondBytes(
-                        bytes = ByteArray(0),
-                        contentType = ContentType.Text.Html,
-                        status = HttpStatusCode.OK,
-                    )
-                } else {
-                    call.respond(HttpStatusCode.NotFound)
-                }
-            }
-            staticFiles("", staticFolder) {
-                default("index.html")
-            }
+            packagedMiniApp(staticFolder)
             return@route
         }
 
