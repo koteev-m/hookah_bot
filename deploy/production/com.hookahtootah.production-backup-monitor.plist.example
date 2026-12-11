@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.hookahtootah.production-backup-monitor</string>
+  <key>ProgramArguments</key><array>
+    <string>/opt/homebrew/bin/python3</string><string>-B</string>
+    <string>__MONITOR_TOOL__</string><string>send</string>
+    <string>__TOSHIBA_VOLUME_UUID__</string><string>__RECEIPT_DIRECTORY__</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>120</integer>
+  <key>StandardOutPath</key><string>__LOG_DIRECTORY__/backup-monitor.log</string>
+  <key>StandardErrorPath</key><string>__LOG_DIRECTORY__/backup-monitor.err</string>
+</dict></plist>

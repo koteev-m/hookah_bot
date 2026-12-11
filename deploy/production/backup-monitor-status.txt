@@ -1,0 +1,12 @@
+{{- $ok := false -}}
+{{- if fileExists "status.txt" -}}
+  {{- $marker := .Root.Open "status.txt" -}}
+  {{- $info := $marker.Stat -}}
+  {{- $closed := $marker.Close -}}
+  {{- if and $info.Mode.IsRegular (eq $info.Size 0) -}}
+    {{- $now := now.Unix -}}
+    {{- $until := $info.ModTime.Unix -}}
+    {{- $ok = and (lt $now $until) (le $until (add $now 300)) -}}
+  {{- end -}}
+{{- end -}}
+{{if $ok}}HOOKAH_BACKUP_OK{{else}}BACKUP_UNAVAILABLE{{end}}

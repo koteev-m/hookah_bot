@@ -10,6 +10,20 @@ hookahtootah.club {
 	@foreign expression `{http.request.header.Origin} != "" && {http.request.header.Origin} != "https://hookahtootah.club"`
 	@internal path /api/billing/webhook /api/billing/webhook/* /telegram/webhook /metrics /db/health /telegram/queue/health
 	route {
+		@backup_monitor {
+			path /ops/backup-status
+			method GET HEAD
+		}
+		handle @backup_monitor {
+			header Cache-Control "no-store, max-age=0"
+			root * /etc/caddy/hookah-backup-monitor
+			rewrite * /backup-monitor-status.txt
+			templates {
+				root /var/lib/hookah-production/backup-monitor
+				mime text/plain
+			}
+			file_server
+		}
 		header @recovery X-Hookah-Maintenance closed
 		respond @recovery 503
 		header @drained X-Hookah-Maintenance closed
