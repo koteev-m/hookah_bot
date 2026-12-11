@@ -1,5 +1,6 @@
 """Rehearse the production maintenance phases on a disposable local Docker project."""
 import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -24,6 +25,12 @@ import restore_test
 
 PG = "postgres@sha256:223efeb196329b55b3b9a13db144956411dbc18e727e59f681c3e0aede6475cf"
 CUMULATIVE = os.environ.get("HT_REHEARSAL_CUMULATIVE") == "1"
+STRICT_V155 = os.environ.get("HT_REHEARSAL_STRICT_V155") == "1"
+QUALIFIED = CUMULATIVE or STRICT_V155
+V151_SOURCE = {
+    "revision": "8d7c12e9fbdce6987913d38215c5142c6ba111d3",
+    "image": "ghcr.io/koteev-m/hookah_bot/backend@sha256:123cb90bc84fc47662ed5b5fd5a5152f49f5fa01092fe2c56cd58c786880730f",
+}
 TARGET = (profile.CUMULATIVE_TARGET["image"] if CUMULATIVE
           else os.environ.get("HT_REHEARSAL_IMAGE", "ht-production-reliability:rehearsal"))
 MEDIA_KEY = "venue-info/12345678-0000-0000-0000-000000000001.jpg"
@@ -69,6 +76,14 @@ class CutoverRehearsal(unittest.TestCase):
         source = controller.source_release
         source_schema, target_schema = controller.source_schema, controller.target_schema
         snapshot = SNAPSHOT.replace("to_jsonb(v)", "to_jsonb(v)-'location_region'") if CUMULATIVE else SNAPSHOT
+        if STRICT_V155:
+            self.assertFalse(CUMULATIVE)
+            controller = release.StrictCutover
+            source = V151_SOURCE
+            source_schema, target_schema = profile.OPERATIONAL_ORDERS_TRANSITION
+            snapshot = snapshot.replace("to_jsonb(v)", "to_jsonb(v)-'suspension_source'")
+            snapshot = snapshot.replace("to_jsonb(o)", "to_jsonb(o)-'operational_visit_id'")
+        label = '{{index .Config.Labels "org.opencontainers.image.revision"}}'
         if TARGET == "ht-production-reliability:rehearsal":
             target_ref = docker("image", "inspect", TARGET, "--format", "{{index .RepoDigests 0}}")
             revision = secrets.token_hex(20)  # The uncommitted build has no published revision.
@@ -77,11 +92,11 @@ class CutoverRehearsal(unittest.TestCase):
             target_ref = TARGET
             revision = profile.CUMULATIVE_TARGET["revision"] if CUMULATIVE else os.environ["HT_REHEARSAL_REVISION"]
             self.assertTrue(re.fullmatch("[0-9a-f]{40}", revision))
-            label = '{{index .Config.Labels "org.opencontainers.image.revision"}}'
             self.assertEqual(docker("image", "inspect", "--platform", "linux/amd64", "--format", label, TARGET), revision)
         target = dict(revision=revision, image=target_ref)
         if CUMULATIVE:
             self.assertEqual(target, profile.CUMULATIVE_TARGET)
+        if QUALIFIED:
             for candidate, schema in ((source, source_schema), (target, target_schema)):
                 self.assertEqual(docker("image", "inspect", "--platform", "linux/amd64", "--format", label,
                                         candidate["image"]), candidate["revision"])
@@ -100,6 +115,10 @@ class CutoverRehearsal(unittest.TestCase):
             doc = json.loads(profile.render(values, candidate))
             doc.update(name=project)
             doc["x-hookah-schema"] = version
+            if STRICT_V155:
+                doc["x-hookah-sql-manifest"] = profile.RESTORE_MANIFESTS[version]
+            if STRICT_V155 and path == old:
+                doc["x-hookah-transition"] = {"from": profile.CUMULATIVE_TARGET, "to": source}
             if path == new:
                 doc["x-hookah-transition"] = {"from": source, "to": target}
             for key, item in doc["networks"].items():
@@ -203,15 +222,20 @@ class CutoverRehearsal(unittest.TestCase):
         recipient.write_text(subprocess.check_output(["age-keygen", "-y", identity], text=True))
         spool = root / "spool"
         spool.mkdir()
-        def restore(point, schema):
+        def restore(point, schema, *, assert_submissions=False):
             offsite = root / ("offsite-" + uuid.uuid4().hex)
             shutil.copytree(point, offsite)
             pin = release.points.verified(offsite)
             attempt = uuid.uuid4().hex
             name = "ht-restore-" + attempt
             assertions = root / "assertions.sql"
-            assertions.write_text("DO $$BEGIN IF (" + snapshot + ") IS DISTINCT FROM $json$" + before +
-                                  "$json$::jsonb THEN RAISE EXCEPTION 'fixture drift'; END IF; END$$;")
+            condition = "(" + snapshot + ") IS DISTINCT FROM $json$" + before + "$json$::jsonb"
+            if assert_submissions:
+                condition += (" OR NOT EXISTS (SELECT FROM staff_order_submissions s JOIN visits v ON v.id=s.visit_id"
+                              " JOIN orders o ON o.operational_visit_id=v.id WHERE s.request_id='v155-fixture'"
+                              " AND s.batch_id=17001 AND o.id=17001 AND v.operational_party_size=2)")
+            assertions.write_text("DO $$BEGIN IF " + condition +
+                                  " THEN RAISE EXCEPTION 'fixture drift'; END IF; END$$;")
             try:
                 counts = restore_test.restore(offsite, identity, PG, assertions, attempt)
                 self.assertEqual(counts["selected"], 1)
@@ -228,7 +252,7 @@ class CutoverRehearsal(unittest.TestCase):
                         source=restore_test.coordinate(point)[0])
 
         binding = root / "postgres-binding.json"
-        if CUMULATIVE:
+        if QUALIFIED:
             stack.enter_context(patch.object(profile, "verify_running", checked_container))
             stack.enter_context(patch.object(profile, "PRODUCTION_PROJECT", project))
             binding.write_text(json.dumps(dict(profile.cluster_identity(old), recipient=recipient.read_text().strip())))
@@ -261,6 +285,12 @@ class CutoverRehearsal(unittest.TestCase):
         stack.enter_context(patch.object(release, "native", close))
         stack.enter_context(patch.object(release, "schedule"))
         op = controller.__new__(controller)
+        if STRICT_V155:
+            contract = profile.strict_transition(source_schema, target_schema)
+            op.source_schema, op.target_schema = source_schema, target_schema
+            op.source_release = source
+            op.inventory_file = contract.inventory_sql
+            op.pristine_sql = (profile.PROFILE / contract.pristine_sql).read_text()
         op.release = target
         op.old, op.new, op.journal = old, new, root / "journal"
         op.config = {"BACKUP_SPOOL": spool, "AGE_RECIPIENT_FILE": recipient}
@@ -309,8 +339,9 @@ class CutoverRehearsal(unittest.TestCase):
         self.assertEqual(op.record["phase"], "acceptance")
         self.assertEqual(sql(snapshot), before)
         self.assertEqual(sql("SELECT jsonb_agg(to_jsonb(f) ORDER BY installed_rank) FROM flyway_schema_history f"), db_state)
-        self.assertEqual(sql("SELECT count(*) FROM shift_extension_request_keys"), "0")
-        if CUMULATIVE:
+        if not STRICT_V155:
+            self.assertEqual(sql("SELECT count(*) FROM shift_extension_request_keys"), "0")
+        if QUALIFIED:
             original_binding = binding.read_text()
             try:
                 binding.write_text(json.dumps(dict(json.loads(original_binding), cluster_and_db="100|100")))
@@ -319,7 +350,7 @@ class CutoverRehearsal(unittest.TestCase):
             finally:
                 binding.write_text(original_binding)
         print(f"Cold fence to closed acceptance with injected failures: {time.monotonic() - started:.1f}s", flush=True)
-        if CUMULATIVE:
+        if QUALIFIED:
             instance = ready(new)
             stack.enter_context(patch.object(traffic, "image_assets", return_value=None))
             stack.enter_context(patch.object(traffic, "await_readiness", side_effect=lambda *args: ready(new)))
@@ -348,7 +379,7 @@ class CutoverRehearsal(unittest.TestCase):
             op.arm_backups.assert_not_called()
             op = resume()
             op.args.accept_jvm = instance
-            with self.assertRaisesRegex(profile.Refused, "qualify V149 in a closed run"):
+            with self.assertRaisesRegex(profile.Refused, f"qualify V{target_schema} in a closed run"):
                 op.run()
             self.assertFalse(gate.exists())
             op.args.accept_jvm = None
@@ -361,10 +392,20 @@ class CutoverRehearsal(unittest.TestCase):
             self.assertFalse(gate.exists())
             op.arm_backups.assert_not_called()
             op.args.accept_jvm = instance
-            self.assertEqual(op.run(), "done")
+            if STRICT_V155:
+                with patch.object(release, "ask", side_effect=profile.Refused("Mac: release hold")):
+                    with self.assertRaisesRegex(profile.Refused, "release hold"):
+                        op.run()
+                self.assertFalse(gate.exists())
+                op.arm_backups.assert_not_called()
+                with patch.object(release, "ask", return_value=True) as allow_open:
+                    self.assertEqual(op.run(), "done")
+                allow_open.assert_called_once_with("allow-opening", instance=instance)
+            else:
+                self.assertEqual(op.run(), "done")
             op.arm_backups.assert_called_once()
             op.scheduled.assert_called_once()
-            print("V149 point restored with closed ingress; only the reviewed JVM may open", flush=True)
+            print(f"V{target_schema} point restored with closed ingress; only the reviewed JVM may open", flush=True)
         else:
             # Model the owner's approval on this isolated instance with production JVM tickets.
             self.assertFalse(gate.exists())
@@ -373,10 +414,37 @@ class CutoverRehearsal(unittest.TestCase):
             gate.write_text(ticket)
         self.assertEqual(get("/miniapp/", public=True)[0], 200)
         self.assertEqual(get("/api/guest/catalog", public=True)[0], 401)
+        if STRICT_V155:
+            html = get("/miniapp/", public=True)[1]
+            asset = re.search(rb'(?:src|href)="(/miniapp/assets/[^"]+\.js)"', html)
+            self.assertIsNotNone(asset)
+            path = asset.group(1).decode()
+            status, identity_bytes = get(path, public=True)
+            self.assertEqual(status, 200)
+            for encoding in ("gzip", "br"):
+                reply = subprocess.check_output(
+                    ["docker", "exec", project + "-backend-1", "curl", "--fail", "--silent", "--show-error",
+                     "--noproxy", "*", "-i", "-H", "X-Hookah-Pilot-Ingress: public",
+                     "-H", "Accept-Encoding: " + encoding, "http://127.0.0.1:8080" + path])
+                headers, body = reply.split(b"\r\n\r\n", 1)
+                self.assertIn(b"content-encoding: " + encoding.encode(), headers.lower())
+                self.assertIn(b"vary: accept-encoding", headers.lower())
+                self.assertIn(b"cache-control: public, max-age=31536000, immutable", headers.lower())
+                self.assertLess(len(body), len(identity_bytes))
+                if encoding == "gzip":
+                    self.assertEqual(gzip.decompress(body), identity_bytes)
+
+        if STRICT_V155:
+            sql("SET ROLE hookah_app; INSERT INTO visits(id, venue_id, user_id, source, occurred_at,"
+                " operational_arrived_at, operational_party_size)"
+                " VALUES (17001,17001,17001,'ORDER_CLOSED',now(),now(),2);"
+                " UPDATE orders SET operational_visit_id=17001 WHERE id=17001;"
+                " INSERT INTO staff_order_submissions VALUES (17001,17001,'v155-fixture','fixture-hash',17001)")
+            self.assertEqual(sql(op.pristine_sql), "f")
         with patch.object(profile.host, "operator_lock", contextlib.nullcontext):
             release.points.create(new, recipient, spool, root / "qualified.sha256")
         point = spool / release.points.newest(spool)
-        restore(point, target_schema)
+        restore(point, target_schema, assert_submissions=STRICT_V155)
         self.assertEqual(info(service("pdf-worker"))["State"]["Health"]["Status"], "healthy")
 
 

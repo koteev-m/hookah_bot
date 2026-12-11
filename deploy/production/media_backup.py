@@ -17,8 +17,9 @@ from typing import Optional
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 import production_host as host
-from production_profile import (BILLING_CORRECTIONS_CONTRACT, BILLING_CORRECTIONS_SCHEMA, MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS, VENUE_BRANDING_SCHEMA,
-                                Refused, check_media, require, verified_database)
+from production_profile import (BILLING_CORRECTIONS_SCHEMA, MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA,
+                                OPERATIONAL_ORDERS_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS,
+                                VENUE_BRANDING_SCHEMA, Refused, check_media, require, schema_contracts, verified_database)
 
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 BRANDING_INVENTORY = "backend/app/src/main/resources/venue-branding/media-inventory.sql"
@@ -39,6 +40,7 @@ MEDIA_INVENTORIES = {
     VENUE_BRANDING_SCHEMA: MediaInventory(BRANDING_INVENTORY, (), ("venue_branding", "venue_branding_assets")),
     # V151 adds financial state with no new media keys or repair writers.
     BILLING_CORRECTIONS_SCHEMA: MediaInventory(None, ()),
+    OPERATIONAL_ORDERS_SCHEMA: MediaInventory(None, ()),
 }
 
 
@@ -64,7 +66,7 @@ def recovery_tools(root):
         "history.sql", "recovery-admission.sql")]
     from production_profile import STRICT_TRANSITIONS
     contracts = {contract.sql for contract in MEDIA_INVENTORIES.values() if contract.sql}
-    contracts.add("deploy/production/" + BILLING_CORRECTIONS_CONTRACT)
+    contracts.update("deploy/production/" + name for name in schema_contracts(max(RESTORABLE_SCHEMAS)))
     contracts.update("deploy/production/" + name for transition in STRICT_TRANSITIONS.values()
                      for name in (transition.inventory_sql, transition.pristine_sql))
     files.extend(sorted(contracts))

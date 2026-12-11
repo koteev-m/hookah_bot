@@ -339,6 +339,55 @@ class ProductionProfileTest(unittest.TestCase):
         self.assertIn("venue_branding_assets", p.recovery_admission_sql(151))
         self.assertNotIn("billing_invoice_corrections", p.recovery_admission_sql(150))
 
+    def test_v155_requires_closed_v151_transition_with_exact_flyway_history(self):
+        old = json.loads(p.render(self.values, self.release))
+        old.update({"x-hookah-schema": 151, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[151],
+                    "x-hookah-transition": {"from": p.CUMULATIVE_TARGET, "to": p.release_identity(old)}})
+        self.path.write_text(json.dumps(old))
+        newer = dict(self.release, revision="4"*40,
+                     image="ghcr.io/koteev-m/hookah_bot/backend@sha256:" + "4"*64)
+        new = json.loads(p.render(self.values, newer))
+        new.update({"x-hookah-schema": 155, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[155],
+                    "x-hookah-transition": {"from": p.release_identity(old), "to": p.release_identity(new)}})
+        p.confirm_transition(self.path, json.dumps(new).encode(), offline=True)
+        with self.assertRaisesRegex(p.Refused, "offline cutover"):
+            p.confirm_transition(self.path, json.dumps(new).encode())
+        for source, target in ((151, 154), (152, 155), (155, 151)):
+            with self.assertRaises(p.Refused):
+                p.strict_transition(source, target)
+        ordinary = json.loads(p.render(self.values, self.release))
+        ordinary.update({"x-hookah-schema": 155, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[155],
+                         "x-hookah-transition": {"from": p.release_identity(new), "to": p.release_identity(ordinary)}})
+        self.path.write_text(json.dumps(new))
+        p.confirm_transition(self.path, json.dumps(ordinary).encode())
+        self.path.write_text(json.dumps(old))
+
+        old_rows = p.source_manifest(restore_schema=151)
+        new_rows = p.source_manifest(restore_schema=155)
+        self.assertEqual(new_rows[:151], old_rows)
+        self.assertNotIn("staff_order_submissions", p.recovery_admission_sql(155))
+        self.assertIn("staff_order_submissions",
+                      (p.PROFILE / p.strict_transition(151, 155).pristine_sql).read_text())
+        history = [dict(row, success=True) for row in p.history_for(new_rows)]
+        for prefix in range(151, 156):
+            with self.subTest(prefix=prefix):
+                contracts = p.schema_contracts(prefix)
+                with patch.object(p, "cluster_identity", return_value={"container": "test"}), \
+                        patch.object(p, "pg_query", side_effect=[json.dumps(history[:prefix]), *("t" for _ in contracts)]) as query:
+                    next_plan = self.path.with_suffix(".new")
+                    next_plan.write_text(json.dumps(new))
+                    p.database_identity(next_plan, self.path)
+                    self.assertEqual([call.args[2] for call in query.call_args_list[1:]],
+                                     [(p.PROFILE / contract).read_text() for contract in contracts])
+                    if prefix < 155:
+                        query.side_effect = [json.dumps(history[:prefix])]
+                        with self.assertRaisesRegex(p.Refused, "Flyway"):
+                            p.database_identity(next_plan)
+        broken = history[:153]
+        broken[-1] = dict(broken[-1], checksum=0)
+        with self.assertRaisesRegex(p.Refused, "Flyway"):
+            p.check_history(json.dumps(broken), range(151, 156))
+
     def test_rejects_green_ci_for_other_branch_without_downloading(self):
         run = {"id": 10, "repository": {"full_name": p.REPO}, "head_repository": {"full_name": p.REPO},
                "event": "push", "head_branch": "other", "head_sha": self.release["revision"],
