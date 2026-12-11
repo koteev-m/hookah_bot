@@ -1,0 +1,13 @@
+{{- $ok := false -}}
+{{- if fileExists "status.txt" -}}
+  {{- $info := fileStat "status.txt" -}}
+  {{- if and $info.Mode.IsRegular (le $info.Size 11) -}}
+    {{- $raw := trim (readFile "status.txt") -}}
+    {{- if regexMatch "^[0-9]{1,10}$" $raw -}}
+      {{- $now := now | unixEpoch | int64 -}}
+      {{- $until := int64 $raw -}}
+      {{- $ok = and (lt $now $until) (le $until (add $now 300)) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{if $ok}}HOOKAH_BACKUP_OK{{else}}BACKUP_UNAVAILABLE{{end}}
