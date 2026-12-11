@@ -109,7 +109,16 @@ PRODUCTION_CONTROLLER_PATHS = {
 }
 
 
-def compatible_diff(old, new, operator_sha=None, *, migrating=False):
+# This compiled asset input and the two CI helpers changed in the V151 to V155 release.
+# Keep them byte-for-byte bound to the enrolled operator checkout for this pair only.
+V155_RELEASE_PATHS = {
+    "miniapp/vite.config.ts",
+    "scripts/install-compose-ci-postgres.py",
+    "scripts/test_install_compose_ci_postgres.py",
+}
+
+
+def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair=None):
     # The operator reviews data semantics for this exact pair. Route infrastructure changes to the strict procedure.
     subprocess.run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", old, new], cwd=ROOT, check=True)
     paths = subprocess.check_output(["git", "--no-optional-locks", "diff", "--no-ext-diff", "--no-renames",
@@ -118,13 +127,16 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False):
                "docs/", "miniapp/public/")
     migration_dir = "backend/app/src/main/resources/db/migration/"
     tooling = []
+    permitted_tooling = RELEASE_TOOLING_PATHS
+    if migrating and strict_pair == profile.OPERATIONAL_ORDERS_TRANSITION:
+        permitted_tooling = permitted_tooling | V155_RELEASE_PATHS
     for path in paths:
         if path.startswith(allowed) or path in ("", "PROJECT_STATUS.md"):
             continue
         if migrating and path.startswith(migration_dir) and re.fullmatch(
                 r"(?:postgresql|h2)/V[0-9]+__[^/]+\.sql", path[len(migration_dir):]):
             continue
-        if operator_sha and (path in RELEASE_TOOLING_PATHS or path.startswith("deploy/production/") or
+        if operator_sha and (path in permitted_tooling or path.startswith("deploy/production/") or
                              re.fullmatch(r"scripts/(?:production_[a-z_]+|test[-_]production[-_a-z]+)\.py", path)):
             tooling.append(path)
             continue
@@ -758,8 +770,11 @@ class ParticipationCutover(Update):
             require(not self.args.accept_jvm, "start maintenance before accepting it")
             self.prepare()
         self.plans()
+        strict_v155 = (self.source_schema, self.target_schema) == profile.OPERATIONAL_ORDERS_TRANSITION
+        if strict_v155 and self.record["phase"] in ("closing", "cold-backup", "replacement", "migration"):
+            require(not self.args.accept_jvm, "complete closed technical acceptance before accepting a JVM")
         if self.record["phase"] == "closing":
-            if self.enable_venue_branding:
+            if self.enable_venue_branding or strict_v155:
                 require(not self.args.accept_jvm, "complete closed technical acceptance before accepting a JVM")
                 if not fresh and os.path.lexists(profile.GATE):
                     # A lost result may leave OLD serving, even if its timer was already stopped.
@@ -812,6 +827,8 @@ class ParticipationCutover(Update):
                 return "acceptance"
             cid = self.record["target_id"]
             require(traffic.state(self.old, self.new, cid) == "NEW running", "accepted target changed")
+            if strict_v155:
+                require(ask("allow-opening", instance=instance) is True, "Mac did not authorize opening")
             try:
                 self.arm_backups()
             except (Refused, OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -1034,6 +1051,16 @@ def handle_request(message, config, args, port, release):
                     points.external_disk(config["toshiba_uuid"])["DeviceNode"] == disk["DeviceNode"],
                     "isolated cold restore proof mismatch")
             return result
+    if message["kind"] == "allow-opening":
+        require(getattr(args, "strict_transition", None) == "151:155"
+                and args.accept_jvm and args.accept_jvm == message["instance"], "unexpected opening request")
+        state = Path(config["receipts"])
+        receipts = (state, state / points.ON_DEMAND) if getattr(args, "on_demand_point", None) else (state,)
+        for directory in receipts:
+            points.private_directory(directory)
+            require(not any(os.path.lexists(directory / n) for n in ("release-hold", "restore-pending")),
+                    "unresolved backup or restore issue")
+        return True
     if message["kind"] == "backup":
         name = message.get("point")
         require(name == getattr(args, "on_demand_point", None), "unexpected backup point request")
@@ -1062,7 +1089,7 @@ def mac(args, release):
                            check=True)
         require(not output("git", "--no-optional-locks", "status", "--porcelain", "--",
                            "scripts", "deploy", "backend/app/src/main/resources/db/migration/postgresql",
-                           *sorted(RELEASE_TOOLING_PATHS),
+                           *sorted(RELEASE_TOOLING_PATHS | V155_RELEASE_PATHS),
                            ":(exclude)scripts/dev"), "operator tools differ from their approved Git revision")
     elif maintenance:
         require(args.compatible_from == profile.PARTICIPATION_SOURCE["revision"] and
@@ -1070,7 +1097,9 @@ def mac(args, release):
                 "run maintenance from the exact approved production release")
     if not maintenance or strict:
         require(strict or not getattr(args, "accept_jvm", None), "acceptance requires strict maintenance")
-        compatible_diff(args.compatible_from, args.approved_sha, operator_sha, migrating=bool(strict))
+        strict_pair = tuple(map(int, strict.split(":"))) if strict else None
+        compatible_diff(args.compatible_from, args.approved_sha, operator_sha, migrating=bool(strict),
+                        strict_pair=strict_pair)
     points.private_file(args.config)
     config = private_json(args.config)
     checkout = config["checkout"]

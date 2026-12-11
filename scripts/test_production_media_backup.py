@@ -152,7 +152,7 @@ class ProductionMediaBackupTest(unittest.TestCase):
         from production_profile import history_for, recovery_admission_sql, source_manifest
 
         for schema, rows in ((147, source_manifest()), *((n, source_manifest(restore_schema=n))
-                             for n in (148, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA))):
+                             for n in (148, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA, 155))):
             with self.subTest(schema=schema):
                 raw = [dict(row, success=True) for row in history_for(rows)]
                 check_history(json.dumps(raw), [schema])
@@ -167,11 +167,13 @@ class ProductionMediaBackupTest(unittest.TestCase):
                     with self.assertRaises(Refused):
                         plan_schema({"x-hookah-schema": schema})
 
-    def test_v151_financial_schema_has_no_new_media_keys_or_repair_tables(self):
-        self.assertEqual(media.inventory_sql(150), media.inventory_sql(151))
-        self.assertEqual(media.branding_inventory_sql(150), media.branding_inventory_sql(151))
+    def test_v151_and_v155_have_no_new_media_keys_or_repair_tables(self):
         flatten = lambda n: tuple(table for contract in media.media_inventories(n) for table in contract.repair_tables)
-        self.assertEqual(flatten(150), flatten(151))
+        for schema in (151, 155):
+            with self.subTest(schema=schema):
+                self.assertEqual(media.inventory_sql(150), media.inventory_sql(schema))
+                self.assertEqual(media.branding_inventory_sql(150), media.branding_inventory_sql(schema))
+                self.assertEqual(flatten(150), flatten(schema))
 
     def test_stale_local_inventory_cannot_enable_export(self):
         result = subprocess.run([sys.executable, "-B", recovery.__file__, "point", "key", "image",

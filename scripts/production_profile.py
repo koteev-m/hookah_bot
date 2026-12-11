@@ -134,17 +134,23 @@ MENU_ITEM_PHOTO_SCHEMA = 149
 VENUE_BRANDING_SCHEMA = 150
 BILLING_CORRECTIONS_SCHEMA = 151
 BILLING_CORRECTIONS_CONTRACT = "billing-corrections-schema.sql"
+OPERATIONAL_ORDERS_SCHEMA = 155
+OPERATIONAL_ORDERS_CONTRACT = "operational-orders-schema.sql"
+OPERATIONAL_ORDERS_TRANSITION = (BILLING_CORRECTIONS_SCHEMA, OPERATIONAL_ORDERS_SCHEMA)
 BRANDING_TRANSITION = (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA)
 RESTORE_MANIFESTS = {
     148: "7882faeef2425d232f8dba0e543cacac22c3e52a513d75f2e52dc83cf383e915",
     MENU_ITEM_PHOTO_SCHEMA: "9ed6dee1ac62ff7731a7f1ebeb2a72c203eb24749e7ea9ee32b8c725ca9486df",
     VENUE_BRANDING_SCHEMA: "8ff21a3406525783f8b71064b9f6208fce6c4eb960bed0a1d2595b3fd2694164",
+    OPERATIONAL_ORDERS_SCHEMA: "5f45795f0b5923e2e6e641d31d697494c34d9fc69cea01aaab6195698e6bc9d1",
     BILLING_CORRECTIONS_SCHEMA: "a1840ac18269916ffe7c06d81552bed4f3a3a65524777db7f485bc8ed20cb45e",
 }
 RESTORABLE_SCHEMAS = (142, 143, 147, *RESTORE_MANIFESTS)
 # New schema versions require a reviewed SQL manifest, media/recovery coverage and
 # an explicit transition profile before production can execute them.
-ORDINARY_SCHEMAS = (143, 147, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA)
+ORDINARY_SCHEMAS = (
+    143, 147, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA, OPERATIONAL_ORDERS_SCHEMA,
+)
 
 
 @dataclass(frozen=True)
@@ -158,6 +164,8 @@ STRICT_TRANSITIONS = {
         "participation-inventory.sql", "branding-pristine.sql"),
     (VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA): StrictTransition(
         "participation-inventory.sql", "billing-corrections-pristine.sql"),
+    OPERATIONAL_ORDERS_TRANSITION: StrictTransition(
+        "operational-orders-inventory.sql", "operational-orders-pristine.sql"),
 }
 RECOVERY_PRISTINE = {
     147: ("bot_prepared_checkouts", "guest_visit_generations"),
@@ -165,6 +173,8 @@ RECOVERY_PRISTINE = {
     VENUE_BRANDING_SCHEMA: ("venue_branding", "venue_branding_assets"),
     # Financial history is reconciled on recovery. Only a fresh cutover requires an empty ledger.
     BILLING_CORRECTIONS_SCHEMA: (),
+    # The order submission journal must survive an incident recovery.
+    OPERATIONAL_ORDERS_SCHEMA: (),
 }
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",
@@ -633,6 +643,14 @@ def cluster_identity(plan):
             "volume": volume["Name"], "volume_created": volume["CreatedAt"]}
 
 
+def schema_contracts(schema):
+    # The V151 billing contract continues to apply during the strict prefix and on V155.
+    return tuple(contract for version, contract in (
+        (BILLING_CORRECTIONS_SCHEMA, BILLING_CORRECTIONS_CONTRACT),
+        (OPERATIONAL_ORDERS_SCHEMA, OPERATIONAL_ORDERS_CONTRACT),
+    ) if version <= schema)
+
+
 def database_identity(plan, transition_from=None):
     identity = cluster_identity(plan)
     allowed = [plan_schema(json.loads(plan.read_bytes()))]
@@ -648,9 +666,9 @@ def database_identity(plan, transition_from=None):
             allowed.append(predecessor)
     raw = pg_query(identity["container"], "hookah_app", (PROFILE / "history.sql").read_text())
     check_history(raw, allowed)
-    if len(json.loads(raw)) == BILLING_CORRECTIONS_SCHEMA:
-        require(pg_query(identity["container"], "hookah_app", (PROFILE / BILLING_CORRECTIONS_CONTRACT).read_text()) == "t",
-                "billing invoice correction schema differs")
+    for contract in schema_contracts(len(json.loads(raw))):
+        require(pg_query(identity["container"], "hookah_app", (PROFILE / contract).read_text()) == "t",
+                f"production schema differs from {contract}")
     return identity
 
 

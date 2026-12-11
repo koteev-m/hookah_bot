@@ -213,6 +213,62 @@ class OrdinaryUpdateTest(Fixture):
             fence.assert_called_once()
             self.backup.assert_called_once()
 
+    def test_resumed_v155_requires_fresh_admission_before_fencing_an_open_v151(self):
+        self.args.strict_transition = "151:155"
+        self.args.operator_sha = "c"*40
+        self.args.accept_jvm = None
+        op = u.StrictCutover(self.args, u.flags(self.args))
+        record = {"key": op.key, "phase": "closing", "old": str(self.old), "writers": ["backend", "pdf"]}
+        op.record = record
+        u.atomic(op.journal, record)
+        self.timer = False
+        with patch.object(op, "plans"), patch.object(op, "old_writers", return_value=record["writers"]), \
+                patch.object(op, "fence", side_effect=KeyboardInterrupt) as fence:
+            self.args.accept_jvm = "an-unqualified-jvm"
+            with self.assertRaisesRegex(u.Refused, "complete closed technical acceptance"):
+                op.run()
+            self.backup.assert_not_called()
+            self.assertTrue(op.journal.exists())
+            self.args.accept_jvm = None
+            self.backup.side_effect = u.Refused("expired outside point")
+            with self.assertRaisesRegex(u.Refused, "expired outside point"):
+                op.run()
+            self.staging.assert_called_once_with(self.release)
+            fence.assert_not_called()
+            self.assertTrue(self.gate.exists())
+            self.assertTrue(self.timer)
+            self.assertFalse(op.journal.exists())
+            u.atomic(op.journal, record)
+            self.gate.unlink()
+            with self.assertRaises(KeyboardInterrupt):
+                op.run()
+            fence.assert_called_once()
+            self.backup.assert_called_once()
+
+    def test_v155_opening_rechecks_custodian_hold_without_requiring_another_backup(self):
+        instance = "reviewed-instance"
+        receipts = self.root / "receipts"
+        receipts.mkdir(mode=0o700)
+        args = SimpleNamespace(strict_transition="151:155", accept_jvm=instance)
+        request = {"kind": "allow-opening", "instance": instance}
+        self.assertIs(u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release), True)
+        for name in ("release-hold", "restore-pending"):
+            latch = receipts / name
+            latch.touch()
+            with self.assertRaisesRegex(u.Refused, "unresolved backup or restore issue"):
+                u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release)
+            latch.unlink()
+        args.on_demand_point = "full-20260114T120001Z"
+        on_demand = receipts / bp.ON_DEMAND
+        on_demand.mkdir(mode=0o700)
+        (on_demand / "restore-pending").touch()
+        with self.assertRaisesRegex(u.Refused, "unresolved backup or restore issue"):
+            u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release)
+        (on_demand / "restore-pending").unlink()
+        self.assertIs(u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release), True)
+        with self.assertRaisesRegex(u.Refused, "unexpected opening request"):
+            u.handle_request(dict(request, instance="other"), {"receipts": str(receipts)}, args, 0, self.release)
+
     def test_failure_while_closed_restores_predecessor_and_timer(self):
         self.smoke.side_effect = [u.Refused("new failed"), None]
         def catchup(cmd, **kwargs):
@@ -655,6 +711,22 @@ class BoundariesTest(Fixture):
             with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
                 u.compatible_diff(OLD, NEW, operator, migrating=True)
             self.assertIn(":(literal)scripts/production_update.py", runner.call_args.args[0])
+
+    def test_only_v155_strict_accepts_reviewed_build_and_ci_inputs_without_byte_drift(self):
+        payload = "\0".join(sorted(u.V155_RELEASE_PATHS)).encode() + b"\0"
+        operator = "c"*40
+        with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as changes:
+            changes.return_value = payload
+            runner.return_value.returncode = 0
+            u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(151, 155))
+            self.assertEqual(runner.call_args.args[0][-3:],
+                             [":(literal)" + path for path in sorted(u.V155_RELEASE_PATHS)])
+            for kwargs in ({}, {"migrating": True, "strict_pair": (150, 151)}):
+                with self.assertRaisesRegex(u.Refused, "changes outside"):
+                    u.compatible_diff(OLD, NEW, operator, **kwargs)
+            runner.return_value.returncode = 1
+            with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
+                u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(151, 155))
 
     def test_only_exact_running_staging_release(self):
         release = {"revision": NEW, "image": "backend@sha256:"+"b"*64, "ci_run": 3}
