@@ -123,11 +123,16 @@ class BackupMonitorTest(unittest.TestCase):
                 with patch.object(monitor.sys, "stdin", type("Input", (), {"buffer": frame})()):
                     monitor.receive()
             send(dict(self.report, rotation="overdue"))
-            self.assertEqual((state / "status.txt").read_text(), "0\n")
+            self.assert_deadline(state, 0)
             send(dict(self.report, observed=self.now-5))
-            self.assertEqual((state / "status.txt").read_text(), "0\n")
+            self.assert_deadline(state, 0)
             send(dict(self.report, observed=self.now+1))
-            self.assertEqual((state / "status.txt").read_text(), str(self.now+300) + "\n")
+            self.assert_deadline(state, self.now+300)
+
+    def assert_deadline(self, directory, expires):
+        marker = directory / "status.txt"
+        self.assertEqual(marker.read_bytes(), b"")
+        self.assertEqual(marker.stat().st_mtime, expires)
 
     def test_down_revokes_previous_ok_even_if_private_diagnostic_write_fails(self):
         expires = self.now + monitor.INTERVAL
@@ -135,7 +140,7 @@ class BackupMonitorTest(unittest.TestCase):
         with patch.object(monitor, "atomic", side_effect=OSError("fixture disk error")):
             with self.assertRaises(OSError):
                 monitor.publish_status(self.receipts, ["receipt_missing"], expires)
-        self.assertEqual((self.receipts / "status.txt").read_text(), "0\n")
+        self.assert_deadline(self.receipts, 0)
 
     def test_fresh_report_expires_when_the_next_slot_becomes_due(self):
         boundary = self.report["slot"] + monitor.SLOT + monitor.GRACE
@@ -175,7 +180,7 @@ class BackupMonitorTest(unittest.TestCase):
         template = self.root / "templates"
         template.mkdir()
         shutil.copyfile(Path(bp.__file__).parent / "backup-monitor-status.txt", template / "backup-monitor-status.txt")
-        path.write_text("{\n admin off\n auto_https off\n}\n" +
+        path.write_text("{\n debug\n admin off\n auto_https off\n}\n" +
                         site.replace("hookahtootah.club {", f"http://hookahtootah.club:{port} {{\n bind 127.0.0.1", 1)
                         .replace("/var/lib/hookah-production/ingress", str(self.root))
                         .replace(str(monitor.STATUS), str(self.receipts))
@@ -188,14 +193,16 @@ class BackupMonitorTest(unittest.TestCase):
                 response = c.getresponse()
                 return response.status, response.read().decode(), response.getheader("Cache-Control")
 
-        with subprocess.Popen(["caddy", "run", "--config", str(path)], env=env,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as caddy:
+        log = self.root / "caddy.log"
+        with log.open("w") as diagnostics, subprocess.Popen(
+                ["caddy", "run", "--config", str(path)], env=env,
+                stdout=subprocess.DEVNULL, stderr=diagnostics) as caddy:
             try:
                 for _ in range(100):
                     if caddy.poll() is not None:
                         self.fail("Caddy failed to start")
                     try:
-                        self.assertEqual(get("/ops/backup-status")[:2], (200, UNAVAILABLE + "\n"))
+                        self.assertEqual(get("/ops/backup-status"), (200, UNAVAILABLE + "\n", "no-store, max-age=0"))
                         break
                     except OSError:
                         time.sleep(.03)
@@ -211,12 +218,24 @@ class BackupMonitorTest(unittest.TestCase):
                     time.sleep(.1)
                 self.assertEqual(observed, (200, UNAVAILABLE + "\n", "no-store, max-age=0"))
                 self.assertEqual(get("/ops/diagnostic.json")[0], 503)
-                for data in ('{{ env "PATH" }}', str(int(time.time()) + 3600)):
-                    (self.receipts / "status.txt").write_text(data)
+                marker = self.receipts / "status.txt"
+                now = int(time.time())
+                for data in ('{{ env "PATH" }}', str(now + 60)):
+                    marker.write_text(data)
+                    os.utime(marker, (now + 60, now + 60))
                     self.assertEqual(get("/ops/backup-status"), observed)
+                monitor.public_deadline(self.receipts, now + 3600)
+                self.assertEqual(get("/ops/backup-status"), observed)
+                marker.unlink()
+                marker.mkdir()
+                self.assertEqual(get("/ops/backup-status"), observed)
+                marker.rmdir()
                 monitor.publish_status(self.receipts, ["receipt_missing"], int(time.time()) + 300)
                 self.assertEqual(get("/ops/backup-status"), observed)
                 monitor.publish_status(self.receipts, [], int(time.time()) + 300)
                 self.assertIn(HEALTHY, get("/ops/backup-status")[1])
+            except Exception as error:
+                error.add_note(log.read_text()[-6000:])
+                raise
             finally:
                 caddy.terminate()

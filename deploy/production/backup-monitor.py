@@ -168,13 +168,12 @@ def evaluate(doc, now, spool, service_result):
 
 
 def public_deadline(directory, expires):
-    # Caddy reads this decimal deadline as data through a separate, root-owned template.
-    with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as out:
+    # Caddy 2.6 reads the expiry from the empty marker's mtime without rendering its content.
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as out:
         temporary = Path(out.name)
         try:
-            out.write(str(expires) + "\n")
-            out.flush()
             os.fchmod(out.fileno(), 0o640)
+            os.utime(out.fileno(), (expires, expires))
             os.fsync(out.fileno())
             os.replace(temporary, directory / "status.txt")
             sync_directory(directory)
