@@ -50,6 +50,8 @@ export type PlatformVenueDetailOptions = {
   section?: PlatformVenueSection
   onSectionChange: (section?: PlatformVenueSection) => void
   onBack: () => void
+  pipelineBack?: () => void
+  pipelineBackLabel?: string
   bindSectionNavigation: (show: (section?: PlatformVenueSection) => void) => void
 }
 
@@ -631,7 +633,9 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
     refs.overview.hidden = !!section
     refs.sectionTitle.hidden = !section
     refs.sectionTitle.textContent = section ? sectionLabels[section] : ''
-    refs.back.textContent = section ? '‹ Обзор' : '‹ Заведения'
+    refs.back.textContent = options.pipelineBack && options.section === section
+      ? `‹ ${options.pipelineBackLabel}`
+      : section ? '‹ Обзор' : '‹ Заведения'
     for (const [name, pane] of Object.entries(refs.panes)) pane.hidden = name !== section
     if (focus) {
       window.scrollTo(0, 0)
@@ -645,7 +649,8 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
   const disposeNavigation = Array.from(refs.sectionLinks, ([section, button]) =>
     on(button, 'click', () => options.onSectionChange(section)))
   disposeNavigation.push(on(refs.back, 'click', () => {
-    if (currentSection) options.onSectionChange()
+    if (options.pipelineBack && options.section === currentSection) options.pipelineBack()
+    else if (currentSection) options.onSectionChange()
     else options.onBack()
   }))
 

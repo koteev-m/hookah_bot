@@ -1832,6 +1832,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     venueSettingsRepository = venueSettingsRepository,
                 )
                 platformRoutes(
+                    maintenanceActive = stagingMaintenancePolicy.active,
                     platformConfig = platformConfig,
                     platformVenueRepository = platformVenueRepository,
                     platformUserRepository = platformUserRepository,

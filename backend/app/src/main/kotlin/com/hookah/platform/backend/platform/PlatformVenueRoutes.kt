@@ -690,7 +690,7 @@ private fun PlatformVenueDetail.toDetailDto(): PlatformVenueDetailDto =
         deletedAt = deletedAt?.toString(),
     )
 
-private fun PlatformVenueOwner.toOwnerDto(): PlatformVenueOwnerDto =
+internal fun PlatformVenueOwner.toOwnerDto(): PlatformVenueOwnerDto =
     PlatformVenueOwnerDto(
         userId = userId,
         role = role,
