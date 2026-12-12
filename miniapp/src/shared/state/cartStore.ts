@@ -4,6 +4,7 @@ import { getTelegramContext } from '../telegram'
 import type { AddBatchRequest, CartMenuSelectionIssue, GiftDecisionDto, MenuItemOptionDto } from '../api/guestDtos'
 
 export type CartLineOptionInput = {
+  draftLabel?: string
   selectedOptionId?: number | null
   selectedOptionName?: string | null
   priceDeltaMinor?: number | null
@@ -16,6 +17,7 @@ export type CartLineAddition = CartLineOptionInput & {
 }
 
 export type CartLine = {
+  draftLabel?: string
   key: string
   itemId: number
   qty: number
@@ -66,6 +68,7 @@ type SetQtyResult = {
 }
 
 type PersistedCartLine = {
+  draftLabel?: string
   itemId: number
   qty: number
   selectedOptionId?: number | null
@@ -229,7 +232,9 @@ function resolveLineOption(
     }
   }
   const metaOption = getItemMeta(itemId)?.options?.find((option) => option.id === selectedOptionId)
-  const selectedOptionName = input?.selectedOptionName?.trim() || metaOption?.name || null
+  const selectedOptionName = input?.selectedOptionName === undefined
+    ? metaOption?.name || null
+    : input.selectedOptionName?.trim() || null
   const rawDelta = input?.priceDeltaMinor
   const priceDeltaMinor =
     typeof rawDelta === 'number' && Number.isFinite(rawDelta) ? Math.trunc(rawDelta) : metaOption?.priceDeltaMinor ?? null
@@ -241,6 +246,13 @@ function resolveLineOption(
   }
 }
 
+// Display evidence only. Never backfill a legacy line from the mutable item cache.
+function draftLabel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const label = value.trim()
+  return label && label.length <= 256 && !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(label) ? label : undefined
+}
+
 function buildLine(itemId: number, qty: number, input?: CartLineOptionInput | null, existing?: CartLine): CartLine {
   const option = resolveLineOption(itemId, input)
   const selectedOptionId = option.selectedOptionId ?? existing?.selectedOptionId ?? null
@@ -249,6 +261,7 @@ function buildLine(itemId: number, qty: number, input?: CartLineOptionInput | nu
   return {
     key,
     itemId,
+    draftLabel: existing ? existing.draftLabel : draftLabel(input?.draftLabel),
     qty,
     selectedOptionId,
     selectedOptionName: option.selectedOptionName ?? existing?.selectedOptionName ?? null,
@@ -325,6 +338,7 @@ function currentDraft(): Draft {
   const payload: Draft = {
     items: Array.from(items.values()).map((line) => ({
       itemId: line.itemId,
+      draftLabel: line.draftLabel,
       qty: line.qty,
       selectedOptionId: line.selectedOptionId ?? null,
       selectedOptionName: line.selectedOptionName ?? null,
@@ -363,6 +377,7 @@ function normalizePersistedLine(entry: LegacyPersistedCartEntry | PersistedCartL
   }
   return {
     itemId: Number(entry.itemId),
+    draftLabel: draftLabel(entry.draftLabel),
     qty: Number(entry.qty),
     selectedOptionId: normalizeSelectedOptionId(entry.selectedOptionId),
     selectedOptionName: typeof entry.selectedOptionName === 'string' ? entry.selectedOptionName : null,
@@ -398,6 +413,7 @@ function decodeDraft(parsed: PersistedDraft) {
         itemId,
         nextQty,
         {
+          draftLabel: line.draftLabel,
           selectedOptionId: line.selectedOptionId,
           selectedOptionName: line.selectedOptionName,
           priceDeltaMinor: line.priceDeltaMinor,
@@ -541,7 +557,7 @@ function mergeEdit(saved: Draft, edit: Edit, override = false): Draft | null {
         qty = desired?.qty ?? 0
       }
       if (qty === 0) lines.delete(key)
-      else lines.set(key, { ...(desired ?? current!), qty })
+      else lines.set(key, { ...(desired ?? current!), draftLabel: (current ?? desired)?.draftLabel, qty })
     } else {
       if (!override && !same(current, old) && !same(current, desired)) return null
       if (desired) lines.set(key, desired)

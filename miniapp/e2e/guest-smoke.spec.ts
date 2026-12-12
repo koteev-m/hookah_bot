@@ -12793,6 +12793,57 @@ test('guest cart removes a removed item in place and recalculates the remaining 
   await expect(totalRow).toContainText('300')
 })
 
+for (const legacy of [false, true]) {
+  test('guest cart immutable draft label survives a menu rename, legacy=' + legacy, async ({ page }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    await installQrScanner(page)
+    const menu = buildDefaultGuestMenu()
+    menu[0].items[0].name = 'Яблочный чай'
+    const api = await mockGuestApi(page, {
+      menuCategories: menu, restoreContext: buildRestoreContext(),
+      cartPreviewResponseResolver: request => ({
+        error: { status: 409, code: 'CART_MENU_SELECTION_UNAVAILABLE', message: 'Обновите корзину',
+          details: { issues: [{ cartLineRef: request.items[0].cartLineRef, itemId: 200, optionId: null,
+            selectionKind: 'ITEM', reason: 'UNAVAILABLE' }] } }
+      })
+    })
+    await page.goto('?mode=guest')
+    await page.getByRole('button', { name: /Кальянное меню/ }).click()
+    await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
+    await page.getByRole('button', { name: 'Корзина (1)' }).click()
+    await expect(page.locator('.cart-line-warning')).toContainText('Яблочный чай')
+    const key = `hookah_guest_cart_draft:user:123456789:${tableToken}:session:77:visit:0`
+    const draft = JSON.parse((await storedCart(page, key))!)
+    if (legacy) delete draft.items[0].draftLabel
+    // Metadata can be refreshed independently, including by another window.
+    draft.itemMeta[0].name = 'Новое название'
+    await seedCart(page, key, JSON.stringify(draft))
+    menu[0].items[0].name = 'Новое название'
+    api.setMenuCategories(menu)
+    await page.reload()
+    const line = page.locator('.cart-item-menu-issue')
+    const copy = legacy ? 'Одна из позиций временно недоступна' : 'Позиция «Яблочный чай» временно недоступна'
+    await expect(line).toContainText(copy)
+    await expect(line).not.toContainText('Новое название')
+    const remove = legacy ? 'Удалить позицию 1 и выбрать другую позицию' : 'Удалить «Яблочный чай» и выбрать другую позицию'
+    await expect(line.getByRole('button', { name: remove, exact: true })).toBeVisible()
+    await line.getByRole('button', { name: '+', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Корзина (2)' })).toBeVisible()
+    await expect(line).toContainText(copy)
+    const quantity = line.getByRole('spinbutton')
+    await expect(quantity).toHaveValue('2')
+    expect(await quantity.evaluate(input => {
+      const style = getComputedStyle(input)
+      return input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    })).toBeGreaterThanOrEqual(40)
+    await expectNoHorizontalOverflow(page)
+    await line.evaluate(node => node.scrollIntoView({ block: 'center' }))
+    await page.screenshot({ path: info.outputPath(legacy ? 'legacy.png' : 'label.png'), scale: 'css' })
+    expect(api.getPreviewRequests().every(p => p.items.every(i => !('draftLabel' in i)))).toBe(true)
+    expect(api.getAddBatchRequests()).toEqual([])
+  })
+}
+
 test('guest cart keeps an unavailable-item warning across retry and recovers after re-enable', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   let responseMode: 'unavailable' | 'generic' | 'available' = 'unavailable'

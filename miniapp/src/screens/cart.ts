@@ -341,8 +341,8 @@ function parseCartMenuSelectionIssues(
 }
 
 function cartMenuSelectionIssueCopy(issue: CartMenuSelectionIssue, line: CartLine): string {
-  const itemName = safeItemName(line.itemId)
-  const optionName = formatCartLineOptionName(line)?.trim() || null
+  const itemName = line.draftLabel
+  const optionName = line.selectedOptionName?.trim() || null
   if (issue.selectionKind === 'ITEM') {
     if (issue.reason === 'REMOVED') {
       return itemName
@@ -1531,8 +1531,11 @@ export function renderCartScreen(options: CartScreenOptions) {
       row.dataset.cartLineRef = line.key
       row.tabIndex = -1
       const info = el('div', { className: 'cart-item-info' })
-      const name = el('strong', { text: formatItemTitle(line.itemId) })
-      const optionName = formatCartLineOptionName(line)
+      const issue = cartSnapshot.menuSelectionIssues.get(line.key)
+      const storedItemName = issue ? line.draftLabel : safeItemName(line.itemId)
+      const title = issue ? storedItemName ?? `Позиция ${lineIndex + 1}` : formatItemTitle(line.itemId)
+      const name = el('strong', { text: title })
+      const optionName = issue ? line.selectedOptionName : formatCartLineOptionName(line)
       const priceText = formatCartLinePrice(line) ?? formatItemPrice(line.itemId)
       append(info, name)
       if (optionName) {
@@ -1560,15 +1563,13 @@ export function renderCartScreen(options: CartScreenOptions) {
       append(qtyControls, minusButton, qtyInput, plusButton)
 
       const removeButton = el('button', { className: 'button-small cart-remove', text: 'Удалить' }) as HTMLButtonElement
-      const storedItemName = safeItemName(line.itemId)
       const itemName = storedItemName ?? 'позиция'
       const duplicateItemLineSuffix =
-        storedItemName && lines.filter((candidate) => safeItemName(candidate.itemId) === storedItemName).length > 1
+        storedItemName && lines.filter((candidate) => candidate.draftLabel === storedItemName).length > 1
           ? `, строка ${lineIndex + 1}`
           : ''
       removeButton.setAttribute('aria-label', `Удалить из корзины: ${itemName}`)
       append(controls, qtyControls, removeButton)
-      const issue = cartSnapshot.menuSelectionIssues.get(line.key)
       const isPendingValidation = cartSnapshot.pendingValidationLineRefs.has(line.key)
       if (issue || isPendingValidation) {
         row.classList.add('cart-item-menu-issue')

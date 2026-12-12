@@ -341,6 +341,7 @@ function renderVisitRepeatBlock(
         const result = addLinesToCart(
           plan.eligibleLines.map((line) => ({
             itemId: line.itemId,
+            draftLabel: line.itemName,
             qty: line.quantity,
             selectedOptionId: line.selectedOption?.optionId ?? null,
             selectedOptionName: line.selectedOption?.name ?? null,

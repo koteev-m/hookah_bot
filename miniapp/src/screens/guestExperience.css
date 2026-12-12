@@ -98,6 +98,19 @@
   border-radius: .75rem;
 }
 .guest-shell :is(input, textarea)::placeholder { color: var(--guest-muted); opacity: 1; }
+.guest-shell .cart-item { flex-wrap: wrap; }
+.guest-shell .cart-item-info { min-width: 0; overflow-wrap: anywhere; }
+.guest-shell .cart-item input.qty-input { flex: none; width: 4.25rem; padding-inline: .25rem; }
+@media (max-width: 480px) {
+  .guest-shell .cart-item-menu-issue .cart-item-info { width: 100%; }
+  .guest-shell .cart-item-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    flex: 1 0 auto;
+  }
+}
 .guest-shell .favorite-toggle[data-favorite] { border: 1px solid var(--guest-control-border); color: var(--guest-text); background: var(--guest-surface); box-shadow: none; }
 .guest-shell .menu-item-favorite { justify-self: end; min-width: 44px; padding: .375rem; font-size: 1.5rem; line-height: 1; }
 .guest-shell .menu-item[data-favorite-target] { outline: 2px solid var(--guest-accent); outline-offset: 2px; }
