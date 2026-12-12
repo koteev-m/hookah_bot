@@ -342,8 +342,11 @@ export function buildVenueHomeTables(options: Options) {
       } else if (positiveId(event.tableNumber)) parts.push(`Стол №${event.tableNumber}`)
       else if (booking?.displayNumber) parts.push(`Бронь №${booking.displayNumber}`)
       else if (event.orderId) parts.push(`Заказ №${event.orderId}`)
+      const created = Date.parse(event.createdAt)
+      const clock = localTime.format(created)
+      const previousDay = dayKey.format(created) !== today
+      if (previousDay) parts.push(`Поступило ${localDate.format(created)}`)
       const context = parts.join(' · ')
-      const clock = localTime.format(Date.parse(event.createdAt))
       const timeText = state ? clock : `${clock} UTC`
       const labelKey = JSON.stringify([event.kind, event.billRequest === true, context, timeText])
       labelCounts.set(labelKey, (labelCounts.get(labelKey) ?? 0) + 1)
@@ -449,6 +452,8 @@ export function buildVenueHomeTables(options: Options) {
       if (!position.tableFilter) position.tableFilter = occupiedHall ? 'occupied' : 'all'
       for (const { mode, control } of tableModeButtons) control.setAttribute('aria-pressed', String(mode === position.tableFilter))
       const hallTables = state.tables.filter(table => selected ? table.hallId === selected.id : withoutHall(table))
+        .map(table => table.state === 'FREE' && (availabilityStale || !table.active || table.seating !== null)
+          ? { ...table, state: 'RECONCILE' } : table)
       switch (position.tableFilter) {
         case 'occupied':
           displayed = hallTables.filter(table => table.seating != null)
@@ -516,18 +521,25 @@ export function buildVenueHomeTables(options: Options) {
       }
     }
 
+    const visits = new Map(options.canViewOrders && !availabilityStale && Array.isArray(state?.visits)
+      ? state.visits.map(visit => [visit.id, visit]) : [])
     paintCards(displayed.map(table => {
       const rows = byTable.get(table.id) ?? []
+      const visit = table.seating && visits.get(table.seating.visitId)
+      const orderStatus = visit && visit.seating?.id === table.seating?.id
+        ? visit.activeOrderId ? 'Заказ открыт' : visit.latestClosedOrderId ? 'Заказ закрыт' : 'Пока без заказа'
+        : ''
       const booking = nearest.get(table.id)
       return {
         key: String(table.id),
-        signature: JSON.stringify([table.number, table.state, table.seating, table.capacity, table.reason, hasPlan && !table.layout, partial, stale, timezone, today, rows, booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
+        signature: JSON.stringify([table.number, table.state, orderStatus, table.seating, table.capacity, table.reason, hasPlan && !table.layout, partial, stale, timezone, today, rows, booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
         build() {
           const card = el('article', { className: 'card venue-home-table' })
           card.dataset.homeTable = String(table.id)
           card.tabIndex = -1
           const tableName = `Стол №${table.number}`
-          const tableRoute = `#/hall?work=table&tableId=${table.id}&tableVenue=${venueId}`
+          const targetVisit = positiveId(table.seating?.visitId) ? `&workVisitId=${table.seating.visitId}` : ''
+          const tableRoute = `#/hall?work=table&tableId=${table.id}&tableVenue=${venueId}${targetVisit}`
           const canSeat = options.canSeat && table.active && table.state === 'FREE'
           const action = el('a', { className: 'button-secondary venue-home-table-action', text: canSeat ? 'Посадить' : 'Открыть стол' })
           action.href = venueHomeHref(canSeat ? tableRoute.replace('work=table', 'work=seat') : tableRoute, venueId)
@@ -543,7 +555,8 @@ export function buildVenueHomeTables(options: Options) {
             const start = new Date(table.seating.startedAt)
             const seatedAt = Number.isFinite(start.getTime()) && dayKey.format(start) === today
               ? localTime.format(start) : venueDate(table.seating.startedAt, timezone)
-            card.append(el('p', { text: `Гостей: ${table.seating.partySize} · ${seatedAt}` }))
+            card.append(el('p', { text: `${guestCount(table.seating.partySize)} · с ${seatedAt}` }))
+            if (orderStatus) card.append(el('p', { text: orderStatus }))
           } else if (table.capacity != null) card.append(el('p', { text: `Мест: ${table.capacity}` }))
           card.append(action)
           if (table.reason) card.append(el('p', { className: 'venue-order-sub', text: table.reason }))

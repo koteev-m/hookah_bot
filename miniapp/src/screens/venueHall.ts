@@ -428,7 +428,9 @@ export function renderVenueHall(options: Options) {
           })
         }
       }
-      if (visitTarget != null && !(state.visits ?? []).some(visit => visit.bookingId === visitTarget)) {
+      if (exactVisit != null && !state.visits?.some(visit => visit.id === exactVisit)) {
+        visits.append(el('p', { text: 'Это посещение больше не активно. Проверьте список текущих посещений.' }))
+      } else if (visitTarget != null && !(state.visits ?? []).some(visit => visit.bookingId === visitTarget)) {
         visits.append(el('p', { text: 'Текущее посещение по этой брони не найдено.' }))
       }
       content.append(visits)
@@ -471,7 +473,7 @@ export function renderVenueHall(options: Options) {
           const context = new URLSearchParams(query)
           context.set('view', view)
           context.set('scroll', String(Math.round(window.scrollY)))
-          window.location.hash = hallWorkspaceHref(context, venueId, 'table', table.id)
+          window.location.hash = tableHref(table, context)
         } }))
       }
       planDispose = () => disposers.forEach(d => d())
@@ -487,10 +489,10 @@ export function renderVenueHall(options: Options) {
       const open = el('a', { className: 'button-secondary', text: 'Открыть стол' })
       const contextual = new URLSearchParams(query)
       contextual.set('view', view)
-      open.href = hallWorkspaceHref(contextual, venueId, 'table', table.id)
+      open.href = tableHref(table, contextual)
       open.addEventListener('click', () => {
         contextual.set('scroll', String(Math.round(window.scrollY)))
-        open.href = hallWorkspaceHref(contextual, venueId, 'table', table.id)
+        open.href = tableHref(table, contextual)
       })
       append(row, open, button('Действия со столом', () => revealWorkForm(() => tableCard(table))))
       content.append(row)
@@ -1070,6 +1072,12 @@ export function renderVenueHall(options: Options) {
     link.href = `#/hall?${params}`
     return link
   }
+  function tableHref(table: HallTable, context: URLSearchParams) {
+    if (scopedHome) context.set('fromHall', '1')
+    const url = hallWorkspaceHref(context, venueId, 'table', table.id)
+    return url + (table.seating ? `&workVisitId=${table.seating.visitId}` : '')
+  }
+
   function orderContext(visit: OperationalVisit, table?: HallTable) {
     const context = new URLSearchParams({
       hallVisitId: String(visit.id), hallVenue: String(venueId), hallView: view
@@ -1154,6 +1162,9 @@ export function renderVenueHall(options: Options) {
     if (table.seating) append(card,
       el('p', { text: `Гостей: ${table.seating.partySize} · посажены ${venueDate(table.seating.startedAt, current.timezone)}` }))
     if (table.reason) card.append(el('p', { text: table.reason }))
+    if (visit && !visit.activeOrderId && visit.latestClosedOrderId && access.permissions.includes('ORDER_QUEUE_VIEW')) {
+      card.append(el('p', { text: 'Заказ закрыт. Стол занят до отметки «Гости ушли».' }))
+    }
     if (!table.seating && table.active && table.state === 'FREE' && access.permissions.includes('SEATING_OPERATE')) {
       const seat = el('a', { className: 'button', text: 'Посадить гостей' })
       seat.href = `${hallWorkspaceHref(query, venueId, 'seat', table.id)}&fromTable=1`

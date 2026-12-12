@@ -867,6 +867,65 @@ const homeSnapshot: DashboardSnapshot = {
   ]
 }
 
+test('shift overview keeps the visit identity, honest availability and hall return position', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: browserName === 'webkit' ? 390 : 360, height: 800 })
+  await page.emulateMedia({ colorScheme: browserName === 'webkit' ? 'dark' : 'light' })
+  const hall = structuredClone(homeHall)
+  hall.bookings = []
+  hall.unresolvedBookings = 0
+  hall.tables = [hall.tables[0], ...Array.from({ length: 12 }, (_, i) => homeTable(20 + i, 1, 4 + i))]
+  const occupied = hall.tables[0].seating!
+  const visit = { id: occupied.visitId, bookingId: null, bookingNumber: null, guestName: null, partySize: 4,
+    arrivedAt: occupied.startedAt, reservedTableId: null, seating: occupied, activeOrderId: 71, activeCallIds: [7] }
+  hall.visits = [visit]
+  const snapshot = { ...freeTableOverview, permissions: [...permissions, 'SEATING_OPERATE'],
+    attention: [{ ...event('call:7', 'STAFF_CALL_CREATED'), tableId: 11, createdAt: '2030-08-10T15:53:00Z' }] }
+  const api = await fixture(page, snapshot, hall, 0, true)
+  const back = () => page.evaluate(() => (window as unknown as { testTelegramBack(): void }).testTelegramBack())
+  const card = page.locator('[data-home-table="11"]')
+  await expect(card).toContainText('Заказ открыт')
+  await tableFilter(page, 'Все столы').click()
+  await expandTableActivity(card)
+  await expect(card.locator('[data-home-event="call:7"]')).toHaveAttribute('href', '#/calls?callId=7&homeVenue=1')
+  await expect(card.getByRole('link', { name: /Открыть стол/ })).toHaveAttribute('href', /workVisitId=41/)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  if (process.env.OPS_SCREENSHOTS) await page.screenshot({ path: `${process.env.OPS_SCREENSHOTS}/shift-${browserName}.png`, scale: 'css' })
+  const replacement = structuredClone(hall)
+  replacement.tables[0].seating!.visitId = 99
+  replacement.visits![0].id = 99
+  api.setHall(replacement)
+  await card.getByRole('link', { name: /Открыть стол/ }).click()
+  await expect(page.getByText('Посещение больше не связано с этим столом.')).toBeVisible()
+  await expect(page.locator('[data-work-table]')).toHaveCount(0)
+  hall.visits = [{ ...visit, activeOrderId: null, latestClosedOrderId: 71 }]
+  api.setHall(hall)
+  await back()
+  await expect(card).toContainText('Заказ закрыт')
+  await expect(card).toContainText('Занят')
+  await expect(tableActivity(card)).toHaveAttribute('open')
+  const available = page.locator('[data-home-table="20"]')
+  await expect(available).toContainText('Посадить')
+  api.setHall({ ...hall, tables: [null as unknown as HallTable] })
+  await page.getByRole('button', { name: 'Обновить обзор' }).click()
+  await expect(available).toContainText('Требует сверки')
+  await expect(available.getByRole('link', { name: /Посадить/ })).toHaveCount(0)
+  await expect(card).not.toContainText('Заказ закрыт')
+  api.setHall(hall)
+  await page.getByRole('link', { name: 'Открыть зал', exact: true }).click()
+  const open = page.locator('[data-hall-table-id="29"]').getByRole('link', { name: 'Открыть стол' })
+  await open.click({ trial: true })
+  const previous = await page.evaluate(() => scrollY)
+  expect(previous).toBeGreaterThan(0)
+  await open.click()
+  await expect(page.locator('[data-work-table="29"]')).toBeVisible()
+  await back()
+  await expect(open).toBeVisible()
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(previous)
+  await back()
+  await expect(tableFilter(page, 'Все столы')).toHaveAttribute('aria-pressed', 'true')
+  expect(api.mutations()).toBe(0)
+})
+
 function freeTablesHall(): HallState {
   const hall = structuredClone(homeHall)
   hall.halls[0].name = 'Очень длинное название основного зала с большими окнами у входа'
