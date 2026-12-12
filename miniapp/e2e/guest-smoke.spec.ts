@@ -694,6 +694,7 @@ type AddBatchItemPayload = {
 }
 
 type CartPreviewRequestFixture = {
+  expectedVisitGeneration?: string
   tableToken: string
   tableSessionId: number
   tabId: number
@@ -35788,6 +35789,62 @@ for (const scenario of ['empty', 'cart', 'sent', 'closed', 'platform'] as const)
       }
       expect(restarted.getAddBatchRequests()).toEqual([])
       expect(writes).toEqual([])
+    } finally {
+      await reopened.close()
+    }
+  })
+}
+
+for (const writable of [true, false]) {
+  test('guest visit cold restart checks the saved shared bill before pricing, writable=' + writable, async ({ browser, baseURL }, info) => {
+    const personal = { id: 121, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
+    const shared = { ...personal, id: 88, type: 'SHARED' as const, ownerUserId: 555, label: 'Друзья' }
+    const visit = buildRestoreContext({ tabId: 121, visitGeneration: '34' })
+    const options = { baseURL, viewport: { width: 390, height: 844 } }
+    const original = await browser.newContext(options)
+    let saved: Awaited<ReturnType<typeof original.storageState>>
+    try {
+      const page = await original.newPage()
+      await installQrScanner(page)
+      const api = await mockGuestApi(page, { restoreContext: visit, tabs: [personal, shared] })
+      await mockHomeRoles(page, { role: 'STAFF' })
+      await page.goto('?mode=home')
+      await page.getByRole('button', { name: /Кальянное меню/ }).click()
+      await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
+      await page.getByRole('button', { name: 'Корзина (1)' }).click()
+      await openGuestCartAccounts(page)
+      await page.getByRole('combobox', { name: 'Выберите счёт' }).selectOption('88')
+      await expect.poll(() => api.getPreviewRequests().at(-1)).toMatchObject({ tabId: 88, expectedVisitGeneration: '34' })
+      saved = await original.storageState({ indexedDB: true })
+    } finally {
+      await original.close()
+    }
+    const reopened = await browser.newContext({ ...options, storageState: { cookies: [], origins: saved.origins } })
+    try {
+      const page = await reopened.newPage()
+      await installQrScanner(page)
+      const api = await mockGuestApi(page, { restoreContext: visit, tabs: [personal, { ...shared, canAddItems: writable }] })
+      await mockHomeRoles(page, { role: 'STAFF' })
+      await page.goto('./')
+      await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
+      await page.getByRole('button', { name: 'Корзина (1)' }).click()
+      if (writable) {
+        await expect(page.locator('.cart-accounts summary')).toContainText('Друзья')
+        await expect.poll(() => api.getPreviewRequests().length).toBeGreaterThan(0)
+        expect(api.getPreviewRequests().every(p => p.tabId === 88 && p.tableSessionId === 77 && p.expectedVisitGeneration === '34')).toBe(true)
+      } else {
+        const warning = page.getByText(/Выбранный счёт недоступен/)
+        await expect(warning).toBeVisible()
+        await warning.evaluate(el => el.scrollIntoView({ block: 'center' }))
+        await expect(warning).toBeInViewport({ ratio: 1 })
+        await expect(page.getByRole('combobox', { name: 'Выберите счёт' })).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeDisabled()
+        expect(api.getPreviewRequests()).toEqual([])
+      }
+      await expectNoHorizontalOverflow(page)
+      await page.screenshot({ path: info.outputPath('reopen-' + (writable ? 'shared' : 'locked') + '.png'), scale: 'css' })
+      expect(api.getAddBatchRequests()).toEqual([])
+      expect(api.getTableSessionEndRequests()).toEqual([])
     } finally {
       await reopened.close()
     }
