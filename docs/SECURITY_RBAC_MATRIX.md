@@ -24,6 +24,20 @@ revoked и Platform Owner без venue grant не получают management-п
 Dashboard остаётся read-only; только разрешённое точное открытие меняет cursor actor/thread.
 401/403 очищает ранее загруженные detail/list; поздний ответ disposed контекста не возвращает данные.
 
+## Booking reminder preference · HT-BOOKING-REMINDER-ROLLOUT-001
+
+`GET /api/venue/{venueId}/booking-settings/reminders` — Owner и Manager своего
+заведения, включая прежнюю роль ADMIN как Manager. Ответ `private, no-store`
+содержит настройку, разрешение сервиса и до пяти планов без контактов,
+сообщений, содержимого очереди и технических ошибок. Отдельные права очереди
+`BOOKING_VIEW` сохраняются. Staff и пользователи без действующей роли управления
+не получают доступ к настройке.
+
+`PUT` того же пути — только Owner. Транзакция блокирует строку заведения,
+проверяет членство и ревизию, сохраняет изменение и `BOOKING_REMINDERS_CHANGED`
+в аудите. Повтор того же значения не создаёт нового события. При конфликте
+ревизии или потере ответа клиент перечитывает состояние по действию пользователя.
+
 ## Analytics stage 2 API access
 
 | API | Allowed | Explicitly denied |

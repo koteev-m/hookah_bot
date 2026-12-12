@@ -585,7 +585,12 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             auditLogWriter = auditLogRepository,
         )
     val telegramOutboxRepository =
-        TelegramOutboxRepository(dataSource, telegramTrafficPolicy, stagingMaintenancePolicy)
+        TelegramOutboxRepository(
+            dataSource,
+            telegramTrafficPolicy,
+            stagingMaintenancePolicy,
+            bookingRemindersEnabled = bookingReminderWorkerConfig.enabled,
+        )
     val telegramOutboxEnqueuer =
         TelegramOutboxEnqueuer(
             telegramOutboxRepository,

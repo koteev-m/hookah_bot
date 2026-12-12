@@ -10,6 +10,9 @@ import com.hookah.platform.backend.miniapp.guest.db.BookingRecord
 import com.hookah.platform.backend.miniapp.guest.db.BookingReminderHistory
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
+import com.hookah.platform.backend.miniapp.guest.db.REMINDER_QUIET_WINDOW_END
+import com.hookah.platform.backend.miniapp.guest.db.REMINDER_QUIET_WINDOW_START
+import com.hookah.platform.backend.miniapp.guest.db.ReminderPreference
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
 import com.hookah.platform.backend.miniapp.venue.VenuePermissions
 import com.hookah.platform.backend.miniapp.venue.VenueRole
@@ -33,6 +36,8 @@ import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
@@ -84,6 +89,29 @@ private data class VenueBookingSettingsResponse(
     val minHoldMinutes: Int,
     val maxHoldMinutes: Int,
     val quickHoldMinutes: List<Int>,
+)
+
+@Serializable
+private data class ReminderChange(val enabled: Boolean, val revision: String)
+
+@Serializable
+private data class ReminderSettingsResponse(
+    val venueId: Long,
+    val enabled: Boolean,
+    val revision: String,
+    val workerConfigured: Boolean,
+    val zone: String,
+    val windowStart: String,
+    val windowEnd: String,
+    val recent: List<ReminderEvent>,
+)
+
+@Serializable
+private data class ReminderEvent(
+    val bookingId: Long,
+    val status: String,
+    val bookingLabel: String,
+    val current: Boolean,
 )
 
 @Serializable
@@ -158,7 +186,39 @@ fun Route.venueBookingRoutes(
     venueSettingsRepository: VenueSettingsRepository = VenueSettingsRepository(null),
     bookingRemindersEnabled: Boolean = true,
 ) {
+    suspend fun ApplicationCall.reminderSettings(write: Boolean) {
+        response.header(HttpHeaders.CacheControl, "private, no-store")
+        val actor = requireUserId()
+        val venue = requireVenueId()
+        requireBookingSettingsAccess(venueAccessRepository, actor, venue)
+        val change = if (write) receive<ReminderChange>().let { ReminderPreference(it.enabled, it.revision) } else null
+        val preference =
+            guestBookingRepository.reminderSettings.access(venue, actor, change)
+                ?: return respond(HttpStatusCode.Conflict)
+        val zone = venueSettingsRepository.resolveZoneId(venue, defaultBookingDisplayZoneId())
+        val recent =
+            guestBookingRepository.recentReminderEvents(venue).map { (id, event) ->
+                val label = formatBookingDisplayLabel(id, event.displayNumber, event.bookingTime, zone)
+                ReminderEvent(id, event.status, label, event.current)
+            }
+        respond(
+            ReminderSettingsResponse(
+                venue,
+                preference.enabled,
+                preference.revision,
+                bookingRemindersEnabled,
+                zone.id,
+                REMINDER_QUIET_WINDOW_START.toString(),
+                REMINDER_QUIET_WINDOW_END.toString(),
+                recent,
+            ),
+        )
+    }
+
     route("/venue/{venueId}/booking-settings") {
+        get("reminders") { call.reminderSettings(write = false) }
+        put("reminders") { call.reminderSettings(write = true) }
+
         get {
             val userId = call.requireUserId()
             val venueId = call.requireVenueId()

@@ -27,7 +27,6 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -134,6 +133,8 @@ data class BookingReminderHistory(
     val scheduledFor: Instant,
     val processedAt: Instant?,
     val current: Boolean,
+    val bookingTime: Instant,
+    val displayNumber: Int?,
 )
 
 enum class GuestAttendanceConfirmationStatus {
@@ -184,19 +185,32 @@ class GuestBookingRepository(
     private val visitRepository: VisitRepository? = null,
     private val checkpoint: (String, java.sql.Connection) -> Unit = { _, _ -> },
 ) {
+    internal val reminderSettings = BookingReminderSettings(dataSource)
+
     suspend fun listReminderHistory(
         venueId: Long,
         bookingIds: List<Long>,
     ): Map<Long, List<BookingReminderHistory>> {
         if (bookingIds.isEmpty()) return emptyMap()
+        return reminderEvents(venueId, bookingIds).groupBy({ it.first }, { it.second })
+    }
+
+    internal suspend fun recentReminderEvents(venueId: Long) = reminderEvents(venueId, null)
+
+    private suspend fun reminderEvents(
+        venueId: Long,
+        bookingIds: List<Long>?,
+    ): List<Pair<Long, BookingReminderHistory>> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
             return withContext(Dispatchers.IO) {
                 ds.connection.use { connection ->
-                    val placeholders = bookingIds.joinToString(",") { "?" }
+                    val filter = bookingIds?.let { ids -> "AND br.booking_id IN (${ids.joinToString(",") { "?" }})" }
+                    val limit = if (bookingIds == null) "LIMIT 5" else ""
                     connection.prepareStatement(
                         """
-                        SELECT br.booking_id, br.dedupe_key, br.scheduled_for, br.sent_at, br.updated_at,
+                        SELECT br.booking_id, b.scheduled_at, b.display_number,
+                               br.dedupe_key, br.scheduled_for, br.sent_at, br.updated_at,
                                br.status AS reminder_status, o.status AS outbox_status, o.processed_at,
                                o.last_error AS outbox_error,
                                COALESCE(b.last_rescheduled_at, b.venue_confirmed_at) AS anchor_at
@@ -204,12 +218,12 @@ class GuestBookingRepository(
                         JOIN bookings b ON b.id = br.booking_id
                         LEFT JOIN telegram_outbox o ON o.dedupe_key = CONCAT('$BOOKING_REMINDER_OUTBOX_PREFIX', br.id)
                         WHERE b.venue_id = ? AND br.policy_version = '$REMINDER_POLICY_M7C'
-                          AND br.booking_id IN ($placeholders)
-                        ORDER BY br.id DESC
+                          ${filter.orEmpty()}
+                        ORDER BY br.id DESC $limit
                         """.trimIndent(),
                     ).use { statement ->
                         statement.setLong(1, venueId)
-                        bookingIds.forEachIndexed { index, bookingId -> statement.setLong(index + 2, bookingId) }
+                        bookingIds?.forEachIndexed { index, bookingId -> statement.setLong(index + 2, bookingId) }
                         statement.executeQuery().use { rs ->
                             buildList {
                                 while (rs.next()) {
@@ -222,6 +236,7 @@ class GuestBookingRepository(
                                         when {
                                             status == "SENT" || outbox == "SENT" -> "ACCEPTED"
                                             error == "BOOKING_REMINDER_STALE" -> "CANCELED"
+                                            error == "BOOKING_REMINDER_QUIET_HOURS" -> "SKIPPED"
                                             error == "BOOKING_REMINDER_DELIVERY_UNKNOWN" -> "UNKNOWN"
                                             pendingOutbox && started != null -> "UNKNOWN"
                                             status == "CANCELED" -> "CANCELED"
@@ -241,6 +256,8 @@ class GuestBookingRepository(
                                                 status = state,
                                                 scheduledFor = rs.getTimestamp("scheduled_for").toInstant(),
                                                 processedAt = processed?.toInstant(),
+                                                bookingTime = rs.getTimestamp("scheduled_at").toInstant(),
+                                                displayNumber = rs.getInt("display_number").takeUnless { rs.wasNull() },
                                                 current =
                                                     reminderMatchesAnchor(
                                                         rs.getString("dedupe_key"),
@@ -249,7 +266,7 @@ class GuestBookingRepository(
                                             ),
                                     )
                                 }
-                            }.groupBy({ it.first }, { it.second })
+                            }
                         }
                     }
                 }
@@ -967,6 +984,9 @@ class GuestBookingRepository(
         now: Instant,
         venueZoneId: ZoneId,
     ): BookingReminderScheduleResult {
+        if (connection.metaData.databaseProductName != "H2" && !connection.lockReminderPermission(bookingId)) {
+            return BookingReminderScheduleResult(0, 0, 0)
+        }
         connection.rows("SELECT id FROM bookings WHERE id = ? FOR UPDATE", bookingId) { it.getLong(1) }
         val booking =
             loadById(
@@ -2524,7 +2544,5 @@ class GuestBookingRepository(
             setOf(BookingStatus.CANCELED, BookingStatus.EXPIRED, BookingStatus.NO_SHOW, BookingStatus.SEATED)
         private const val REMINDER_POLICY_M7C = "M7C"
         private val REMINDER_ELIGIBLE_STATUSES = setOf(BookingStatus.CONFIRMED, BookingStatus.CHANGED)
-        private val REMINDER_QUIET_WINDOW_START = LocalTime.of(10, 0)
-        private val REMINDER_QUIET_WINDOW_END = LocalTime.of(22, 0)
     }
 }
