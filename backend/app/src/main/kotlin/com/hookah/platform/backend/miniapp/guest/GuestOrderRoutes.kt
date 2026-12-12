@@ -48,6 +48,7 @@ import com.hookah.platform.backend.promotions.MiniAppGiftDecisionAdapter
 import com.hookah.platform.backend.promotions.PromotionGiftDecisionAction
 import com.hookah.platform.backend.promotions.PromotionGiftOffer
 import com.hookah.platform.backend.promotions.PromotionGiftRewardItem
+import com.hookah.platform.backend.promotions.isLoyaltyDiscount
 import com.hookah.platform.backend.telegram.BillPaymentMethod
 import com.hookah.platform.backend.telegram.GuestCheckoutNotifications
 import com.hookah.platform.backend.telegram.NewBatchNotification
@@ -567,7 +568,11 @@ fun Route.guestOrderRoutes(
                         )
                     }.getOrThrow()
                 } catch (e: FinalOrderBatchRejection) {
-                    if (e.code != OrderBatchRejection.GIFT_DECISION_REQUIRED) throw e
+                    if (e.code != OrderBatchRejection.GIFT_DECISION_REQUIRED &&
+                        e.code != OrderBatchRejection.PRICE_CHANGED
+                    ) {
+                        throw e
+                    }
                     val previewVenueZoneId =
                         venueSettingsRepository.resolvePromotionZoneId(
                             table.venueId,
@@ -808,8 +813,7 @@ private fun com.hookah.platform.backend.telegram.db.ActiveOrderDetails.toDto(
             ?: serviceCharges.firstOrNull { it.currency.isNotBlank() }?.currency
             ?: DEFAULT_CURRENCY
     val manualDiscountTotal = allItems.sumOf { item -> item.manualDiscountMinor() }
-    val promoDiscounts = promotionDiscounts.filterNot { it.isLoyaltyDiscount() }
-    val loyaltyDiscounts = promotionDiscounts.filter { it.isLoyaltyDiscount() }
+    val (loyaltyDiscounts, promoDiscounts) = promotionDiscounts.partition { isLoyaltyDiscount(it.ruleType, it.label) }
     val serviceChargeTotal = serviceCharges.sumOf { charge -> charge.totalMinor }
     return ActiveOrderDto(
         orderId = orderId,
@@ -876,10 +880,6 @@ private fun com.hookah.platform.backend.telegram.db.ActiveOrderDetails.toDto(
             },
     )
 }
-
-private fun com.hookah.platform.backend.telegram.db.CreatedOrderPromotionDiscount.isLoyaltyDiscount(): Boolean =
-    ruleType.equals("LOYALTY_NTH_HOOKAH", ignoreCase = true) ||
-        label.contains("Лояльность", ignoreCase = true)
 
 private fun GuestOrderCartPreview.toDto(): CartPreviewDto =
     CartPreviewDto(
@@ -974,6 +974,7 @@ private fun PromotionGiftOffer.toDto(): GiftOfferDto =
         selectableRewardItems = selectableRewardItems.map { it.toDto() },
         selectedRewardItem = selectedRewardItem?.toDto(),
         unavailableReason = unavailableReason?.name,
+        discountRestoredOnSkipMinor = discountRestoredOnSkipMinor,
     )
 
 private fun PromotionGiftRewardItem.toDto(): GiftRewardItemDto =

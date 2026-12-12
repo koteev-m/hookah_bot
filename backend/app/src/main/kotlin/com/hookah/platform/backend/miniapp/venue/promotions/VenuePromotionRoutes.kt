@@ -9,6 +9,7 @@ import com.hookah.platform.backend.miniapp.venue.menu.VenueMenuRepository
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import com.hookah.platform.backend.miniapp.venue.resolveVenueRole
+import com.hookah.platform.backend.promotions.PromotionPolicy
 import com.hookah.platform.backend.promotions.validatePromotionPeriod
 import com.hookah.platform.backend.telegram.db.GiftWithItemRewardInput
 import com.hookah.platform.backend.telegram.db.HappyHoursRuleTargetInput
@@ -29,6 +30,7 @@ import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import com.hookah.platform.backend.telegram.db.VenuePromotionTemplateType
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
@@ -68,6 +70,23 @@ fun Route.venuePromotionRoutes(
     }
 
     route("/venue/{venueId}/promotions") {
+        get("compatibility") {
+            val user = call.requireUserId()
+            val venue = call.requireVenueId()
+            requirePromotionManagementAccess(venueAccessRepository, user, venue)
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
+            call.respond(checkNotNull(venuePromotionRepository.compatibility.access(venue, user)))
+        }
+        put("compatibility") {
+            val user = call.requireUserId()
+            val venue = call.requireVenueId()
+            if (resolveVenueRole(venueAccessRepository, user, venue) != VenueRole.OWNER) throw ForbiddenException()
+            val saved =
+                venuePromotionRepository.compatibility.access(venue, user, call.receive<PromotionPolicy>())
+                    ?: return@put call.respond(HttpStatusCode.Conflict)
+            call.respond(saved)
+        }
+
         get {
             val userId = call.requireUserId()
             val venueId = call.requireVenueId()

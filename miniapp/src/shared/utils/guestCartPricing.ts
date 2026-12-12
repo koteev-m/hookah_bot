@@ -2,6 +2,11 @@ import { getItemMeta } from '../state/itemCache'
 import type { CartLine } from '../state/cartStore'
 import { formatPrice } from '../ui/price'
 
+export function isLoyaltyDiscount(ruleType: string | null | undefined, label: string): boolean {
+  if (ruleType?.trim()) return ruleType.toUpperCase() === 'LOYALTY_NTH_HOOKAH'
+  return label.toLowerCase().includes('лояльность')
+}
+
 export function guestCartLinePrice(line: CartLine) {
   const item = getItemMeta(line.itemId)
   if (!item) return null

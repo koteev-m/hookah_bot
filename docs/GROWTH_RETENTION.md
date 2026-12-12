@@ -172,9 +172,8 @@ a fresh read for the same account and venue. This screen does not change setting
 Guest/Bot show saved cycle/reward targets. Guest refresh reloads confirmed facts, explains settlement of the specific bill independently of other bills, and reads the authenticated user’s own session-limit hint; a client session pointer never authorizes checkout.
 
 PAUSED/ARCHIVED preserve balances and conditions. Existing active-only redemption authority is
-retained; Guest/Bot disclose the unavailable state. General `GROWTH-PROMO-COMPAT-001` remains
-**BLOCKED_PRODUCT_DECISION**: the existing loyalty-first selected-line exclusion, Happy Hours,
-Gift and manual-discount guards remain, without a new STACKABLE/EXCLUSIVE resolver.
+retained. Guest/Bot disclose the unavailable state. The [compatibility policy](#promotion-compatibility-policy)
+preserves the loyalty-first selected-line exclusion and the established manual-discount guards.
 
 ### Read visibility and cancellation guidance — HT-GROWTH-LOYALTY-REVIEW-FIX-01 / CONFIRM-HISTORY-FIX-01
 
@@ -341,43 +340,39 @@ Current implementation is **partial**:
 
 ## Promotion Compatibility Policy
 
-Status: **AUDIT / FUTURE IMPLEMENTATION**.
+`GROWTH-PROMO-COMPAT-001` · approved A/B slice, local candidate. Applies to new guest
+submissions through Bot and Mini App. The staff order path and existing obligations stay unchanged.
 
-Gift With Item smoke observed Happy Hours Percentage and Gift With Item being applied together.
-This is not recorded as a confirmed runtime bug or as a status change for either current slice.
-The product gap is the absence of one explicit cross-promotion conflict policy. Existing bounded
-`no stacking` evidence covers the current per-line percentage/manual-discount and gift reward
-guards; it does not define compatibility between every executable reward type.
+- Owner and Manager read `GET /api/venue/{venueId}/promotions/compatibility`. Only the Owner
+  confirms `PUT` with the current revision. The venue stores the mode and a fresh UUID under
+  `venues.features.promotionCompatibilityV1` in PostgreSQL. Missing policy means `LEGACY`,
+  revision `0`. The first choice defaults to A. No activation occurs on read. Stale writes
+  return 409. A malformed stored policy fails closed. H2 keeps the legacy path.
+- The existing loyalty reservation takes precedence and excludes its line, even with multiple
+  units. Percentage discounts use current prices including options, rounded down per line.
+  Keep one maximum discount per eligible line. Ties use lower priority number, then rule ID.
+  For A/B, historical grouping metadata cannot move the displaced discount to another line.
+  Receipts use the recorded rule type to distinguish discounts from loyalty. Only untyped
+  historical labels need the legacy fallback.
+- **A · EXCLUSIVE** compares each eligible gift and trigger against the basket without gifts.
+  The gain is the variant's price minus the discount displaced on that trigger. Reject negative
+  gain. At zero, use the same priority and ID tie-break against the displaced discount.
+- **B · COMBINED** requires an explicit Owner selection. The trigger must still have a positive
+  payable amount. Keep its discount and use the full gift value as the gain.
+- Choose at most one gift per submission by greatest gain, lower priority, lower rule ID,
+  then canonical trigger order (item, option, normalized note, quantity). Present eligible
+  variants of that offer in stable item order, each with its own price. The guest explicitly
+  accepts, selects or skips. Skip restores all eligible discounts and offers no substitute.
+  Example for 2,000 ₽ and 1,000 ₽ at 20% with tea worth 300 ₽ on either line, A charges
+  2,600 ₽ with tea or 2,400 ₽ without. B charges 2,400 ₽ in both cases.
+- Each submission is bound to its own visit, participant and bill. A change of terms requires
+  a fresh confirmation under the [order contract](ORDER_SESSION_TAB_CORE.md). Saved gift links,
+  manual-discount denials, frozen bills, cancellation, correction and settlement rules remain.
+  The transactional audit records `PROMOTION_COMPATIBILITY_CHANGED` on change and
+  `PROMOTION_COMPATIBILITY_APPLIED` with the accepted revision and fingerprint on submission.
+  The guest sees available options and totals without internal priorities or other bills.
 
-All executable promotions must use one server-owned Promotion Compatibility Policy rather than
-separate compatibility settings inside Happy Hours, Gift With Item or any later promotion type.
-The same mechanism must cover Happy Hours, Gift With Item, future cashback, personal discounts,
-loyalty and promo codes and must be reward-type-aware.
-
-Compatibility modes:
-
-- `STACKABLE`: compatible rewards may apply together, for example Happy Hours `-50%` plus free tea.
-- `EXCLUSIVE`: one best offer wins the conflict, for example Happy Hours `-50%` instead of a
-  personal discount `-20%`.
-- `OVERRIDE`: the promotion suppresses all other rewards and discounts in its defined scope.
-
-Resolution must use explicit promotion priority plus a deterministic winner/tie-break policy.
-Rule/database iteration order, client order and timing must never decide the result. Recommended
-defaults are:
-
-| Reward pair | Default policy |
-| --- | --- |
-| Discount vs discount | `EXCLUSIVE`. |
-| Discount vs gift | `STACKABLE`. |
-| Gift vs gift | `EXCLUSIVE`; at most one gift. |
-| Cashback | Separate future policy inside the same compatibility mechanism, after its financial model is defined. |
-
-The Guest sees only the final applied combination and totals, not rejected candidates or internal
-priority. Venue Owner/Manager must receive an understandable explanation of which compatibility
-mode and priority selected or suppressed each offer. The resolver must fail closed against
-accidental discount addition. Manual discount policy must participate in the same compatibility
-decision and preserve server-side actor/RBAC rules; current STAFF denial is not a bypass. Future
-loyalty and cashback must reuse this mechanism rather than add another stacking engine.
+`OVERRIDE`, promo codes and cashback remain outside this slice.
 
 ## Terms
 
@@ -391,7 +386,7 @@ loyalty and cashback must reuse this mechanism rather than add another stacking 
 | `POST_VISIT_FEEDBACK` | 1-5 rating, tags and optional comment submitted from completed History detail only; internal venue signal. A configured safe public review URL may be offered only after manual `5/5` submit and explicit guest click. | DONE / MVP / staging-smoke-passed. |
 | `VENUE_PROMOTION` | Simple informational venue announcement with title, description, required period, optional terms and lifecycle status. | DONE / MVP / STAGING-SMOKE-PASSED for informational Phase 1. |
 | `EXECUTABLE_PROMOTION` | A server-evaluated schedule + eligibility + reward rule with an immutable application snapshot in the order. | Happy Hours Percent: DONE / STAGING-SMOKE-PASSED. Gift parity: GIFT_WITH_ITEM BOT/MINIAPP PARITY / MVP IMPLEMENTED / LOCAL VALIDATION PASSED / REVIEW REQUIRED BEFORE COMMIT. |
-| `PROMOTION_COMPATIBILITY_POLICY` | One reward-type-aware conflict resolver for all executable promotions and manual discounts. | AUDIT / FUTURE IMPLEMENTATION. |
+| `PROMOTION_COMPATIBILITY_POLICY` | [Guest percentage and gift rules](#promotion-compatibility-policy) with loyalty taking precedence. | LOCAL CANDIDATE. LEGACY until Owner opt-in to A/B. Manual override remains future. |
 | `PROMO_CODE` | Code-based discount/reward with limits and accounting. | After MVP. |
 | `LOYALTY_NTH_HOOKAH_FREE` | Existing bounded Nth Hookah ledger/progress/redemption foundation. | Runtime exists; product/release reconciliation remains `GROWTH-LOYALTY-PRODUCTIZE-001`. |
 | `LOYALTY_POINTS` | Points/cashback-style ledger and redemption model. | Future; requires financial model. |

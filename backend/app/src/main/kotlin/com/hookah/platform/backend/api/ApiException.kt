@@ -439,6 +439,7 @@ data class OrderBatchRejection(
     constructor(error: ApiException) : this(error.code, error.httpStatus.value, error.message, error.details)
 
     companion object {
+        const val PRICE_CHANGED = "ORDER_BATCH_PRICE_CHANGED"
         const val GIFT_DECISION_REQUIRED = "ORDER_BATCH_GIFT_DECISION_REQUIRED"
     }
 }

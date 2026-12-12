@@ -7,6 +7,7 @@ import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
+import com.hookah.platform.backend.promotions.PromotionPolicySettings
 import com.hookah.platform.backend.promotions.validatePromotionPeriod
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -117,6 +118,8 @@ class VenuePromotionRepository(
     private val ruleRepository: VenuePromotionRuleRepository = VenuePromotionRuleRepository(dataSource),
     private val auditLogWriter: TransactionalAuditLogWriter = AuditLogRepository(dataSource),
 ) {
+    internal val compatibility = PromotionPolicySettings(dataSource, auditLogWriter)
+
     suspend fun createPromotion(
         venueId: Long,
         title: String,

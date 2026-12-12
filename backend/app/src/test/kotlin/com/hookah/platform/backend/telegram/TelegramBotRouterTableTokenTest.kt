@@ -31696,6 +31696,53 @@ class TelegramBotRouterTableTokenTest {
         }
 
     @Test
+    fun `cart requires another confirmation when the strict server quote changes before checkout`() =
+        runBlocking {
+            stubBotGiftCartContext(Instant.parse("2026-03-30T10:00:00Z"))
+            var quote = "p1:visit:c1:original"
+            coEvery {
+                ordersRepository.previewGuestOrderBatch(
+                    venueId = 10L,
+                    userId = 200L,
+                    items = any(),
+                    venueZoneId = ZoneId.of("Europe/Moscow"),
+                    giftDecision = null,
+                    tableSessionId = 55L,
+                    tabId = 77L,
+                    comment = null,
+                    giftDecisionCommand = null,
+                )
+            } answers { giftCartPreview(PromotionGiftOffer(PromotionGiftOfferStatus.NO_GIFT), quote) }
+
+            processBotCallback(31_901, "strict-add", "bot_menu_item:500:1000")
+            processBotCallback(31_902, "strict-cart", "bot_menu_item_cart")
+            quote = "p1:visit:c1:changed"
+            processBotCallback(31_903, "strict-checkout", "bot_menu_cart_checkout:1j.0")
+            coVerify(exactly = 1) {
+                outboxEnqueuer.enqueueSendMessage(
+                    100,
+                    "Сумма или условия изменились. Проверьте счёт и подтвердите заказ заново.",
+                    null,
+                )
+            }
+            coVerify(exactly = 0) {
+                ordersRepository.createGuestOrderBatch(
+                    tableId = 11L,
+                    venueId = 10L,
+                    tableSessionId = 55L,
+                    userId = 200L,
+                    expectedTableToken = "TOKEN",
+                    idempotencyKey = any(),
+                    tabId = 77L,
+                    comment = null,
+                    items = any(),
+                    expectedPreviewFingerprint = any(),
+                    analyticsChannel = AnalyticsChannel.TELEGRAM,
+                )
+            }
+        }
+
+    @Test
     fun `fixed gift requires explicit accept and submits full server decision`() =
         runBlocking {
             stubBotGiftCartContext(Instant.parse("2026-03-30T10:00:00Z"))

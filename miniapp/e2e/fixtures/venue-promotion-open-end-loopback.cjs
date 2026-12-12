@@ -65,6 +65,21 @@ async function run() {
       await expect(form).toBeHidden()
     }
 
+    const policy = owner.locator('.promotion-policy')
+    await policy.locator('summary').click()
+    const choice = policy.getByRole('combobox')
+    const confirm = policy.getByRole('button', { name: 'Подтвердить правила' })
+    if (phase === 'create') {
+      await expect(policy).toContainText('Сейчас · Прежние правила')
+      await expect(choice).toHaveValue('EXCLUSIVE')
+      await confirm.click()
+      await expect(policy).toContainText('Сейчас · Скидка или подарок')
+      await choice.selectOption('COMBINED')
+      await confirm.click()
+    }
+    await expect(policy).toContainText('Сейчас · Скидка и подарок')
+    await expect(confirm).toBeDisabled()
+    await policy.locator('summary').click()
     if (phase === 'create') {
       await create('Акция из Mini App', start, null)
       await openGuest(101)

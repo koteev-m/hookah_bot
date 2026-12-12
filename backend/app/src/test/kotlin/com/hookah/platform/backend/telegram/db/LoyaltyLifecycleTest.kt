@@ -11,6 +11,8 @@ import com.hookah.platform.backend.miniapp.venue.accounting.toAccountingSale
 import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
 import com.hookah.platform.backend.miniapp.venue.orders.OrderActionActor
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
+import com.hookah.platform.backend.promotions.PromotionCompatibility
+import com.hookah.platform.backend.promotions.PromotionPolicy
 import com.hookah.platform.backend.test.PostgresTestEnv
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -34,6 +36,62 @@ import kotlin.test.assertTrue
 class LoyaltyLifecycleH2Test : LoyaltyLifecycleContract(false)
 
 class LoyaltyLifecyclePostgresTest : LoyaltyLifecycleContract(true) {
+    @Test
+    fun `strict quote and reserve agree for equal price lines after permutation`() =
+        runBlocking {
+            fixture {
+                earn(order(2).order)
+                val current = order(1, status = "ACTIVE")
+                val session = number("SELECT table_session_id FROM orders WHERE id=${current.order}")
+                sql(
+                    "INSERT INTO tab (venue_id,table_session_id,type,owner_user_id,status) " +
+                        "VALUES ($venue,$session,'PERSONAL',9001002,'ACTIVE')",
+                )
+                val tab = number("SELECT max(id) FROM tab")
+                sql("INSERT INTO tab_member (tab_id,user_id,role) VALUES ($tab,9001002,'OWNER')")
+                val settings = VenuePromotionRepository(ds).compatibility
+                checkNotNull(settings.access(venue, 9001001, PromotionPolicy(PromotionCompatibility.EXCLUSIVE, "0")))
+                val orders =
+                    OrdersRepository(
+                        ds,
+                        promotionApplicationRepository = PromotionApplicationRepository(ds),
+                        venuePromotionRuleRepository = VenuePromotionRuleRepository(ds),
+                        loyaltyRepository = repo,
+                    )
+                val basket =
+                    listOf(
+                        OrderBatchItemInput(itemId = item, qty = 1, preferenceNote = "Б"),
+                        OrderBatchItemInput(itemId = item, qty = 1, preferenceNote = "А"),
+                    )
+
+                suspend fun preview(lines: List<OrderBatchItemInput>) =
+                    checkNotNull(
+                        orders.previewGuestOrderBatch(
+                            venue,
+                            9001002,
+                            lines,
+                            tableSessionId = session,
+                            tabId = tab,
+                        ),
+                    )
+
+                val quote = preview(basket)
+                assertEquals(1000L, quote.loyaltyDiscountTotalMinor)
+                assertEquals("А", quote.items.single { it.discountMinor > 0 }.preferenceNote)
+                assertEquals(quote.pricingFingerprint, preview(basket.reversed()).pricingFingerprint)
+                val saved =
+                    checkNotNull(
+                        orders.createGuestOrderBatch(
+                            table, venue, session, 9001002, "strict-loyalty", tab, null, basket,
+                            expectedPreviewFingerprint = quote.pricingFingerprint,
+                        ),
+                    )
+                assertEquals(quote.pricingFingerprint, saved.pricing?.pricingFingerprint)
+                assertEquals("А", saved.pricing?.items?.single { it.discountMinor > 0 }?.preferenceNote)
+                assertEquals(1L, number("SELECT count(*) FROM loyalty_redemptions WHERE status='RESERVED'"))
+            }
+        }
+
     @Test
     fun `exact correction and durable replay survive two independent JVM lifetimes`() =
         runBlocking {

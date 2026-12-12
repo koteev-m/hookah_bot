@@ -503,6 +503,7 @@ type GiftRewardItemFixture = {
 }
 
 type GiftOfferFixture = {
+  discountRestoredOnSkipMinor?: number | null
   status:
     | 'NO_GIFT'
     | 'FIXED_GIFT_AVAILABLE'
@@ -38123,4 +38124,138 @@ test('HT-SPLIT-BILLS-001 retains one shared bill through the previous QR path be
     { tableSessionId: 77, expectedVisitGeneration: '0', requestId: expect.any(String) },
     { tableSessionId: 77, expectedVisitGeneration: '0' }
   ])
+})
+
+async function captureCompatibility(page: Page, name: string, anchor: string) {
+  const section = page.locator(anchor)
+  await section.evaluate(node => node.scrollIntoView({ block: 'center', behavior: 'instant' }))
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  const dir = process.env.HT_PROMO_SHOTS
+  if (dir) await page.screenshot({
+    path: `${dir}/${name}-${test.info().project.name}.png`, animations: 'disabled', scale: 'css'
+  })
+}
+
+for (const role of ['OWNER', 'MANAGER'] as const) {
+  test(`promotion compatibility rules for ${role}`, async ({ page, browserName }) => {
+    await page.setViewportSize(browserName === 'webkit' ? { width: 390, height: 844 } : { width: 360, height: 800 })
+    await page.emulateMedia({ colorScheme: browserName === 'webkit' ? 'dark' : 'light' })
+    await installTelegramWebApp(page, 123456789)
+    await mockVenuePromotionsApi(page, { role })
+    let policy = role === 'OWNER' ? { mode: 'LEGACY', revision: '0' } : { mode: 'EXCLUSIVE', revision: '1' }
+    const puts: unknown[] = []
+    await page.route('**/api/venue/*/promotions/compatibility', async route => {
+      if (route.request().method() === 'PUT') {
+        const input = route.request().postDataJSON()
+        puts.push(input)
+        if (input.revision !== policy.revision) return route.fulfill({ status: 409 })
+        policy = { mode: input.mode, revision: String(puts.length) }
+      }
+      return route.fulfill({ json: policy })
+    })
+    await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+    await openVenueSection(page, 'Настройки')
+    await openVenueSection(page, 'Акции')
+    const panel = page.locator('.promotion-policy')
+    await panel.locator('summary').click()
+    const select = panel.getByRole('combobox')
+    const confirm = panel.getByRole('button', { name: 'Подтвердить правила' })
+    if (role === 'MANAGER') {
+      await expect(panel).toContainText('Изменить правила может только владелец')
+      await expect(panel).toContainText('Скидка или подарок')
+      await expect(panel).toContainText('Если гость откажется, скидка вернётся')
+      await expect(select).toHaveCount(0)
+      await expect(confirm).toHaveCount(0)
+      expect(puts).toEqual([])
+      await captureCompatibility(page, 'manager', '.promotion-policy')
+      return
+    }
+    await expect(select).toHaveValue('EXCLUSIVE')
+    expect(puts).toEqual([])
+    await confirm.click()
+    await expect(panel).toContainText('Сейчас · Скидка или подарок')
+    await expect(confirm).toBeDisabled()
+    await select.selectOption('COMBINED')
+    await expect(panel).toContainText('С чаем — 800 ₽, без чая — 800 ₽')
+    await expect(panel).toContainText('Изменения ещё не сохранены')
+    await captureCompatibility(page, 'owner', '.promotion-policy')
+    await confirm.click()
+    await expect(panel).toContainText('Сейчас · Скидка и подарок')
+    expect(puts).toEqual([{ mode: 'EXCLUSIVE', revision: '0' }, { mode: 'COMBINED', revision: '1' }])
+    policy = { mode: 'EXCLUSIVE', revision: 'external' }
+    await select.selectOption('EXCLUSIVE')
+    await confirm.click()
+    await expect(panel).toContainText('Правила уже изменились')
+    await panel.getByRole('button', { name: 'Обновить правила' }).click()
+    await expect(panel).toContainText('Сейчас · Скидка или подарок')
+    expect(puts).toHaveLength(3)
+  })
+}
+
+test('promotion compatibility compares both totals and requires fresh confirmation after price change', async ({ page, browserName }) => {
+  await page.setViewportSize(browserName === 'webkit' ? { width: 390, height: 844 } : { width: 360, height: 800 })
+  await page.emulateMedia({ colorScheme: browserName === 'webkit' ? 'dark' : 'light' })
+  await installTelegramWebApp(page, 123456789)
+  let changed = false
+  const preview = (skip: boolean): CartPreviewFixture => {
+    const price = changed ? 160000 : 150000
+    const discount = price / 5
+    return {
+      grossTotalMinor: price, promoDiscountTotalMinor: skip ? discount : 0, loyaltyDiscountTotalMinor: 0,
+      finalPayableTotalMinor: skip ? price - discount : price, currency: 'RUB',
+      discounts: skip ? [{ label: 'Лояльность по понедельникам', discountMinor: discount, currency: 'RUB',
+        ruleType: 'HAPPY_HOURS_PERCENT', promotionId: 702, ruleId: 802, ruleVersion: 1,
+        originalAmountMinor: price, finalAmountMinor: price - discount, eligibleLineIds: [1] }] : [],
+      items: [{ itemId: 200, name: 'Double Apple', qty: 1, currency: 'RUB', priceMinor: price,
+        lineGrossMinor: price, discountMinor: skip ? discount : 0, linePayableMinor: skip ? price - discount : price }],
+      pricingFingerprint: `p1:visit:c1:${price}-${skip}`, cartFingerprint: 'cart',
+      decisionScopeToken: 'scope', decisionScopeExpiresAtEpochSeconds: giftDecisionExpiresAtEpochSeconds,
+      giftOffer: {
+        status: skip ? 'GIFT_SKIPPED' : 'FIXED_GIFT_AVAILABLE', discountRestoredOnSkipMinor: discount,
+        promotionId: 701, promotionTitle: 'Чай к кальяну', ruleId: 801, ruleVersion: 3,
+        triggerLineId: 1, triggerMenuItemId: 200, triggerItemName: 'Double Apple',
+        fixedRewardItem: { menuItemId: 210, name: 'Чай', originalUnitPriceMinor: 45000, currency: 'RUB' }
+      }
+    }
+  }
+  const api = await mockGuestApi(page, {
+    cartPreviewResolver: request => preview(request.giftDecision?.action === 'SKIP'),
+    addBatchResponseResolver: request => {
+      if (changed) return { ...submittedBatchResponse(request), pricing: preview(true) }
+      changed = true
+      return { submitted: false, operationClosed: true, recalculated: true, pricing: preview(true) }
+    }
+  })
+  for (const path of ['venue/me', 'platform/me']) {
+    await page.route(`**/api/${path}`, route => route.fulfill(jsonResponse({ error: { code: 'FORBIDDEN' } }, 403)))
+  }
+  await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await page.getByRole('button', { name: /Кальянное меню/ }).click()
+  await page.getByRole('button', { name: 'Добавить' }).click()
+  await page.getByRole('button', { name: 'Корзина (1)' }).click()
+  const offer = page.locator('.cart-gift-offer')
+  const submit = page.getByRole('button', { name: 'Отправить', exact: true })
+  await expect(offer).toContainText(/С подарком.*1\s?500,00/)
+  await expect(offer).toContainText(/Без подарка.*1\s?200,00/)
+  await expect(offer).toContainText(/450,00/)
+  await expect(submit).toBeDisabled()
+  await expect(page.getByText(/Не удалось проверить доступ к рабочим режимам/)).toHaveCount(0)
+  await captureCompatibility(page, 'compare', '.cart-gift-offer')
+  await offer.getByRole('button', { name: 'Пропустить подарок' }).click()
+  await expect(offer).toContainText('Вы пропустили подарок')
+  await expect(offer).toContainText(/Без подарка.*1\s?200,00/)
+  await expect(page.getByText('Акция «Лояльность по понедельникам»', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Предпросмотр не резервирует награду/)).toHaveCount(0)
+  await expect(submit).toBeEnabled()
+  await captureCompatibility(page, 'skip', '.cart-gift-offer')
+  await submit.click()
+  await expect(page.getByText(/Сумма или условия изменились/)).toBeVisible()
+  await expect(offer).toContainText(/Без подарка.*1\s?280,00/)
+  await expect(page.locator('.cart-item')).toHaveCount(1)
+  expect(api.getAddBatchRequests()).toHaveLength(1)
+  await submit.click()
+  await expect.poll(() => api.getAddBatchRequests().length).toBe(2)
+  const [first, second] = api.getAddBatchRequests()
+  expect(second.previewFingerprint).toBe('p1:visit:c1:160000-true')
+  expect(second.idempotencyKey).not.toBe(first.idempotencyKey)
 })
