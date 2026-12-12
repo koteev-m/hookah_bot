@@ -242,7 +242,14 @@ class VenueSummaryTool(
     private suspend fun ordersSummary(request: VenueSummaryRequest): VenueSummaryResult {
         // The canonical snapshot authorizes the actor again in the same read transaction.
         val snapshot = orderSnapshot(request.venueId, request.actorUserId, request.now)
+        check(snapshot.venueId == request.venueId && snapshot.tableId == null)
         val zone = ZoneId.of(snapshot.period.timezone)
+        val openedAt =
+            snapshot.openShiftOpenedAt?.let {
+                Instant.parse(it).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+            }
+        val open = snapshot.metrics["finance.openShifts"]
+        val closed = snapshot.metrics["finance.closedReports"]
         val date = Instant.parse(snapshot.period.from).atZone(zone).toLocalDate()
         val asOf = Instant.parse(snapshot.asOf).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))
         val activeOrders =
@@ -270,14 +277,21 @@ class VenueSummaryTool(
                     add("Созданные сегодня заказы со статусом «отменён»: $cancelled")
                     add("Текущая очередь заказов (до 50): ${activeOrders?.size ?: "нет данных"}")
                     add("Текущие вызовы персонала (до 20): ${staffCalls?.size ?: "нет данных"}")
-                    add("Закрытых смен с отчётом за период: ${snapshot.metrics["finance.closedReports"].display()}")
-                    addAll(financeLines("Закрытые смены", snapshot.closedShiftFinances))
-                    if (snapshot.metrics["finance.openShifts"]?.value != "0") {
+                    if (open?.value == "0") {
+                        add("Открытой смены нет.")
+                    } else {
+                        add("Начало смены: ${openedAt ?: "нет данных"}")
                         addAll(financeLines("Открытая смена, предварительно", snapshot.openShiftFinances))
                     }
+                    add("Закрытых смен с отчётом за период: ${closed.display()}")
+                    if (closed?.value != "0") addAll(financeLines("Закрытые смены", snapshot.closedShiftFinances))
                 },
             attentionLines =
                 buildList {
+                    if (open?.value != "0" && snapshot.metrics["finance.openReportCoverage"]?.availability != "AVAILABLE") {
+                        add("Данные открытой смены неполны. Проверьте документы в учёте смены.")
+                    }
+                    if (closed?.availability != "AVAILABLE") add("Доступны не все отчёты закрытых смен.")
                     if (!staffCalls.isNullOrEmpty()) add("Есть активные вызовы персонала.")
                     if (!activeOrders.isNullOrEmpty()) add("Есть заказы в работе.")
                     if (activeOrders == null || staffCalls == null) add("Часть оперативных данных недоступна.")
@@ -289,7 +303,9 @@ class VenueSummaryTool(
                         "Учёт: отчёты смен по времени закрытия. " +
                             "Начисление и подтверждённая оплата показываются отдельно по валютам.",
                     )
-                    add("Открытая смена показана отдельно целиком и не входит в итог закрытых смен.")
+                    add("Оплату отмечает сотрудник. Банковская сверка здесь не проверяется.")
+                    add("Открытая смена учитывается целиком с момента открытия и отдельно от закрытых смен.")
+                    add("Очередь и вызовы проверены отдельно на момент запроса.")
                     if ("VENUE_TIMEZONE_FALLBACK" in snapshot.limitations) add("Использован резервный часовой пояс.")
                 },
         )
@@ -304,7 +320,8 @@ class VenueSummaryTool(
         } else {
             rows.map { row ->
                 "$label · ${row.currency}: начислено ${row.metrics["accrued"].display(row.currency)}, " +
-                    "оплата подтверждена ${row.metrics["operatorConfirmed"].display(row.currency)}."
+                    "оплата подтверждена ${row.metrics["operatorConfirmed"].display(row.currency)}, " +
+                    "остаток ${row.metrics["unpaid"].display(row.currency)}. Продаж: ${row.metrics["sales"].display()}."
             }
         }
 

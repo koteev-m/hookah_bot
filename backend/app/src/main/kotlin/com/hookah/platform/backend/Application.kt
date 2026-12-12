@@ -10,6 +10,7 @@ import com.hookah.platform.backend.ai.AuditLogAiAuditLogger
 import com.hookah.platform.backend.ai.PromotionDiagnosticsTool
 import com.hookah.platform.backend.ai.VenueSummaryTool
 import com.hookah.platform.backend.ai.createAiAssistantClient
+import com.hookah.platform.backend.ai.venueAssistantRoutes
 import com.hookah.platform.backend.analytics.AnalyticsEventRepository
 import com.hookah.platform.backend.analytics.KpiRepository
 import com.hookah.platform.backend.analytics.kpiRoutes
@@ -1748,6 +1749,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     staffCallRepository = staffCallRepository,
                     auditLogRepository = auditLogRepository,
                 )
+                venueAssistantRoutes(venueAccessRepository, aiAssistantService)
                 venueDashboardRoutes(VenueDashboardRepository(dataSource, stagingMaintenancePolicy.active))
                 seatingRoutes(
                     seatingRepository,

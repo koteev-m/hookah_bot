@@ -44,8 +44,11 @@ data class AiDraftTextCommand(
     val brief: String,
 )
 
+enum class AiAnswerStatus { OK, DISABLED, DENIED, ERROR }
+
 data class AiAssistantAnswer(
     val text: String,
+    val status: AiAnswerStatus = AiAnswerStatus.ERROR,
 )
 
 class AiAssistantService(
@@ -115,6 +118,7 @@ class AiAssistantService(
                         now = command.now,
                     ),
                 )
+            check(summary.venueId == command.venueId && summary.type == command.type)
             AiAssistantCompletionResponse(contextAssembler.renderVenueSummary(summary))
         }
 
@@ -125,7 +129,7 @@ class AiAssistantService(
         entityId: Long? = null,
         operation: suspend () -> AiAssistantCompletionResponse,
     ): AiAssistantAnswer {
-        if (!config.enabled) return AiAssistantAnswer("Помощник отключён в конфигурации.")
+        if (!config.enabled) return AiAssistantAnswer("Помощник отключён в конфигурации.", AiAnswerStatus.DISABLED)
         val role =
             try {
                 currentRole(principal, venueId)
@@ -133,7 +137,7 @@ class AiAssistantService(
                 throw e
             } catch (_: Exception) {
                 return AiAssistantAnswer("Не удалось проверить доступ к помощнику. Попробуйте позже.")
-            } ?: return AiAssistantAnswer(ACCESS_DENIED)
+            } ?: return AiAssistantAnswer(ACCESS_DENIED, AiAnswerStatus.DENIED)
         if (!rateLimiter.tryAcquire(principal.userId, clock.instant())) {
             return AiAssistantAnswer("Лимит запросов к помощнику исчерпан. Попробуйте позже.")
         }
@@ -154,12 +158,12 @@ class AiAssistantService(
             logSafely(
                 event.copy(principal = principal.copy(role = currentRole), success = true, usage = response.usage),
             )
-            AiAssistantAnswer(response.text.limitForTelegram())
+            AiAssistantAnswer(response.text.limitForTelegram(), AiAnswerStatus.OK)
         } catch (e: CancellationException) {
             throw e
         } catch (_: ForbiddenException) {
             logSafely(event.copy(failureCode = "ACCESS_DENIED", usage = usage))
-            AiAssistantAnswer(ACCESS_DENIED)
+            AiAssistantAnswer(ACCESS_DENIED, AiAnswerStatus.DENIED)
         } catch (_: DatabaseUnavailableException) {
             logSafely(event.copy(failureCode = "DATABASE_UNAVAILABLE"))
             AiAssistantAnswer("База недоступна, попробуйте позже.")
@@ -189,7 +193,8 @@ class AiAssistantService(
             return null
         }
         val membership = venueAccessRepository.findVenueMembership(principal.userId, venueId)
-        return when (VenueRoleMapping.fromDb(membership?.role)) {
+        if (membership?.venueId != venueId) return null
+        return when (VenueRoleMapping.fromDb(membership.role)) {
             VenueRole.OWNER -> AiAssistantRole.OWNER
             VenueRole.MANAGER -> AiAssistantRole.MANAGER
             else -> null
