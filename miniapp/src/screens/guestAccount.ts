@@ -210,6 +210,28 @@ function renderVisitOrder(order: GuestVisitOrderDto) {
   return card
 }
 
+// Only two successive quotes for the same selection can be compared. Historical
+// order totals can include other items, discounts and different options.
+function repeatSelection(plan: GuestVisitRepeatPlanResponse) {
+  return JSON.stringify([
+    plan.eligibleLines.map(line => [
+      line.itemId, line.itemName, line.quantity, line.selectedOption?.optionId,
+      line.selectedOption?.name, line.preferenceNote
+    ]),
+    plan.skippedLines.map(line => [line.itemName, line.quantity, line.selectedOptionName])
+  ])
+}
+
+function comparableRepeatTotal(plan: GuestVisitRepeatPlanResponse) {
+  const { currency, amountMinor } = plan.currentTotal
+  return Boolean(currency) && Number.isSafeInteger(amountMinor) && amountMinor >= 0 &&
+    plan.eligibleLines.length > 0 && plan.eligibleLines.every(line =>
+      line.currentLineTotal.currency === currency && line.currentUnitPrice.currency === currency &&
+      line.currentItemPrice.currency === currency &&
+      (!line.selectedOption || line.selectedOption.currentPriceDelta.currency === currency)
+    )
+}
+
 function renderVisitRepeatBlock(
   visit: GuestVisitDetailDto,
   order: GuestVisitOrderDto,
@@ -283,55 +305,70 @@ function renderVisitRepeatBlock(
     return { plan: result.data, tabId }
   }
 
-  const renderPlan = (plan: GuestVisitRepeatPlanResponse, tabId: number, changed = false) => {
-    const content: Node[] = [
-      title,
-      el('p', {
-        className: 'venue-order-sub',
-        text: 'Добавим доступные позиции в корзину по текущим ценам.'
-      })
-    ]
-    if (changed) {
-      const notice = el('p', { className: 'status', text: 'Цены или доступность изменились. Проверьте обновлённый состав.' })
+  const renderPlan = (plan: GuestVisitRepeatPlanResponse, tabId: number, previous?: GuestVisitRepeatPlanResponse) => {
+    const content: Node[] = [title]
+    const currentAmount = formatPrice(plan.currentTotal.amountMinor, plan.currentTotal.currency)
+    if (previous) {
+      const sameSelection = repeatSelection(previous) === repeatSelection(plan)
+      const priceChanged = sameSelection && comparableRepeatTotal(previous) && comparableRepeatTotal(plan) &&
+        previous.currentTotal.currency === plan.currentTotal.currency &&
+        previous.currentTotal.amountMinor !== plan.currentTotal.amountMinor
+      const notice = el('div', { className: 'repeat-change' })
+      notice.tabIndex = -1
       notice.setAttribute('role', 'alert')
+      notice.appendChild(el('strong', {
+        text: !sameSelection ? 'Состав повтора изменился' : priceChanged ? 'Цена изменилась' : 'Расчёт обновился'
+      }))
+      if (priceChanged) {
+        const before = previous.currentTotal
+        const prices = el('div', { className: 'repeat-prices' })
+        append(prices,
+          el('span', { text: `Было ${formatPrice(before.amountMinor, before.currency)}` }),
+          el('strong', { text: `Сейчас ${currentAmount}` })
+        )
+        notice.appendChild(prices)
+      }
+      if (plan.eligibleLines.length) {
+        notice.appendChild(el('span', { text: 'Проверьте состав и сумму перед добавлением.' }))
+      }
       content.push(notice)
     }
     if (plan.eligibleLines.length > 0) {
-      const eligibleTitle = el('h4', { text: 'Доступно' })
+      const eligibleTitle = el('h4', { text: 'Добавим в корзину' })
       const eligibleList = el('div', { className: 'venue-order-items repeat-eligible-lines' })
       plan.eligibleLines.forEach((line) => {
-        const details = [
-          line.itemName,
-          line.selectedOption?.name ?? null,
-          line.preferenceNote ? `Пожелание: ${line.preferenceNote}` : null
-        ].filter((value): value is string => Boolean(value))
-        append(
-          eligibleList,
-          el('p', {
-            className: 'venue-order-sub',
-            text: `${details.join(' · ')} ×${line.quantity} — ${formatPrice(
-              line.currentLineTotal.amountMinor,
-              line.currentLineTotal.currency
-            )}`
-          })
+        const details: string[] = []
+        if (line.selectedOption) {
+          const { name, currentPriceDelta: delta } = line.selectedOption
+          const adjustment = delta.amountMinor === 0 ? 'без доплаты'
+            : `${delta.amountMinor > 0 ? '+' : ''}${formatPrice(delta.amountMinor, delta.currency)} за шт.`
+          details.push(`${name} (${adjustment})`)
+        }
+        if (line.preferenceNote) details.push(`Пожелание: ${line.preferenceNote}`)
+        const amount = formatPrice(line.currentLineTotal.amountMinor, line.currentLineTotal.currency)
+        const row = el('div', { className: 'repeat-line' })
+        append(row,
+          el('strong', { text: `${line.itemName} ×${line.quantity}` }),
+          el('span', { text: amount })
         )
+        if (details.length) row.appendChild(el('span', { className: 'venue-order-sub', text: details.join(' · ') }))
+        eligibleList.appendChild(row)
       })
       content.push(eligibleTitle, eligibleList)
     }
     if (plan.skippedLines.length > 0) {
-      const skippedTitle = el('h4', { text: 'Не получится повторить' })
-      const skippedList = el('div', { className: 'venue-order-items repeat-skipped-lines' })
+      const skippedList = el('div', { className: 'repeat-skipped-lines' })
+      skippedList.appendChild(el('h4', { text: 'Не добавим в корзину' }))
       plan.skippedLines.forEach((line) => {
         const option = line.selectedOptionName ? ` · ${line.selectedOptionName}` : ''
-        append(
-          skippedList,
-          el('p', {
-            className: 'venue-order-sub',
-            text: `${line.itemName}${option} ×${line.quantity} — ${line.message}`
-          })
+        const row = el('div', { className: 'repeat-skipped-line' })
+        append(row,
+          el('strong', { text: `${line.itemName}${option} ×${line.quantity}` }),
+          el('span', { text: line.message })
         )
+        skippedList.appendChild(row)
       })
-      content.push(skippedTitle, skippedList)
+      content.push(skippedList)
     }
     if (plan.eligibleLines.length === 0) {
       content.push(
@@ -347,7 +384,7 @@ function renderVisitRepeatBlock(
     content.push(
       el('p', {
         className: 'visit-repeat-total',
-        text: `Итого по текущим ценам: ${formatPrice(plan.currentTotal.amountMinor, plan.currentTotal.currency)}`
+        text: `Итого по текущим ценам: ${currentAmount}`
       })
     )
     const addButton = el('button', { text: 'Добавить в корзину' }) as HTMLButtonElement
@@ -368,7 +405,9 @@ function renderVisitRepeatBlock(
           return
         }
         if (JSON.stringify(latest.plan) !== JSON.stringify(plan)) {
-          renderPlan(latest.plan, tabId, true)
+          renderPlan(latest.plan, tabId, plan)
+          // The confirmation button was replaced and the change may be above the viewport.
+          section.querySelector<HTMLElement>('.repeat-change')?.focus()
           return
         }
         updateItemCache(
@@ -656,7 +695,7 @@ function renderVisitDetail(
   orderHistory: boolean,
   currentHistory: () => boolean
 ) {
-  const wrapper = el('div', { className: 'venue-settings' })
+  const wrapper = el('div', { className: 'venue-settings guest-history' })
   const header = el('section', { className: 'card' })
   const heading = el('h2', { text: visit.venueName })
   const total = formatMoney(visit.totalMinor, visit.currency)
@@ -730,11 +769,13 @@ function renderHistorySection(
     if (visit) query.set('visit', String(visit))
     return `#/account/history${query.size ? `?${query}` : ''}`
   }
-  const wrapper = el('div', { className: 'venue-settings' })
+  const wrapper = el('div', { className: 'venue-settings guest-history' })
   const header = el('section', { className: 'card' })
   const back = el('button', { text: visitId ? '← Назад к истории' : 'К профилю', className: 'button-secondary button-small' })
   back.addEventListener('click', onBack)
   const tabs = el('div', { className: 'venue-inline-actions guest-section-tabs' })
+  tabs.setAttribute('role', 'group')
+  tabs.setAttribute('aria-label', 'Раздел истории')
   for (const [id, label] of [['bookings', 'Бронирования'], ['visits', 'Посещения'], ['orders', 'Заказы']] as const) {
     const button = el('button', { text: label, className: 'button-secondary button-small' })
     button.setAttribute('aria-pressed', String(kind === id))
@@ -841,8 +882,8 @@ function renderFavoriteVenue(
   const bookButton = el('button', { className: 'button-secondary', text: 'Забронировать' }) as HTMLButtonElement
   const askButton = el('button', { className: 'button-secondary', text: 'Задать вопрос' }) as HTMLButtonElement
   const removeButton = el('button', {
-    className: 'button-danger',
-    text: pending ? 'Удаляем...' : 'Удалить из избранного'
+    className: 'button-secondary button-small guest-favorite-remove',
+    text: pending ? 'Убираем…' : 'Убрать из избранного'
   }) as HTMLButtonElement
   removeButton.disabled = pending
   append(actions, openButton, bookButton, askButton, removeButton)
@@ -888,7 +929,7 @@ function renderFavoritesSection(
   let loading = false
   const pendingVenueIds = new Set<number>()
   const mutationControllers = new Set<AbortController>()
-  const wrapper = el('div', { className: 'venue-settings' })
+  const wrapper = el('div', { className: 'venue-settings guest-favorites' })
   const list = el('div', { className: 'favorite-venue-list' })
   const message = el('p', { className: 'status', text: '' })
 

@@ -134,6 +134,19 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
       append(actions, button)
     }
     actions.hidden = allowed.length === 1
+    // Keep the return path visible during a visit. Ordinary Venue entry keeps
+    // its existing compact header and the same controls.
+    const pinnedModes = !actions.hidden && selected !== null && (selected !== 'venue' || activeVisit)
+    if (pinnedModes) {
+      status.setAttribute('role', 'status')
+      if (directGuest) {
+        frame.classList.add('home-mode-bar')
+      } else {
+        const bar = el('header', { className: 'home-mode-bar' })
+        bar.append(status, actions)
+        frame.prepend(bar)
+      }
+    }
     if (directGuest) {
       if (!actions.hidden) root.prepend(frame)
       return
@@ -152,7 +165,11 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
     } else if (selected === 'guest') {
       disposeApp = mountGuestApp({ root: content })
     } else if (selected === 'venue') {
-      disposeApp = mountVenueApp({ root: content, backendUrl, modeControls: actions, registerModeExitGuard: guard => { canLeaveMode = guard } })
+      disposeApp = mountVenueApp({
+        root: content, backendUrl,
+        modeControls: pinnedModes ? undefined : actions,
+        registerModeExitGuard: guard => { canLeaveMode = guard }
+      })
     } else {
       disposeApp = mountPlatformApp({ root: content, backendUrl })
     }

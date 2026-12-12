@@ -100,6 +100,20 @@
 .guest-shell :is(input, textarea)::placeholder { color: var(--guest-muted); opacity: 1; }
 .guest-shell .cart-item { flex-wrap: wrap; }
 .guest-shell .cart-item-info { min-width: 0; overflow-wrap: anywhere; }
+.guest-shell .cart-item-quantity { color: var(--guest-muted); font-size: .9rem; }
+.guest-shell .cart-item-menu-issue { background: var(--guest-soft); border-color: var(--guest-border); }
+.guest-shell .cart-line-warning {
+  margin: .25rem 0 0;
+  padding: .625rem 0 0;
+  background: transparent;
+  color: var(--guest-text);
+  font-size: .9375rem;
+  border: 0;
+  border-top: 1px solid var(--guest-border);
+  border-radius: 0;
+}
+.guest-shell .cart-line-warning strong { color: var(--guest-danger); }
+.guest-shell .cart-line-warning-actions > button { flex: 1 0 auto; }
 .guest-shell .cart-item input.qty-input { flex: none; width: 4.25rem; padding-inline: .25rem; }
 @media (max-width: 480px) {
   .guest-shell .cart-item-menu-issue .cart-item-info { width: 100%; }
@@ -226,22 +240,59 @@
 .guest-promotion-feed .card { display: grid; gap: .5rem; }
 .guest-promotion-feed .guest-venue-promotion { padding: 0; border: 0; background: transparent; }
 .guest-promotion-feed .guest-venue-promotion h5 { font-size: 1rem; }
-.guest-shell :is(.guest-section-tabs, .venue-inline-actions) { flex-wrap: wrap; }
-.guest-shell .guest-section-tabs button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--guest-accent); font-weight: 700; }
+.guest-shell .venue-inline-actions { flex-wrap: wrap; }
+.guest-shell :is(.guest-history, .guest-favorites, .favorite-venue-list, .guest-history > .venue-settings) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+}
+.guest-shell .guest-history > .venue-settings:empty { display: none; }
+.guest-shell :is(.guest-history, .guest-favorites) .card > :first-child { margin-top: 0; }
+.guest-shell :is(.guest-history, .guest-favorites) .card > :last-child { margin-bottom: 0; }
+.guest-shell .guest-history .status { font: inherit; font-size: .9375rem; }
+.guest-shell .guest-section-tabs { gap: .25rem; }
+.guest-shell .guest-section-tabs button { flex: 1 0 auto; font-size: .875rem; padding-inline: .25rem; }
+.guest-shell .guest-section-tabs button[aria-pressed="true"]:not(:disabled) {
+  background: var(--guest-accent);
+  color: var(--guest-on-accent);
+  font-weight: 700;
+}
+.guest-shell .guest-section-tabs + button { margin-top: .5rem; }
+.guest-shell .favorite-venue-list .venue-inline-actions > button { flex: 1 0 auto; }
+.guest-shell .favorite-venue-list .venue-inline-actions > :is(:first-child, .guest-favorite-remove) { flex-basis: 100%; }
+.guest-shell .favorite-venue-list .guest-favorite-remove:not(:disabled) {
+  color: var(--guest-danger);
+  background: transparent;
+}
 .guest-shell .venue-settings > .status:empty,
 .guest-shell .catalog-screen > .status:empty,
 .guest-shell .venue-screen > .status:empty,
 .guest-shell .venue-screen > div:empty { display: none; }
 .guest-shell .guest-loyalty-program p { margin: 0; }
 .guest-shell .guest-loyalty-program .status { font-size: .875rem; }
-.guest-shell .visit-repeat-card .status { font: inherit; font-size: .9375rem; }
-.guest-shell .visit-repeat-card [role="alert"] {
-  padding: .75rem;
-  color: var(--guest-text);
+.guest-shell .visit-repeat-card { display: grid; gap: .625rem; }
+.guest-shell .visit-repeat-card :is(p, h3, h4) { margin: 0; }
+.guest-shell .visit-repeat-card .status:empty { display: none; }
+.guest-shell .repeat-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .5rem; }
+.guest-shell .repeat-line > .venue-order-sub { flex-basis: 100%; }
+.guest-shell :is(.repeat-change, .repeat-skipped-lines) {
+  display: grid;
+  gap: .25rem;
+  padding: .625rem .75rem;
+  font-size: .9375rem;
+  border-radius: .75rem;
   background: var(--guest-soft);
-  border-inline-start: 3px solid var(--guest-accent);
-  font-weight: 600;
 }
+.guest-shell .repeat-change { border-inline-start: 3px solid var(--guest-accent); }
+.guest-shell .repeat-prices { display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
+.guest-shell .repeat-prices > :first-child { color: var(--guest-muted); }
+.guest-shell .guest-history .card > .venue-order-sub + button,
+.guest-shell .favorite-venue-list .venue-order-sub + .venue-inline-actions { margin-top: .5rem; }
+.guest-shell .guest-history .venue-order-items:not(:empty) { display: grid; gap: .375rem; }
+.guest-shell .guest-history .venue-order-sub + .venue-order-items:not(:empty) { margin-top: .5rem; }
+.guest-shell .repeat-skipped-lines h4 { color: var(--guest-danger); }
+.guest-shell .repeat-skipped-line span { display: block; color: var(--guest-muted); }
+.guest-shell .visit-repeat-total { font-weight: 700; }
 .guest-shell .venue-support-messages { display: grid; gap: .5rem; }
 .guest-chat-message { max-width: 92%; justify-self: start; padding: .625rem .75rem; border-radius: .75rem; background: var(--guest-soft); }
 .guest-chat-message[data-author="GUEST"] { justify-self: end; border-inline-start: 2px solid var(--guest-accent); }
@@ -263,6 +314,33 @@ body:has(.guest-shell) .toast { bottom: calc(4.5rem + max(env(safe-area-inset-bo
 .home-entry > .home-modes { padding-top: max(1rem, var(--guest-safe-top)); }
 .home-entry .home-modes button { min-height: 44px; background: var(--guest-soft); color: var(--guest-text); font: inherit; border-radius: .75rem; transition: none; }
 .home-entry .home-modes button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--guest-accent); font-weight: 700; opacity: 1; }
+.home-mode-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding-top: max(.5rem, var(--guest-safe-top));
+  background: var(--guest-bg);
+  color: var(--guest-text);
+}
+.home-mode-bar > p { margin: 0; padding: 0 1rem .5rem; }
+.home-mode-bar > .home-modes {
+  box-sizing: border-box;
+  max-width: 42rem;
+  margin-inline: auto;
+  gap: .25rem;
+  padding: 0 max(1rem, var(--guest-safe-right)) .5rem max(1rem, var(--guest-safe-left));
+}
+.home-mode-bar > .home-modes button { flex: 1 0 auto; font-size: .9375rem; padding-inline: .375rem; }
+.home-mode-bar > .home-modes button[aria-pressed="true"] {
+  background: var(--guest-accent);
+  color: var(--guest-on-accent);
+  box-shadow: none;
+}
+.home-mode-bar + .guest-shell .guest-visit-header,
+.home-mode-bar + div .guest-visit-header { padding-top: 0; }
+html:has(.home-mode-bar) {
+  scroll-padding-top: calc(60px + var(--app-safe-top));
+}
 .home-mode-choice .home-modes { display: grid; padding: 0; background: transparent; }
 .home-mode-choice .home-modes button { text-align: left; padding: 1rem; }
 .home-mode-picker { min-height: 100dvh; padding: max(1rem, var(--guest-safe-top)) max(1rem, var(--guest-safe-right)) max(1rem, var(--guest-safe-bottom)) max(1rem, var(--guest-safe-left)); box-sizing: border-box; background: var(--guest-bg); }

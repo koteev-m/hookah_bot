@@ -241,8 +241,11 @@ Current implementation is **partial**:
 - HT-MODE-S-SWITCH-001 (local). Initial repeat and confirmation both check the same active
   participation and a writable bill. A shared bill requires an explicit choice. At confirmation
   the app requests a fresh plan for the source order. Changes to prices, options or availability
-  require review before adding any lines. A frozen bill, account change, failed read or late reply
-  cannot apply the earlier plan. Returning under another account clears history and favorites.
+  require review before adding any lines. Compare totals only between successive server previews
+  with the same items, options, quantities, notes, exclusions and currency. Keep the historical
+  order total separate. Show skipped lines with their reasons even if nothing can be repeated.
+  A frozen bill, account change, failed read or late reply cannot apply the earlier plan.
+  Returning under another account clears history and favorites.
 - Unavailable items, missing/unavailable options, legacy selected options without a reliable option ID and excluded/rejected/canceled lines are not substituted. A bad selected option skips the whole historical line. Reliable historical base-price snapshots are not available for every legacy line, so the MVP shows current prices without a universal old-vs-current price-change badge.
 - Guest Favorites Phase 1 is **DONE / MVP / STAGING-SMOKE-PASSED** for favorite venues only: authenticated catalog/detail DTOs expose current-user `isFavorite`; catalog resolves favorite IDs in one batch query; Mini App catalog, venue detail and Account add/remove/read the shared `GuestFavoritesRepository` source used by Telegram bot.
 - Favorites preserve current-user isolation and idempotency. Only guest-available `PUBLISHED` venues are addable/listed; hidden, paused, suspended, archived, deleted and subscription-blocked venues disclose no favorite card data. The row survives temporary unavailability and returns after republish; physical venue deletion keeps the existing cascade behavior.

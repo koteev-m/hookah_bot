@@ -1536,7 +1536,8 @@ export function renderCartScreen(options: CartScreenOptions) {
       const title = issue ? storedItemName ?? `Позиция ${lineIndex + 1}` : formatItemTitle(line.itemId)
       const name = el('strong', { text: title })
       const optionName = issue ? line.selectedOptionName : formatCartLineOptionName(line)
-      const priceText = formatCartLinePrice(line) ?? formatItemPrice(line.itemId)
+      const isPendingValidation = cartSnapshot.pendingValidationLineRefs.has(line.key)
+      const needsRecovery = issue || isPendingValidation
       append(info, name)
       if (optionName) {
         info.appendChild(el('span', { className: 'cart-item-option', text: `Вариант: ${optionName}` }))
@@ -1544,34 +1545,15 @@ export function renderCartScreen(options: CartScreenOptions) {
       if (line.preferenceNote) {
         info.appendChild(el('span', { className: 'cart-item-option', text: `Пожелание: ${line.preferenceNote}` }))
       }
-      if (priceText) {
-        const price = el('span', { className: 'cart-item-price', text: priceText })
-        info.appendChild(price)
-      }
-
-      const controls = el('div', { className: 'cart-item-controls' })
-      const qtyControls = el('div', { className: 'qty-controls' })
-      const minusButton = el('button', { className: 'button-small', text: '−' }) as HTMLButtonElement
-      const qtyInput = document.createElement('input')
-      qtyInput.className = 'qty-input'
-      qtyInput.type = 'number'
-      qtyInput.min = '1'
-      qtyInput.max = String(MAX_ITEM_QTY)
-      qtyInput.value = String(line.qty)
-      const plusButton = el('button', { className: 'button-small', text: '+' }) as HTMLButtonElement
-      plusButton.disabled = line.qty >= MAX_ITEM_QTY
-      append(qtyControls, minusButton, qtyInput, plusButton)
-
-      const removeButton = el('button', { className: 'button-small cart-remove', text: 'Удалить' }) as HTMLButtonElement
+      row.appendChild(info)
+      refs.items.appendChild(row)
       const itemName = storedItemName ?? 'позиция'
-      const duplicateItemLineSuffix =
-        storedItemName && lines.filter((candidate) => candidate.draftLabel === storedItemName).length > 1
-          ? `, строка ${lineIndex + 1}`
-          : ''
-      removeButton.setAttribute('aria-label', `Удалить из корзины: ${itemName}`)
-      append(controls, qtyControls, removeButton)
-      const isPendingValidation = cartSnapshot.pendingValidationLineRefs.has(line.key)
-      if (issue || isPendingValidation) {
+      if (needsRecovery) {
+        const duplicateItemLineSuffix =
+          storedItemName && lines.filter((candidate) => candidate.draftLabel === storedItemName).length > 1
+            ? `, строка ${lineIndex + 1}`
+            : ''
+        info.appendChild(el('span', { className: 'cart-item-quantity', text: `Количество · ${line.qty}` }))
         row.classList.add('cart-item-menu-issue')
         const warning = el('div', { className: 'cart-line-warning' })
         warning.id = `cart-line-warning-${lineIndex + 1}`
@@ -1658,9 +1640,28 @@ export function renderCartScreen(options: CartScreenOptions) {
         warning.appendChild(recoveryActions)
         info.appendChild(warning)
         row.setAttribute('aria-describedby', warning.id)
+        return
       }
-      append(row, info, controls)
-      refs.items.appendChild(row)
+
+      const priceText = formatCartLinePrice(line) ?? formatItemPrice(line.itemId)
+      if (priceText) info.appendChild(el('span', { className: 'cart-item-price', text: priceText }))
+      const controls = el('div', { className: 'cart-item-controls' })
+      const qtyControls = el('div', { className: 'qty-controls' })
+      const minusButton = el('button', { className: 'button-small', text: '−' }) as HTMLButtonElement
+      const qtyInput = document.createElement('input')
+      qtyInput.className = 'qty-input'
+      qtyInput.type = 'number'
+      qtyInput.min = '1'
+      qtyInput.max = String(MAX_ITEM_QTY)
+      qtyInput.value = String(line.qty)
+      const plusButton = el('button', { className: 'button-small', text: '+' }) as HTMLButtonElement
+      plusButton.disabled = line.qty >= MAX_ITEM_QTY
+      append(qtyControls, minusButton, qtyInput, plusButton)
+
+      const removeButton = el('button', { className: 'button-small cart-remove', text: 'Удалить' }) as HTMLButtonElement
+      removeButton.setAttribute('aria-label', `Удалить из корзины: ${itemName}`)
+      append(controls, qtyControls, removeButton)
+      row.appendChild(controls)
 
       itemDisposables.push(
         on(minusButton, 'click', () => {

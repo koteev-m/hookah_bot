@@ -1,4 +1,5 @@
 import type { GuestVenueAvailabilityDto, OrderDetailDto } from '../src/shared/api/venueDtos'
+import type { GuestVisitRepeatPlanResponse } from '../src/shared/api/guestDtos'
 import type { Placement } from '../src/shared/api/placementsApi'
 import { infoMediaPdf } from './fixtures/info-media'
 import { visitRecord, storedPointer, storedCart, seedCart } from './fixtures/visit-record.cjs'
@@ -9003,6 +9004,17 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 }
 
+async function checkGuestMobileLayout(page: Page, name: string, check: () => Promise<void>) {
+  const previous = page.viewportSize()
+  for (const width of [360, 390]) {
+    await page.setViewportSize({ width, height: width === 360 ? 800 : 844 })
+    await check()
+    await expectNoHorizontalOverflow(page)
+    await page.screenshot({ path: test.info().outputPath(`ux-${name}-${width}.png`), scale: 'css' })
+  }
+  if (previous) await page.setViewportSize(previous)
+}
+
 for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
   test(`owner UX DRAFT first screen and safe layout ${viewport.width}`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport)
@@ -10718,7 +10730,16 @@ test('guest favorite venues stay consistent across catalog venue detail and acco
   await page.setViewportSize({ width: 390, height: 820 })
   await expectNoHorizontalOverflow(page)
   await expect(page.getByTestId('favorite-item-200')).toContainText(/1\s500/)
-  await page.screenshot({ path: test.info().outputPath('guest-favorites-390.png'), scale: 'css' })
+  await checkGuestMobileLayout(page, 'favorites', async () => {
+    const remove = page.getByRole('button', { name: 'Убрать из избранного', exact: true })
+    await expect(remove).toHaveCount(2)
+    const styles = await remove.evaluateAll(buttons => buttons.map(button => {
+      const { color, backgroundColor, height } = getComputedStyle(button)
+      return { color, backgroundColor, height }
+    }))
+    expect(styles[0]).toEqual(styles[1])
+    await remove.last().evaluate(button => button.scrollIntoView({ block: 'end' }))
+  })
 
   await page.getByRole('button', { name: 'Открыть заведение' }).click()
   await expect.poll(() => page.evaluate(() => window.location.hash)).toBe('#/venue/1')
@@ -10734,8 +10755,9 @@ test('guest favorite venues stay consistent across catalog venue detail and acco
   await page.evaluate(() => { window.location.hash = '#/account' })
   await page.getByRole('button', { name: 'Избранное' }).click()
   const removedFromProfile = api.deferNextFavoriteMutation(1, 'DELETE')
-  await page.getByRole('button', { name: 'Удалить из избранного' }).click()
-  await expect(page.locator('.favorite-venue-list .button-danger')).toBeDisabled()
+  const venues = page.getByRole('region', { name: 'Заведения' })
+  await venues.getByRole('button', { name: 'Убрать из избранного' }).click()
+  await expect(venues.getByRole('button', { name: 'Убираем…' })).toBeDisabled()
   removedFromProfile()
   await expect(page.getByText('Пока нет избранных заведений. Добавляйте их из каталога или карточки заведения.')).toBeVisible()
 
@@ -10775,7 +10797,7 @@ test('guest favorites hide the previous account on resume without mutating favor
     window.dispatchEvent(new Event('focus'))
   }, otherMockInitData)
   await expect(page.getByRole('heading', { name: 'Микс' })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Удалить из избранного' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Убрать из избранного' })).toHaveCount(0)
   expect(api.getFavoriteVenueIds(123456789)).toEqual([1])
   expect(api.getFavoriteVenueIds(987654321)).toEqual([])
 })
@@ -11772,7 +11794,7 @@ test('guest history shows completed visits and safe closed order detail', async 
 
 async function openRepeatOrder(page: Page) {
   await page.setViewportSize({ width: 390, height: 844 })
-  const plan = {
+  const plan: GuestVisitRepeatPlanResponse = {
     eligibleLines: [
       {
         itemId: 200,
@@ -11837,7 +11859,7 @@ async function openRepeatOrder(page: Page) {
           venueName: 'Микс',
           occurredAt: '2030-02-01T18:30:00Z',
           source: 'order_closed',
-          totalMinor: 260000,
+          totalMinor: 280000,
           currency: 'RUB',
           hasBooking: false,
           orderLabels: ['№55']
@@ -11865,14 +11887,15 @@ async function openRepeatOrder(page: Page) {
                   priceMinor: 130000,
                   currency: 'RUB',
                   totalMinor: 260000
-                }
+                },
+                { itemId: 211, itemName: 'Вода', qty: 1, priceMinor: 20000, currency: 'RUB', totalMinor: 20000 }
               ],
-              totalMinor: 260000,
+              totalMinor: 280000,
               currency: 'RUB',
               promotionDiscounts: []
             }
           ],
-          totalMinor: 260000,
+          totalMinor: 280000,
           currency: 'RUB',
           feedback: { eligible: false, submitted: false }
         }
@@ -11895,7 +11918,9 @@ async function openRepeatOrder(page: Page) {
   return { api, plan }
 }
 
-test('guest repeat rechecks current prices and availability before adding to cart', async ({ page }, info) => {
+const repeatDraftKey = `hookah_guest_cart_draft:user:123456789:${tableToken}:session:77:visit:0`
+
+test('guest repeat rechecks current prices and availability before adding to cart', async ({ page }) => {
   const { api, plan } = await openRepeatOrder(page)
   await page.getByRole('button', { name: 'Повторить заказ' }).click()
   const card = page.locator('.visit-repeat-card')
@@ -11906,19 +11931,104 @@ test('guest repeat rechecks current prices and availability before adding to car
   line.currentLineTotal.amountMinor = plan.currentTotal.amountMinor = 360000
   const add = card.getByRole('button', { name: 'Добавить в корзину' })
   await add.click()
-  await expect(card).toContainText('Цены или доступность изменились')
+  const notice = card.getByRole('alert')
+  await expect(notice).toContainText('Цена изменилась')
+  await expect(notice).toContainText(/Было 3\s500/)
+  await expect(notice).toContainText(/Сейчас 3\s600/)
+  await expect(card).not.toContainText(/2\s800/)
+  await expect(card.locator('.repeat-skipped-line')).toContainText('Вода ×1')
   await expect(card.locator('.visit-repeat-total')).toContainText(/3\s600/)
   await expect(card.getByRole('button', { name: 'Перейти в корзину' })).toBeHidden()
-  await card.evaluate(node => node.scrollIntoView({ block: 'center' }))
-  await expectNoHorizontalOverflow(page)
-  await page.screenshot({ path: info.outputPath('repeat-price.png'), scale: 'css' })
+  await checkGuestMobileLayout(page, 'repeat-price', async () => {
+    await card.evaluate(node => node.scrollIntoView({ block: 'center' }))
+    await expect(notice).toBeInViewport()
+    await expect(add).toBeInViewport()
+  })
   plan.eligibleLines = []
   plan.currentTotal.amountMinor = 0
-  plan.skippedLines.push({ ...plan.skippedLines[0], itemName: line.itemName, quantity: line.quantity })
+  plan.skippedLines.push({ ...plan.skippedLines[0], itemName: line.itemName, quantity: line.quantity, selectedOptionName: line.selectedOption?.name })
   await add.click()
   await expect(card).toContainText('Сейчас ни одну позицию из этого заказа повторить нельзя.')
+  await expect(notice).toContainText('Состав повтора изменился')
+  await expect(card.locator('.repeat-skipped-line')).toHaveCount(2)
+  await expect(card.locator('.visit-repeat-total')).toHaveCount(0)
+  await expect(card).not.toContainText(/Было |Добавим в корзину/)
   await expect(add).toHaveCount(0)
   await expect(page.getByRole('button', { name: /Корзина \([1-9]/ })).toHaveCount(0)
+  expect(await storedCart(page, repeatDraftKey)).toBeNull()
+  expect(api.getRepeatPlanRequests()).toHaveLength(3)
+  expect(api.getAddBatchRequests()).toEqual([])
+})
+
+test('guest repeat highlights a newly unavailable line without treating a smaller order as cheaper', async ({ page }) => {
+  const { api, plan } = await openRepeatOrder(page)
+  const water = plan.skippedLines.pop()!
+  const price = { amountMinor: 20000, currency: 'RUB' }
+  plan.eligibleLines.push({
+    itemId: 211, itemName: water.itemName, quantity: 1,
+    currentItemPrice: price, currentUnitPrice: price, currentLineTotal: price
+  })
+  plan.currentTotal.amountMinor = 370000
+  await page.setViewportSize({ width: 360, height: 460 })
+  await page.getByRole('button', { name: 'Повторить заказ' }).click()
+  const card = page.locator('.visit-repeat-card')
+  await expect(card.locator('.repeat-line')).toHaveCount(2)
+  await expect(card.locator('.visit-repeat-total')).toContainText(/3\s700/)
+  plan.eligibleLines.pop()
+  plan.skippedLines.push(water)
+  plan.currentTotal.amountMinor = 350000
+  const add = card.getByRole('button', { name: 'Добавить в корзину' })
+  await add.click()
+  const notice = card.getByRole('alert')
+  await expect(notice).toContainText('Состав повтора изменился')
+  await expect(notice).toBeFocused()
+  await expect(notice).toBeInViewport({ ratio: 1 })
+  await expect(card).not.toContainText(/Цена изменилась|Было |3\s700/)
+  await expect(card.locator('.repeat-line')).toHaveCount(1)
+  await expect(card.locator('.repeat-skipped-line')).toContainText('Вода ×1')
+  await expect(card.locator('.repeat-skipped-line')).toContainText(water.message)
+  await expect(card.locator('.visit-repeat-total')).toContainText(/3\s500/)
+  await checkGuestMobileLayout(page, 'repeat-changed', async () => {
+    await card.evaluate(node => node.scrollIntoView({ block: 'center' }))
+    await expect(add).toBeEnabled()
+  })
+  await expect(page.getByRole('button', { name: /Корзина \([1-9]/ })).toHaveCount(0)
+  expect(await storedCart(page, repeatDraftKey)).toBeNull()
+  await add.click()
+  await card.getByRole('button', { name: 'Перейти в корзину' }).click()
+  await expect(page.getByRole('button', { name: 'Корзина (2)' })).toBeVisible()
+  await expect(page.locator('.cart-item')).toHaveCount(1)
+  await expect(page.locator('.cart-item')).toContainText('Double Apple')
+  await expect.poll(async () => JSON.parse(await storedCart(page, repeatDraftKey) ?? 'null')?.items)
+    .toEqual([expect.objectContaining({ itemId: 200, qty: 2, selectedOptionId: 301 })])
+  expect(api.getRepeatPlanRequests()).toHaveLength(3)
+  expect(api.getAddBatchRequests()).toEqual([])
+})
+
+test('guest repeat never compares different selections or currencies', async ({ page }) => {
+  const { api, plan } = await openRepeatOrder(page)
+  await page.getByRole('button', { name: 'Повторить заказ' }).click()
+  const card = page.locator('.visit-repeat-card')
+  const add = card.getByRole('button', { name: 'Добавить в корзину' })
+  const line = plan.eligibleLines[0]
+  await expect(add).toBeEnabled()
+  line.selectedOption = { optionId: 302, name: 'Цитрус', currentPriceDelta: { amountMinor: 5000, currency: 'RUB' } }
+  line.currentUnitPrice.amountMinor = 155000
+  line.currentLineTotal.amountMinor = plan.currentTotal.amountMinor = 310000
+  await add.click()
+  await expect(card.getByRole('alert')).toContainText('Состав повтора изменился')
+  await expect(card.locator('.repeat-line')).toContainText('Цитрус')
+  await expect(card.locator('.repeat-skipped-line')).toContainText('Вода')
+  await expect(card).not.toContainText(/Цена изменилась|Было |3\s500/)
+  for (const money of [line.currentItemPrice, line.selectedOption.currentPriceDelta, line.currentUnitPrice, line.currentLineTotal, plan.currentTotal]) {
+    money.currency = 'EUR'
+    money.amountMinor /= 100
+  }
+  await add.click()
+  await expect(card.getByRole('alert')).toContainText('Расчёт обновился')
+  await expect(card).not.toContainText(/Цена изменилась|Было |3\s100/)
+  await expect(page.getByRole('button', { name: /Корзина \([1-9]/ })).toHaveCount(0)
+  expect(await storedCart(page, repeatDraftKey)).toBeNull()
   expect(api.getRepeatPlanRequests()).toHaveLength(3)
   expect(api.getAddBatchRequests()).toEqual([])
 })
@@ -11976,9 +12086,13 @@ test('guest repeats eligible history lines into the current cart only after conf
     button.click()
   })
 
-  await expect(page.getByText('Добавим доступные позиции в корзину по текущим ценам.')).toBeVisible()
-  await expect(page.getByText(/Double Apple · Ягодный · Пожелание: покрепче ×2/)).toBeVisible()
-  await expect(page.getByText(/Вода ×1 — Позиция больше недоступна\./)).toBeVisible()
+  const preview = page.locator('.visit-repeat-card')
+  await expect(preview.getByRole('heading', { name: 'Добавим в корзину', exact: true })).toBeVisible()
+  await expect(preview.locator('.repeat-line')).toContainText('Double Apple ×2')
+  await expect(preview.locator('.repeat-line')).toContainText(/Ягодный \(\+250,00\s₽ за шт\.\) · Пожелание: покрепче/)
+  await expect(preview.locator('.repeat-skipped-line')).toContainText('Вода ×1')
+  await expect(preview.locator('.repeat-skipped-line')).toContainText('Позиция больше недоступна.')
+  await expect(preview.getByRole('alert')).toHaveCount(0)
   await expect(page.getByText(/Итого по текущим ценам:/)).toContainText(/3[\s\u00a0]500/)
   expect(api.getRepeatPlanRequests()).toEqual([
     {
@@ -12902,14 +13016,14 @@ test('guest cart removes a removed item in place and recalculates the remaining 
 })
 
 for (const legacy of [false, true]) {
-  test('guest cart immutable draft label survives a menu rename, legacy=' + legacy, async ({ page }, info) => {
+  test('guest cart immutable draft label survives a menu rename, legacy=' + legacy, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 800 })
     await installQrScanner(page)
     const menu = buildDefaultGuestMenu()
     menu[0].items[0].name = 'Яблочный чай'
     const api = await mockGuestApi(page, {
       menuCategories: menu, restoreContext: buildRestoreContext(),
-      cartPreviewResponseResolver: request => ({
+      cartPreviewResponseResolver: request => request.items[0].qty === 1 ? { preview: buildStaleRecoveryPreview(request) } : ({
         error: { status: 409, code: 'CART_MENU_SELECTION_UNAVAILABLE', message: 'Обновите корзину',
           details: { issues: [{ cartLineRef: request.items[0].cartLineRef, itemId: 200, optionId: null,
             selectionKind: 'ITEM', reason: 'UNAVAILABLE' }] } }
@@ -12919,6 +13033,13 @@ for (const legacy of [false, true]) {
     await page.getByRole('button', { name: /Кальянное меню/ }).click()
     await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
     await page.getByRole('button', { name: 'Корзина (1)' }).click()
+    const quantity = page.getByRole('spinbutton')
+    await expect(quantity).toHaveValue('1')
+    expect(await quantity.evaluate(input => {
+      const style = getComputedStyle(input)
+      return input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    })).toBeGreaterThanOrEqual(40)
+    await page.locator('.cart-item').getByRole('button', { name: '+', exact: true }).click()
     await expect(page.locator('.cart-line-warning')).toContainText('Яблочный чай')
     const key = `hookah_guest_cart_draft:user:123456789:${tableToken}:session:77:visit:0`
     const draft = JSON.parse((await storedCart(page, key))!)
@@ -12935,18 +13056,14 @@ for (const legacy of [false, true]) {
     await expect(line).not.toContainText('Новое название')
     const remove = legacy ? 'Удалить позицию 1 и выбрать другую позицию' : 'Удалить «Яблочный чай» и выбрать другую позицию'
     await expect(line.getByRole('button', { name: remove, exact: true })).toBeVisible()
-    await line.getByRole('button', { name: '+', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Корзина (2)' })).toBeVisible()
-    await expect(line).toContainText(copy)
-    const quantity = line.getByRole('spinbutton')
-    await expect(quantity).toHaveValue('2')
-    expect(await quantity.evaluate(input => {
-      const style = getComputedStyle(input)
-      return input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-    })).toBeGreaterThanOrEqual(40)
-    await expectNoHorizontalOverflow(page)
-    await line.evaluate(node => node.scrollIntoView({ block: 'center' }))
-    await page.screenshot({ path: info.outputPath(legacy ? 'legacy.png' : 'label.png'), scale: 'css' })
+    await expect(line.locator('.cart-item-quantity')).toHaveText('Количество · 2')
+    await expect(line.locator('.qty-controls, .cart-remove, .cart-item-price')).toHaveCount(0)
+    await expect(line.getByRole('button')).toHaveText(['Удалить и выбрать другую', 'Удалить из корзины'])
+    await checkGuestMobileLayout(page, legacy ? 'legacy' : 'cart', async () => {
+      await line.evaluate(node => node.scrollIntoView({ block: 'center' }))
+      await expect(line.getByRole('button').last()).toBeInViewport()
+    })
     expect(api.getPreviewRequests().every(p => p.items.every(i => !('draftLabel' in i)))).toBe(true)
     expect(api.getAddBatchRequests()).toEqual([])
   })
@@ -13084,7 +13201,7 @@ for (const scenario of [
     const api = await mockGuestApi(page, {
       menuCategories: currentMenu(true),
       cartPreviewResponseResolver: (request) => {
-        const staleLine = request.items.find((line) => line.selectedOptionId === 301)
+        const staleLine = request.items.find((line) => line.selectedOptionId === 301 && line.qty === 2)
         if (!staleLine) {
           return { preview: buildStaleRecoveryPreview(request) }
         }
@@ -13121,6 +13238,8 @@ for (const scenario of [
     await page.getByRole('button', { name: 'Корзина (1)' }).click()
 
     const staleLine = page.locator('.cart-item').filter({ hasText: 'Вариант: Ягодный' })
+    await staleLine.locator('.qty-input').fill('2')
+    await staleLine.locator('.qty-input').press('Enter')
     const warning = staleLine.locator('.cart-line-warning')
     await expect(warning).toContainText(scenario.copy)
     await expect(warning).toContainText('Выберите другой вариант или удалите позицию из корзины.')
@@ -13128,8 +13247,9 @@ for (const scenario of [
     await expect(warning.getByText(/Чтобы продолжить заказ, удалите её из корзины/)).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Отправить' })).toBeDisabled()
 
-    await staleLine.locator('.qty-input').fill('2')
-    await staleLine.locator('.qty-input').press('Enter')
+    await expect(staleLine.locator('.cart-item-quantity')).toHaveText('Количество · 2')
+    await expect(staleLine.locator('.qty-controls, .cart-remove')).toHaveCount(0)
+    await expect(staleLine.getByRole('button')).toHaveText(['Выбрать другой вариант', 'Удалить из корзины'])
     api.setMenuCategories(currentMenu(false))
     const replaceButton = warning.getByRole('button', { name: 'Выбрать другой вариант для позиции Кальян' })
     await replaceButton.click()
@@ -30037,7 +30157,7 @@ for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
     const api = await mockGuestApi(page, { restoreContext: buildRestoreContext({ tabId: 121 }),
       tabs: [personal, { ...personal, id: 88, type: 'SHARED', ownerUserId: 555 }] })
     await mockVenueShiftExtensionApi(page, { role })
-    const roles = await mockHomeRoles(page, { role })
+    const roles = await mockHomeRoles(page, { role, platform: role === 'OWNER' })
     page.on('dialog', dialog => dialog.accept())
     const changes: string[] = []
     page.on('request', req => {
@@ -30058,12 +30178,45 @@ for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
     await openGuestCartAccounts(page)
     await page.getByRole('combobox', { name: 'Выберите счёт' }).selectOption('88')
     await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(88)
+    const guest = modes.getByRole('button', { name: 'Гость', exact: true })
+    await expect(guest).toHaveAttribute('aria-pressed', 'true')
+    await expect(guest).toBeDisabled()
+    await expect(work).toHaveAttribute('aria-pressed', 'false')
+    await checkGuestMobileLayout(page, `modes-${role}`, async () => {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+      await expect(modes).toBeInViewport({ ratio: 1 })
+      expect(await modes.getByRole('button').evaluateAll(buttons => {
+        const rects = buttons.map(button => button.getBoundingClientRect())
+        return rects.every(({ top, height, left, width }, index) =>
+          height >= 44 && top === rects[0].top &&
+          buttons[index].contains(document.elementFromPoint(left + width / 2, top + height / 2))
+        )
+      })).toBe(true)
+    })
     const before = api.getPreviewRequests().length
     await work.click()
     await expect(page.locator('.venue-shell')).toBeVisible()
     await expect(page).toHaveURL(/entry=venue/)
     expect(page.url()).not.toMatch(/tableToken|table_token|tableSessionId|tabId/)
-    await modes.getByRole('button', { name: 'Гость', exact: true }).click()
+    await expect(work).toHaveAttribute('aria-pressed', 'true')
+    await expect(guest).toBeEnabled()
+    if (role === 'OWNER') {
+      await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Ещё' }).click()
+      await checkGuestMobileLayout(page, 'return', async () => {
+        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+        await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+        await expect(guest).toBeInViewport({ ratio: 1 })
+        await expect(work).toBeDisabled()
+        await expect(modes).toHaveCount(1)
+        await expect(guest).toBeEnabled()
+        expect(await guest.evaluate(button => {
+          const { x, y, width, height } = button.getBoundingClientRect()
+          return button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+        })).toBe(true)
+      })
+    }
+    await guest.click()
     await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
     await cart.click()
     await expect(page.locator('.cart-accounts summary')).toContainText('Общий счёт')
@@ -31039,7 +31192,14 @@ test('guest experience catalog promotions, history categories and loyalty use se
   await page.getByRole('button', { name: 'Бронирования' }).click()
   await expect(page.getByText('Бронь №12')).toBeVisible()
   await expect(page.getByText(/Не пришли/)).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('guest-history-390.png') })
+  await checkGuestMobileLayout(page, 'history', async () => {
+    const tabs = page.getByRole('group', { name: 'Раздел истории' }).getByRole('button')
+    await expect(tabs).toHaveText(['Бронирования', 'Посещения', 'Заказы'])
+    await expect(tabs.first()).toHaveAttribute('aria-pressed', 'true')
+    const boxes = await tabs.evaluateAll(elements => elements.map(el => el.getBoundingClientRect().toJSON()))
+    expect(new Set(boxes.map(box => box.top)).size).toBe(1)
+    expect(boxes.every(box => box.height >= 44 && box.height < 50)).toBe(true)
+  })
   const ordersRequest = page.waitForRequest(request => request.url().includes('/visits?') && request.url().includes('withOrders=true'))
   await page.getByRole('button', { name: 'Заказы' }).click()
   await ordersRequest
@@ -32146,7 +32306,7 @@ test('menu content stale removed options never add a replacement as an ordinary 
     const api = await mockGuestApi(page, {
       menuCategories: currentMenu(true),
       cartPreviewResponseResolver: (request) => {
-        const staleLine = request.items.find((line) => line.selectedOptionId === 301)
+        const staleLine = request.items.find((line) => line.selectedOptionId === 301 && line.qty === 2)
         if (!staleLine) {
           return { preview: buildStaleRecoveryPreview(request) }
         }
@@ -32182,6 +32342,8 @@ test('menu content stale removed options never add a replacement as an ordinary 
     await page.getByRole('button', { name: 'Корзина (1)' }).click()
 
     const staleLine = page.locator('.cart-item').filter({ hasText: 'Вариант: Ягодный' })
+    await staleLine.locator('.qty-input').fill('2')
+    await staleLine.locator('.qty-input').press('Enter')
     const warning = staleLine.locator('.cart-line-warning')
     await expect(warning).toContainText(scenario.copy)
     await expect(warning).toContainText('Выберите другой вариант или удалите позицию из корзины.')
@@ -32189,8 +32351,9 @@ test('menu content stale removed options never add a replacement as an ordinary 
     await expect(warning.getByText(/Чтобы продолжить заказ, удалите её из корзины/)).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Отправить' })).toBeDisabled()
 
-    await staleLine.locator('.qty-input').fill('2')
-    await staleLine.locator('.qty-input').press('Enter')
+    await expect(staleLine.locator('.cart-item-quantity')).toHaveText('Количество · 2')
+    await expect(staleLine.locator('.qty-controls, .cart-remove')).toHaveCount(0)
+    await expect(staleLine.getByRole('button')).toHaveText(['Выбрать другой вариант', 'Удалить из корзины'])
     api.setMenuCategories(currentMenu(false))
     const replaceButton = warning.getByRole('button', { name: 'Выбрать другой вариант для позиции Кальян' })
     await replaceButton.click()
@@ -32198,7 +32361,7 @@ test('menu content stale removed options never add a replacement as an ordinary 
     await expect(page.getByText('Для этой позиции сейчас нет доступных вариантов.')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Добавить в корзину', exact: true })).toHaveCount(0)
     await page.getByRole('dialog').getByRole('button', { name: 'Закрыть' }).click()
-    await expect(page.locator('.cart-item').filter({ hasText: 'Вариант: Ягодный' }).locator('.qty-input')).toHaveValue('2')
+    await expect(staleLine.locator('.cart-item-quantity')).toHaveText('Количество · 2')
     await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeDisabled()
 })
 

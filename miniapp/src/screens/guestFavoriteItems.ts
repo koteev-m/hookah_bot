@@ -59,7 +59,7 @@ export function mountGuestFavoriteItems(
       el('p', { text: item.venueName }),
       el('p', { className: 'menu-item-price', text: formatPrice(item.priceMinor, item.currency) }))
     const open = el('button', { className: 'button-secondary button-small', text: 'Открыть в меню' })
-    const remove = el('button', { className: 'button-secondary button-small', text: 'Убрать из избранного' })
+    const remove = el('button', { className: 'button-secondary button-small guest-favorite-remove', text: 'Убрать из избранного' })
     open.type = remove.type = 'button'
     open.onclick = () => { if (isCurrent()) onOpenItem(item) }
     remove.onclick = () => void removeItem(item.itemId, card)

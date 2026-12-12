@@ -312,6 +312,8 @@ MUST:
   available work surface opens directly; multiple work surfaces require a choice. Roles and the
   active visit are checked again on a mode change. Explicit venue and table payloads enter Guest.
   An active visit defaults to Guest but permits an explicit switch to an authorized work surface.
+  During that visit the mode selector stays visible while scrolling in Guest and after switching
+  to work. It marks the active mode and only offers roles verified for the current user.
   Switching never ends the visit, submits a cart or changes a bill. Return restores the verified
   participation and rechecks the selected bill. Unsaved cart edits must be resolved before leaving.
   A stored guest browsing choice alone does not select Guest for a work-role launch.

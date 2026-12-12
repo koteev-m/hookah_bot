@@ -171,9 +171,10 @@ does not expand the broader menu constructor, media/top-list or permission-parit
   original name and the retained option name even if the menu cache changes. Legacy lines without
   a reliable label use a generic reference and row number. Labels never enter preview, submit or
   idempotency keys. Foreign venue/item/option ownership stays generic `INVALID_INPUT`.
-- Item recovery is `Вернуться в меню` plus line-scoped removal because no safe in-place item
-  replacement engine exists. Option recovery reuses the current option picker; removed/unavailable
-  options are absent, and quantity/note survive a valid replacement.
+- An unavailable line shows its saved quantity without an editor or a second remove control.
+  `Удалить из корзины` stays in the cart. For items, `Удалить и выбрать другую` removes only that
+  line and opens the menu after recalculation. For options, `Выбрать другой вариант` opens the
+  current picker and retains quantity and note. Normal controls return after successful validation.
 - Suggested replacements are future/optional and must not silently substitute an item or option.
 - Executable promotions use the same server-owned item/option availability and current-price
   validation at preview and submit. A selected option may affect the eligible line amount, but it
