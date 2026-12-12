@@ -32,7 +32,10 @@ import {
   type CartGiftDecisionScope,
   type CartLine
 } from '../shared/state/cartStore'
-import { chooseGuestTab, getSelectedGuestTabId, setSelectedGuestTabId } from '../shared/state/guestTabSelection'
+import {
+  chooseGuestTab, getSelectedGuestTabId, guestWritableTabs, readGuestSharedCreation, rememberGuestSharedCreation,
+  setSelectedGuestTabId
+} from '../shared/state/guestTabSelection'
 import { getItemMeta } from '../shared/state/itemCache'
 import { getTableContext, subscribe as subscribeTable } from '../shared/state/tableContext'
 import { getTelegramContext } from '../shared/telegram'
@@ -43,6 +46,7 @@ import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
 import { formatGuestTabLabel } from '../shared/utils/guestTabLabels'
+import { guestCartLinePrice } from '../shared/utils/guestCartPricing'
 
 const MAX_ITEMS = 50
 const MAX_ITEM_QTY = 50
@@ -85,6 +89,7 @@ type CartRefs = {
   tabSelector: HTMLSelectElement
   tabDisclosure: HTMLDetailsElement
   tabSummary: HTMLElement
+  checkoutAccount: HTMLElement
   tabMessage: HTMLParagraphElement
   personalButton: HTMLButtonElement
   createSharedButton: HTMLButtonElement
@@ -166,6 +171,7 @@ function buildCartDom(root: HTMLDivElement): CartRefs {
   tabSelector.hidden = true
   const tabMessage = el('p', { className: 'cart-message', text: '' })
   tabMessage.hidden = true
+  tabMessage.setAttribute('role', 'status')
   const personalButton = el('button', { className: 'button-secondary', text: 'Открыть личный счёт' }) as HTMLButtonElement
   const createSharedButton = el('button', { className: 'button-secondary', text: 'Создать общий счёт' }) as HTMLButtonElement
   const joinRow = el('div', { className: 'cart-join-row' })
@@ -208,12 +214,14 @@ function buildCartDom(root: HTMLDivElement): CartRefs {
   const submitErrorDetails = el('div')
   append(submitError, submitErrorTitle, submitErrorMessage, submitErrorActions, submitErrorDetails)
   const sendButton = el('button', { text: 'Отправить' }) as HTMLButtonElement
+  const checkoutAccount = el('p', { className: 'cart-summary', text: '' })
+  checkoutAccount.hidden = true
   const disabledReason = el('p', { className: 'disabled-reason', text: '' })
   disabledReason.hidden = true
   const chatMessage = el('p', { className: 'cart-chat-message', text: '' })
   chatMessage.hidden = true
   const chatButton = el('button', { className: 'button-secondary', text: 'Оформить в чате' }) as HTMLButtonElement
-  append(actionCard, message, submitError, sendButton, disabledReason, chatMessage, chatButton)
+  append(actionCard, message, submitError, checkoutAccount, sendButton, disabledReason, chatMessage, chatButton)
   append(wrapper, header, items, tabCard, previewCard, commentCard, actionCard)
   root.replaceChildren(wrapper)
 
@@ -239,6 +247,7 @@ function buildCartDom(root: HTMLDivElement): CartRefs {
     tabSelector,
     tabDisclosure,
     tabSummary,
+    checkoutAccount,
     tabMessage,
     personalButton,
     createSharedButton,
@@ -363,17 +372,8 @@ function formatItemPrice(itemId: number): string | null {
 }
 
 function formatCartLinePrice(line: CartLine): string | null {
-  const meta = getItemMeta(line.itemId)
-  if (!meta) {
-    return null
-  }
-  const optionDelta =
-    line.priceDeltaMinor ??
-    (line.selectedOptionId != null
-      ? meta.options?.find((option) => option.id === line.selectedOptionId)?.priceDeltaMinor
-      : null) ??
-    0
-  return formatPrice(meta.priceMinor + optionDelta, meta.currency)
+  const price = guestCartLinePrice(line)
+  return price ? formatPrice(price.amountMinor, price.currency) : null
 }
 
 function formatCartLineOptionName(line: CartLine): string | null {
@@ -751,18 +751,12 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
   }
 
-  const getSelectedTab = () =>
-    tabState.tabs.find(
-      (tab) =>
-        tab.id === tabState.selectedTabId &&
-        tab.status === 'ACTIVE' &&
-        tab.tableSessionId === tableSnapshot.tableSessionId
-    ) ?? null
+  const getActiveTabs = () => guestWritableTabs(tabState.tabs, tableSnapshot.tableSessionId)
 
-  const getActiveTabs = () => tabState.tabs.filter((tab) => tab.status === 'ACTIVE')
+  const getSelectedTab = () => getActiveTabs().find(tab => tab.id === tabState.selectedTabId) ?? null
 
   const isOwnerSharedTab = (tab: GuestTabDto | null): tab is GuestTabDto => {
-    if (!tab || tab.type !== 'SHARED' || tab.status !== 'ACTIVE') {
+    if (!tab || tab.type !== 'SHARED' || tab.status !== 'ACTIVE' || tab.canAddItems === false) {
       return false
     }
     if (currentTelegramUserId == null) {
@@ -836,9 +830,11 @@ export function renderCartScreen(options: CartScreenOptions) {
     refs.tabSummary.textContent = selectedTab
       ? formatGuestTabLabel(selectedTab, activeTabs)
       : tabState.loading ? 'Загрузка…' : 'Счёт не выбран'
+    refs.checkoutAccount.textContent = selectedTab ? `Счёт: ${formatGuestTabLabel(selectedTab, activeTabs)}` : ''
+    refs.checkoutAccount.hidden = !selectedTab || !cartSnapshot.items.size
     refs.tabSelector.hidden = !needsChoice && activeTabs.length <= 1
     refs.tabSelector.disabled = tabState.loading || tabState.creatingTab || tabState.joining || !activeTabs.length
-    refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || activeTabs.some((tab) => tab.type === 'PERSONAL')
+    refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || tabState.tabs.some(tab => tab.type === 'PERSONAL' && tab.status === 'ACTIVE' && tab.tableSessionId === tableSnapshot.tableSessionId)
     refs.personalButton.disabled = tabState.loading || tabState.creatingTab || tabState.joining
     refs.createSharedButton.disabled = tabState.loading || tabState.creatingTab || tabState.joining || !isTableReady()
     refs.joinTokenInput.hidden = !isJoinMode
@@ -859,14 +855,14 @@ export function renderCartScreen(options: CartScreenOptions) {
 
   const syncDefaultTabSelection = () => {
     const sessionId = tableSnapshot.tableSessionId
-    const selected = chooseGuestTab(tabState.tabs, sessionId)
+    const selected = chooseGuestTab(tabState.tabs, sessionId, 'checkout')
     // A saved draft can resume a known personal bill without guessing its account after reload.
     const rememberDefault = selected?.type === 'PERSONAL' && getSelectedGuestTabId(sessionId) === null
     setSelectedTabId(selected?.id ?? null, rememberDefault)
     if (!selected && getActiveTabs().length) refs.tabDisclosure.open = true
   }
 
-  const reloadTabs = async () => {
+  const reloadTabs = async (failedPreview?: { tabId: number; fingerprint: string; message: string }) => {
     loadedTabsSession = null
     if (tableSnapshot.status !== 'resolved' || !tableSnapshot.tableSessionId) {
       tabState.tabs = []
@@ -906,8 +902,13 @@ export function renderCartScreen(options: CartScreenOptions) {
     loadedTabsSession = tableSessionId
     tabState.tabs = result.data.tabs
     syncDefaultTabSelection()
+    if (failedPreview && tabState.selectedTabId === failedPreview.tabId) {
+      previewFingerprint = failedPreview.fingerprint
+      previewFailed = true
+      previewMessage = failedPreview.message
+    }
     const unavailable = tabState.selectedTabId === null && getSelectedGuestTabId(tableSessionId) !== null
-    setTabMessage(unavailable ? 'Выбранный счёт недоступен. Выберите другой счёт для заказа.' : '', 'error')
+    setTabMessage(unavailable ? 'Выбранный счёт недоступен. Корзина сохранена. Выберите другой счёт для заказа.' : '', 'error')
     updateSubmitState()
     if (pendingJoinToken && !initialTabsLoadedForSession.has(tableSessionId)) {
       initialTabsLoadedForSession.add(tableSessionId)
@@ -1338,6 +1339,15 @@ export function renderCartScreen(options: CartScreenOptions) {
         renderCartPreview()
         return
       }
+      const billConflict = result.error.status === 409 && result.error.code === 'ACCOUNTING_CONFLICT'
+      if (billConflict || code === ApiErrorCodes.FORBIDDEN) {
+        await reloadTabs({
+          tabId, fingerprint,
+          message: billConflict ? 'Нельзя добавить позиции на выбранный счёт. Выберите другой счёт или обратитесь к сотруднику.'
+            : 'Не удалось подтвердить доступ к счёту. Повторите расчёт.'
+        })
+        return
+      }
       if (applyMenuSelectionError(result.error)) {
         updateSubmitState()
         finishItemMenuRecovery(fingerprint)
@@ -1487,7 +1497,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       previewTimer !== null ||
       hasUnresolvedMenuSelections ||
       giftDecisionRequired(previewData)
-    refs.chatButton.disabled = !!pending || !!storageHint || isSubmitting || isChatSending || !hasItems || !tableReady || hasUnresolvedMenuSelections
+    refs.chatButton.disabled = !!pending || !!storageHint || isSubmitting || isChatSending || !hasItems || !tableReady || hasUnresolvedMenuSelections || !selectedTab
     updateTabsUi()
   }
 
@@ -1831,10 +1841,11 @@ export function renderCartScreen(options: CartScreenOptions) {
     const submitted = result.ok && (result.data.submitted ?? (result.data.orderId != null && result.data.batchId != null))
     // Only a committed outcome releases this reservation. Ordinary conflicts can still be retried.
     const tabDenied = !result.ok && result.error.status === 403 && normalizeErrorCode(result.error) === ApiErrorCodes.ORDER_BATCH_TAB_ACCESS_DENIED
+    const billConflict = !result.ok && result.error.status === 409 && result.error.code === 'ACCOUNTING_CONFLICT'
     const details = !result.ok ? result.error.details : null
     const closed = result.ok
       ? result.data.operationClosed === true
-      : tabDenied || (details != null && typeof details === 'object' &&
+      : tabDenied || billConflict || (details != null && typeof details === 'object' &&
           'operationClosed' in details && details.operationClosed === true)
     if (submitted || closed) {
       try { await finishCheckout(operation, submitted) } catch {
@@ -1864,9 +1875,12 @@ export function renderCartScreen(options: CartScreenOptions) {
     isSubmitting = false
     submitAbort = null
     if (!result.ok) {
-      if (tabDenied) {
+      if (tabDenied || billConflict) {
         await reloadTabs()
-        setMessage('Доступ к счёту изменился. Выберите другой доступный счёт.')
+        if (getSelectedTab()) {
+          setMessage('Нельзя добавить позиции на выбранный счёт. Выберите другой счёт или обратитесь к сотруднику.')
+          refs.tabDisclosure.open = true
+        }
         updateSubmitState()
         return
       }
@@ -2000,13 +2014,26 @@ export function renderCartScreen(options: CartScreenOptions) {
     setSharedInvite(null)
     updateSubmitState()
     const deps = buildApiDeps(isDebug)
-    const createTab = personal ? guestOpenPersonalTab : guestCreateSharedTab
-    const result = await createTab(
-      backendUrl,
-      { tableSessionId: sessionId, expectedVisitGeneration: generation },
-      deps,
-      controller.signal
-    )
+    const participation = { tableSessionId: sessionId, expectedVisitGeneration: generation }
+    const isCurrent = () => !disposed && !controller.signal.aborted && tabActionAbort === controller &&
+      tableSnapshot.tableSessionId === sessionId && tableSnapshot.visitGeneration === generation &&
+      currentTelegramUserId === getTelegramContext().telegramUserId
+    const createShared = async () => {
+      const attempt = readGuestSharedCreation(sessionId) ?? generateIdempotencyKey()
+      rememberGuestSharedCreation(sessionId, attempt)
+      if (attempt !== 'legacy') {
+        const result = await guestCreateSharedTab(backendUrl, { ...participation, requestId: attempt }, deps, controller.signal)
+        // Explicit keyed creation requires a physical seating. The previous QR flow can still open one shared bill.
+        if (result.ok || result.error.status !== 404 || result.error.code !== ApiErrorCodes.NOT_FOUND || !isCurrent()) {
+          return result
+        }
+        rememberGuestSharedCreation(sessionId, 'legacy')
+      }
+      return guestCreateSharedTab(backendUrl, participation, deps, controller.signal)
+    }
+    const result = personal
+      ? await guestOpenPersonalTab(backendUrl, participation, deps, controller.signal)
+      : await createShared()
     if (disposed) {
       return
     }
@@ -2049,10 +2076,28 @@ export function renderCartScreen(options: CartScreenOptions) {
       updateSubmitState()
       return
     }
-    setSelectedTabId(result.data.tab.id)
+    const shared = result.data.tab
+    if (shared.type !== 'SHARED' || shared.ownerUserId !== currentTelegramUserId ||
+        !isCurrent() || shared.tableSessionId !== sessionId || shared.id <= 0) {
+      tabState.creatingTab = false
+      tabActionAbort = null
+      setTabMessage('Не удалось подтвердить общий счёт.', 'error')
+      updateSubmitState()
+      return
+    }
+    rememberGuestSharedCreation(sessionId, null)
+    tabState.tabs = [...tabState.tabs.filter(tab => tab.id !== shared.id), shared]
+    if (!getActiveTabs().some(tab => tab.id === shared.id)) {
+      tabState.creatingTab = false
+      tabActionAbort = null
+      setTabMessage('Этот общий счёт уже недоступен для новых позиций.', 'error')
+      updateSubmitState()
+      return
+    }
+    setSelectedTabId(shared.id)
     const inviteResult = await guestCreateTabInvite(
       backendUrl,
-      result.data.tab.id,
+      shared.id,
       { tableSessionId: sessionId, expectedVisitGeneration: generation },
       deps,
       controller.signal

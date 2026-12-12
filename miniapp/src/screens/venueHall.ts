@@ -9,6 +9,7 @@ import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/booki
 import { parsePositiveInt } from '../shared/parse'
 import { hallWorkspaceBack, hallWorkspaceHref, readHallWorkspace } from './venueHallWorkspace'
 import { renderVenueStaffOrder } from './venueStaffOrder'
+import { renderVenueVisitBills } from './venueVisitBills'
 import { formatPrice } from '../shared/ui/price'
 
 type Options = { root: HTMLDivElement | null; backendUrl: string; venueId: number; access: VenueAccessDto; userId: number | null; mode?: 'work' | 'settings' | 'rules' | 'bookings' }
@@ -88,6 +89,7 @@ export function renderVenueHall(options: Options) {
   let filePreviewUrl: string | null = null
   let busy = false
   let disposeStaffOrder: (() => void) | null = null
+  let disposeVisitBills: (() => void) | null = null
   let loadVersion = 0
   let planDispose = () => undefined as void
   let view: 'list' | 'plan' = query.get('view') === 'plan' ? 'plan' : 'list'
@@ -156,6 +158,7 @@ export function renderVenueHall(options: Options) {
 
   function revokeAccess() {
     disposeStaffOrder?.()
+    disposeVisitBills?.()
     revoked = true; ++loadVersion; state = null; draft = { values: {} }
     if (key) sessionStorage.removeItem(key)
     if (mode === 'settings') header.after(status, conflictNotice)
@@ -1089,9 +1092,10 @@ export function renderVenueHall(options: Options) {
     return `#/orders/${id}?${orderContext(visit, table)}`
   }
 
-  function composerHref(visit: OperationalVisit, table?: HallTable) {
+  function composerHref(visit: OperationalVisit, table?: HallTable, tabId?: number) {
     const parameters = new URLSearchParams(hallWorkspaceHref(query, venueId, 'order', table?.id).split('?')[1])
     parameters.set('workVisitId', String(visit.id))
+    if (tabId != null) parameters.set('tabId', String(tabId))
     return `#/hall?${parameters}`
   }
 
@@ -1101,7 +1105,9 @@ export function renderVenueHall(options: Options) {
     const table = current.tables.find(candidate => candidate.id === workspace.tableId)
     const visit = current.visits?.find(candidate => table ? candidate.id === table.seating?.visitId : candidate.id === workspace.visitId)
     disposeStaffOrder?.()
+    disposeVisitBills?.()
     disposeStaffOrder = null
+    disposeVisitBills = null
     if (workspace.work === 'seat') {
       if (access.permissions.includes('SEATING_OPERATE')) {
         content.classList.add('venue-work-seating')
@@ -1118,6 +1124,7 @@ export function renderVenueHall(options: Options) {
         return
       }
       disposeStaffOrder = renderVenueStaffOrder({ root: content, backendUrl, venueId, userId, visit, table: table ?? null,
+        requestedTabId: parsePositiveInt(query.get('tabId')) ?? undefined,
         onSaved: id => {
           window.location.hash = table
             ? `${hallWorkspaceHref(query, venueId, 'table', table.id)}&workVisitId=${visit.id}&savedOrderId=${id}`
@@ -1163,11 +1170,13 @@ export function renderVenueHall(options: Options) {
       card.append(bookingLink)
     }
     const orderId = visit?.activeOrderId ?? visit?.latestClosedOrderId
+    let legacyCheckout: HTMLAnchorElement | undefined
     if (visit && orderId && access.permissions.includes('ORDER_QUEUE_VIEW')) {
       const details = el('a', { className: 'button-secondary', text: 'Подробности заказа' })
       details.href = orderHref(orderId, visit, table)
       const calculation = el('a', { className: 'button-secondary', text: 'К расчёту' })
       calculation.href = `${details.href}&settlement=1`
+      legacyCheckout = calculation
       const order = el('section', { className: 'card venue-work-order-summary' })
       const data = el('div')
       append(order, data, details, calculation)
@@ -1193,6 +1202,13 @@ export function renderVenueHall(options: Options) {
       const calls = el('a', { text: 'Открыть активные вызовы' })
       calls.href = `#/calls?callId=${visit.activeCallIds[0]}&callVenue=${venueId}&${orderContext(visit, table)}`
       card.append(calls)
+    }
+    if (visit?.seating && userId != null && access.permissions.includes('SEATING_OPERATE')) {
+      disposeVisitBills = renderVenueVisitBills(card, { backendUrl, venueId, userId, visitId: visit.id,
+        tableSessionId: visit.seating.tableSessionId, orderId: orderId ?? null, activeOrderId: visit.activeOrderId,
+        canReadAccounting: ['OWNER', 'MANAGER', 'STAFF'].includes(access.role) && access.permissions.includes('ORDER_QUEUE_VIEW'),
+        setSeparateCheckout: separate => { if (legacyCheckout) legacyCheckout.hidden = separate },
+        addHref: access.permissions.includes('ORDER_STATUS_UPDATE') ? tabId => composerHref(visit, table, tabId) : null })
     }
     const more = el('details', { className: 'venue-work-table-actions' })
     more.append(el('summary', { text: 'Ещё по этому столу' }))
@@ -1626,6 +1642,7 @@ export function renderVenueHall(options: Options) {
     disposed = true
     if (workspace) root.classList.remove('venue-hall-workspace')
     disposeStaffOrder?.()
+    disposeVisitBills?.()
     controller.abort()
     planDispose()
     if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl)

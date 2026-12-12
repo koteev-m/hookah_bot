@@ -4,6 +4,7 @@ export function formatGuestTabLabel(tab: GuestTabDto, tabs: GuestTabDto[] = []):
   if (tab.type === 'PERSONAL') {
     return 'Личный счёт'
   }
+  if (tab.label?.trim()) return tab.label.trim()
   const sharedTabs = tabs.filter((candidate) => candidate.type === 'SHARED' && candidate.status === 'ACTIVE')
   if (sharedTabs.length <= 1) {
     return 'Общий счёт'

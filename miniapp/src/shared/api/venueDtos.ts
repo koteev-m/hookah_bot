@@ -1332,3 +1332,11 @@ export type VenueNotificationSettingsDto = {
   staffCalls: boolean
   cancellations: boolean
 }
+
+export type VenueVisitTabDto = {
+  tabId: number
+  type: 'PERSONAL' | 'SHARED' | 'ANONYMOUS'
+  label: string
+  status: string
+  canAddItems: boolean
+}

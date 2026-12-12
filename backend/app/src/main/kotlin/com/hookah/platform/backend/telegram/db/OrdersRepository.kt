@@ -5,6 +5,7 @@ import com.hookah.platform.backend.analytics.AnalyticsEventRecord
 import com.hookah.platform.backend.analytics.AnalyticsEventRepository
 import com.hookah.platform.backend.analytics.analyticsCorrelationPayload
 import com.hookah.platform.backend.analytics.batchCreationContract
+import com.hookah.platform.backend.api.AccountingConflictException
 import com.hookah.platform.backend.api.CartMenuSelectionIssue
 import com.hookah.platform.backend.api.CartMenuSelectionKind
 import com.hookah.platform.backend.api.CartMenuSelectionReason
@@ -2364,13 +2365,25 @@ class OrdersRepository(
             }
         }
 
+    private fun requireWritableGuestBill(
+        connection: Connection,
+        orderId: Long,
+        tabId: Long,
+    ) {
+        try {
+            connection.requireWritableBill(orderId, tabId)
+        } catch (_: AccountingConflictException) {
+            throw AccountingConflictException("Этот счёт сейчас недоступен для заказа.")
+        }
+    }
+
     private fun insertOrderBatch(
         connection: Connection,
         orderId: Long,
         tabId: Long,
         comment: String?,
     ): Long {
-        connection.requireWritableBill(orderId, tabId)
+        requireWritableGuestBill(connection, orderId, tabId)
         val sql =
             """
             INSERT INTO order_batches (order_id, tab_id, author_user_id, source, status, guest_comment, status_history_complete)
@@ -2871,7 +2884,7 @@ class OrdersRepository(
                                 }
                                 checkActiveParticipation(connection, userId, tableSessionId, expectedVisitGeneration)
                                 findActiveOrderId(connection, tableSessionId)?.let { orderId ->
-                                    connection.requireWritableBill(orderId, tabId)
+                                    requireWritableGuestBill(connection, orderId, tabId)
                                 }
                             }
                             validateCartMenuSelections(connection, venueId, items)

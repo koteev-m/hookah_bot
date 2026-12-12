@@ -1966,6 +1966,7 @@ for (const startsWithBooking of [false, true]) test(
       isAvailable: true, options: [{ id: 8, name: 'Большой чайник', priceDeltaMinor: 1000, isAvailable: true }] }] },
     { id: 2, name: 'Десерты', items: [{ id: 22, name: 'Чизкейк', currency: 'RUB', priceMinor: 38000, isAvailable: false, options: [] }] }
   ] } }))
+  await page.route('**/api/venue/visits/42/tabs?venueId=1', route => route.fulfill({ json: { tabs: [] } }))
   let closed = false
   const settledSale: AccountingSale = {
     ...accountingWire.created.sales[0], id: 'order:71', orderId: 71, displayNumber: 45, source: 'STAFF',

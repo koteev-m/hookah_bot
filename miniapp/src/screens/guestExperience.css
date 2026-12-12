@@ -310,6 +310,24 @@ body:has(.guest-shell) .toast { bottom: calc(4.5rem + max(env(safe-area-inset-bo
 .guest-shell .table-actions:empty { display: none; }
 .guest-table-venue-details { display: grid; gap: .75rem; margin-top: 1rem; }
 .guest-table-venue-info { display: grid; gap: .75rem; }
-.guest-nav.guest-nav-with-cart { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.guest-nav.guest-nav-with-cart {
+  grid-template-columns: minmax(0, 1.15fr) minmax(44px, .68fr) minmax(44px, .75fr) minmax(0, 1fr) minmax(0, 1.14fr);
+}
+.guest-nav-with-cart button { overflow-wrap: normal; }
 .guest-nav-with-cart [data-action="cart"] { color: var(--guest-on-accent); background: var(--guest-accent); }
 .guest-shell:has(.guest-nav-with-cart) { scroll-padding-bottom: calc(4.5rem + var(--guest-safe-bottom)); }
+
+.guest-shell .guest-menu-cart:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  min-height: 44px;
+  width: 100%;
+  padding: .6rem .85rem;
+  margin-block: .5rem;
+  text-align: start;
+}
+
+.guest-menu-cart span:first-child { flex-shrink: 0; }
+.guest-menu-cart-estimate { text-align: end; font-weight: 500; }

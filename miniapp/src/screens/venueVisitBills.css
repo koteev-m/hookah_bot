@@ -1,0 +1,78 @@
+.venue-visit-bills,
+.venue-visit-bill-cards,
+.venue-visit-bill-create {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.venue-visit-bills h4,
+.venue-visit-bill h5,
+.venue-visit-bill-create h5,
+.venue-visit-bill p {
+  margin: 0;
+}
+
+.venue-visit-bill-cards > .venue-visit-bill {
+  display: grid;
+  margin: 0;
+  padding: .65rem;
+  gap: .5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.venue-visit-bill .accounting-payment-form {
+  margin: 0;
+}
+
+.venue-visit-bill .accounting-totals {
+  margin: 0;
+}
+
+.venue-visit-bill-payment {
+  padding-block: 0.4rem;
+}
+
+.venue-visit-bill-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .25rem .65rem;
+}
+
+.venue-visit-bill-balances {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .4rem;
+  margin: 0;
+}
+
+.venue-visit-bill-balances dt { color: var(--app-muted); }
+.venue-visit-bill-balances dd { margin: 0; font-weight: 700; }
+
+.venue-visit-bill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+
+.venue-visit-bill-actions:empty { display: none; }
+
+.venue-visit-bill-actions > :is(a, button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding-inline: .65rem;
+  text-align: center;
+}
+
+.venue-staff-order-target select {
+  width: 100%;
+}
+
+:is(.venue-visit-bills, .venue-staff-catalog) .venue-work-filters::after {
+  content: none;
+}

@@ -326,6 +326,8 @@ export type GuestTabDto = {
   type: string
   ownerUserId?: number | null
   status: string
+  label?: string | null
+  canAddItems?: boolean
 }
 
 export type GuestTabsResponse = {
@@ -339,6 +341,8 @@ export type GuestTabResponse = {
 export type CreateSharedTabRequest = {
   expectedVisitGeneration: string
   tableSessionId: number
+  requestId?: string
+  label?: string | null
 }
 
 export type CreateTabInviteRequest = {

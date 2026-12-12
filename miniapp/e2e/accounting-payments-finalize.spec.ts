@@ -82,7 +82,14 @@ async function setup(page: Page, sales: AccountingSale[] = [], liveDir?: string)
         } else if (body.action === 'PAY' || body.action === 'PAY_SPLIT') {
           const sale = state.sales.find(s => s.id === body.saleId)!; sale.version++
           const parts = body.action === 'PAY_SPLIT' ? body.paymentComponents! : [{ method: body.paymentMethod!, amountMinor: body.amountMinor! }]
-          sale.payments.push(...parts.map(p => ({ ...p, id: body.action === 'PAY_SPLIT' ? `${body.requestId}:${p.method}` : body.requestId, recordedAt: new Date().toISOString(), voidReason: null }))); state = { ...report(state.sales), openedAt: state.openedAt }
+          sale.payments.push(...parts.map(p => ({ ...p, id: body.action === 'PAY_SPLIT' ? `${body.requestId}:${p.method}` : body.requestId, recordedAt: new Date().toISOString(), voidReason: null, tabId: body.tabId ?? null })))
+          const bill = sale.tabSettlements?.find(tab => tab.tabId === body.tabId)
+          if (bill) {
+            bill.paidMinor += parts.reduce((amount, part) => amount + part.amountMinor, 0)
+            bill.version += 1
+            bill.closed = bill.paidMinor === bill.payableMinor
+          }
+          state = { ...report(state.sales), openedAt: state.openedAt }
         } else if (body.action === 'CLOSE') { state.status = 'CLOSED'; state.closedAt = new Date().toISOString() }
       }
       if (body.action === 'CREATE' && loseCreate) { loseCreate = false; return route.abort('failed') }
@@ -98,6 +105,46 @@ async function setup(page: Page, sales: AccountingSale[] = [], liveDir?: string)
 const pay = (page: Page) => page.locator('.accounting-payment-form button[type=submit]')
 const open = async (page: Page) => openAccountingSale(page.locator('.accounting-sales button[data-sale-id]').first())
 const screenshot = (page: Page, info: { outputPath: (name: string) => string }, name: string) => page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true })
+
+test('repays only the reopened bill of a closed split order from the shift report', async ({ page }, info) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const order = makeSale('order:45', 90000)
+  Object.assign(order, { orderId: 45, displayNumber: 45, source: 'STAFF', originalPayableMinor: 105000 })
+  order.lines[0].tabId = 37
+  order.lines.push({ ...order.lines[0], id: 'other', tabId: 38, unitPriceMinor: 15000 })
+  order.tabSettlements = [
+    { tabId: 37, payableMinor: 90000, paidMinor: 70000, version: 4, closed: false, lineIds: [order.lines[0].id] },
+    { tabId: 38, payableMinor: 15000, paidMinor: 15000, version: 2, closed: true, lineIds: ['other'] }
+  ]
+  order.payments = [
+    { tabId: 37, id: 'part', method: 'CARD', amountMinor: 70000, recordedAt: order.createdAt, voidReason: null },
+    { tabId: 38, id: 'paid', method: 'CASH', amountMinor: 15000, recordedAt: order.createdAt, voidReason: null }
+  ]
+  const api = await setup(page, [order])
+  await open(page)
+  await expect(pay(page)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'К оплате счёта №38' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'К оплате счёта №37' }).click()
+  const amount = page.getByLabel('Получено, ₽')
+  await expect(amount).toHaveValue('200.00')
+  await expect(page.getByLabel('Частичная оплата', { exact: true })).toHaveCount(0)
+  await amount.fill('150')
+  await expect(page.getByLabel('Подтверждаю частичную оплату:', { exact: false })).toBeVisible()
+  await pay(page).click()
+  expect(api.commands).toHaveLength(0)
+  await amount.fill('200.00')
+  const screenshotDir = process.env.SPLIT_BILLS_VENUE_SCREENSHOTS
+  if (screenshotDir) {
+    await pay(page).scrollIntoViewIfNeeded()
+    await page.screenshot({ path: join(screenshotDir, `venue-${info.project.name}-reopened-bill.png`), scale: 'css' })
+  }
+  await pay(page).click()
+  await expect(page.getByText('Оплачено полностью', { exact: true })).toBeVisible()
+  expect(api.commands).toEqual([expect.objectContaining({
+    action: 'PAY', saleId: 'order:45', shiftId: 1, tabId: 37, expectedTabVersion: 4, amountMinor: 20000
+  })])
+  expect(api.state().sales[0].tabSettlements?.map(tab => tab.paidMinor)).toEqual([90000, 15000])
+})
 
 test('one digital sale keeps its identity through order additions and mixed partial settlement', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 })
