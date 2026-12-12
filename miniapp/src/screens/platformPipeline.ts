@@ -90,7 +90,11 @@ function venueSummary(card: HTMLElement, venue: PipelineVenue, jump: Jump) {
   const subscription = trial
     ? `${venue.trialExpired ? 'Пробный истёк' : venue.trialEnd ? 'Пробный до' : 'Пробный ·'} ${trialDate}`
     : subscriptionStatusLabel(venue.subscription)
-  fact('Подписка', subscription, venue.subscription === 'active' || (trial && venue.trialEnd && !venue.trialExpired) ? '' : 'gtm-warning')
+  const current = venue.subscription === 'active' || (trial && venue.trialEnd && !venue.trialExpired)
+  fact('Подписка', subscription, current ? '' : 'gtm-warning')
+  if (!current || venue.publication === 'SUSPENDED' || !venue.owners.length || venue.overdue || venue.reconcile) {
+    card.append(el('strong', { className: 'gtm-warning', text: 'Требует внимания' }))
+  }
   if (venue.confirmed) {
     fact('Счетов с оплатой', String(venue.confirmed), 'gtm-success')
     fact('Последняя оплата', formatBillingDate(venue.lastPaidAt))
@@ -236,8 +240,10 @@ export function renderPipeline(options: Options) {
     unlinked.textContent = `Одобрены без заведения · ${counts?.unlinked ?? '—'}`
     unlinked.setAttribute('aria-pressed', String(state.filter === 'unlinked'))
     hint.textContent = [
-      state.query ? `Поиск «${state.query}».` : '',
-      state.section === 'venues' ? 'Группы заведений могут пересекаться.' : ''
+      state.query ? `Все счётчики — по результатам поиска «${state.query}».` : '',
+      state.section === 'venues'
+        ? 'Одно заведение может входить в несколько групп.'
+        : 'Связанные заявки также учитываются в итогах по решениям.'
     ].filter(Boolean).join(' ')
   }
   function changePage(next?: number) {
