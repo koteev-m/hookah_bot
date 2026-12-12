@@ -12,6 +12,7 @@ import com.hookah.platform.backend.miniapp.venue.resolveVenueRole
 import com.hookah.platform.backend.promotions.validatePromotionPeriod
 import com.hookah.platform.backend.telegram.db.GiftWithItemRewardInput
 import com.hookah.platform.backend.telegram.db.HappyHoursRuleTargetInput
+import com.hookah.platform.backend.telegram.db.LoyaltyRepository
 import com.hookah.platform.backend.telegram.db.PromotionConfigurationActor
 import com.hookah.platform.backend.telegram.db.PromotionRewardMode
 import com.hookah.platform.backend.telegram.db.PromotionRuleReward
@@ -27,8 +28,10 @@ import com.hookah.platform.backend.telegram.db.VenuePromotionRuleRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import com.hookah.platform.backend.telegram.db.VenuePromotionTemplateType
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.delete
@@ -51,10 +54,19 @@ private const val PROMOTION_TERMS_MAX_LENGTH = 1_000
 fun Route.venuePromotionRoutes(
     venueAccessRepository: VenueAccessRepository,
     venuePromotionRepository: VenuePromotionRepository,
+    loyaltyRepository: LoyaltyRepository,
     venueSettingsRepository: VenueSettingsRepository,
     venuePromotionRuleRepository: VenuePromotionRuleRepository? = null,
     venueMenuRepository: VenueMenuRepository? = null,
 ) {
+    get("/venue/{venueId}/loyalty") {
+        call.response.header(HttpHeaders.CacheControl, "private, no-store")
+        val userId = call.requireUserId()
+        val venueId = call.requireVenueId()
+        requirePromotionManagementAccess(venueAccessRepository, userId, venueId)
+        call.respond(loyaltyRepository.managementOverview(venueId, userId))
+    }
+
     route("/venue/{venueId}/promotions") {
         get {
             val userId = call.requireUserId()

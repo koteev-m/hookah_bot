@@ -3,7 +3,6 @@ import './style.css'
 import './theme.css'
 import { bindAppTheme } from './shared/ui/appTheme'
 import { mountHomeApp } from './screens/homeApp'
-import { mountGuestApp } from './screens/guestApp'
 import { mountPlatformApp } from './screens/platformApp'
 import { mountVenueApp } from './screens/venueApp'
 import { getBackendBaseUrl } from './shared/api/backend'
@@ -61,7 +60,7 @@ if (!mode || !['guest', 'venue', 'platform'].includes(mode) ||
     root,
     onReady: () => {
       dispose?.()
-      dispose = mountGuestApp({ root })
+      dispose = mountHomeApp({ root, backendUrl, directGuest: true })
     }
   })
 }

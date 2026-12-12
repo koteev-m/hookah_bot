@@ -24,6 +24,20 @@ revoked и Platform Owner без venue grant не получают management-п
 Dashboard остаётся read-only; только разрешённое точное открытие меняет cursor actor/thread.
 401/403 очищает ранее загруженные detail/list; поздний ответ disposed контекста не возвращает данные.
 
+## Booking reminder preference · HT-BOOKING-REMINDER-ROLLOUT-001
+
+`GET /api/venue/{venueId}/booking-settings/reminders` — Owner и Manager своего
+заведения, включая прежнюю роль ADMIN как Manager. Ответ `private, no-store`
+содержит настройку, разрешение сервиса и до пяти планов без контактов,
+сообщений, содержимого очереди и технических ошибок. Отдельные права очереди
+`BOOKING_VIEW` сохраняются. Staff и пользователи без действующей роли управления
+не получают доступ к настройке.
+
+`PUT` того же пути — только Owner. Транзакция блокирует строку заведения,
+проверяет членство и ревизию, сохраняет изменение и `BOOKING_REMINDERS_CHANGED`
+в аудите. Повтор того же значения не создаёт нового события. При конфликте
+ревизии или потере ответа клиент перечитывает состояние по действию пользователя.
+
 ## Analytics stage 2 API access
 
 | API | Allowed | Explicitly denied |
@@ -92,6 +106,10 @@ actor/time history or cancellation links in DTOs. Reads join the redemption's ac
 and recorded audit/operation facts; they never write financial data. Existing mutation permissions
 are unchanged. The general Guest loyalty list includes only that user's own APPLIED facts; no
 extra ordering, financial or venue authority is derived from a displayed program.
+
+`GET /api/venue/{venueId}/loyalty` is read-only for current OWNER/MANAGER of that venue.
+It returns program terms, aggregate reward facts and noncash expenses by currency. STAFF and
+Guest have no access. Individual actors and reasons remain confined to management order detail.
 
 ## Menu content scope — HT-MENU-DESCRIPTIONS-FEATURED-01-R1
 

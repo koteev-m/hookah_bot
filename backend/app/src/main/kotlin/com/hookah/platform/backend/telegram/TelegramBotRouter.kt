@@ -3670,7 +3670,8 @@ class TelegramBotRouter internal constructor(
                     "зависит от условий программы. После выдачи " +
                     "автоматического возврата нет.",
             )
-            append("\nПрогресс — после полной оплаты закрытого заказа; частичная оплата не учитывается.")
+            append("\nПосле выдачи нужна полная подтверждённая оплата этого счёта, частичная оплата не учитывается.")
+            append(" Другие счета могут оставаться открытыми.")
             append("\nБесплатная единица не участвует в новом накоплении.")
             if (progress.status != "ACTIVE") append("\nПрограмма временно недоступна. Накопления сохранены.")
             if (progress.legacyProgress > 0 || progress.legacyAvailable > 0) {
@@ -5579,7 +5580,7 @@ class TelegramBotRouter internal constructor(
         }
         val displayBooking = withEffectiveBookingDeadline(booking)
         val zoneId = resolveVenueZoneId(venueId)
-        scheduleBookingRemindersBestEffort(displayBooking.id, zoneId)
+        scheduleBookingRemindersBestEffort(booking, zoneId)
         if (booking.userId != null) {
             enqueueMessage(
                 booking.userId,
@@ -7817,13 +7818,14 @@ class TelegramBotRouter internal constructor(
     }
 
     private suspend fun scheduleBookingRemindersBestEffort(
-        bookingId: Long,
+        booking: com.hookah.platform.backend.miniapp.guest.db.BookingRecord,
         zoneId: ZoneId,
     ) {
         if (!bookingRemindersEnabled) return
         runCatching {
             guestBookingRepository.scheduleRemindersForBooking(
-                bookingId = bookingId,
+                bookingId = booking.id,
+                trigger = booking,
                 now = Instant.now(),
                 venueZoneId = zoneId,
             )
@@ -9278,9 +9280,8 @@ class TelegramBotRouter internal constructor(
                 append("Лояльность помогает гостям возвращаться. ")
                 append("Гость копит выданные и подтверждённо оплаченные кальяны, ")
                 append(
-                    "а бонус отображается в профиле. Требуются " +
-                        "закрытие заказа и полная оплата его учётной " +
-                        "продажи.\n\n",
+                    "а бонус отображается в профиле. Нужна полная оплата счёта с этими позициями. " +
+                        "Ждать расчёта других счетов не нужно.\n\n",
                 )
                 append("Гость копит только те кальяны, которые входят в условия программы. ")
                 append("Когда накопит нужное количество, в профиле появится бонус. ")
@@ -9340,9 +9341,8 @@ class TelegramBotRouter internal constructor(
                 append("🎁 Каждый N-й кальян\n\n")
                 append(buildVenueLoyaltyProgramSummary(program, earnTargets, rewardTargets))
                 append(
-                    "\n\nНачисление происходит после выдачи, " +
-                        "закрытия заказа и полной подтверждённой " +
-                        "оплаты его учётной продажи. ",
+                    "\n\nНачисление происходит после выдачи и полной подтверждённой оплаты конкретного счёта. " +
+                        "При раздельном расчёте остальные счета могут оставаться открытыми. ",
                 )
                 append(
                     "Частичная оплата не начисляет прогресс. " +

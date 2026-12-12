@@ -30,6 +30,7 @@ export type PlatformApplicationsListOptions = CommonOptions
 
 export type PlatformApplicationDetailOptions = CommonOptions & {
   requestId: number
+  pipelineBack?: () => void
 }
 
 function deps(isDebug: boolean) {
@@ -251,8 +252,8 @@ export function renderPlatformApplicationDetailScreen(options: PlatformApplicati
   if (!root) return () => undefined
   const wrapper = el('div', { className: 'venue-orders ownership-workspace application-detail' })
   const header = el('div', { className: 'application-nav' })
-  const back = el('button', { className: 'button-small button-secondary', text: '← К заявкам' }) as HTMLButtonElement
-  back.addEventListener('click', () => onNavigate('#/applications'))
+  const back = el('button', { className: 'button-small button-secondary', text: options.pipelineBack ? '← К подключениям' : '← К заявкам' }) as HTMLButtonElement
+  back.addEventListener('click', options.pipelineBack ?? (() => onNavigate('#/applications')))
   append(header, back, el('h2', { text: `Заявка #${requestId}` }))
   const status = el('p', { className: 'status' })
   const error = el('div', { className: 'error-card' }) as HTMLDivElement

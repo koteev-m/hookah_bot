@@ -23,10 +23,12 @@ activated automatically; old balances are neither reset nor retrospectively decl
 
 ### Authoritative qualification and prospective cutover
 
-- Earn requires a real digital `order:<id>` accounting sale bound to that order/venue/shift,
-  operational `orders.status = CLOSED`, no cancellation/dispute/issue, positive payable,
-  and non-void external receipts whose sum equals that sale's payable. Partial payments earn
-  nothing. Manual sales, global shift totals, bill requests and operational close are not payment.
+- Earn requires a digital `order:<id>` sale for the same venue/order/shift. With split bills,
+  only the addressed closed `tabId` qualifies. Its positive payable must equal its non-void
+  receipts. Only eligible positions on that bill are considered. The order can remain ACTIVE
+  while other bills are served. A canceled sale does not qualify. With legacy whole-order
+  settlement the order and sale must be closed, fully paid and free of cancellation, dispute
+  or issue. Neither path credits partial payments, manual sales, shift totals or bill requests.
 - Reconciliation runs inside the existing accounting mutation transaction after its immutable event
   and audit. Receipt, command idempotency, loyalty units/ledger, balances and audit commit or roll
   back together. The old `accrueForClosedOrder` entry point is a safe no-op for legacy callers.
@@ -118,13 +120,35 @@ activated automatically; old balances are neither reset nor retrospectively decl
   to an underfunded reserved cycle; the old atomic-refusal limitation is removed.
 - Expense is a verifiable **noncash loyalty fact**, not a CASH/CARD/TRANSFER receipt, payment or
   refund. Existing accounting cash totals and historical sales remain unchanged. The current cash
-  report has no dedicated projection row for this expense; managers see the linked expense in
-  order detail. This display limitation is explicit, not a fabricated accounting posting.
+  report has no separate loyalty posting. Management sees linked facts in order detail and separate noncash
+  totals in the loyalty overview. One expense can appear in both the source and reward orders.
+  Never sum those two projections.
 - Venue → current membership → order/context → loyalty facts is the established writer lock order.
   Correction, cancellation, delivery, checkout and accounting reconciliation use it. Each state,
   balance, operation receipt, ledger, expense and audit write commits together or rolls back.
   Operation receipts and corrected-unit uniqueness survive backend restart. No second order or
   payment lifecycle is introduced.
+
+### Venue overview and order history
+
+Venue → Настройки заведения → Меню и предложения → Лояльность reads
+`GET /api/venue/{venueId}/loyalty`. Current OWNER/MANAGER membership is checked for the
+selected venue, including its deletion status inside the read snapshot. The summary and order
+detail use `private, no-store`. Hiding the summary clears its contents. Resuming it requires
+a fresh read for the same account and venue. This screen does not change settings.
+
+- The program shows current targets and N. Existing cycles and rewards retain their own terms.
+  Earned from payments counts cycles backed by at least their frozen N−1 active paid units
+  after corrections. Available and reserved are current balances and may include legacy rights.
+  Issued counts confirmed PAYMENT_POLICY APPLIED redemptions. These figures overlap.
+- Noncash totals count unresolved expense facts once per program and saved issue currency,
+  tied to the confirmed redemption and delivery version. A corrected issue no longer contributes.
+  Both views use the saved currency's ISO 4217 scale. Missing or unknown currency and unsafe
+  amounts require reconciliation. Neither a reserve nor a funding flag is an expense.
+- The order shows the attributable bill when known, the first earning time and the original
+  unit price including options before discounts. A correction has its own time, actor and
+  recorded reason. Inactive units without a manual correction do not acquire an invented reason.
+  Missing historical values are not replaced with current menu prices or a zero receipt.
 
 ### Staff, management and Guest explanation
 
@@ -145,7 +169,7 @@ activated automatically; old balances are neither reset nor retrospectively decl
   promised reward with the same discount, without debt or internal cause. Guest DTOs exclude
   correction reasons, actor history, paid-unit/payment-fact ids and venue expense/funding metadata.
 
-Guest/Bot show saved cycle/reward targets. Guest refresh reloads confirmed facts, explains full shared-order settlement, and reads the authenticated user’s own session-limit hint; a client session pointer never authorizes checkout.
+Guest/Bot show saved cycle/reward targets. Guest refresh reloads confirmed facts, explains settlement of the specific bill independently of other bills, and reads the authenticated user’s own session-limit hint; a client session pointer never authorizes checkout.
 
 PAUSED/ARCHIVED preserve balances and conditions. Existing active-only redemption authority is
 retained; Guest/Bot disclose the unavailable state. General `GROWTH-PROMO-COMPAT-001` remains
@@ -238,6 +262,14 @@ Current implementation is **partial**:
 - Repeat as Template Phase 1 is **MVP IMPLEMENTED / LOCAL VALIDATION PASSED / DEFERRED MANUAL SMOKE**. `POST /api/guest/visits/{visitId}/repeat-plan` builds a transient, server-owned plan for one completed order; it never creates an order, batch, notification or persistent template. Required two-venue/real-QR/tab/privacy/Bot parity checks are not marked passed and remain canonical in [`REPEAT-MANUAL-001`](DEFERRED_MANUAL_SMOKE_BACKLOG.md#repeat-manual-001).
 - One shared `RepeatOrderResolver` serves Guest Mini App and Telegram. It scopes History to the authenticated user, requires an active same-venue table session and an authorized personal/shared tab, checks guest venue availability, and re-resolves current menu items, option IDs, availability, item prices and option deltas.
 - Mini App History shows `Повторить заказ` only for visits with orders and keeps multiple orders separate. Preview lists eligible lines at current prices and skipped lines with explicit reasons; only `Добавить в корзину` mutates the local cart. Existing cart preview/add-batch remains the only later order-creation path.
+- HT-MODE-S-SWITCH-001 (local). Initial repeat and confirmation both check the same active
+  participation and a writable bill. A shared bill requires an explicit choice. At confirmation
+  the app requests a fresh plan for the source order. Changes to prices, options or availability
+  require review before adding any lines. Compare totals only between successive server previews
+  with the same items, options, quantities, notes, exclusions and currency. Keep the historical
+  order total separate. Show skipped lines with their reasons even if nothing can be repeated.
+  A frozen bill, account change, failed read or late reply cannot apply the earlier plan.
+  Returning under another account clears history and favorites.
 - Unavailable items, missing/unavailable options, legacy selected options without a reliable option ID and excluded/rejected/canceled lines are not substituted. A bad selected option skips the whole historical line. Reliable historical base-price snapshots are not available for every legacy line, so the MVP shows current prices without a universal old-vs-current price-change badge.
 - Guest Favorites Phase 1 is **DONE / MVP / STAGING-SMOKE-PASSED** for favorite venues only: authenticated catalog/detail DTOs expose current-user `isFavorite`; catalog resolves favorite IDs in one batch query; Mini App catalog, venue detail and Account add/remove/read the shared `GuestFavoritesRepository` source used by Telegram bot.
 - Favorites preserve current-user isolation and idempotency. Only guest-available `PUBLISHED` venues are addable/listed; hidden, paused, suspended, archived, deleted and subscription-blocked venues disclose no favorite card data. The row survives temporary unavailability and returns after republish; physical venue deletion keeps the existing cascade behavior.

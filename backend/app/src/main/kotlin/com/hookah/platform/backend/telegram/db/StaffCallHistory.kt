@@ -55,14 +55,14 @@ data class StaffCallHistoryPage(
     val nextCursor: StaffCallHistoryCursor?,
 )
 
-private data class HistoryRow(
+internal data class HistoryRow(
     val item: StaffCallHistoryItem,
     val sortAt: Instant,
     val ackSource: String?,
     val doneSource: String?,
 )
 
-private val historyWindow = Duration.ofDays(7)
+internal val staffCallHistoryWindow = Duration.ofDays(7)
 
 internal fun Connection.readStaffCallHistory(
     venueId: Long,
@@ -70,7 +70,7 @@ internal fun Connection.readStaffCallHistory(
     limit: Int,
     before: StaffCallHistoryCursor?,
 ): StaffCallHistoryPage {
-    val since = now.minus(historyWindow)
+    val since = now.minus(staffCallHistoryWindow)
     if (before != null && before.time < since) return StaffCallHistoryPage(emptyList(), null)
 
     val rows =
@@ -104,15 +104,8 @@ internal fun Connection.readStaffCallHistory(
             statement.executeQuery().use { rs -> buildList { while (rs.next()) add(rs.historyRow()) } }
         }
     val page = rows.take(limit)
-    val actors = historyActors(venueId, page)
     return StaffCallHistoryPage(
-        items =
-            page.map { (item) ->
-                item.copy(
-                    acknowledgedBy = actors[item.id to STAFF_CALL_ACK_AUDIT_ACTION],
-                    completedBy = actors[item.id to STAFF_CALL_DONE_AUDIT_ACTION],
-                )
-            },
+        items = withStaffCallActors(venueId, page),
         nextCursor =
             page.lastOrNull()?.takeIf { rows.size > limit }?.let {
                 StaffCallHistoryCursor(
@@ -123,9 +116,10 @@ internal fun Connection.readStaffCallHistory(
     )
 }
 
-private fun ResultSet.historyRow(): HistoryRow {
+internal fun ResultSet.historyRow(): HistoryRow {
     fun instant(column: String) = getObject(column, OffsetDateTime::class.java)?.toInstant()
     val status = getString("status")
+    val createdAt = checkNotNull(instant("created_at"))
     val completedAt = instant("completed_at").takeIf { status == "DONE" }
     val cancelledAt = instant("cancelled_at").takeIf { status == "CANCELLED" }
     val finishKind =
@@ -146,7 +140,7 @@ private fun ResultSet.historyRow(): HistoryRow {
                 tableNumber = getInt("table_number"),
                 reason = getString("reason"),
                 status = status,
-                createdAt = checkNotNull(instant("created_at")),
+                createdAt = createdAt,
                 acknowledgedAt = instant("acknowledged_at"),
                 completedAt = completedAt,
                 cancelledAt = cancelledAt,
@@ -154,7 +148,7 @@ private fun ResultSet.historyRow(): HistoryRow {
                 acknowledgedBy = null,
                 completedBy = null,
             ),
-        sortAt = checkNotNull(instant("sort_at")),
+        sortAt = completedAt ?: cancelledAt ?: createdAt,
         ackSource = auditSource(getString("acknowledged_channel")),
         doneSource = auditSource(getString("completion_channel")).takeIf { finishKind == StaffCallFinishKind.OPERATOR },
     )
@@ -173,6 +167,19 @@ private data class ActorTransition(
     val from: String,
     val to: String,
 )
+
+internal fun Connection.withStaffCallActors(
+    venueId: Long,
+    rows: List<HistoryRow>,
+): List<StaffCallHistoryItem> {
+    val actors = historyActors(venueId, rows)
+    return rows.map { (item) ->
+        item.copy(
+            acknowledgedBy = actors[item.id to STAFF_CALL_ACK_AUDIT_ACTION],
+            completedBy = actors[item.id to STAFF_CALL_DONE_AUDIT_ACTION],
+        )
+    }
+}
 
 private fun Connection.historyActors(
     venueId: Long,

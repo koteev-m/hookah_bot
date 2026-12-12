@@ -1,9 +1,15 @@
 package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.booking.resolveBookingDisplayZoneId
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.miniapp.guest.db.BOOKING_REMINDER_OUTBOX_PREFIX
+import com.hookah.platform.backend.miniapp.guest.db.REMINDER_QUIET_WINDOW_END
+import com.hookah.platform.backend.miniapp.guest.db.REMINDER_QUIET_WINDOW_START
+import com.hookah.platform.backend.miniapp.guest.db.lockReminderPermission
 import com.hookah.platform.backend.miniapp.guest.db.reminderMatchesAnchor
+import com.hookah.platform.backend.miniapp.venue.seating.rows
+import com.hookah.platform.backend.miniapp.venue.seating.write
 import com.hookah.platform.backend.telegram.GUEST_CHECKOUT_STAFF_METHOD
 import com.hookah.platform.backend.telegram.TelegramCallResult
 import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
@@ -20,6 +26,7 @@ import java.sql.SQLException
 import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import javax.sql.DataSource
 
 enum class TelegramOutboxStatus {
@@ -47,6 +54,7 @@ class TelegramOutboxRepository(
     private val dataSource: DataSource?,
     private val trafficPolicy: TelegramTrafficPolicy,
     private val maintenancePolicy: StagingMaintenancePolicy = StagingMaintenancePolicy.off(),
+    private val bookingRemindersEnabled: Boolean = false,
 ) {
     private val logger = LoggerFactory.getLogger(TelegramOutboxRepository::class.java)
 
@@ -677,6 +685,8 @@ class TelegramOutboxRepository(
             }
         }
 
+    private data class ReminderTarget(val bookingId: Long, val visit: Instant, val zone: ZoneId)
+
     // Booking writers take the parent lock before changing reminder state. Keep that fence
     // through the bounded Telegram call and persist acknowledged success before releasing it.
     internal suspend fun dispatchClaimedBookingReminder(
@@ -690,43 +700,46 @@ class TelegramOutboxRepository(
             ds.connection.use { connection ->
                 connection.autoCommit = false
                 try {
-                    connection.prepareStatement(
-                        "SELECT id FROM bookings WHERE id = " +
-                            "(SELECT booking_id FROM booking_reminders WHERE id = ?) FOR UPDATE",
-                    ).use {
-                        it.setLong(1, reminderId)
-                        it.executeQuery().use { rows -> rows.next() }
-                    }
-                    val bookingId =
-                        if (message.method != "sendMessage") {
-                            null
-                        } else {
-                            connection.prepareStatement(
+                    val parent =
+                        connection.rows("SELECT booking_id FROM booking_reminders WHERE id = ?", reminderId) {
+                            it.getLong(1)
+                        }.singleOrNull()
+                    val eligible =
+                        bookingRemindersEnabled && message.method == "sendMessage" &&
+                            parent != null && connection.lockReminderPermission(parent)
+                    val target =
+                        if (eligible) {
+                            connection.rows("SELECT id FROM bookings WHERE id = ? FOR UPDATE", parent) { it.getLong(1) }
+                            connection.rows(
                                 """
-                                SELECT br.booking_id, br.dedupe_key, COALESCE(b.last_rescheduled_at, b.venue_confirmed_at) AS anchor_at
+                                SELECT br.booking_id, br.dedupe_key, COALESCE(b.last_rescheduled_at, b.venue_confirmed_at) AS anchor_at,
+                                       b.scheduled_at, (SELECT timezone FROM venue_settings WHERE venue_id = b.venue_id) AS timezone
                                 FROM booking_reminders br JOIN bookings b ON b.id = br.booking_id
-                                WHERE br.id = ? AND br.policy_version = 'M7C' AND br.status IN ('PENDING', 'QUEUED')
-                                  AND b.user_id = ? AND b.scheduled_at > ? AND b.status IN ('CONFIRMED', 'CHANGED')
+                                WHERE br.id = ? AND br.booking_id = ? AND br.policy_version = 'M7C'
+                                  AND br.status IN ('PENDING', 'QUEUED') AND br.scheduled_for <= ?
+                                  AND b.user_id = ? AND b.status IN ('CONFIRMED', 'CHANGED')
                                 FOR UPDATE
                                 """.trimIndent(),
-                            ).use {
-                                it.setLong(1, reminderId)
-                                it.setLong(2, message.chatId)
-                                it.setTimestamp(3, Timestamp.from(now()))
-                                it.executeQuery().use { rows ->
-                                    if (rows.next() &&
-                                        reminderMatchesAnchor(
-                                            rows.getString("dedupe_key"),
-                                            rows.getTimestamp("anchor_at")?.toInstant(),
-                                        )
-                                    ) {
-                                        rows.getLong("booking_id")
-                                    } else {
-                                        null
-                                    }
+                                reminderId,
+                                parent,
+                                now(),
+                                message.chatId,
+                            ) { rows ->
+                                val anchor = rows.getTimestamp("anchor_at")?.toInstant()
+                                if (reminderMatchesAnchor(rows.getString("dedupe_key"), anchor)) {
+                                    ReminderTarget(
+                                        rows.getLong("booking_id"),
+                                        rows.getTimestamp("scheduled_at").toInstant(),
+                                        resolveBookingDisplayZoneId(rows.getString("timezone")),
+                                    )
+                                } else {
+                                    null
                                 }
-                            }
+                            }.singleOrNull()
+                        } else {
+                            null
                         }
+                    val bookingId = target?.bookingId
                     if (bookingId != null && !markBookingReminderDispatchStarted(ds, message, now())) return@use null
                     val active =
                         connection.prepareStatement(
@@ -739,8 +752,15 @@ class TelegramOutboxRepository(
                             it.executeQuery().use { rows -> rows.next() }
                         }
                     if (!active) return@use null
-                    val result = if (bookingId != null) send(bookingId) else null
-                    if (bookingId == null || result is TelegramCallResult.Success) {
+                    // Recheck after rate limiting, lock waits and the independent attempt marker, including 429 retries.
+                    val dispatchAt = now()
+                    val stale = target == null || !dispatchAt.isBefore(target.visit)
+                    val localTime = target?.let { dispatchAt.atZone(it.zone).toLocalTime() }
+                    val quiet =
+                        !stale && localTime != null &&
+                            localTime !in REMINDER_QUIET_WINDOW_START..REMINDER_QUIET_WINDOW_END
+                    val result = if (!stale && !quiet && bookingId != null) send(bookingId) else null
+                    if (result == null || result is TelegramCallResult.Success) {
                         val accepted = result is TelegramCallResult.Success
                         val processed = Timestamp.from(now())
                         connection.prepareStatement(
@@ -749,11 +769,20 @@ class TelegramOutboxRepository(
                         ).use {
                             it.setString(1, if (accepted) "SENT" else "FAILED")
                             it.setTimestamp(2, processed)
-                            it.setString(3, if (accepted) null else "BOOKING_REMINDER_STALE")
+                            val reason = if (quiet) "BOOKING_REMINDER_QUIET_HOURS" else "BOOKING_REMINDER_STALE"
+                            it.setString(3, if (accepted) null else reason)
                             it.setLong(4, message.id)
                             it.executeUpdate()
                         }
-                        if (accepted) {
+                        if (!accepted) {
+                            connection.write(
+                                "UPDATE booking_reminders SET status = ?, updated_at = ? WHERE id = ? " +
+                                    "AND policy_version = 'M7C' AND status IN ('PENDING', 'QUEUED')",
+                                if (quiet) "SKIPPED" else "CANCELED",
+                                processed,
+                                reminderId,
+                            )
+                        } else {
                             connection.prepareStatement(
                                 "UPDATE booking_reminders SET status = 'SENT', sent_at = ?, " +
                                     "updated_at = ? WHERE id = ?",

@@ -13,6 +13,7 @@ import com.hookah.platform.backend.telegram.db.VenuePromotionRuleRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import com.hookah.platform.backend.telegram.db.VenuePromotionTemplateType
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
+import kotlinx.serialization.Serializable
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -27,6 +28,9 @@ data class PromotionDiagnosticsRequest(
     val venueZoneId: ZoneId = ZoneId.of(VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE),
 )
 
+@Serializable
+data class PromotionChoice(val id: Long, val title: String, val status: String)
+
 data class PromotionDiagnosticsResult(
     val venueId: Long,
     val promotionId: Long,
@@ -35,12 +39,20 @@ data class PromotionDiagnosticsResult(
     val likelyReasons: List<String>,
     val statusAndPeriodAllowVisibility: Boolean,
     val hasScheduledRuleNow: Boolean,
+    val periodFacts: List<String> = emptyList(),
 )
 
 class PromotionDiagnosticsTool(
     private val promotionRepository: VenuePromotionRepository,
     private val ruleRepository: VenuePromotionRuleRepository,
 ) {
+    suspend fun choices(venueId: Long): List<PromotionChoice> =
+        promotionRepository.listVenuePromotionsForManagement(venueId, limit = 100).map { promotion ->
+            check(promotion.venueId == venueId)
+            val title = promotion.title.filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }
+            PromotionChoice(promotion.id, title.trim().take(80), humanizeStatus(promotion.status))
+        }
+
     suspend fun run(request: PromotionDiagnosticsRequest): PromotionDiagnosticsResult {
         val promotion = promotionRepository.getPromotionForManagement(request.venueId, request.promotionId)
         if (promotion == null) {
@@ -55,6 +67,7 @@ class PromotionDiagnosticsTool(
             )
         }
 
+        check(promotion.venueId == request.venueId && promotion.id == request.promotionId)
         val rules =
             if (request.ruleId != null) {
                 listOfNotNull(
@@ -64,30 +77,36 @@ class PromotionDiagnosticsTool(
             } else {
                 ruleRepository.listRulesForPromotionManagement(request.venueId, request.promotionId)
             }
+        check(rules.all { it.venueId == request.venueId && it.promotionId == request.promotionId })
         val visible = promotion.isVisibleAt(request.now)
         val activeMatchingRules =
             rules.filter { rule ->
                 rule.status == VenuePromotionStatus.ACTIVE &&
                     PromotionRuleEngine.isScheduleActive(rule, request.now, request.venueZoneId)
             }
+        val periodFacts =
+            buildList {
+                add("Статус акции: ${humanizeStatus(promotion.status)}")
+                add(
+                    "Период акции: ${formatInstantRange(
+                        promotion.startsAt,
+                        promotion.endsAt,
+                        request.venueZoneId,
+                    )}",
+                )
+                add("Статус и период допускают показ: ${if (visible) "да" else "нет"}")
+            }
         val reasons = buildLikelyReasons(promotion, rules, activeMatchingRules, request.now, request.venueZoneId)
         return PromotionDiagnosticsResult(
             venueId = request.venueId,
             promotionId = request.promotionId,
             promotionTitle = promotion.title,
+            periodFacts = periodFacts,
             summaryLines =
                 buildList {
                     add("Акция: ${promotion.title}")
                     add("Тип: ${promotion.templateType.dbValue}")
-                    add("Статус акции: ${humanizeStatus(promotion.status)}")
-                    add(
-                        "Период акции: ${formatInstantRange(
-                            promotion.startsAt,
-                            promotion.endsAt,
-                            request.venueZoneId,
-                        )}",
-                    )
-                    add("Статус и период допускают показ: ${if (visible) "да" else "нет"}")
+                    addAll(periodFacts)
                     if (promotion.templateType == VenuePromotionTemplateType.TEXT_ONLY) {
                         add("Информационная акция без автоматического применения.")
                     } else if (rules.isEmpty()) {

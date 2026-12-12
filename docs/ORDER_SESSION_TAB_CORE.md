@@ -47,7 +47,9 @@ legacy workflow-field compatibility and honest first-observation interpretation.
 
 
 Loyalty boundary (`HT-GROWTH-LOYALTY-PRODUCTIZE-002/003`): CLOSED alone never earns.
-Only fully settled, undisputed digital sales qualify fulfilled, attributed snapshot-priced units.
+For split sales the addressed bill must be closed and fully paid. Other bills can stay open.
+Legacy whole-order settlement still requires a closed, fully settled, undisputed digital sale.
+Only fulfilled, attributable snapshot-priced units qualify.
 Checkout reserves; explicit confirmed delivery applies. One active reward slot belongs to
 program + guest + table session across batches/orders. OWNER/MANAGER can compensate one proven
 paid-unit id/index without changing quantities, prices, receipts or historical bills. An affected
@@ -198,6 +200,9 @@ A staff order belongs to a verified operational visit. Guest checkout uses a ver
   without a Bot selection leave the table unselected. Automatic reads of staff-call status,
   tabs, active orders and extension options preserve both session timestamps. A guest action
   such as a confirmed QR scan can still renew the session.
+- At direct Guest entry with an active visit, a temporary work-access failure offers an
+  in-place retry. The cart stays mounted. Work controls require a successful role check
+  for the same user and remain subject to server-side authorization on entry.
 - A temporary restore failure retains the exact visit and the local cart for retry. A confirmed
   exit removes the matching user/token/session pointers and draft. A later confirmed visit
   can then be discovered independently.
@@ -406,7 +411,7 @@ failure cannot reopen a request already completed in PostgreSQL.
 | Active order lookup | Current docs state the old active-order-by-`table_id` risk is closed: active order is scoped by `table_session_id`; H2 mirrors PostgreSQL active-order uniqueness. | One active `ACTIVE_TABLE_ORDER` per current `table_session_id`/visit. | Keep regression smoke for sequential visits at same table. Do not re-open without new code/smoke evidence. |
 | Guest active order endpoint | Current docs state active order view uses `tableSessionId`/`tabId`, human `Заказ №...`, selected account label and selected-tab totals. | Guest sees only selected personal/shared tab context for the active session. | Keep privacy regression for two guests and shared tab membership. |
 | Order batch creation | `add-batch` uses payload-bound, table-session-scoped idempotency. New rows store `v1:<sha256>`; exact replay bypasses new-operation validation, mismatch conflicts, and reconstructable legacy rows may be lazily upgraded. Selected options and line notes are snapshotted where implemented. | Every batch belongs to active order + tab and records source `miniapp` / `bot_fallback`. | PostgreSQL `V123` / H2 `V124` are additive and nullable. All order-writing instances must run the new binary before rollout closure; old writers can still create legacy `NULL` rows. Global uniqueness across sessions remains intentionally out of scope. |
-| Guest stale cart recovery | Preview is read-only. Final submit locks authoritative context, session, idempotency and menu rows, validates, then touches session/ensures personal tab and creates order state in one transaction. The server returns all deterministic own-cart issues as `CART_MENU_SELECTION_UNAVAILABLE`; ordinary Guest and exact Platform Owner rejection leave the expanded persistence snapshot unchanged. | Guest sees each affected line and an exact removal/reselection action. Item recovery removes the exact line before Menu navigation or removes it in place; both paths authoritatively recalculate the remaining cart. Current menu state and prices remain authoritative. | Item copy still uses a mutable item cache, not an immutable cart name snapshot. In-place item replacement is intentionally not introduced. |
+| Guest stale cart recovery | Preview is read-only. Final submit locks authoritative context, session, idempotency and menu rows, validates, then touches session/ensures personal tab and creates order state in one transaction. The server returns all deterministic own-cart issues as `CART_MENU_SELECTION_UNAVAILABLE`; ordinary Guest and exact Platform Owner rejection leave the expanded persistence snapshot unchanged. | Guest sees each affected line and an exact removal/reselection action. Item recovery removes the exact line before Menu navigation or removes it in place; both paths authoritatively recalculate the remaining cart. Current menu state and prices remain authoritative. | Recovery uses the original draft label or generic copy for legacy lines without a label. In-place item replacement is intentionally not introduced. |
 | Tab membership and visibility | Personal/shared tabs and membership checks exist; current docs note H2 mirrors active personal-tab uniqueness while PostgreSQL still permits active `PERSONAL` tabs with `owner_user_id NULL` at schema level. | Personal tab is owner-only; shared tab requires explicit join/consent; every batch has `tab_id`. | PostgreSQL nullable-owner DB nuance and shared-tab DB uniqueness remain follow-ups if product needs DB-level enforcement beyond repository idempotency. |
 | Full bill | Guest/Venue/Bot bill identity parity is staging-smoked; Venue detail shows included/excluded/discount/service-charge context and human tab labels. | Bill is backend-owned, shows batches/tabs/service charges and does not expose raw technical ids as primary labels. | Keep money snapshot and role-denial regression. |
 | Display order number | Human `Заказ №<display_number>` is used on Guest/Venue/Bot surfaces where present. | Human display number is primary for operators and guests; raw DB ids stay internal/secondary. | No DB uniqueness constraint for display number is documented; keep venue-local day semantics explicit. |
@@ -590,11 +595,10 @@ smoke is [`ORDER-CONTEXT-MANUAL-001`](DEFERRED_MANUAL_SMOKE_BACKLOG.md#order-con
 опций, скидок, сборов и исключений. На первом этапе не добавляются скидки
 на несколько счетов и автоматическое пропорциональное распределение;
 общие суммы без однозначной атрибуции требуют существующей сверки до
-раздельного расчёта. Согласованная цель лояльности — полная подтверждённая
-оплата конкретного закрытого счёта и выполнение действующих условий
-фактической выдачи. Учитываются достоверно атрибутированные позиции.
-Оплата общего
-счёта не определяет получателя лояльности. Выданные награды, резервы,
+раздельного расчёта. Прогресс начисляется после фактической выдачи
+и полной подтверждённой оплаты конкретного закрытого счёта. Ждать оплаты
+других счетов не требуется. Учитываются достоверно атрибутированные позиции.
+Оплата общего счёта не определяет получателя лояльности. Выданные награды, резервы,
 история и коррекции сохраняются по действующим правилам.
 
 **Контракт для HT2.** Ниже определена семантика для фикстур. Готовность

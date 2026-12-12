@@ -34,6 +34,9 @@ Pending booking не дублируется отдельной message task. Fut
   местному календарному дню прихода в часовом поясе заведения. Service date остаётся в деталях.
 - «Непрочитанные» фильтрует существующие переписки броней по маркеру текущего сотрудника.
   Просмотр списка и раскрытие записи не двигают маркер. Из переписки можно вернуться к той же брони.
+  Раскрытая запись объединяет гостя, число гостей, стол и статус в сводке. Полный заголовок
+  сохраняет номер и время брони. Проверенная переписка открывается перед списком других диалогов
+  без повторной карточки предпросмотра.
 
 Новый режим чтения `GET /api/venue/bookings?venueId=…&section=requests|expected|history` поддерживает
 `date=YYYY-MM-DD`, `outcome` для истории, `unread=1` для BOOKING_MANAGE и непрозрачный `cursor`.
@@ -45,7 +48,17 @@ Pending booking не дублируется отдельной message task. Fut
 Из главной точная бронь определяет раздел по своему текущему статусу. После назначения стола
 или просмотра переписки возврат к этой записи сохраняет контекст исходной главной.
 Счётчик заявок в «Бронях», события у «Главной» и непрочитанные у «Ещё» считаются независимо.
-Индикатор сообщений в строке использует сверенные данные переписки. Раскрытие строки не двигает маркер чтения.
+Индикатор сообщений в строке использует сверенные данные переписки. Отсутствующее число
+непрочитанных остаётся неизвестным. Если связь уже известна, повторное чтение передаёт
+и threadId, и bookingId для проверки до сдвига маркера. Расхождение блокирует ответ до сверки.
+Пока идёт сверка переписок, для назначенного стола можно открыть форму посадки.
+Саму посадку подтверждают в зале после проверки актуального состояния.
+
+После отметки прихода из очереди зал находит текущее посещение по bookingId.
+При доступе к истории возврат открывает ту же бронь в «Пришли» с учётом её актуального статуса.
+Из раскрытой записи «Пришли» можно найти посещение в зале с TABLE_VIEW.
+Если посещение завершено, другая компания за тем же столом или с тем же номером брони
+не выделяется. У Staff доступ к истории не появляется.
 
 
 
@@ -317,7 +330,7 @@ Card fields:
 - party size;
 - guest comment where safe;
 - status;
-- назначенный стол или отметка «Стол не назначен»;
+- назначенный стол или отметка «Без стола»;
 - arrival deadline;
 - last booking-chat message preview where implemented;
 - attendance/reminder response where implemented.
@@ -378,7 +391,26 @@ Target reminder:
 Current vs target:
 - Current roadmap says M7c reminder code/tests and one controlled Telegram staging smoke passed, but runtime remains disabled by default and requires explicit opt-in.
 - Outbox enqueue means `QUEUED`, not Telegram-delivered.
-- Broader rollout, owner enablement controls and long-term reminder analytics are partial/future.
+- Local HT-BOOKING-REMINDER-ROLLOUT-001 adds an explicit venue decision in
+  **Настройки → Настройки бронирования → Напоминания гостям**. An owner may
+  change their own venue's preference. Managers may inspect it and open a
+  booking from the five most recently created M7c plans. The linked number
+  and date identify the booking as it is now. Previous plans are marked.
+  Delivery details and guest attendance remain in the existing booking view.
+- PostgreSQL stores the opt-in and revision under `venues.features.bookingRemindersM7c`.
+  A missing setting is off. The independent service flag
+  `BOOKING_REMINDER_WORKER_ENABLED` defaults off. Saving a preference cannot start
+  the worker. A configured worker does not prove availability or delivery.
+  H2 lacks this feature column and supports scheduling tests only. It cannot
+  enable the preference or pass the transport gate.
+- Changing the preference invalidates outstanding plans without replaying them.
+  Only eligible confirmations and schedule changes under both gates create new
+  plans. A Bot or Mini App callback after commit must match the opt-in revision
+  captured during the booking change and the same booking, guest, status, time
+  and schedule version. An intervening opt-in or disable/re-enable cannot
+  schedule an earlier event. An already started send may complete before disable takes effect.
+  Existing traffic restrictions remain in force. Operational activation,
+  manual smoke and long-term analytics remain open.
 
 ### Персональная видимость актуальной брони
 
@@ -425,13 +457,16 @@ previous response.
 - Reminder actions bind to their reminder. The final cancel or transfer write validates
   that reminder again under the booking lock. Older unversioned action buttons send
   the guest to «Мои брони» for the current booking.
-- The M7c local quiet window still applies to calculated send targets. This does not
-  guarantee when a delayed outbox retry will be accepted. Review retry-window policy
-  before operational admission. Stop old outbox workers before starting workers with
-  the new dispatch fence, so both versions cannot process the same rows. Confirm the
-  worker has capacity for its lock connection and the short independent marker write.
-- The existing rollout gate stays in force. Owner per-venue opt-in, who approves
-  activation, and operational monitoring ownership require a product decision.
+- The existing 10:00–22:00 venue-local window applies both to scheduling and
+  the final dispatch decision, including delayed retries. A call past the exact
+  22:00 boundary is skipped, even for a target adjusted to 22:00. There is no
+  catch-up the next morning. A visit that has started is ineligible. The time
+  Telegram accepts or displays a message is outside the dispatcher's control.
+- Before any separately authorized rollout, stop older workers and confirm
+  capacity for the lock connection and short independent marker write. A
+  mixed worker set or rollback to a worker without these guards is unsafe
+  with live pending envelopes. Keep actual delivery disabled until controlled
+  acceptance and an operational monitoring owner are agreed.
   Automatic no-show and expiry semantics remain separate and unchanged.
 
 ## Booking Chat
@@ -757,7 +792,7 @@ Privacy:
 | Booking chat | Implemented as one persisted thread per global `booking_id`; `Открыть переписку` opens the exact active or resolved thread. | DB uniqueness, booking-row serialization, atomic messages, retry dedupe and Guest/Venue/Platform isolation are locally proved. | Green Actions, migration preflight and bounded staging/two-account Telegram smoke remain release gates; Bot full inbox remains future. |
 | Booking lifecycle statuses | Runtime statuses include `PENDING`, `CONFIRMED`, `CHANGED`, `CANCELED`, `EXPIRED`, `NO_SHOW`, `SEATED`. | Product copy distinguishes proposed time and cancellation actor. | Split `canceled_by_guest` / `canceled_by_venue` only when runtime supports it. |
 | Hold minutes / arrival deadline | `venue_booking_settings.hold_minutes` and `arrival_deadline_at` are documented as implemented/smoked. | Venue setting with deadline snapshot and venue-local display. | Automatic policy edge cases need verification. |
-| Reminders worker | M7c is code/test-backed and one controlled staging smoke passed; runtime disabled by default. | Rollout-gated transactional reminders with dedupe, quiet hours and safe actions. | Enable only with explicit rollout/smoke; management UI future. |
+| Reminders worker | M7c is code/test-backed and one controlled staging smoke passed; runtime disabled by default. | Rollout-gated transactional reminders with dedupe, quiet hours and safe actions. | Local owner control and manager visibility require explicit rollout and smoke. |
 | No-show / seated | Runtime statuses, confirmed-only arrival guard and `BOOKING_SEATED` visit creation are documented; staging smoke confirmed non-seated booking statuses are hidden from Guest History. | Seated can feed visit; no-show must not. | Feedback, preorder and `visit_count` remain partial/future. |
 | Analytics events | Analytics spec says booking events need verification. | Emit full booking lifecycle/reminder/chat facts. | Event emission/payload safety is partial/future unless tests prove it. |
 | Staff-chat booking notifications | State-aware lifecycle notifications exist; the bounded new-Guest-message alert is locally implemented without raw chat text. | Staff-chat is radar only; no booking-chat stream, venue-chat or support-ticket spam. | Independent review, green Actions and a per-venue real Telegram group smoke remain required. |

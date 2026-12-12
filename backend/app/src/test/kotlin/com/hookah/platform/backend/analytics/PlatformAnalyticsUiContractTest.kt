@@ -3,6 +3,7 @@ package com.hookah.platform.backend.analytics
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.module
+import com.hookah.platform.backend.platform.PipelinePage
 import com.hookah.platform.backend.test.migrateH2OnboardingFixture
 import io.ktor.server.config.MapApplicationConfig
 import io.ktor.server.engine.EngineConnectorBuilder
@@ -151,7 +152,7 @@ class PlatformAnalyticsUiContractTest {
                 val venue =
                     sql(
                         "INSERT INTO venues(name,status,created_at) VALUES ('Fixture $index'," +
-                            "'$status',TIMESTAMP '2026-03-28 00:00:00')",
+                            "'$status',TIMESTAMP WITH TIME ZONE '2026-03-28 00:00:00+00')",
                     )
                 val sub =
                     listOf(
@@ -209,7 +210,8 @@ class PlatformAnalyticsUiContractTest {
                     "INSERT INTO venue_connection_requests(telegram_user_id,venue_name,city,contact," +
                         "status,created_at," +
                         "linked_venue_id) VALUES (7,'Fixture','City','PRIVATE_CONTACT','$status'," +
-                        "TIMESTAMP '2026-03-28 00:00:00',${if (status == "APPROVED") "1" else "NULL"})",
+                        "TIMESTAMP WITH TIME ZONE '2026-03-28 00:00:00+00'," +
+                        "${if (status == "APPROVED") "1" else "NULL"})",
                 )
             }
             for (type in listOf("SUPPORT_TICKET", "BOOKING_THREAD", "VENUE_CHAT")) {
@@ -284,6 +286,17 @@ class PlatformAnalyticsUiContractTest {
                 "1",
                 metrics.getValue("invoices.manualConfirmed").jsonObject.getValue("value").jsonPrimitive.content,
             )
+            // A matching manual event still needs review if another success contradicts it.
+            val beforePipeline = rows()
+            val linked = get("/api/platform/pipeline?section=applications&filter=linked")
+            assertEquals(200, linked.statusCode())
+            val page = Json.decodeFromString<PipelinePage>(linked.body())
+            assertEquals(4L, page.counts["all"])
+            val venue = requireNotNull(page.rows.single().venue)
+            assertEquals(1L, venue.id)
+            assertEquals(0L, venue.confirmed)
+            assertEquals(2L, venue.reconcile)
+            assertEquals(beforePipeline, rows())
             for (actor in listOf(7L, 8L, 9L, 10L)) assertEquals(403, get(path, actor).statusCode())
             assertEquals(401, get(path, null).statusCode())
             for (suffix in listOf("&tableId=1", "&currency=RUB", "&section=nope", "&from=2026-01-01")) {

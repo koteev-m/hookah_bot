@@ -43,6 +43,21 @@ enum class VenuePublicationSource {
     VENUE_MINI_APP,
 }
 
+internal fun publicationGaps(
+    name: String,
+    address: String?,
+    description: String?,
+    hasHours: Boolean,
+    hasMenu: Boolean,
+): List<VenuePublicationRequirement> =
+    buildList {
+        if (name.isBlank()) add(VenuePublicationRequirement.NAME)
+        if (address.isNullOrBlank()) add(VenuePublicationRequirement.ADDRESS)
+        if (!hasHours) add(VenuePublicationRequirement.HOURS)
+        if (description.isNullOrBlank()) add(VenuePublicationRequirement.DESCRIPTION)
+        if (!hasMenu) add(VenuePublicationRequirement.MENU)
+    }
+
 class VenuePublicationService(
     private val dataSource: DataSource?,
     private val audit: TransactionalAuditLogWriter = AuditLogRepository(dataSource),
@@ -188,13 +203,7 @@ class VenuePublicationService(
             it.setLong(2, venueId)
             it.executeQuery().use { rows ->
                 if (!rows.next()) throw DatabaseUnavailableException()
-                buildList {
-                    if (card.name.isBlank()) add(VenuePublicationRequirement.NAME)
-                    if (card.address.isNullOrBlank()) add(VenuePublicationRequirement.ADDRESS)
-                    if (!rows.getBoolean(1)) add(VenuePublicationRequirement.HOURS)
-                    if (card.description.isNullOrBlank()) add(VenuePublicationRequirement.DESCRIPTION)
-                    if (!rows.getBoolean(2)) add(VenuePublicationRequirement.MENU)
-                }
+                publicationGaps(card.name, card.address, card.description, rows.getBoolean(1), rows.getBoolean(2))
             }
         }
 

@@ -167,12 +167,14 @@ does not expand the broader menu constructor, media/top-list or permission-parit
   `selectionKind=ITEM|OPTION` and `reason=REMOVED|UNAVAILABLE`. The server collects all such issues
   in request order. `cartLineRef` is not yet an opaque identity. The client maps only this exact
   typed contract and never infers a reason from HTTP status or message text.
-- Selected option names may be retained on the cart line. Item names shown in recovery copy come
-  from the current mutable item cache and are not an immutable cart snapshot; generic copy is used
-  when the cache has no name. Foreign venue/item/option ownership stays generic `INVALID_INPUT`.
-- Item recovery is `Вернуться в меню` plus line-scoped removal because no safe in-place item
-  replacement engine exists. Option recovery reuses the current option picker; removed/unavailable
-  options are absent, and quantity/note survive a valid replacement.
+- New draft lines retain a local display name from the menu or repeat plan. Recovery uses this
+  original name and the retained option name even if the menu cache changes. Legacy lines without
+  a reliable label use a generic reference and row number. Labels never enter preview, submit or
+  idempotency keys. Foreign venue/item/option ownership stays generic `INVALID_INPUT`.
+- An unavailable line shows its saved quantity without an editor or a second remove control.
+  `Удалить из корзины` stays in the cart. For items, `Удалить и выбрать другую` removes only that
+  line and opens the menu after recalculation. For options, `Выбрать другой вариант` opens the
+  current picker and retains quantity and note. Normal controls return after successful validation.
 - Suggested replacements are future/optional and must not silently substitute an item or option.
 - Executable promotions use the same server-owned item/option availability and current-price
   validation at preview and submit. A selected option may affect the eligible line amount, but it

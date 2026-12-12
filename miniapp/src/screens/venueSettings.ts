@@ -1,3 +1,4 @@
+import { mountBookingReminders } from './venueBookingReminders'
 import { mountVenueBranding } from './venueBranding'
 import { mountVenuePublicLink } from './venuePublicLink'
 import { mountVenuePublication } from './venuePublication'
@@ -1167,6 +1168,10 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     }
   }
   const disposables: Array<() => void> = []
+  const reminders = canManageBookingSettings && (access.role === 'OWNER' || access.role === 'MANAGER')
+    ? mountBookingReminders(refs.bookingCard, backendUrl, venueId, access.role === 'OWNER', deps)
+    : null
+  if (reminders) disposables.push(reminders.dispose)
   let publication: ReturnType<typeof mountVenuePublication> | null = null
   let publicLink: ReturnType<typeof mountVenuePublicLink> | null = null
   let disposed = false
@@ -2398,7 +2403,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     refs.status.textContent = message
     showToast(message)
   }
-  const isSaving = () => Boolean(brandingEditor?.busy() || publication?.isPublishing() || publicLink?.isSaving() || mediaEditor?.busy() || publicCardSaving || reviewLinkSaving || scheduleSaving || bookingSaveAbort || extensionSaveAbort || staffModuleSaving)
+  const isSaving = () => Boolean(reminders?.saving() || brandingEditor?.busy() || publication?.isPublishing() || publicLink?.isSaving() || mediaEditor?.busy() || publicCardSaving || reviewLinkSaving || scheduleSaving || bookingSaveAbort || extensionSaveAbort || staffModuleSaving)
   const canLeave = () => {
     if (isSaving()) {
       refs.status.textContent = 'Дождитесь завершения сохранения.'

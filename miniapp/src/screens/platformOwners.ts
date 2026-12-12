@@ -21,6 +21,7 @@ export type PlatformOwnersListOptions = CommonOptions
 
 export type PlatformOwnerDetailOptions = CommonOptions & {
   userId: number
+  pipelineBack?: () => void
 }
 
 function deps(isDebug: boolean) {
@@ -211,8 +212,8 @@ export function renderPlatformOwnerDetailScreen(options: PlatformOwnerDetailOpti
   if (!root) return () => undefined
   const wrapper = el('div', { className: 'venue-orders ownership-workspace' })
   const header = el('section', { className: 'card' })
-  const back = el('button', { className: 'button-small button-secondary', text: '← К владельцам' }) as HTMLButtonElement
-  back.addEventListener('click', () => onNavigate('#/owners'))
+  const back = el('button', { className: 'button-small button-secondary', text: options.pipelineBack ? '← К подключениям' : '← К владельцам' }) as HTMLButtonElement
+  back.addEventListener('click', options.pipelineBack ?? (() => onNavigate('#/owners')))
   append(header, back, el('h2', { text: `Владелец #${userId}` }), ownerWorkspaceNav(onNavigate))
   const status = el('p', { className: 'status', text: 'Загрузка...' })
   const error = el('div', { className: 'error-card' }) as HTMLDivElement

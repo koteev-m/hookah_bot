@@ -26,6 +26,7 @@ import { renderVenueMessagesScreen } from './venueMessages'
 import { renderVenueOrderDetailScreen } from './venueOrderDetail'
 import { renderVenueOrdersScreen } from './venueOrders'
 import { renderVenueOwnershipScreen } from './venueOwnership'
+import { renderVenueLoyalty } from './venueLoyalty'
 import { renderVenuePromotionsScreen } from './venuePromotions'
 import { renderVenueSettingsCatalog, SETTINGS_SECTIONS, type VenueSettingsSection } from './venueSettingsCatalog'
 import { renderVenueNotificationSettings } from './venueNotificationSettings'
@@ -34,6 +35,7 @@ import { renderVenueShiftExtensionsScreen } from './venueShiftExtensions'
 import { renderVenueStaffScreen } from './venueStaff'
 import { renderVenueStaffScheduleScreen, type ScheduleNavigation } from './venueStaffSchedule'
 import { renderVenueAccountingScreen } from './venueAccounting'
+import { renderVenueAssistant } from './venueAssistant'
 import { renderVenueStatsScreen } from './venueStats'
 import { renderVenueSubscriptionScreen } from './venueSubscription'
 import { hallOrderContextKeys, hallWorkspaceBack, hallWorkspaceHref } from './venueHallWorkspace'
@@ -67,6 +69,7 @@ type RouteName =
   | 'my-profile'
   | 'shifts'
   | 'accounting'
+  | 'assistant'
   | 'stats'
   | 'feedback'
   | 'settings'
@@ -97,9 +100,10 @@ type Route = {
   settingsSection?: VenueSettingsSection
   previewSection?: VenueSettingsSection
   showPlacements?: boolean
+  showLoyalty?: boolean
 }
 
-type NavRouteName = Exclude<RouteName, 'order' | 'more' | 'accounting' | 'hall-settings' | 'seating-rules'>
+type NavRouteName = Exclude<RouteName, 'assistant' | 'order' | 'more' | 'accounting' | 'hall-settings' | 'seating-rules'>
 
 type VenueShellRefs = {
   app: HTMLDivElement
@@ -168,6 +172,7 @@ function resolveRoute(): Route {
       'my-profile',
       'shifts',
       'accounting',
+      'assistant',
       'stats',
       'feedback',
       'settings',
@@ -205,6 +210,7 @@ function resolveRoute(): Route {
   }
   return {
     name: route,
+    showLoyalty: route === 'promotions' && segments[1] === 'loyalty',
     showPlacements: route === 'promotions' && segments[1] === 'placements',
     settingsSection: route === 'settings' ? segments[1] as VenueSettingsSection : undefined,
     previewSection: SETTINGS_SECTIONS.includes(query.get('section') as VenueSettingsSection) ? query.get('section') as VenueSettingsSection : undefined,
@@ -989,6 +995,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         )
       case 'accounting':
         return currentRole === 'OWNER' || currentRole === 'MANAGER' || currentRole === 'STAFF'
+      case 'assistant':
       case 'stats':
         return currentRole === 'OWNER' || currentRole === 'MANAGER'
       case 'feedback':
@@ -1153,7 +1160,7 @@ export function mountVenueApp(options: VenueAppOptions) {
             ['shifts', currentRole === 'STAFF' ? 'Мои смены' : 'График смен']
           ]],
           ['Настройки', [['settings', 'Настройки заведения']]],
-          ['Результаты', [['stats', 'Статистика'], ['feedback', 'Отзывы']]],
+          ['Результаты', [['assistant', 'Помощник'], ['stats', 'Статистика'], ['feedback', 'Отзывы']]],
           ['Сервис', [
             ['subscription', 'Подписка'], ['support', 'Поддержка'], ['my-profile', 'Мой профиль'],
             ['guest-preview', 'Предпросмотр гостя'], ['tables', 'Столы и QR'], ['staff', 'Команда'], ['chat', 'Чат персонала']
@@ -1252,6 +1259,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       case 'menu':
         return renderVenueMenuScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
       case 'promotions':
+        if (route.showLoyalty) return renderVenueLoyalty(screenRoot, backendUrl, isDebug, venueId, currentUserId)
         return route.showPlacements
           ? renderPlacementsScreen({ root: screenRoot, backendUrl, isDebug, venueId })
           : renderVenuePromotionsScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
@@ -1347,14 +1355,19 @@ export function mountVenueApp(options: VenueAppOptions) {
       }
       case 'accounting':
         return renderVenueAccountingScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, userId: currentUserId })
-      case 'stats':
-        return renderVenueStatsScreen({ root: screenRoot, backendUrl, isDebug, venueId, access,
-          onAccessLost: reason => {
+      case 'assistant':
+      case 'stats': {
+        const options = { root: screenRoot, backendUrl, isDebug, venueId, access,
+          onAccessLost: (reason: 'denied' | 'changed') => {
             if (reason === 'denied' && currentUserId) revokedContexts.add(accessContextKey(currentUserId, access))
             invalidateVenueContext()
             void loadAccess()
           }
-        })
+        }
+        return route.name === 'assistant'
+          ? renderVenueAssistant({ ...options, userId: currentUserId })
+          : renderVenueStatsScreen(options)
+      }
       case 'feedback':
         return renderVenueFeedbackScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
       case 'settings':
@@ -1489,7 +1502,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   let currentDispose: (() => void) | null = null
   let currentRoute = resolveRoute()
   let ownProfileOrigin: 'staff' | 'more' = 'more'
-  let ownerSectionOrigin = ['ownership', 'stats', 'feedback', 'subscription', 'support'].includes(currentRoute.name) ? 'more'
+  let ownerSectionOrigin = ['ownership', 'assistant', 'stats', 'feedback', 'subscription', 'support'].includes(currentRoute.name) ? 'more'
     : ['staff', 'chat'].includes(currentRoute.name) ? 'settings/team'
       : ['menu', 'tables', 'promotions'].includes(currentRoute.name) ? 'settings' : 'dashboard'
 
@@ -1597,7 +1610,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     updateNav(refs.navButtons, route.name === 'order' ? 'orders' : route.name)
     const owner = currentRole !== null
     const routeChanged = previousRoute.name !== route.name || previousRoute.settingsSection !== route.settingsSection ||
-      previousRoute.showPlacements !== route.showPlacements
+      previousRoute.showPlacements !== route.showPlacements || previousRoute.showLoyalty !== route.showLoyalty
     if (owner && previousRoute.name !== route.name && (['dashboard', 'more', 'settings'].includes(previousRoute.name))) {
       ownerSectionOrigin = previousRoute.name === 'settings' && previousRoute.settingsSection ? `settings/${previousRoute.settingsSection}` : previousRoute.name
     }
@@ -1612,7 +1625,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       refs.navButtons.dashboard.setAttribute('aria-current', 'page')
       refs.navButtons.dashboard.dataset.active = 'true'
     }
-    const moreActive = settingsActive || workFromMore || ['more', 'my-profile', 'ownership', 'accounting', 'stats', 'feedback', 'subscription', 'support'].includes(route.name) || (currentRole === 'STAFF' && ['my-profile', 'tables', 'settings', 'chat'].includes(route.name))
+    const moreActive = settingsActive || workFromMore || ['more', 'my-profile', 'ownership', 'accounting', 'assistant', 'stats', 'feedback', 'subscription', 'support'].includes(route.name) || (currentRole === 'STAFF' && ['my-profile', 'tables', 'settings', 'chat'].includes(route.name))
     refs.moreButton.dataset.active = String(moreActive)
     if (moreActive) refs.moreButton.setAttribute('aria-current', 'page')
     else refs.moreButton.removeAttribute('aria-current')

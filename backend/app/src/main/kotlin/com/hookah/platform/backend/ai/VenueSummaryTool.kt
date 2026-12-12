@@ -18,6 +18,7 @@ import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
+import kotlinx.serialization.Serializable
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -61,6 +62,28 @@ data class VenueSummaryResult(
     val summaryLines: List<String>,
     val attentionLines: List<String>,
     val sourceNotes: List<String> = emptyList(),
+    val shift: AssistantShift? = null,
+)
+
+@Serializable
+data class AssistantShift(
+    val period: String,
+    val opened: String?,
+    val closedCount: String,
+    val open: List<ShiftTotals>,
+    val closed: List<ShiftTotals>,
+    val activity: List<String>,
+    val attention: List<String> = emptyList(),
+    val sources: List<String> = emptyList(),
+)
+
+@Serializable
+data class ShiftTotals(
+    val currency: String,
+    val accrued: String,
+    val paid: String,
+    val unpaid: String,
+    val sales: String,
 )
 
 class VenueSummaryTool(
@@ -242,7 +265,15 @@ class VenueSummaryTool(
     private suspend fun ordersSummary(request: VenueSummaryRequest): VenueSummaryResult {
         // The canonical snapshot authorizes the actor again in the same read transaction.
         val snapshot = orderSnapshot(request.venueId, request.actorUserId, request.now)
+        check(snapshot.venueId == request.venueId && snapshot.tableId == null)
         val zone = ZoneId.of(snapshot.period.timezone)
+        val openedAt =
+            snapshot.openShiftOpenedAt?.let {
+                Instant.parse(it).atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+            }
+        val open = snapshot.metrics["finance.openShifts"]
+        val closed = snapshot.metrics["finance.closedReports"]
+        val openCoverage = snapshot.metrics["finance.openReportCoverage"]
         val date = Instant.parse(snapshot.period.from).atZone(zone).toLocalDate()
         val asOf = Instant.parse(snapshot.asOf).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))
         val activeOrders =
@@ -257,27 +288,62 @@ class VenueSummaryTool(
             } catch (_: DatabaseUnavailableException) {
                 null
             }
+        val activity =
+            buildList {
+                add("Заказов создано: ${snapshot.metrics["orders.created"].display()}")
+                add("Заказов впервые принято: ${snapshot.metrics["orders.firstAccepted"].display()}")
+                val cancelled = snapshot.metrics["orders.cancelledSnapshot"].display()
+                add("Созданные сегодня заказы со статусом «отменён»: $cancelled")
+                add("Текущая очередь заказов (до 50): ${activeOrders?.size ?: "нет данных"}")
+                add("Текущие вызовы персонала (до 20): ${staffCalls?.size ?: "нет данных"}")
+            }
+
+        fun totals(rows: List<FinancialKpis>) =
+            rows.map { row ->
+                ShiftTotals(
+                    row.currency,
+                    row.metrics["accrued"].display(),
+                    row.metrics["operatorConfirmed"].display(),
+                    row.metrics["unpaid"].display(),
+                    row.metrics["sales"].display(),
+                )
+            }
+        val period = date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
         return VenueSummaryResult(
             venueId = request.venueId,
             type = request.type,
             title = request.type.title,
+            shift =
+                AssistantShift(
+                    period = "$period · до $asOf (${zone.id})",
+                    opened = if (open?.value == "0") null else openedAt ?: "нет данных",
+                    closedCount = closed.display(),
+                    open = totals(snapshot.openShiftFinances),
+                    closed = totals(snapshot.closedShiftFinances),
+                    activity = activity,
+                ),
             summaryLines =
                 buildList {
                     add("Сегодня: $date, до $asOf (${zone.id})")
-                    add("Заказов создано: ${snapshot.metrics["orders.created"].display()}")
-                    add("Заказов впервые принято: ${snapshot.metrics["orders.firstAccepted"].display()}")
-                    val cancelled = snapshot.metrics["orders.cancelledSnapshot"].display()
-                    add("Созданные сегодня заказы со статусом «отменён»: $cancelled")
-                    add("Текущая очередь заказов (до 50): ${activeOrders?.size ?: "нет данных"}")
-                    add("Текущие вызовы персонала (до 20): ${staffCalls?.size ?: "нет данных"}")
-                    add("Закрытых смен с отчётом за период: ${snapshot.metrics["finance.closedReports"].display()}")
-                    addAll(financeLines("Закрытые смены", snapshot.closedShiftFinances))
-                    if (snapshot.metrics["finance.openShifts"]?.value != "0") {
+                    if (open?.value == "0") {
+                        add("Открытой смены нет.")
+                    } else {
+                        add("Начало смены: ${openedAt ?: "нет данных"}")
                         addAll(financeLines("Открытая смена, предварительно", snapshot.openShiftFinances))
                     }
+                    add("Закрытых смен с отчётом за период: ${closed.display()}")
+                    if (closed?.value != "0") addAll(financeLines("Закрытые смены", snapshot.closedShiftFinances))
+                    addAll(activity)
                 },
             attentionLines =
                 buildList {
+                    if (open?.value != "0" && openCoverage?.availability != "AVAILABLE") {
+                        add("Данные открытой смены неполны. Проверьте документы в учёте смены.")
+                    }
+                    if (closed?.availability != "AVAILABLE") add("Доступны не все отчёты закрытых смен.")
+                    if (snapshot.metrics["orders.firstAccepted"]?.availability == "PARTIAL") {
+                        add("История первого приёма не для всех заказов полна. Точный итог неизвестен.")
+                    }
                     if (!staffCalls.isNullOrEmpty()) add("Есть активные вызовы персонала.")
                     if (!activeOrders.isNullOrEmpty()) add("Есть заказы в работе.")
                     if (activeOrders == null || staffCalls == null) add("Часть оперативных данных недоступна.")
@@ -289,7 +355,11 @@ class VenueSummaryTool(
                         "Учёт: отчёты смен по времени закрытия. " +
                             "Начисление и подтверждённая оплата показываются отдельно по валютам.",
                     )
-                    add("Открытая смена показана отдельно целиком и не входит в итог закрытых смен.")
+                    add("Оплату отмечает сотрудник. Банковская сверка здесь не проверяется.")
+                    add("Продажи включают отдельные записи сотрудников. Дозаказы и части оплаты не добавляют продаж.")
+                    add("Создание и первый приём заказа могут попасть в разные дни.")
+                    add("Открытая смена учитывается целиком с момента открытия и отдельно от закрытых смен.")
+                    add("Очередь и вызовы проверены отдельно на момент запроса.")
                     if ("VENUE_TIMEZONE_FALLBACK" in snapshot.limitations) add("Использован резервный часовой пояс.")
                 },
         )
@@ -304,7 +374,8 @@ class VenueSummaryTool(
         } else {
             rows.map { row ->
                 "$label · ${row.currency}: начислено ${row.metrics["accrued"].display(row.currency)}, " +
-                    "оплата подтверждена ${row.metrics["operatorConfirmed"].display(row.currency)}."
+                    "оплата подтверждена ${row.metrics["operatorConfirmed"].display(row.currency)}, " +
+                    "остаток ${row.metrics["unpaid"].display(row.currency)}. Продаж: ${row.metrics["sales"].display()}."
             }
         }
 

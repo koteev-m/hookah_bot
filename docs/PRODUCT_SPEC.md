@@ -31,8 +31,9 @@ Nth Hookah loyalty (`HT-GROWTH-LOYALTY-PRODUCTIZE-001/002/003`, feature
 RESERVED/confirmed-issue lifecycle includes exact paid-unit correction in closed multi-unit bills.
 The original bill/receipts and promised discount stay intact; an underfunded reserved/issued
 promise becomes a venue-funded bonus, without debt, negative balances or consuming other rewards.
-Actual issue creates an idempotent noncash expense fact; its separate cash-report projection is
-not implemented. Existing accounting/checkout remain authoritative. See `GROWTH_RETENTION.md`
+Split bills qualify independently after full payment and fulfillment. Actual compensated issue
+creates one noncash expense fact. The management loyalty overview shows these expenses separately
+from cash receipts. Accounting and checkout remain authoritative. See `GROWTH_RETENTION.md`
 for legacy preservation, permissions, explanations and validation/release limits.
 
 Current implementation/release reconciliation: 2026-11-09, `HT-PRODUCT-DOCS-RECONCILIATION-01`.
@@ -290,7 +291,7 @@ MUST:
   opening route across reload. The B2B address and its History entry exclude QR credentials and
   application fields. Reload restores the current visit through the authenticated Guest API.
   A linked applicant can open that specific cabinet after the server confirms their current OWNER
-  membership and the absence of an active visit. Pending requests, approvals awaiting creation,
+  membership and successfully checks visit state. An active visit is preserved. Pending requests, approvals awaiting creation,
   and confirmed owner cabinets appear first. Completed requests without confirmed owner access,
   rejections and cancellations stay in the collapsed history. A single refresh reads the applicant’s
   statuses and rechecks linked cabinets. The list appears as soon as the Guest API responds,
@@ -311,6 +312,11 @@ MUST:
 - A Main Mini App launch without an explicit mode uses the authenticated role bootstrap. A single
   available work surface opens directly; multiple work surfaces require a choice. Roles and the
   active visit are checked again on a mode change. Explicit venue and table payloads enter Guest.
+  An active visit defaults to Guest but permits an explicit switch to an authorized work surface.
+  During that visit the mode selector stays visible while scrolling in Guest and after switching
+  to work. It marks the active mode and only offers roles verified for the current user.
+  Switching never ends the visit, submits a cart or changes a bill. Return restores the verified
+  participation and rechecks the selected bill. Unsaved cart edits must be resolved before leaving.
   A stored guest browsing choice alone does not select Guest for a work-role launch.
 - All modes share one palette and control system driven by Telegram themeParams, colorScheme
   and themeChanged, with a system fallback. Unreadable custom foreground/background pairs use
@@ -375,7 +381,7 @@ MUST:
 - Confirm conditionally consumes the pending reference exactly once, rechecks the authenticated exact Platform Owner and then writes fail-closed `PLATFORM_GUEST_QR_TEST_CONFIRMED`. This audit records confirmation only; it is not evidence that `GUEST_CONTEXT_APPLIED`. After audit, one JDBC transaction finally re-resolves the token, verifies exact token/venue/table identity and current published-venue, subscription and active-table guards, resolves/creates/touches the table session, consumes the exit event observed by the prompt (a later exit rejects activation), clears the persisted Guest dialog, and saves the exact chat/table context. Any repository/SQL failure becomes one safe domain failure and rolls back the entire activation; in-memory cart/draft cleanup runs only after commit.
 - While the confirmed table context exists, the Platform Owner uses the ordinary Guest Bot/table/session flow and Guest Mini App `mode=guest`, with no persistent impersonation flag or Platform privilege in Guest APIs. Exact Platform Owner Mini App create/touch and explicit-session resolve require the matching server-owned Telegram chat context and no user-exit marker; an old token/button/session after exit fails closed without session touch/create, personal-tab creation or exit-marker clearing. Every subsequent table-bound Guest API still enforces the ordinary actor/session/tab checks server-side; confirmation is not blanket Guest authority. Ordinary Guest behavior is unchanged.
 - For exact Platform Owner, every authoritative table-bound Guest mutation in order/bill, staff-call, tab/invite/membership, shift-extension and table-bound support create/read-receipt/reply/status flows locks the same exact chat-context row used by exit, repeats token/venue/table/session/exit checks and performs the domain write through the same JDBC connection and transaction. If exit commits first, the mutation is denied without a domain row or hidden session/tab write; if the mutation owns the lock first, its domain transaction completes before exit can continue. Telegram/staff notifications remain after commit. A support request containing `tableToken` uses this guard even when `tableSessionId` is absent; the server derives the live session only from the confirmed context. Global support, booking chat and ordinary `VENUE_CHAT` remain outside this table-only guard.
-- A confirmed Bot visit can end before its first bill. The active session still blocks work modes until the guest uses **🚪 Завершить визит** in the Bot. An old Mini App button keeps the exit in effect. Explicit rejoin restores only the visit, without creating a bill.
+- A confirmed Bot visit can end before its first bill. The Bot action **🚪 Завершить визит** remains separate from switching Mini App modes. An old Mini App button keeps the exit in effect. Explicit rejoin restores only the visit, without creating a bill.
 - Existing `Завершить визит` uses the stored exact actor/chat context for teardown without requiring the token, table, venue or subscription to remain Guest-available. It clears context, persisted Guest dialog, cart/draft and pending confirmation, records or preserves the user-exit marker when the linked table session remains resolvable, and then restores Platform menu precedence. If deletion makes the linked session unavailable, context and local Guest state are still cleared and the old entry remains fail-closed even though no marker can be recorded. While an active confirmed Guest context remains, `/start` without a token keeps Guest routing and shows the Guest table menu or the safe instruction to use `Завершить визит`; only after exit does tokenless `/start` show the normal Platform menu.
 SHOULD:
 - Venue “general QR” (no table) that opens venue card/menu preview.

@@ -11,6 +11,7 @@ import { append, el } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { getTelegramContext } from '../shared/telegram'
+import { renderPipeline, type PipelineState } from './platformPipeline'
 import { renderPlatformAnalyticsScreen } from './platformAnalytics'
 import { renderPlacementsScreen } from './placements'
 import {
@@ -45,6 +46,7 @@ type RouteName =
   | 'owner'
   | 'placements'
   | 'support'
+  | 'pipeline'
   | 'analytics'
 
 type Route = {
@@ -92,7 +94,7 @@ function resolveRoute(): Route {
   const route = rawRoute as RouteName | undefined
   if (
     !route ||
-    !['venues', 'venue', 'create', 'applications', 'application', 'owners', 'owner', 'placements', 'support', 'analytics'].includes(route)
+    !['venues', 'venue', 'create', 'applications', 'application', 'owners', 'owner', 'placements', 'support', 'analytics', 'pipeline'].includes(route)
   ) {
     return { name: 'venues', venueId: null, requestId: null, userId: null }
   }
@@ -258,6 +260,17 @@ export function mountPlatformApp(options: PlatformAppOptions) {
   let showVenueSection: ((section?: PlatformVenueSection) => void) | null = null
   const venuesListState: PlatformVenuesListState = { status: 'any', subscription: 'any', query: '' }
 
+  const pipeline: PipelineState = { section: 'applications', filter: 'all', query: '', cursors: [] }
+  const fromPipeline = () => history.state?.platformPipelineTarget === window.location.hash && !!pipeline.returnTo
+  const openFromPipeline = (hash: string) => {
+    history.pushState({ platformPipelineTarget: hash, platformPipelineParent: currentRoute.name }, '', hash)
+    onHashChange()
+  }
+  const navigateDetail = (hash: string) => {
+    if (fromPipeline() && /^#\/venue\/\d+$/.test(hash)) openFromPipeline(hash)
+    else navigate(hash)
+  }
+
   const navigateVenueSection = (venueId: number, section?: PlatformVenueSection) => {
     const overview = `#/venue/${venueId}`
     if (sectionBackPending) return
@@ -284,6 +297,7 @@ export function mountPlatformApp(options: PlatformAppOptions) {
     getRouteName: () => (currentRoute.name === 'venues' ? 'catalog' : currentRoute.name),
     navigate,
     back: () => {
+      if (fromPipeline()) return history.back()
       if (currentRoute.name === 'application') return navigate('#/applications')
       if (currentRoute.name === 'owner') return navigate('#/owners')
       if (currentRoute.name === 'venue' && currentRoute.venueId && currentRoute.venueSection) {
@@ -305,7 +319,15 @@ export function mountPlatformApp(options: PlatformAppOptions) {
       renderNoAccess()
       return () => undefined
     }
+    const pipelineBack = fromPipeline() ? () => history.back() : undefined
+    const parent = history.state?.platformPipelineParent
     switch (route.name) {
+      case 'pipeline':
+        return renderPipeline({
+          root: refs.content, state: pipeline, backendUrl, deps,
+          open: openFromPipeline, back: () => navigate('#/venues'),
+          onAccessLost: () => { hasAccess = false; access = null; setAccessState('Доступ к подключениям закрыт') }
+        })
       case 'venues':
         return renderPlatformVenuesListScreen({
           root: refs.content,
@@ -337,7 +359,8 @@ export function mountPlatformApp(options: PlatformAppOptions) {
           root: refs.content,
           backendUrl,
           isDebug,
-          onNavigate: navigate,
+          onNavigate: navigateDetail,
+          pipelineBack,
           requestId: route.requestId
         })
       case 'owners':
@@ -356,7 +379,8 @@ export function mountPlatformApp(options: PlatformAppOptions) {
           root: refs.content,
           backendUrl,
           isDebug,
-          onNavigate: navigate,
+          onNavigate: navigateDetail,
+          pipelineBack,
           userId: route.userId
         })
       case 'analytics':
@@ -383,6 +407,8 @@ export function mountPlatformApp(options: PlatformAppOptions) {
           backendUrl,
           isDebug,
           venueId,
+          pipelineBack,
+          pipelineBackLabel: parent === 'application' ? 'К заявке' : parent === 'owner' ? 'К владельцу' : 'К подключениям',
           focusHeadingOnLoad: focusVenueHeading,
           section: venueSection,
           onSectionChange: (section) => navigateVenueSection(venueId, section),

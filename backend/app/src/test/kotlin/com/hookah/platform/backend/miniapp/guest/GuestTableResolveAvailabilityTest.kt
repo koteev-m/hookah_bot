@@ -311,6 +311,42 @@ open class GuestTableResolveAvailabilityTest {
         }
 
     @Test
+    fun `mode switch rechecks work membership independently of the active guest table`() =
+        withFixture("ACTIVE", platformOwner = false) { connection, token, config ->
+            seedSession(connection, "ACTIVE")
+            connection.createStatement().use { sql ->
+                sql.executeUpdate("DELETE FROM guest_table_session_exits WHERE user_id = 501")
+                sql.executeUpdate("INSERT INTO venue_members (venue_id,user_id,role) VALUES (102,501,'STAFF')")
+                sql.executeUpdate(
+                    "INSERT INTO venue_subscriptions (venue_id, status, trial_end) " +
+                        "SELECT 102, status, trial_end FROM venue_subscriptions WHERE venue_id = 101",
+                )
+                sql.executeUpdate(
+                    "INSERT INTO orders (venue_id, table_id, table_session_id, status) VALUES (101,201,301,'ACTIVE')",
+                )
+                val before = snapshot(connection)
+
+                suspend fun dashboard(venue: Int) =
+                    client.get("/api/venue/$venue/dashboard?monitoringVersion=3") {
+                        headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                    }.status
+                assertEquals(301L, restore(token, "?scope=active-visits").context?.tableSessionId)
+                assertEquals(HttpStatusCode.Forbidden, dashboard(101))
+                assertEquals(HttpStatusCode.OK, dashboard(102))
+                if (System.getenv("HT_GUEST_VISIT_BROWSER_TEST") == "1" &&
+                    connection.metaData.databaseProductName == "PostgreSQL"
+                ) {
+                    withBrowserServer(config) { miniapp, port -> runBrowser(miniapp, port, "switch") }
+                }
+                sql.executeUpdate("DELETE FROM venue_members WHERE venue_id = 102 AND user_id = 501")
+                assertEquals(HttpStatusCode.Forbidden, dashboard(102))
+                val exact = "?tableToken=availability-token&tableSessionId=301"
+                assertEquals(301L, restore(token, exact).context?.tableSessionId)
+                assertEquals(before, snapshot(connection))
+            }
+        }
+
+    @Test
     fun `mode selection includes the current bot visit before a tab exists`() =
         withFixture("ACTIVE") { connection, token ->
             seedSession(connection, "ACTIVE")

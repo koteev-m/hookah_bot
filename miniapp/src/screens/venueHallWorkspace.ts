@@ -15,7 +15,7 @@ export function readHallWorkspace(query: URLSearchParams, venueId: number) {
 export function hallWorkspaceHref(query: URLSearchParams, venueId: number, work: 'table' | 'seat' | 'order', tableId?: number) {
   const next = new URLSearchParams({ work, tableVenue: String(venueId) })
   if (tableId != null) next.set('tableId', String(tableId))
-  for (const key of ['homeVenue', 'view', 'scroll']) {
+  for (const key of ['homeVenue', 'view', 'scroll', 'fromHall']) {
     const value = query.get(key)
     if (value) next.set(key, value)
   }
@@ -35,8 +35,10 @@ export function hallWorkspaceBack(query: URLSearchParams, venueId: number) {
     const visit = workspace.visitId ? `&workVisitId=${workspace.visitId}` : ''
     return { hash: hash + visit, label: 'К столу' }
   }
-  if (parsePositiveInt(query.get('homeVenue')) === venueId) return { hash: '#/dashboard', label: 'К главной' }
+  const fromHome = parsePositiveInt(query.get('homeVenue')) === venueId
+  if (fromHome && query.get('fromHall') !== '1') return { hash: '#/dashboard', label: 'К главной' }
   const base = new URLSearchParams({ tableVenue: String(venueId) })
+  if (fromHome) base.set('homeVenue', String(venueId))
   for (const key of ['view', 'scroll']) {
     const value = query.get(key)
     if (value) base.set(key, value)

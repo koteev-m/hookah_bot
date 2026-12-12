@@ -166,6 +166,8 @@ class AiVenueSummaryToolTest {
                         assertEquals(200L, actor)
                         assertEquals(now, asOf)
                         KpiSnapshot(
+                            venueId = 10,
+                            openShiftOpenedAt = "2026-05-20T20:15:00Z",
                             asOf = now.toString(),
                             period = KpiPeriod("2026-05-20T21:00:00Z", "2026-05-21T21:00:00Z", "Europe/Moscow"),
                             section = "orders",
@@ -174,6 +176,8 @@ class AiVenueSummaryToolTest {
                                     "orders.created" to kpi(2, "ORDER_CREATED_AT"),
                                     "orders.firstAccepted" to kpi(1, "FIRST_EVER_ACCEPTED_AT", unknown = 1),
                                     "orders.cancelledSnapshot" to kpi(0, "ORDER_CREATED_AT_CURRENT_STATE"),
+                                    "finance.openShifts" to kpi(1, "CURRENT"),
+                                    "finance.openReportCoverage" to kpi(1, "CURRENT", unknown = 1),
                                     "finance.closedReports" to kpi(1, "SHIFT_CLOSED_AT_FROZEN_REPORT"),
                                 ),
                             closedShiftFinances =
@@ -182,6 +186,8 @@ class AiVenueSummaryToolTest {
                                         "RUB",
                                         mapOf(
                                             "accrued" to kpi(Long.MAX_VALUE, "FROZEN", unit = "MINOR_UNITS"),
+                                            "sales" to kpi(1, "FROZEN"),
+                                            "unpaid" to kpi(500, "FROZEN", unit = "MINOR_UNITS"),
                                             "operatorConfirmed" to kpi(0, "FROZEN", unit = "MINOR_UNITS"),
                                         ),
                                     ),
@@ -203,6 +209,9 @@ class AiVenueSummaryToolTest {
 
             val summary = result.summaryLines.joinToString("\n")
             assertTrue(summary.contains("2026-05-21, до 13:00 (Europe/Moscow)"))
+            assertTrue(summary.contains("Начало смены: 20.05.2026 23:15"))
+            assertTrue(summary.contains("остаток 5.00. Продаж: 1"))
+            assertTrue(result.attentionLines.any { "открытой смены неполны" in it })
             assertTrue(summary.contains("Заказов создано: 2"))
             assertTrue(summary.contains("Заказов впервые принято: данные неполные"))
             assertTrue(summary.contains("статусом «отменён»: 0"))

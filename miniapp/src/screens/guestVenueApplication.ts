@@ -1,10 +1,10 @@
 import { clearSession, getAccessToken as getSessionAccessToken, getStoredSession } from '../shared/api/auth'
-import { botVisitExitHint, checkGuestVisit } from '../shared/state/tableContext'
+import { checkGuestVisit } from '../shared/state/tableContext'
 import { requestApi } from '../shared/api/request'
 import type { ApiErrorInfo } from '../shared/api/types'
 import { isVenueAccessForUser, venueGetMe } from '../shared/api/venueApi'
 import type { VenueConnectionApplicationDto, VenueConnectionApplicationWriteResponse } from '../shared/api/venueDtos'
-import { openHomeMode } from '../shared/homeMode'
+import { guestModeExitIssue, openHomeMode } from '../shared/homeMode'
 import { getTelegramContext } from '../shared/telegram'
 import { append, el } from '../shared/ui/dom'
 import { venueApplicationFields } from '../shared/ui/venueApplicationFields'
@@ -375,19 +375,21 @@ export function renderGuestVenueApplication(root: HTMLElement, backendUrl: strin
       owners = new Set(me.data.venues.filter(venue => venue.role === 'OWNER').map(venue => venue.venueId))
     }
     const hasCabinet = applications.some(item => item.status === 'APPROVED' && item.linkedVenueId && owners?.has(item.linkedVenueId))
-    visitAllowsEntry = hasCabinet && visit === 'absent'
+    visitAllowsEntry = hasCabinet && visit !== 'unknown'
     display()
     if (!owners || (hasCabinet && visit === 'unknown')) {
       status.textContent = 'Не удалось проверить доступ и посещение. Нажмите «Обновить доступ и статус».'
     } else if (!hasCabinet) {
       status.textContent = form.hidden ? '' : 'Доступ владельца пока не подтверждён. Можно подать новую заявку.'
-    } else if (visit === 'active') {
-      status.textContent = 'Чтобы перейти в кабинет, сначала завершите текущее посещение. ' + botVisitExitHint
     } else {
-      status.textContent = 'Доступ владельца подтверждён.'
+      status.textContent = visit === 'active'
+        ? 'Доступ владельца подтверждён. Переход в кабинет не завершит посещение.'
+        : 'Доступ владельца подтверждён.'
       if (target !== undefined && owners.has(target) &&
           applications.some(item => item.status === 'APPROVED' && item.linkedVenueId === target)) {
-        openHomeMode('venue', target)
+        const issue = guestModeExitIssue()
+        if (issue) status.textContent = issue
+        else openHomeMode('venue', target)
       }
     }
     setBusy(false)
