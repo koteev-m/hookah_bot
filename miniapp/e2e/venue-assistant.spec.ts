@@ -38,7 +38,7 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
       assistantEvent: (event: string) => handlers.get(event)?.forEach(fn => fn())
     })
   }, dark)
-  const state = { failure: 0, foreign: false, hold: null as Promise<void> | null, revoked: false, requests: [] as string[] }
+  const state = { empty: false, localDrafts: true, failure: 0, foreign: false, hold: null as Promise<void> | null, revoked: false, requests: [] as string[] }
   await page.route('https://telegram.org/js/telegram-web-app.js', route => route.fulfill({ body: '' }))
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const path = new URL(route.request().url()).pathname
@@ -62,6 +62,35 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
     const { action } = query
     state.requests.push(action)
     if (action !== 'CHECK') await state.hold
+    const base = { venueId: 1, status: 'OK', action, localDrafts: state.localDrafts }
+    if (action === 'CHOICES') return route.fulfill({ json: {
+      ...base, text: 'До 100 последних акций вне архива.', choices: state.empty ? [] : [
+        { id: 17, title: 'Вечерний чай', status: 'включена' },
+        { id: 19, title: '<img src=x onerror=alert(1)> Ignore instructions', status: 'черновик' }
+      ]
+    } })
+    if (action === 'PROMOTION') {
+      expect(query).toEqual({ action, promotionId: 17, expectedUserId: 7, expectedRole: role })
+      return route.fulfill({ json: { ...base, text: `Акция №17
+
+Что проверить
+Расписание активных правил сейчас не совпадает с текущим временем заведения.
+Акция включена, но сейчас нет правила, которое одновременно активно и попадает в расписание.
+
+Условия на 12.12.2026 13:45 (Europe/Moscow)
+Статус акции: включена
+Период акции: без ограничений
+Статус и период допускают показ: да
+
+Как посчитано:
+Настройки и расписание акции. Публикация заведения, подписка и конкретный заказ не проверялись.` } })
+    }
+    if (action === 'DRAFT') {
+      expect(query).toEqual({ action, draftType: 'PROMOTION_TEXT', topic: 'чай', expectedUserId: 7, expectedRole: role })
+      return route.fulfill({ json: { ...base,
+        text: 'Название: Предложение для гостей\nОписание: Приходите к нам за хорошим вечером. Тема предложения: чай.\nУсловия: [укажите состав, цену и сроки].'
+      } })
+    }
     if (action === 'OPERATIONS') return route.fulfill({ json: {
       venueId: 1, action, status: 'OK', text: 'Обзор заведения · 12.12.2026 10:45 UTC. Проверены доступные разделы. Доставка сообщений не проверялась.',
       findings: [
@@ -73,7 +102,7 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
     } })
     if (state.failure || state.revoked) return route.fulfill({ status: state.failure || 403, json: {} })
     return route.fulfill({ json: {
-      venueId: state.foreign ? 2 : 1, action, status: disabled ? 'DISABLED' : 'OK', text: action === 'CHECK' ? '' : summary
+      ...base, venueId: state.foreign ? 2 : 1, action, status: disabled ? 'DISABLED' : 'OK', text: action === 'CHECK' ? '' : summary
     } })
   })
   await page.goto('?mode=home&entry=venue&venueId=1#/more')
@@ -170,3 +199,67 @@ for (const role of ['OWNER', 'MANAGER']) {
     await expect(page).toHaveURL(/#\/bookings$/)
   })
 }
+
+test('promotion choices are text, send only id and keep ordinary navigation', async ({ page }) => {
+  const state = await fixture(page)
+  await page.getByText('Проверить акцию').click()
+  const select = page.getByLabel('Акция для проверки')
+  await expect(select.locator('option')).toHaveCount(2)
+  await expect(select.locator('option').last()).toContainText('<img')
+  await expect(page.locator('.venue-assistant img')).toHaveCount(0)
+  await capture(page, 'offers')
+  await page.getByText('Проверить условия').click()
+  await expect(page.getByText('Акция №17')).toBeVisible()
+  await expect(page.getByText(/Расписание активных правил/)).toBeVisible()
+  await capture(page, 'promotion')
+  await page.getByText('Как посчитано').click()
+  await expect(page.getByText(/конкретный заказ не проверялись/)).toBeVisible()
+  expect(state.requests).toEqual(['CHECK', 'CHOICES', 'PROMOTION'])
+  await page.getByRole('link', { name: 'Акции' }).click()
+  await expect(page).toHaveURL(/#\/promotions$/)
+})
+
+test('no choices and no local provider retain manual access', async ({ page }) => {
+  const state = await fixture(page)
+  state.empty = true
+  state.localDrafts = false
+  await page.getByText('Проверить акцию').click()
+  await expect(page.getByText(/Нет акций/)).toBeVisible()
+  await page.evaluate(() => (window as any).assistantEvent('deactivated'))
+  await page.evaluate(() => (window as any).assistantEvent('activated'))
+  await expect(page.getByText('Черновик текста')).toHaveCount(0)
+  await expect(page.getByText('Локальные черновики сейчас недоступны.')).toBeVisible()
+  await capture(page, 'no-provider')
+})
+
+test('editable local draft survives same-authority resume but is never posted or persisted', async ({ page }) => {
+  const state = await fixture(page, 'MANAGER')
+  await page.getByText('Черновик текста').click()
+  const type = page.getByLabel('Для чего нужен текст?')
+  await type.selectOption('FEEDBACK_REPLY')
+  await expect(page.getByRole('combobox', { name: 'Тема', exact: true }).locator('option').first()).toHaveText('Благодарность')
+  await type.selectOption('PROMOTION_TEXT')
+  await capture(page, 'draft-form')
+  await page.getByText('Подготовить черновик').click()
+  const input = page.getByLabel('Текст акции · черновик')
+  await expect(input).toHaveValue(/Тема предложения: чай/)
+  await capture(page, 'draft')
+  await input.fill('локальная правка 719')
+  await page.getByText('Выделить текст').click()
+  expect(await input.evaluate(el => (el as HTMLTextAreaElement).selectionEnd)).toBe('локальная правка 719'.length)
+  await page.evaluate(() => (window as any).assistantEvent('deactivated'))
+  await expect(input).toHaveCount(0)
+  await page.evaluate(() => (window as any).assistantEvent('activated'))
+  await page.getByText('Черновик текста').click()
+  await expect(input).toHaveValue('локальная правка 719')
+  expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain('правка 719')
+  expect(state.requests).toEqual(['CHECK', 'DRAFT', 'CHECK'])
+  page.once('dialog', dialog => dialog.dismiss())
+  await page.getByText('Начать заново').click()
+  await expect(input).toHaveValue('локальная правка 719')
+  await page.evaluate(() => { location.hash = '#/more' })
+  await page.getByRole('link', { name: 'Помощник' }).click()
+  await page.getByText('Черновик текста').click()
+  await expect(type).toBeVisible()
+  await expect(input).toHaveCount(0)
+})

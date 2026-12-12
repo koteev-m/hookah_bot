@@ -10,6 +10,8 @@ class AiToolRegistry(
         actor: AiAssistantPrincipal,
     ): OperationsReport = checkNotNull(operationsTool).run(venue, actor)
 
+    suspend fun promotionChoices(venueId: Long): List<PromotionChoice> = promotionDiagnosticsTool.choices(venueId)
+
     suspend fun runPromotionDiagnostics(request: PromotionDiagnosticsRequest): PromotionDiagnosticsResult =
         promotionDiagnosticsTool.run(request)
 

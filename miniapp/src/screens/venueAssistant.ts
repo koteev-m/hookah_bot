@@ -14,9 +14,14 @@ type Options = {
   userId: number | null
   onAccessLost: (reason: 'denied' | 'changed') => void
 }
-type Action = 'CHECK' | 'SHIFT' | 'OPERATIONS'
+type Action = 'CHECK' | 'SHIFT' | 'OPERATIONS' | 'CHOICES' | 'PROMOTION' | 'DRAFT'
+type Params = { promotionId: number } | { draftType: string; topic: string }
+type Offer = { id: number; title: string; status: string }
 type Finding = { target: string; explanation: string }
-type Result = { venueId: number; action: Action; status: 'OK' | 'DISABLED' | 'ERROR'; text: string; findings: Finding[] }
+type Result = {
+  venueId: number; action: Action; status: 'OK' | 'DISABLED' | 'ERROR'; text: string
+  findings: Finding[]; localDrafts: boolean; choices: Offer[]
+}
 type Destination = [string, string]
 const shiftLinks: Destination[] = [['accounting', 'Учёт смены'], ['stats', 'Статистика']]
 
@@ -80,6 +85,61 @@ function report(text: string) {
   return card
 }
 
+const promotionLink: Destination = ['promotions', 'Акции']
+
+function promotionPicker(data: Result, inspect: (id: number) => void) {
+  if (!Array.isArray(data.choices) || data.choices.length > 100 || !data.choices.every(item =>
+    item && Number.isSafeInteger(item.id) && item.id > 0 && typeof item.title === 'string' && typeof item.status === 'string')) return null
+  const card = el('section', { className: 'card assistant-report' })
+  if (data.choices.length === 0) {
+    return append(card, el('p', { text: 'Нет акций для проверки вне архива.' }), links([promotionLink]))
+  }
+  const list = el('select')
+  for (const item of data.choices) {
+    const option = el('option', { text: `№${item.id} · ${item.title} · ${item.status}` })
+    option.value = String(item.id)
+    list.append(option)
+  }
+  return append(card, append(el('label', { text: 'Акция для проверки' }), list),
+    el('small', { text: data.text }), button('Проверить условия', () => inspect(Number(list.value))))
+}
+
+function draftForm(generate: (params: Params) => void) {
+  const type = el('select')
+  for (const [value, title] of [['PROMOTION_TEXT', 'Акция'], ['BANNER_TEXT', 'Афиша'], ['FEEDBACK_REPLY', 'Ответ на отзыв']]) {
+    type.add(new Option(title, value))
+  }
+  const topic = el('select')
+  const topics = () => {
+    const items = type.value === 'FEEDBACK_REPLY'
+      ? ['благодарность', 'обслуживание', 'долгое ожидание', 'атмосфера']
+      : ['чай', 'кальян', 'скидка в будни', 'выходные', 'мероприятие']
+    topic.replaceChildren(...items.map(label => new Option(label[0].toUpperCase() + label.slice(1), label)))
+  }
+  type.onchange = topics
+  topics()
+  return append(el('section', { className: 'card assistant-report' }),
+    append(el('label', { text: 'Для чего нужен текст?' }), type),
+    append(el('label', { text: 'Тема' }), topic),
+    el('small', { text: 'Локальный шаблон. Отзывы и данные гостей не используются.' }),
+    button('Подготовить черновик', () => generate({ draftType: type.value, topic: topic.value })))
+}
+
+function draftEditor(text: string, kind: string, reset: () => void) {
+  const input = el('textarea')
+  input.rows = 7
+  input.value = text
+  input.autocomplete = 'off'
+  const label = kind === 'FEEDBACK_REPLY' ? 'Ответ на отзыв' : kind === 'BANNER_TEXT' ? 'Афиша' : 'Текст акции'
+  const notice = el('small', { text: 'Проверьте и скопируйте текст до выхода из помощника. Черновик не сохраняется и не отправляется.' })
+  const startOver = button('Начать заново', () => {
+    if (input.value === text || window.confirm('Удалить изменения в черновике и выбрать новую тему?')) reset()
+  })
+  return append(el('section', { className: 'card assistant-report' }),
+    append(el('label', { text: label + ' · черновик' }), input), notice,
+    button('Выделить текст', () => { input.focus(); input.select() }), startOver)
+}
+
 export function renderVenueAssistant(options: Options) {
   const { root, access, venueId, userId, backendUrl, isDebug, onAccessLost } = options
   const { telegramUserId: actor, webApp } = getTelegramContext()
@@ -97,6 +157,7 @@ export function renderVenueAssistant(options: Options) {
   let disposed = false
   let suspended = false
   let request: AbortController | undefined
+  let draft: HTMLElement | undefined
   const current = () => getTelegramContext().telegramUserId === actor && (actor == null || actor === userId)
   function cancel() {
     request?.abort()
@@ -111,39 +172,55 @@ export function renderVenueAssistant(options: Options) {
     output.replaceChildren(el('p', { text: message }), button('Попробовать снова', retry))
   }
 
-  function questions() {
+  function select(action: Action, busy: boolean) {
+    controls.querySelectorAll('button').forEach(item => {
+      item.disabled = busy
+      item.setAttribute('aria-pressed', String(item.dataset.action === (action === 'PROMOTION' ? 'CHOICES' : action)))
+    })
+  }
+
+  function showDraft() {
+    if (disposed || suspended || request || !current()) return
+    select('DRAFT', false)
+    output.replaceChildren(draft ?? draftForm(params => void ask('DRAFT', params)))
+  }
+
+  function questions(localDrafts: boolean) {
     const choice = (label: string, action: Action) => {
-      const item = button(label, () => void ask(action))
+      const item = button(label, action === 'DRAFT' ? showDraft : () => void ask(action))
       item.dataset.action = action
       return item
     }
-    controls.replaceChildren(choice('Как идёт смена?', 'SHIFT'), choice('Что проверить?', 'OPERATIONS'))
+    controls.replaceChildren(choice('Как идёт смена?', 'SHIFT'), choice('Что проверить?', 'OPERATIONS'),
+      choice('Проверить акцию', 'CHOICES'))
+    if (localDrafts) controls.append(choice('Черновик текста', 'DRAFT'))
+    else draft = undefined
     output.replaceChildren(el('p', { text: 'Выберите вопрос. Помощник проверит данные заведения без изменения настроек.' }))
+    if (!localDrafts) output.append(el('small', { text: 'Локальные черновики сейчас недоступны.' }))
   }
 
-  async function ask(action: Action) {
+  async function ask(action: Action, params?: Params) {
     if (disposed || suspended) return
     if (!current()) { loseAccess('changed'); return }
     cancel()
     const task = new AbortController()
     request = task
-    output.replaceChildren(el('p', { text: action === 'CHECK' ? 'Проверяю доступ…' : 'Собираю сводку…' }))
-    controls.querySelectorAll('button').forEach(item => {
-      item.disabled = true
-      item.setAttribute('aria-pressed', String(item.dataset.action === action))
-    })
-    const retry = () => void ask(action)
+    const loading = { CHECK: 'Проверяю доступ…', SHIFT: 'Собираю сводку…', OPERATIONS: 'Проверяю данные…',
+      CHOICES: 'Загружаю акции…', PROMOTION: 'Проверяю условия…', DRAFT: 'Готовлю черновик…' }
+    output.replaceChildren(el('p', { text: loading[action] }))
+    select(action, true)
+    const retry = () => void ask(action, params)
     const timer = window.setTimeout(() => {
       if (request !== task) return
       cancel()
-      controls.querySelectorAll('button').forEach(item => { item.disabled = false })
+      select(action, false)
       fail('Ответ задерживается. Проверьте соединение.', retry)
     }, 15000)
     try {
       const result = await requestApi<Result>(backendUrl, `/api/venue/${venueId}/assistant`, {
         method: 'POST', signal: task.signal, cache: 'no-store', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, expectedUserId: userId, expectedRole: access.role })
-      }, { isDebug, getAccessToken, clearSession }, 32768)
+        body: JSON.stringify({ action, expectedUserId: userId, expectedRole: access.role, ...params })
+      }, { isDebug, getAccessToken, clearSession }, 98304)
       if (disposed || suspended || request !== task) return
       if (!current()) { loseAccess('changed'); return }
       if (!result.ok) {
@@ -155,12 +232,27 @@ export function renderVenueAssistant(options: Options) {
       if (data?.venueId !== venueId || data.action !== action || typeof data.text !== 'string') {
         fail('Не удалось проверить источник ответа.', retry)
       } else if (data.status === 'DISABLED') {
+        draft = undefined
         controls.replaceChildren()
-        output.replaceChildren(el('p', { text: 'Помощник отключён. Откройте данные напрямую.' }), links(shiftLinks))
+        output.replaceChildren(el('p', { text: 'Помощник отключён. Откройте данные напрямую.' }),
+          links([...shiftLinks, ['dashboard', 'Главная'], promotionLink]))
       } else if (data.status !== 'OK' || (action !== 'CHECK' && !data.text.trim())) {
         fail(data.status === 'ERROR' && data.text ? data.text : 'Данные недоступны.', retry)
       } else if (action === 'CHECK') {
-        questions()
+        questions(data.localDrafts === true)
+      } else if (action === 'CHOICES') {
+        const picker = promotionPicker(data, promotionId => void ask('PROMOTION', { promotionId }))
+        if (picker) output.replaceChildren(picker)
+        else fail('Список акций недоступен.', retry)
+      } else if (action === 'PROMOTION') {
+        output.replaceChildren(report(data.text), links([promotionLink]))
+      } else if (action === 'DRAFT') {
+        if (!data.localDrafts || !params || !('draftType' in params)) {
+          fail('Черновики сейчас недоступны.', () => void ask('CHECK'))
+          return
+        }
+        draft = draftEditor(data.text, params.draftType, () => { draft = undefined; showDraft() })
+        output.replaceChildren(draft)
       } else if (action === 'OPERATIONS') {
         const card = operations(data, access)
         if (card) output.replaceChildren(card)
@@ -172,7 +264,7 @@ export function renderVenueAssistant(options: Options) {
       window.clearTimeout(timer)
       if (request === task) {
         request = undefined
-        controls.querySelectorAll('button').forEach(item => { item.disabled = false })
+        select(action, false)
       }
     }
   }
@@ -196,6 +288,7 @@ export function renderVenueAssistant(options: Options) {
   webApp?.onEvent?.('deactivated', pause)
   function dispose() {
     disposed = true
+    draft = undefined
     cancel()
     window.clearInterval(watch)
     document.removeEventListener('visibilitychange', visibility)

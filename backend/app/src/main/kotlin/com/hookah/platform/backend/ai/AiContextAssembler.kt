@@ -1,6 +1,29 @@
 package com.hookah.platform.backend.ai
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
 class AiContextAssembler {
+    // Only server-authored reasons and period facts. Titles, descriptions and menu labels are untrusted data.
+    fun renderPromotionCheck(
+        result: PromotionDiagnosticsResult,
+        zone: ZoneId,
+        now: Instant,
+    ): String {
+        if (result.promotionTitle == null) return "Акция недоступна. Обновите список акций."
+        val localTime = now.atZone(zone).format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm"))
+        return buildString {
+            append("Акция №${result.promotionId}\n\n")
+            append("Что проверить\n")
+            append(result.likelyReasons.joinToString("\n"))
+            append("\n\nУсловия на $localTime (${zone.id})\n")
+            append(result.periodFacts.joinToString("\n"))
+            append("\n\nКак посчитано:\nНастройки и расписание акции. ")
+            append("Публикация заведения, подписка и конкретный заказ не проверялись.")
+        }
+    }
+
     fun renderPromotionDiagnostics(result: PromotionDiagnosticsResult): String =
         buildString {
             append("🔍 Диагностика акции\n\n")

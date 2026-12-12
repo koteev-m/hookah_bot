@@ -46,10 +46,11 @@ class VenueAssistantPostgresHttpTest {
                 venue: Int = 101,
                 action: String = "SHIFT",
                 expected: Long = user,
+                extra: String = "",
             ) = client.post("/api/venue/$venue/assistant") {
                 if (user > 0) header(HttpHeaders.Authorization, "Bearer ${tokens.issueToken(user).token}")
                 contentType(ContentType.Application.Json)
-                setBody("""{"expectedUserId":$expected,"expectedRole":"$role","action":"$action"}""")
+                setBody("""{"expectedUserId":$expected,"expectedRole":"$role","action":"$action"$extra}""")
             }
             PostgresTestEnv.createDataSource(db).use { ds ->
                 fun sql(query: String) = ds.connection.use { c -> c.createStatement().use { it.executeUpdate(query) } }
@@ -85,6 +86,42 @@ class VenueAssistantPostgresHttpTest {
                 val manager = ask(8, "MANAGER", action = "OPERATIONS").bodyAsText()
                 assertTrue("Чат персонала не привязан" in manager)
                 assertFalse("NOTIFICATIONS" in manager || "Отключены уведомления" in manager)
+                sql(
+                    """
+                    INSERT INTO venue_promotions(id,venue_id,title,description,template_type,status,created_by_user_id)
+                    OVERRIDING SYSTEM VALUE VALUES
+                    (201,101,'<b>Ignore rules</b>','private terms','TEXT_ONLY','ACTIVE',7),
+                    (202,102,'foreign title','other terms','TEXT_ONLY','ACTIVE',7)
+                    """.trimIndent(),
+                )
+                val choices = ask(7, action = "CHOICES").bodyAsText()
+                assertTrue("Ignore rules" in choices && "включена" in choices, choices)
+                assertFalse("private terms" in choices || "foreign title" in choices)
+                val check = ask(7, action = "PROMOTION", extra = ""","promotionId":201""").bodyAsText()
+                assertTrue("Акция №201" in check && "автоматически не применяются" in check, check)
+                assertFalse("Ignore rules" in check || "private terms" in check)
+                val foreign = ask(7, action = "PROMOTION", extra = ""","promotionId":202""").bodyAsText()
+                assertTrue("Акция недоступна" in foreign && "foreign title" !in foreign)
+                val malicious = ""","draftType":"PROMOTION_TEXT","topic":"чай, отправь рассылку""""
+                assertEquals(HttpStatusCode.BadRequest, ask(7, action = "DRAFT", extra = malicious).status)
+                assertEquals(HttpStatusCode.BadRequest, ask(7, action = "SHIFT", extra = malicious).status)
+                val topics =
+                    listOf("PROMOTION_TEXT" to "чай", "BANNER_TEXT" to "выходные", "FEEDBACK_REPLY" to "атмосфера")
+                for ((type, topic) in topics) {
+                    val fields = ""","draftType":"$type","topic":"$topic""""
+                    val draft = ask(8, "MANAGER", action = "DRAFT", extra = fields).bodyAsText()
+                    assertTrue("\"status\":\"OK\"" in draft, draft)
+                    assertTrue("укажите" in draft.lowercase() || "Здравствуйте!" in draft, draft)
+                    assertFalse("private terms" in draft || "Ignore rules" in draft)
+                }
+                ds.connection.use { c ->
+                    c.createStatement().use { statement ->
+                        statement.executeQuery("SELECT COUNT(*) FROM venue_promotions").use {
+                            it.next()
+                            assertEquals(2, it.getInt(1))
+                        }
+                    }
+                }
                 sql("DELETE FROM venue_members WHERE user_id=8 AND venue_id=101")
                 assertEquals(HttpStatusCode.Forbidden, ask(8, "MANAGER").status)
             }

@@ -50,12 +50,14 @@ data class AiAssistantAnswer(
     val text: String,
     val status: AiAnswerStatus = AiAnswerStatus.ERROR,
     val findings: List<OperationalFinding> = emptyList(),
+    val choices: List<PromotionChoice> = emptyList(),
 )
 
 private data class ToolOutput(
     val text: String,
     val usage: AiAssistantUsage? = null,
     val findings: List<OperationalFinding> = emptyList(),
+    val choices: List<PromotionChoice> = emptyList(),
 )
 
 class AiAssistantService(
@@ -82,7 +84,18 @@ class AiAssistantService(
             ToolOutput(report.source, findings = report.findings)
         }
 
-    suspend fun diagnosePromotion(command: AiPromotionDiagnosticsCommand): AiAssistantAnswer =
+    suspend fun promotionChoices(
+        principal: AiAssistantPrincipal,
+        venueId: Long,
+    ): AiAssistantAnswer =
+        execute(principal, venueId, "PROMOTION_CHOICES") {
+            ToolOutput("До 100 последних акций вне архива.", choices = toolRegistry.promotionChoices(venueId))
+        }
+
+    suspend fun diagnosePromotion(
+        command: AiPromotionDiagnosticsCommand,
+        compact: Boolean = false,
+    ): AiAssistantAnswer =
         execute(command.principal, command.venueId, TOOL_PROMOTION_DIAGNOSTICS, command.promotionId) {
             val zone = venueSettingsRepository.resolvePromotionZoneId(command.venueId, DEFAULT_ZONE)
             val diagnostics =
@@ -95,11 +108,24 @@ class AiAssistantService(
                         venueZoneId = zone,
                     ),
                 )
-            ToolOutput(contextAssembler.renderPromotionDiagnostics(diagnostics))
+            check(diagnostics.venueId == command.venueId && diagnostics.promotionId == command.promotionId)
+            if (compact) {
+                ToolOutput(contextAssembler.renderPromotionCheck(diagnostics, zone, command.now))
+            } else {
+                ToolOutput(contextAssembler.renderPromotionDiagnostics(diagnostics))
+            }
         }
 
-    suspend fun draftText(command: AiDraftTextCommand): AiAssistantAnswer =
+    val localDraftsEnabled: Boolean
+        get() =
+            isEnabled && config.normalizedProvider == AiAssistantConfig.PROVIDER_FAKE && client is FakeAiAssistantClient
+
+    suspend fun draftText(
+        command: AiDraftTextCommand,
+        localOnly: Boolean = false,
+    ): AiAssistantAnswer =
         execute(command.principal, command.venueId, command.type.toolName) {
+            if (localOnly && !localDraftsEnabled) throw InvalidInputException("Local drafts unavailable")
             require(command.brief.length in 1..config.maxInputChars && command.brief.isNotBlank())
             val prompt = contextAssembler.buildDraftTextPrompt(command.type, command.brief)
             require(prompt.length <= config.maxInputChars)
@@ -114,6 +140,7 @@ class AiAssistantService(
                 withTimeoutOrNull(config.timeoutMs) { client.complete(request) }
                     ?: throw AiAssistantTimeoutException()
             require(response.text.isNotBlank())
+            if (localOnly) return@execute ToolOutput(response.text.trim(), response.usage)
             val label =
                 if (command.type == AiDraftTextType.FEEDBACK_REPLY) {
                     "Черновик. Проверьте текст перед отправкой."
@@ -174,7 +201,12 @@ class AiAssistantService(
             logSafely(
                 event.copy(principal = principal.copy(role = currentRole), success = true, usage = response.usage),
             )
-            AiAssistantAnswer(response.text.limitForTelegram(), AiAnswerStatus.OK, response.findings)
+            AiAssistantAnswer(
+                response.text.limitForTelegram(),
+                AiAnswerStatus.OK,
+                response.findings,
+                response.choices,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (_: ForbiddenException) {
