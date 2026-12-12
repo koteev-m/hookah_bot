@@ -353,6 +353,7 @@ fun Route.venueBookingRoutes(
             if (bookingRemindersEnabled) {
                 guestBookingRepository.scheduleRemindersForBooking(
                     bookingId = booking.id,
+                    trigger = booking,
                     now = Instant.now(),
                     venueZoneId = zoneId,
                 )
@@ -399,6 +400,7 @@ fun Route.venueBookingRoutes(
             if (bookingRemindersEnabled) {
                 guestBookingRepository.scheduleRemindersForBooking(
                     bookingId = updated.id,
+                    trigger = updated,
                     now = Instant.now(),
                     venueZoneId = zoneId,
                 )

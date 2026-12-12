@@ -181,8 +181,10 @@ UI follow separately within the same Analytics & Statistics block. No AI reports
 Legacy unknown/null must be displayed as unavailable, not zero; see the analytics coverage contract.
 
 
-Loyalty (`HT-GROWTH-LOYALTY-PRODUCTIZE-002/003`): fully settled receipts of a particular
-CLOSED digital sale and explicit fulfillment qualify earning; operational close alone does not.
+Loyalty (`HT-GROWTH-LOYALTY-PRODUCTIZE-002/003`) requires actual fulfillment and full
+payment of the qualifying closed bill. Other bills on the same order may remain open.
+Legacy whole-order settlement still requires the closed, paid digital sale.
+See the [qualification rules](GROWTH_RETENTION.md#authoritative-qualification-and-prospective-cutover).
 Existing «Доставлено» or individual reward confirmation records actual issue. Before confirming,
 staff sees that the reserve becomes used and ordinary cancellation will not restore it.
 
@@ -447,7 +449,14 @@ Role behavior:
 действующий сервер проверяет стол, резервы, занятость и полномочия. Ранний
 приход и обслуживание без физической посадки доступны в рабочем зале.
 
-Карточка стола показывает фактическую посадку и отправки связанного заказа.
+В шапке карточки рядом с номером стола указан его текущий статус.
+Ниже показаны фактическая посадка и отправки связанного заказа.
+При наличии данных посещения и доступа к заказам обзор различает отсутствие заказа,
+открытый и закрытый заказ. Закрытие заказа не подтверждает оплату или уход.
+Ссылка занятого стола привязана к посещению. При смене гостей нужна свежая карточка.
+Из полного зала возврат к списку сохраняет позицию и вид. В устаревшем обзоре
+прежняя доступность не даёт действия «Посадить». Для событий предыдущих дней
+рядом со временем показывается дата поступления.
 «Принять заказ» и «Добавить позиции» открывают отдельный каталог с поиском,
 категориями, вариантами и пожеланиями. Черновик сохраняется для конкретного
 пользователя, заведения и посещения. При неизвестном результате повтор использует
@@ -824,6 +833,19 @@ Current vs target:
   is shown as automatic, including cancellations. A staff name requires one matching audit event
   for the same venue, call, transition and channel. Missing or ambiguous evidence leaves the actor
   unknown. No new actor writes, manual cancellation or quick replies are included.
+- The active queue and exact venue GET share the stored transition times and automatic closure
+  reason with history. Only Owner/Manager receive verified operator names within the history
+  window. Active, exact and history reads use the same database snapshot for current
+  venue membership, transitions and actor evidence within each request. PostgreSQL
+  supplies the times used to correlate operational transitions with audit entries. Staff retain
+  operational access without access to history or audit identities.
+  The queue and history group transitions by device-local date and retain seconds and verified
+  actors on each step. «Завершить вызов» is available for ACK with the existing action permission.
+  When the terminal call opened by ID also appears in history, its history row focuses the exact
+  card in place of a duplicate. No actor is inferred from the person viewing
+  or retrying the action. An uncertain result requires a fresh read before another action.
+  Returning to the foreground refreshes the queue and any open history. Each active call on a
+  visit or table has its own scoped link. Cancellation and notification rules are unchanged.
 - Opening an event from the work overview prioritizes the call ID, including a bill request with
   a linked order. `К обзору` restores the same venue, room and scroll position. Processing the
   call refreshes the existing overview monitor.

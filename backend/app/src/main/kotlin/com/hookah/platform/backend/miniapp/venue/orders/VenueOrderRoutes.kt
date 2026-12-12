@@ -25,8 +25,10 @@ import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.sanitizeTelegramForLog
 import com.hookah.platform.backend.telegram.toStaffOrderBatchLiveBlocks
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -149,6 +151,7 @@ fun Route.venueOrderRoutes(
         }
 
         get("/orders/{orderId}") {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
             val userId = call.requireUserId()
             val venueId = call.requireVenueId()
             val role = resolveVenueRole(venueAccessRepository, userId, venueId)

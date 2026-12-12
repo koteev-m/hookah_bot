@@ -76,6 +76,8 @@ data class BookingRecord(
     val tableId: Long? = null,
     val agreedEndAt: Instant? = null,
     val source: String = "GUEST",
+    // Only a venue mutation can carry this opt-in across the commit boundary.
+    internal val reminderRevision: String? = null,
 )
 
 data class UserBookingSummaryRecord(
@@ -812,7 +814,12 @@ class GuestBookingRepository(
                     if (effectiveStatus !in ACTIVE_STATUSES || changedTime) {
                         cancelPendingReminders(connection, bookingId)
                     }
-                    loadById(connection, bookingId)
+                    val saved = loadById(connection, bookingId) ?: return@bookingTransaction null
+                    if (saved.userId != null && saved.status in REMINDER_ELIGIBLE_STATUSES) {
+                        saved.copy(reminderRevision = connection.lockEnabledReminderRevision(bookingId))
+                    } else {
+                        saved
+                    }
                 }
             }
         } catch (_: SQLException) {
@@ -954,6 +961,7 @@ class GuestBookingRepository(
         bookingId: Long,
         now: Instant = Instant.now(),
         venueZoneId: ZoneId = defaultBookingDisplayZoneId(),
+        trigger: BookingRecord? = null,
     ): BookingReminderScheduleResult {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
@@ -962,7 +970,7 @@ class GuestBookingRepository(
                     val initialAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
-                        val result = scheduleRemindersForBooking(connection, bookingId, now, venueZoneId)
+                        val result = scheduleRemindersForBooking(connection, bookingId, now, venueZoneId, trigger)
                         connection.commit()
                         result
                     } catch (e: Exception) {
@@ -983,9 +991,12 @@ class GuestBookingRepository(
         bookingId: Long,
         now: Instant,
         venueZoneId: ZoneId,
+        trigger: BookingRecord? = null,
     ): BookingReminderScheduleResult {
-        if (connection.metaData.databaseProductName != "H2" && !connection.lockReminderPermission(bookingId)) {
-            return BookingReminderScheduleResult(0, 0, 0)
+        val ignored = BookingReminderScheduleResult(0, 0, 0)
+        if (connection.metaData.databaseProductName != "H2") {
+            val revision = connection.lockEnabledReminderRevision(bookingId) ?: return ignored
+            if (trigger != null && trigger.reminderRevision != revision) return ignored
         }
         connection.rows("SELECT id FROM bookings WHERE id = ? FOR UPDATE", bookingId) { it.getLong(1) }
         val booking =
@@ -995,6 +1006,16 @@ class GuestBookingRepository(
             ) ?: return BookingReminderScheduleResult(
                 0, 0, 0,
             )
+        if (trigger != null &&
+            (
+                trigger.id != booking.id || trigger.venueId != booking.venueId || trigger.userId != booking.userId ||
+                    trigger.status != booking.status || trigger.scheduledAt != booking.scheduledAt ||
+                    trigger.venueConfirmedAt != booking.venueConfirmedAt ||
+                    trigger.lastRescheduledAt != booking.lastRescheduledAt
+            )
+        ) {
+            return ignored
+        }
         if (booking.userId == null || booking.status !in REMINDER_ELIGIBLE_STATUSES) {
             val canceledCount = cancelUnsentM7cReminders(connection, bookingId)
             return BookingReminderScheduleResult(0, 0, canceledCount)

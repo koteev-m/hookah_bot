@@ -34,6 +34,9 @@ Pending booking не дублируется отдельной message task. Fut
   местному календарному дню прихода в часовом поясе заведения. Service date остаётся в деталях.
 - «Непрочитанные» фильтрует существующие переписки броней по маркеру текущего сотрудника.
   Просмотр списка и раскрытие записи не двигают маркер. Из переписки можно вернуться к той же брони.
+  Раскрытая запись объединяет гостя, число гостей, стол и статус в сводке. Полный заголовок
+  сохраняет номер и время брони. Проверенная переписка открывается перед списком других диалогов
+  без повторной карточки предпросмотра.
 
 Новый режим чтения `GET /api/venue/bookings?venueId=…&section=requests|expected|history` поддерживает
 `date=YYYY-MM-DD`, `outcome` для истории, `unread=1` для BOOKING_MANAGE и непрозрачный `cursor`.
@@ -45,7 +48,17 @@ Pending booking не дублируется отдельной message task. Fut
 Из главной точная бронь определяет раздел по своему текущему статусу. После назначения стола
 или просмотра переписки возврат к этой записи сохраняет контекст исходной главной.
 Счётчик заявок в «Бронях», события у «Главной» и непрочитанные у «Ещё» считаются независимо.
-Индикатор сообщений в строке использует сверенные данные переписки. Раскрытие строки не двигает маркер чтения.
+Индикатор сообщений в строке использует сверенные данные переписки. Отсутствующее число
+непрочитанных остаётся неизвестным. Если связь уже известна, повторное чтение передаёт
+и threadId, и bookingId для проверки до сдвига маркера. Расхождение блокирует ответ до сверки.
+Пока идёт сверка переписок, для назначенного стола можно открыть форму посадки.
+Саму посадку подтверждают в зале после проверки актуального состояния.
+
+После отметки прихода из очереди зал находит текущее посещение по bookingId.
+При доступе к истории возврат открывает ту же бронь в «Пришли» с учётом её актуального статуса.
+Из раскрытой записи «Пришли» можно найти посещение в зале с TABLE_VIEW.
+Если посещение завершено, другая компания за тем же столом или с тем же номером брони
+не выделяется. У Staff доступ к истории не появляется.
 
 
 
@@ -317,7 +330,7 @@ Card fields:
 - party size;
 - guest comment where safe;
 - status;
-- назначенный стол или отметка «Стол не назначен»;
+- назначенный стол или отметка «Без стола»;
 - arrival deadline;
 - last booking-chat message preview where implemented;
 - attendance/reminder response where implemented.
@@ -392,7 +405,10 @@ Current vs target:
   enable the preference or pass the transport gate.
 - Changing the preference invalidates outstanding plans without replaying them.
   Only eligible confirmations and schedule changes under both gates create new
-  plans. An already started send may complete before disable takes effect.
+  plans. A Bot or Mini App callback after commit must match the opt-in revision
+  captured during the booking change and the same booking, guest, status, time
+  and schedule version. An intervening opt-in or disable/re-enable cannot
+  schedule an earlier event. An already started send may complete before disable takes effect.
   Existing traffic restrictions remain in force. Operational activation,
   manual smoke and long-term analytics remain open.
 

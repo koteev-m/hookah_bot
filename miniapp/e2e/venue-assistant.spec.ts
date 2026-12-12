@@ -220,7 +220,9 @@ for (const role of ['OWNER', 'MANAGER']) {
     await expect(card.getByText('Чат персонала →')).toHaveAttribute('href', '#/chat')
     await capture(page, role + '-operations')
     await card.getByText('Брони →').click()
-    await expect(page).toHaveURL(/#\/bookings$/)
+    await expect(page).toHaveURL(/#\/bookings\?queue=requests$/)
+    await expect(page.getByRole('group', { name: 'Разделы броней' })
+      .getByRole('button', { name: /^Заявки/ })).toHaveAttribute('aria-pressed', 'true')
   })
 }
 

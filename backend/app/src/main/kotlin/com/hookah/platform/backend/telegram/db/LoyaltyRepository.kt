@@ -290,6 +290,29 @@ class LoyaltyRepository(
         }
     }
 
+    internal suspend fun managementOverview(
+        venueId: Long,
+        actor: Long,
+    ): VenueLoyaltyOverview {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return withContext(Dispatchers.IO) {
+            try {
+                ds.connection.use { connection ->
+                    connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
+                    connection.isReadOnly = true
+                    connection.autoCommit = false
+                    try {
+                        connection.loyaltyOverview(venueId, actor)
+                    } finally {
+                        connection.rollback()
+                    }
+                }
+            } catch (e: SQLException) {
+                throw DatabaseUnavailableException()
+            }
+        }
+    }
+
     suspend fun listProgramsForVenue(venueId: Long): List<LoyaltyProgram> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {

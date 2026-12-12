@@ -107,6 +107,10 @@ and recorded audit/operation facts; they never write financial data. Existing mu
 are unchanged. The general Guest loyalty list includes only that user's own APPLIED facts; no
 extra ordering, financial or venue authority is derived from a displayed program.
 
+`GET /api/venue/{venueId}/loyalty` is read-only for current OWNER/MANAGER of that venue.
+It returns program terms, aggregate reward facts and noncash expenses by currency. STAFF and
+Guest have no access. Individual actors and reasons remain confined to management order detail.
+
 ## Menu content scope — HT-MENU-DESCRIPTIONS-FEATURED-01-R1
 
 `MENU-DESCRIPTIONS-001` / `MENU-FEATURED-001`: **LOCAL IMPLEMENTED / REVIEW PENDING**.

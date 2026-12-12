@@ -46,6 +46,12 @@ data class VenueStaffCallDto(
     val statusLabel: String,
     val createdAt: String? = null,
     val guestDisplayName: String? = null,
+    val acknowledgedAt: String? = null,
+    val completedAt: String? = null,
+    val cancelledAt: String? = null,
+    val finishKind: String? = null,
+    val acknowledgedBy: String? = null,
+    val completedBy: String? = null,
 )
 
 @kotlinx.serialization.Serializable
@@ -90,12 +96,8 @@ fun Route.venueStaffCallRoutes(
         get("/{venueId}/staff-calls") {
             val userId = call.requireUserId()
             val venueId = call.requireVenueId()
-            ensureStaffCallAccess(
-                venueAccessRepository = venueAccessRepository,
-                userId = userId,
-                venueId = venueId,
-                requiredPermission = VenuePermission.ORDER_QUEUE_VIEW,
-            )
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
+            ensureStaffCallAccess(venueAccessRepository, userId, venueId, VenuePermission.ORDER_QUEUE_VIEW)
             val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: DEFAULT_STAFF_CALL_LIMIT
             if (limit <= 0 || limit > MAX_STAFF_CALL_LIMIT) {
                 throw InvalidInputException("limit must be between 1 and $MAX_STAFF_CALL_LIMIT")
@@ -104,7 +106,7 @@ fun Route.venueStaffCallRoutes(
                 call.request.queryParameters["callId"]?.let {
                     it.toLongOrNull()?.takeIf { id -> id > 0 } ?: throw InvalidInputException("callId must be positive")
                 }
-            val calls = staffCallRepository.listActiveByVenue(venueId = venueId, limit = limit, callId = callId)
+            val calls = staffCallRepository.listActiveByVenue(venueId, limit, callId, viewerId = userId)
             call.respond(VenueStaffCallsResponse(items = calls.map { it.toDto() }))
         }
 
@@ -245,6 +247,12 @@ private fun StaffCallQueueItem.toDto(): VenueStaffCallDto =
         statusLabel = staffCallStatusLabel(status),
         createdAt = createdAt.toString(),
         guestDisplayName = guestDisplayName,
+        acknowledgedAt = transitions?.acknowledgedAt?.toString(),
+        completedAt = transitions?.completedAt?.toString(),
+        cancelledAt = transitions?.cancelledAt?.toString(),
+        finishKind = transitions?.finishKind?.name,
+        acknowledgedBy = transitions?.acknowledgedBy,
+        completedBy = transitions?.completedBy,
     )
 
 private fun StaffCallStatusUpdateResult.toDto(): VenueStaffCallDto =

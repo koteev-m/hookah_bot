@@ -23,10 +23,12 @@ activated automatically; old balances are neither reset nor retrospectively decl
 
 ### Authoritative qualification and prospective cutover
 
-- Earn requires a real digital `order:<id>` accounting sale bound to that order/venue/shift,
-  operational `orders.status = CLOSED`, no cancellation/dispute/issue, positive payable,
-  and non-void external receipts whose sum equals that sale's payable. Partial payments earn
-  nothing. Manual sales, global shift totals, bill requests and operational close are not payment.
+- Earn requires a digital `order:<id>` sale for the same venue/order/shift. With split bills,
+  only the addressed closed `tabId` qualifies. Its positive payable must equal its non-void
+  receipts. Only eligible positions on that bill are considered. The order can remain ACTIVE
+  while other bills are served. A canceled sale does not qualify. With legacy whole-order
+  settlement the order and sale must be closed, fully paid and free of cancellation, dispute
+  or issue. Neither path credits partial payments, manual sales, shift totals or bill requests.
 - Reconciliation runs inside the existing accounting mutation transaction after its immutable event
   and audit. Receipt, command idempotency, loyalty units/ledger, balances and audit commit or roll
   back together. The old `accrueForClosedOrder` entry point is a safe no-op for legacy callers.
@@ -118,13 +120,35 @@ activated automatically; old balances are neither reset nor retrospectively decl
   to an underfunded reserved cycle; the old atomic-refusal limitation is removed.
 - Expense is a verifiable **noncash loyalty fact**, not a CASH/CARD/TRANSFER receipt, payment or
   refund. Existing accounting cash totals and historical sales remain unchanged. The current cash
-  report has no dedicated projection row for this expense; managers see the linked expense in
-  order detail. This display limitation is explicit, not a fabricated accounting posting.
+  report has no separate loyalty posting. Management sees linked facts in order detail and separate noncash
+  totals in the loyalty overview. One expense can appear in both the source and reward orders.
+  Never sum those two projections.
 - Venue → current membership → order/context → loyalty facts is the established writer lock order.
   Correction, cancellation, delivery, checkout and accounting reconciliation use it. Each state,
   balance, operation receipt, ledger, expense and audit write commits together or rolls back.
   Operation receipts and corrected-unit uniqueness survive backend restart. No second order or
   payment lifecycle is introduced.
+
+### Venue overview and order history
+
+Venue → Настройки заведения → Меню и предложения → Лояльность reads
+`GET /api/venue/{venueId}/loyalty`. Current OWNER/MANAGER membership is checked for the
+selected venue, including its deletion status inside the read snapshot. The summary and order
+detail use `private, no-store`. Hiding the summary clears its contents. Resuming it requires
+a fresh read for the same account and venue. This screen does not change settings.
+
+- The program shows current targets and N. Existing cycles and rewards retain their own terms.
+  Earned from payments counts cycles backed by at least their frozen N−1 active paid units
+  after corrections. Available and reserved are current balances and may include legacy rights.
+  Issued counts confirmed PAYMENT_POLICY APPLIED redemptions. These figures overlap.
+- Noncash totals count unresolved expense facts once per program and saved issue currency,
+  tied to the confirmed redemption and delivery version. A corrected issue no longer contributes.
+  Both views use the saved currency's ISO 4217 scale. Missing or unknown currency and unsafe
+  amounts require reconciliation. Neither a reserve nor a funding flag is an expense.
+- The order shows the attributable bill when known, the first earning time and the original
+  unit price including options before discounts. A correction has its own time, actor and
+  recorded reason. Inactive units without a manual correction do not acquire an invented reason.
+  Missing historical values are not replaced with current menu prices or a zero receipt.
 
 ### Staff, management and Guest explanation
 
@@ -145,7 +169,7 @@ activated automatically; old balances are neither reset nor retrospectively decl
   promised reward with the same discount, without debt or internal cause. Guest DTOs exclude
   correction reasons, actor history, paid-unit/payment-fact ids and venue expense/funding metadata.
 
-Guest/Bot show saved cycle/reward targets. Guest refresh reloads confirmed facts, explains full shared-order settlement, and reads the authenticated user’s own session-limit hint; a client session pointer never authorizes checkout.
+Guest/Bot show saved cycle/reward targets. Guest refresh reloads confirmed facts, explains settlement of the specific bill independently of other bills, and reads the authenticated user’s own session-limit hint; a client session pointer never authorizes checkout.
 
 PAUSED/ARCHIVED preserve balances and conditions. Existing active-only redemption authority is
 retained; Guest/Bot disclose the unavailable state. General `GROWTH-PROMO-COMPAT-001` remains

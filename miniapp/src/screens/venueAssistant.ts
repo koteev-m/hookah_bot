@@ -49,7 +49,7 @@ function operations(data: Result, access: VenueAccessDto) {
     ['HOME', ['dashboard', 'Обзор заведения']], ['SHIFT', ['accounting', 'Учёт смены']]
   ])
   const can = (permission: string) => access.permissions.includes(permission)
-  if (can('BOOKING_VIEW')) routes.set('BOOKINGS', ['bookings', 'Брони'])
+  if (can('BOOKING_VIEW')) routes.set('BOOKINGS', ['bookings?queue=requests', 'Брони'])
   if (can('TABLE_VIEW')) routes.set('TABLES', ['tables', 'Столы и QR'])
   if (can('MENU_VIEW')) routes.set('MENU', ['menu', 'Стоп-лист и меню'])
   if (can('STAFF_CHAT_LINK')) routes.set('CHAT', ['chat', 'Чат персонала'])

@@ -1853,6 +1853,7 @@ async function installTelegramWebApp(page: Page, userId: number, startParam?: st
         } catch {
           window.Telegram = telegramApi;
         }
+        window.dispatchEvent(new Event('__e2eTelegramReady'));
       })();
     `
   })
@@ -15135,7 +15136,7 @@ test('venue staff accepts and closes staff calls queue', async ({ page }) => {
 
   const callCard = page.locator('.venue-call-card').filter({ hasText: 'Стол №4' })
   await expect(callCard).toBeVisible()
-  await expect(callCard).toContainText('Причина: Заменить угли')
+  await expect(callCard.locator('strong')).toHaveText('Заменить угли')
   await expect(callCard).toContainText('Комментарий: Нужны угли')
   await expect(callCard).toContainText('Гость: Алексей')
 
@@ -15143,7 +15144,7 @@ test('venue staff accepts and closes staff calls queue', async ({ page }) => {
   await expect(page.locator('.venue-call-card').filter({ hasText: 'В работе' })).toBeVisible()
   expect(api.getAckCalls()).toBe(1)
 
-  await page.locator('.venue-call-card').filter({ hasText: 'Стол №4' }).getByRole('button', { name: 'Закрыть' }).click()
+  await page.locator('.venue-call-card').filter({ hasText: 'Стол №4' }).getByRole('button', { name: 'Завершить вызов' }).click()
   await expect(page.getByText('Активных вызовов пока нет.')).toBeVisible()
   expect(api.getDoneCalls()).toBe(1)
 })
@@ -15155,7 +15156,7 @@ test('venue staff sees bill request context in calls queue', async ({ page }) =>
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
   await openVenueSection(page, 'Вызовы')
-  const billCard = page.locator('.venue-call-card').filter({ hasText: 'Причина: Запрос счёта' })
+  const billCard = page.locator('.venue-call-card').filter({ hasText: 'Запрос счёта' })
   await expect(billCard).toBeVisible()
   await expect(billCard).toContainText('Гость: Мария')
   await expect(billCard).toContainText('Заказ: Заказ №123')
@@ -15164,7 +15165,7 @@ test('venue staff sees bill request context in calls queue', async ({ page }) =>
 
   await billCard.getByRole('button', { name: 'Принять' }).click()
   await expect(billCard).toContainText('В работе')
-  await billCard.getByRole('button', { name: 'Закрыть' }).click()
+  await billCard.getByRole('button', { name: 'Завершить вызов' }).click()
 
   expect(api.getAckCalls()).toBe(1)
   expect(api.getDoneCalls()).toBe(1)
@@ -18499,7 +18500,7 @@ test('venue manager manages bookings queue lifecycle', async ({ page }) => {
   await expandVenueBooking(bookingCard)
   await expect(bookingCard.getByRole('heading', { name: 'Бронь №12 · 10.01.2030, 21:30', exact: true })).toBeVisible()
   await expect(bookingCard.locator('.venue-order-meta')).toContainText('ожидает подтверждения')
-  await expect(page.getByText('Гость: Алексей')).toBeVisible()
+  await expect(bookingCard.locator('summary .venue-booking-row-copy').first()).toContainText('Алексей · ')
   await expect(page.getByText('Держим до: 10.01.2030, 22:00')).toBeVisible()
   await expect(page.getByText('Гость подтвердил визит: 10.01.2030, 21:05')).toBeVisible()
   await expect(page.getByText('у окна')).toBeVisible()
@@ -18524,10 +18525,12 @@ test('venue manager manages bookings queue lifecycle', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Переписки' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Активные' })).toBeVisible()
   const venueThreadCard = page.locator('.venue-message-thread-card').filter({ hasText: 'Бронь №12' })
-  await expect(venueThreadCard).toBeVisible()
-  await expect(venueThreadCard).toContainText('Гость: Алексей')
-  await expect(venueThreadCard).toContainText('В работе')
-  await expect(venueThreadCard).toContainText('На 19:00 все столы заняты')
+  await expect(venueThreadCard).toHaveAttribute('data-selected', 'true')
+  await expect(venueThreadCard).toBeHidden()
+  const conversation = page.locator('.venue-booking-conversation')
+  await expect(conversation.getByRole('heading', { name: /Бронь №12/ })).toBeVisible()
+  await expect(conversation.getByText(/Алексей · /)).toBeVisible()
+  await expect(conversation.getByText('В работе', { exact: true })).toBeVisible()
   await expect(page.locator('.venue-messages-detail').getByText(/На 19:00 все столы заняты/)).toBeVisible()
   await page.getByPlaceholder('Напишите ответ гостю.').fill('Можем забронировать на 20:30.')
   await page.getByRole('button', { name: 'Отправить' }).click()
@@ -19656,7 +19659,7 @@ test('venue staff sees booking arrival controls only', async ({ page }) => {
   await openVenueSection(page, 'Брони')
   await expect(page.getByRole('heading', { name: 'Брони' })).toBeVisible()
   await expandVenueBooking(page.locator('.venue-booking-queue-row').first())
-  await expect(page.locator('.venue-booking-queue-row summary').getByText(/Бронь №12/)).toBeVisible()
+  await expect(page.locator('.venue-booking-queue-row[open]').getByRole('heading', { name: /Бронь №12/ })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Подтвердить' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Отменить' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Написать гостю' })).toHaveCount(0)
@@ -25306,9 +25309,14 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await page.route('**/api/venue/1/notification-settings', route =>
       route.fulfill(jsonResponse({ orders: true, staffCalls: false, cancellations: true }))
     )
+    await page.route('**/api/venue/1/loyalty', route => route.fulfill(jsonResponse({ venueId: 1, programs: [] })))
+    await page.route('**/api/venue/1/booking-settings/reminders', route => route.fulfill(jsonResponse({
+      venueId: 1, enabled: false, workerConfigured: false, revision: '1', zone: 'Europe/Moscow',
+      windowStart: '10:00', windowEnd: '22:00', recent: []
+    })))
     await page.goto('?mode=venue#/settings')
     const catalog = page.locator('.venue-settings-catalog')
-    await expect(catalog.getByRole('link')).toHaveText(['Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки', 'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Команда и доступы', 'Уведомления'])
+    await expect(catalog.getByRole('link')).toHaveText(['Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки', 'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Лояльность', 'Команда и доступы', 'Уведомления'])
     await expect(page.locator('.venue-settings')).toHaveCount(0)
     await expectNoHorizontalOverflow(page)
     await page.screenshot({ path: testInfo.outputPath(`owner-catalog-${viewport.width}.png`), fullPage: true, animations: 'disabled' })
@@ -25321,17 +25329,22 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       ['Уведомления', 'settings/notifications', 'Уведомления'],
       ['Настройки бронирования', 'settings/booking', 'Бронирование'],
       ['Продление времени', 'settings/extension', 'Продление времени'],
-      ['Акции', 'promotions', 'Акции']
+      ['Акции', 'promotions', 'Акции'],
+      ['Лояльность', 'promotions/loyalty', 'Лояльность']
     ]) {
       await catalog.getByRole('link', { name: label, exact: true }).click()
       await expect(page).toHaveURL(new RegExp(`#/${route}$`))
       await expect(page.locator('.screen-root h2').first()).toContainText(heading)
       await expect(page.locator('.venue-owner-nav [data-nav-route="more"]')).toHaveAttribute('aria-current', 'page')
       if (route.startsWith('settings/')) {
-        await expect(page.locator('.venue-settings.card, .venue-settings > section.card')).toHaveCount(route === 'settings/card' ? 2 : 1)
+        await expect(page.locator('.venue-settings.card, .venue-settings > section.card')).toHaveCount(route === 'settings/card' || route === 'settings/booking' ? 2 : 1)
         await expect(page.getByText('Настройки загружены.', { exact: true })).toHaveCount(0)
         await expect(page.getByRole('button', { name: 'Вернуться в обзор' })).toHaveCount(0)
       }
+      if (route === 'settings/booking') {
+        await expect(page.getByRole('region', { name: 'Напоминания гостям' })).toContainText('Отправка в сервисе отключена')
+      }
+      if (route === 'promotions/loyalty') await expect(page.getByText(/Программ пока нет/)).toBeVisible()
       if (route === 'settings/card') {
         await expect(page.getByPlaceholder('Город, регион при необходимости')).toHaveValue('Москва')
         await page.screenshot({ path: testInfo.outputPath(`owner-card-${viewport.width}.png`), fullPage: true, animations: 'disabled' })
@@ -30239,6 +30252,35 @@ for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
   })
 }
 
+test('home direct guest retries unavailable work access without losing the active cart', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 360, height: 800 })
+  await installQrScanner(page)
+  await mockGuestApi(page, { restoreContext: buildRestoreContext({ tabId: 121 }) })
+  const roles = await mockHomeRoles(page, { role: 'STAFF' })
+  await page.route('**/api/guest/favorites/items?*', route => route.fulfill(jsonResponse({ items: [], nextCursor: null })))
+  await page.route('**/api/venue/me', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+  await page.goto('?mode=guest')
+  await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
+  await page.getByRole('button', { name: /Кальянное меню/ }).click()
+  await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
+  const cart = page.getByRole('button', { name: 'Корзина (1)' })
+  await expect(cart).toBeVisible()
+  const modes = page.getByRole('navigation', { name: 'Режим приложения' })
+  await expect(modes.getByRole('button', { name: 'Заведение' })).toHaveCount(0)
+  await expect(page.getByText('Не удалось проверить доступ к рабочим режимам.')).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: testInfo.outputPath('retry-guest.png'), scale: 'css' })
+  await page.evaluate(() => { (window as any).guestBeforeRetry = true })
+  await modes.getByRole('button', { name: 'Повторить' }).click()
+  await expect(modes.getByRole('button', { name: 'Гость' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(modes.getByRole('button', { name: 'Заведение' })).toBeEnabled()
+  expect(await page.evaluate(() => (window as any).guestBeforeRetry)).toBe(true)
+  expect(roles.reads()).toBe(1)
+  await expect(cart).toBeVisible()
+  await expect(page.getByText('Не удалось проверить доступ к рабочим режимам.')).toHaveCount(0)
+  await expectNoHorizontalOverflow(page)
+})
+
 test('home active visit cannot discard an unsaved cart on mode change', async ({ page }) => {
   await installQrScanner(page)
   const api = await mockGuestApi(page, { restoreContext: buildRestoreContext() })
@@ -31175,7 +31217,7 @@ test('guest experience catalog promotions, history categories and loyalty use se
   }] })))
   await page.route('**/api/guest/loyalty**', route => route.fulfill(jsonResponse({ items: [{
     venueId: 1, venueName: 'Микс', programType: 'NTH_HOOKAH_FREE', nthValue: 5, progressCount: 3,
-    rewardsAvailable: 2, rewardsReserved: 1, earnTargets: [{ type: 'CATEGORY_TYPE', name: null }],
+    rewardsAvailable: 2, rewardsReserved: 1, rewardsApplied: 1, earnTargets: [{ type: 'CATEGORY_TYPE', name: null }],
     rewardTargets: [{ type: 'MENU_ITEM', name: 'Мятный кальян' }]
   }] })))
   await page.goto('?mode=guest#/catalog')
@@ -31207,14 +31249,18 @@ test('guest experience catalog promotions, history categories and loyalty use se
   await page.getByRole('button', { name: 'Профиль', exact: true }).click()
   await page.getByRole('button', { name: 'Лояльность' }).click()
   await expect(page.getByText('Прогресс программы · 3 из 4')).toBeVisible()
-  await expect(page.getByText('Прогресс начисляется после выдачи кальянов, закрытия заказа и полной подтверждённой оплаты соответствующего счёта. Частичная оплата не начисляет прогресс.')).toBeVisible()
+  await expect(page.getByText('Прогресс начисляется после выдачи и полной подтверждённой оплаты этого счёта. Частичная оплата не начисляет прогресс. Ждать оплаты других счетов не нужно.')).toBeVisible()
   await expect(page.getByText('При отправке заказа награда резервируется. После подтверждённой выдачи она использована. При отмене до выдачи статус обновится; повторное использование зависит от условий программы. После выдачи автоматического возврата нет.')).toBeVisible()
   await expect(page.getByText(/Отмена до выдачи возвращает резерв/)).toHaveCount(0)
   await expect(page.getByText(/Оплачено по программе|оплаченных по программе/)).toHaveCount(0)
-  await expect(page.getByText('Доступно наград · 2')).toBeVisible()
-  await expect(page.getByText('Зарезервировано в заказах · 1')).toBeVisible()
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'Доступно' }).locator('strong')).toHaveText('2')
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'В резерве' }).locator('strong')).toHaveText('1')
   await expect(page.getByText(/Мятный кальян/)).toBeVisible()
   await expectNoHorizontalOverflow(page)
+  await expect(page.getByRole('progressbar', { name: 'До бесплатного кальяна' })).toHaveAttribute('aria-valuetext', '3 из 4')
+  await expect(page.getByText(/дождитесь оплаты всего заказа/)).toHaveCount(0)
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'Выдано' }).locator('strong')).toHaveText('1')
+  if (process.env.OPS_SCREENSHOTS) await page.screenshot({ path: `${process.env.OPS_SCREENSHOTS}/progress-${test.info().project.name}.png`, scale: 'css' })
   await page.screenshot({ path: testInfo.outputPath('guest-loyalty-390.png') })
 })
 
@@ -31247,23 +31293,28 @@ type PolishTheme = 'light' | 'dark' | 'custom'
 async function installPolishTheme(page: Page, theme: PolishTheme) {
   await page.emulateMedia({ colorScheme: theme === 'dark' ? 'dark' : 'light' })
   await page.addInitScript(initial => {
-    const webApp = (window as any).Telegram.WebApp
-    const callbacks = new Set<() => void>()
-    const originalOn = webApp.onEvent?.bind(webApp)
-    const originalOff = webApp.offEvent?.bind(webApp)
-    webApp.onEvent = (name: string, callback: () => void) => name === 'themeChanged' ? callbacks.add(callback) : originalOn?.(name, callback)
-    webApp.offEvent = (name: string, callback: () => void) => name === 'themeChanged' ? callbacks.delete(callback) : originalOff?.(name, callback)
-    const themes = {
-      light: { colorScheme: 'light', themeParams: { bg_color: '#f5f6f3', secondary_bg_color: '#ffffff', text_color: '#202925', hint_color: '#58665d', button_color: '#24584f', button_text_color: '#ffffff' } },
-      dark: { colorScheme: 'dark', themeParams: { bg_color: '#151a18', secondary_bg_color: '#1e2521', text_color: '#edf3ed', hint_color: '#abb9ae', button_color: '#a6c9bc', button_text_color: '#13291f' } },
-      // Deliberately low-contrast Telegram pairs must be repaired.
-      custom: { colorScheme: 'light', themeParams: { bg_color: '#faf7ef', secondary_bg_color: '#fff9e2', text_color: '#fffefe', hint_color: '#eeeecc', button_color: '#fbf3cc', button_text_color: '#ffffff' } }
+    // WebKit can evaluate the theme fixture before the Telegram fixture.
+    const apply = () => {
+      const webApp = (window as any).Telegram.WebApp
+      const callbacks = new Set<() => void>()
+      const originalOn = webApp.onEvent?.bind(webApp)
+      const originalOff = webApp.offEvent?.bind(webApp)
+      webApp.onEvent = (name: string, callback: () => void) => name === 'themeChanged' ? callbacks.add(callback) : originalOn?.(name, callback)
+      webApp.offEvent = (name: string, callback: () => void) => name === 'themeChanged' ? callbacks.delete(callback) : originalOff?.(name, callback)
+      const themes = {
+        light: { colorScheme: 'light', themeParams: { bg_color: '#f5f6f3', secondary_bg_color: '#ffffff', text_color: '#202925', hint_color: '#58665d', button_color: '#24584f', button_text_color: '#ffffff' } },
+        dark: { colorScheme: 'dark', themeParams: { bg_color: '#151a18', secondary_bg_color: '#1e2521', text_color: '#edf3ed', hint_color: '#abb9ae', button_color: '#a6c9bc', button_text_color: '#13291f' } },
+        // Deliberately low-contrast Telegram pairs must be repaired.
+        custom: { colorScheme: 'light', themeParams: { bg_color: '#faf7ef', secondary_bg_color: '#fff9e2', text_color: '#fffefe', hint_color: '#eeeecc', button_color: '#fbf3cc', button_text_color: '#ffffff' } }
+      }
+      ;(window as any).__polishTheme = (next: keyof typeof themes) => {
+        Object.assign(webApp, themes[next])
+        callbacks.forEach(callback => callback())
+      }
+      ;(window as any).__polishTheme(initial)
     }
-    ;(window as any).__polishTheme = (next: keyof typeof themes) => {
-      Object.assign(webApp, themes[next])
-      callbacks.forEach(callback => callback())
-    }
-    ;(window as any).__polishTheme(initial)
+    if ((window as any).Telegram?.WebApp) apply()
+    else window.addEventListener('__e2eTelegramReady', apply, { once: true })
   }, theme)
 }
 
@@ -32799,7 +32850,7 @@ test('loyalty guest sees frozen cycles legacy origin and paused reward restricti
   await page.getByRole('button', { name: 'Профиль', exact: true }).click()
   await page.getByRole('button', { name: 'Лояльность', exact: true }).click()
   await expect(page.getByText('Бесплатная единица по награде не участвует в новом накоплении. Уже сохранённая в заказе скидка не создаёт долг гостя.')).toBeVisible()
-  await expect(page.getByText('Выдано наград · 1')).toBeVisible()
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'Выдано' }).locator('strong')).toHaveText('1')
   await expect(page.getByText('Прогресс программы · 2 из 4')).toBeVisible()
   await expect(page.getByText('Участвуют в накоплении · Мятный')).toBeVisible()
   await expect(page.getByText('Можно выбрать в награду · Новые наградные позиции')).toHaveCount(0)
@@ -32812,7 +32863,7 @@ test('loyalty guest sees frozen cycles legacy origin and paused reward restricti
   await page.reload()
   await page.getByRole('button', { name: 'Профиль', exact: true }).click()
   await page.getByRole('button', { name: 'Лояльность', exact: true }).click()
-  await expect(page.getByText('Выдано наград · 1')).toBeVisible()
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'Выдано' }).locator('strong')).toHaveText('1')
   status = 'ACTIVE'
   await page.getByRole('button', { name: 'Обновить', exact: true }).click()
   await expect(page.getByText(/Другие доступные награды сохранены до следующего посещения/)).toBeVisible()
@@ -32823,9 +32874,159 @@ test('loyalty guest sees frozen cycles legacy origin and paused reward restricti
   await expectNoHorizontalOverflow(page)
 })
 
+async function loyaltyVenueContext(page: Page, role: 'OWNER' | 'MANAGER' | 'STAFF', permissions: string[], activeOrders = 0) {
+  await page.route('**/api/venue/1/dashboard?monitoringVersion=3', route => route.fulfill(jsonResponse({
+    venueId: 1, userId: 123456789, role, permissions, venueStatus: 'PUBLISHED',
+    monitoringVersion: 3, eventCapacity: 256, attentionComplete: true, attentionTotalAtLeast: 0, attention: [],
+    activeOrders, callsInWork: 0, bookingsPending: 0, occupiedTables: activeOrders, activeTables: 4, unavailableItems: 0,
+    unavailableOptions: 0, accountingOpenedAt: null, staffChatLinked: null, subscriptionStatus: null, refreshedAt: new Date().toISOString()
+  })))
+  await page.route('**/api/venue/1/support/unread-count', route => route.fulfill(jsonResponse({ unreadCount: 0 })))
+}
+
+async function loyaltyShot(page: Page, name: string, selector?: string) {
+  if (!process.env.OPS_SCREENSHOTS) return
+  if (selector) await page.locator(selector).first().evaluate(node => node.scrollIntoView({ block: 'start' }))
+  await page.screenshot({ path: `${process.env.OPS_SCREENSHOTS}/${name}-${test.info().project.name}.png`, scale: 'css' })
+}
+
+for (const role of ['OWNER', 'MANAGER'] as const) test(`loyalty venue overview ${role} separates issued rewards and noncash expenses, restores access safely`, async ({ page }) => {
+  await page.setViewportSize(role === 'OWNER' ? { width: 390, height: 844 } : { width: 360, height: 800 })
+  await installPolishTheme(page, role === 'OWNER' ? 'dark' : 'light')
+  await installTelegramWebApp(page, 123456789)
+  await mockVenueShiftExtensionApi(page, { role, permissions: ownerUxPermissions })
+  await loyaltyVenueContext(page, role, ownerUxPermissions)
+  const program = { id: 3, status: 'ACTIVE', nthValue: 5, earnTargets: ['Кальяны из меню'], rewardTargets: ['Мятный кальян'],
+    earnedFromPayments: 19, available: 6, reserved: 2, issued: 12, expenses: [{ currency: 'RUB', amountMinor: 150050, count: 1 }] }
+  let response = { venueId: 1, programs: [program] }
+  let denied = false
+  await page.route('**/api/venue/*/loyalty', route => route.fulfill(denied ? { status: 403, json: {} } : jsonResponse(response)))
+  await page.goto('?mode=venue#/settings')
+  const link = page.getByRole('link', { name: 'Лояльность', exact: true })
+  await expect(link).toBeVisible()
+  await link.click()
+  const card = page.locator('.venue-loyalty-program').first()
+  await expect(card).toContainText('Программа №3 · Действует')
+  await expect(card).toContainText('Каждый 5-й кальян бесплатно')
+  await expect(card.locator('dd')).toHaveText(['19', '6', '2', '12'])
+  await expect(card).toContainText(/1\s500,50\s₽/)
+  await expect(page.getByText(/Другие счета могут оставаться открытыми/)).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  await expect(page.getByText(/Нет связи: данные/)).toHaveCount(0)
+  await loyaltyShot(page, `program-${role}`)
+  const refresh = page.locator('.venue-loyalty').getByRole('button', { name: 'Обновить' })
+  response = { venueId: 1, programs: [{ ...program, expenses: [
+    { currency: 'IQD', amountMinor: 12345, count: 1 }, { currency: 'JPY', amountMinor: 75, count: 2 },
+    { currency: 'XXX', amountMinor: 123, count: 3 }
+  ] }] }
+  await refresh.click()
+  await expect(card).toContainText(/12,345\sIQD/)
+  await expect(card).toContainText(/75\s(JPY|¥|￥)/)
+  await expect(card).toContainText('Сумма требует сверки')
+  response = { venueId: 1, programs: [{ ...program, status: 'PAUSED', expenses: [] }] }
+  await refresh.click()
+  await expect(card).toContainText('На паузе')
+  await expect(card).toContainText('Подтверждённых расходов нет')
+  await expect(card).not.toContainText('500,50')
+  response = { venueId: 2, programs: [program] }
+  await refresh.click()
+  await expect(page.getByText(/Не удалось получить сводку/)).toBeVisible()
+  await expect(page.locator('.venue-loyalty-program')).toHaveCount(0)
+  response = { venueId: 1, programs: [] }
+  await refresh.click()
+  await expect(page.getByText(/Программ пока нет/)).toBeVisible()
+  denied = true
+  await refresh.click()
+  await expect(page.getByText(/Сводка доступна владельцу/)).toBeVisible()
+  await clickTelegramBackButton(page)
+  await expect(link).toBeVisible()
+})
+
+test('loyalty venue overview rechecks access on resume and rejects a late result for a different actor', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockVenueShiftExtensionApi(page, { role: 'MANAGER', permissions: ownerUxPermissions })
+  await loyaltyVenueContext(page, 'MANAGER', ownerUxPermissions)
+  let denied = false
+  let reads = 0
+  await page.route('**/api/venue/*/loyalty', route => {
+    reads++
+    return route.fulfill(denied ? { status: 403, json: {} } : jsonResponse({ venueId: 1, programs: [{
+      id: 17, status: 'ACTIVE', nthValue: 5, earnTargets: [], rewardTargets: [], earnedFromPayments: 2,
+      available: 1, reserved: 0, issued: 1, expenses: []
+    }] }))
+  })
+  await page.goto('?mode=venue#/promotions/loyalty')
+  const card = page.getByText('Программа №17 · Действует')
+  await expect(card).toBeVisible()
+  const visibility = (hidden: boolean) => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  await visibility(true)
+  await expect(card).toHaveCount(0)
+  denied = true
+  await visibility(false)
+  await expect(page.getByText(/Сводка доступна владельцу/)).toBeVisible()
+  expect(reads).toBe(2)
+  denied = false
+  await page.route('**/api/venue/*/loyalty', async route => {
+    await page.evaluate(() => { (window as any).Telegram.WebApp.initDataUnsafe.user.id = 987654321 })
+    await route.fallback()
+  })
+  await page.locator('.venue-loyalty').getByRole('button', { name: 'Обновить' }).click()
+  await expect(page.getByText(/Аккаунт изменился/).first()).toBeVisible()
+  await expect(card).toHaveCount(0)
+})
+
+test('loyalty venue overview denies a direct staff link before the management read', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockVenueShiftExtensionApi(page, { role: 'STAFF', permissions: ['ORDER_QUEUE_VIEW'] })
+  let requests = 0
+  await page.route('**/api/venue/*/loyalty', route => { requests++; return route.fulfill({ status: 403, json: {} }) })
+  await page.goto('?mode=venue#/promotions/loyalty')
+  await expect(page.locator('.venue-access-state')).toContainText('Роль:')
+  await expect(page.locator('.venue-loyalty')).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Лояльность' })).toHaveCount(0)
+  expect(requests).toBe(0)
+})
+
+test('loyalty order shows actual correction and expense history without substituting current bill values', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installPolishTheme(page, 'dark')
+  await installTelegramWebApp(page, 123456789)
+  await loyaltyVenueContext(page, 'OWNER', ['ORDER_QUEUE_VIEW'])
+  const units = loyaltyCorrectionUnits().slice(0, 2).map(unit => ({ ...unit, name: 'Мятный кальян', qty: 2 }))
+  Object.assign(units[0], { correctedAt: '2026-11-10T11:00:00Z', active: false, canCorrect: false,
+    correctedByLabel: 'Управляющий', correctionReason: 'Позиция ошибочно отмечена выданной' })
+  Object.assign(units[1], { currency: null, priceMinor: null, active: false, canCorrect: false })
+  const expense = { id: 51, issuedAt: '2026-11-10T10:15:00Z', recordedAt: '2026-11-10T11:00:00Z',
+    amountMinor: 150050, currency: 'RUB', reason: 'Бонус фактически выдан за счёт заведения.', resolved: false }
+  await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ['ORDER_QUEUE_VIEW'], closedOrder: true,
+    loyaltyState: () => ({ rewards: [], expenses: [expense, { ...expense, id: 50, amountMinor: 12345, currency: 'IQD' },
+      { ...expense, id: 49, resolved: true, currency: 'EUR' }], units }) })
+  await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await openLoyaltyOrder(page)
+  const rows = page.locator('.loyalty-unit-entry')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.first()).toContainText(/1\s000,00\s₽/)
+  await expect(rows.first()).toContainText('Позиция ошибочно отмечена выданной')
+  await expect(rows.first()).toContainText('Личный счёт гостя')
+  await expect(rows.last()).toContainText('Больше не учитывается')
+  await expect(rows.last()).toContainText('Сумма требует сверки')
+  await expect(page.getByLabel('Единица для корректировки')).toHaveCount(0)
+  const expenses = page.locator('.loyalty-expense')
+  await expect(expenses.first()).toContainText(/Расход №51 · 1\s500,50\s₽/)
+  await expect(expenses.nth(1)).toContainText(/Расход №50 · 12,345\sIQD/)
+  await expect(expenses.last()).toContainText(/Снят с учёта №49 · 1\s500,50\s€/)
+  await expect(page.locator('.venue-order-loyalty')).not.toContainText('sale:order')
+  await expectNoHorizontalOverflow(page)
+  await loyaltyShot(page, 'history', '.venue-order-loyalty')
+  await loyaltyShot(page, 'expenses', '.loyalty-expense')
+})
+
 function loyaltyCorrectionUnits(): NonNullable<OrderDetailDto['loyaltyUnits']> {
   return [1, 2, 3].map(index => ({ id: 500 + index, batchId: 300, batchItemId: 700, unitIndex: index, qty: 3,
-    name: 'Кальян <img src=x onerror=alert(1)>', priceMinor: 100000, guestUserId: 444444444,
+    name: 'Кальян <img src=x onerror=alert(1)>', priceMinor: 100000, currency: 'RUB', active: true, guestUserId: 444444444,
     paymentFact: 'sale:order:900:v:1', earnedAt: '2026-11-10T10:00:00Z', canCorrect: true,
     correctedAt: null, correctedBy: null, correctedByLabel: null, correctionReason: null }))
 }
@@ -32928,12 +33129,16 @@ test('loyalty003 conflict denied and Unicode errors preserve reason without fals
 
 test('loyalty003 staff sees safe sponsored states and must confirm physical issue without financial controls', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 780 }); await installTelegramWebApp(page, 123456789)
+  await loyaltyVenueContext(page, 'STAFF', ['ORDER_QUEUE_VIEW', 'ORDER_STATUS_UPDATE'], 1)
   let state = 'RESERVED'; let calls = 0
   await mockVenueShiftExtensionApi(page, { role: 'STAFF', permissions: ['ORDER_QUEUE_VIEW', 'ORDER_STATUS_UPDATE'],
     loyaltyState: () => ({ rewards: [{ id: 77, batchItemId: 700, status: state, origin: 'PAYMENT_POLICY', correctionAllowed: true, venueFunded: true }], expenses: [{ amountMinor: 100000, reason: 'СЛУЖЕБНАЯ ПРИЧИНА', resolved: false }], units: loyaltyCorrectionUnits() }) })
   await page.route('**/api/venue/orders/900/loyalty/77/confirm-delivery?**', route => { calls++; state = 'APPLIED'; return route.fulfill(jsonResponse({ order: {} })) })
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`); await openLoyaltyOrder(page)
   await expect(page.getByText(/Награда зарезервирована. Бесплатный кальян ещё не выдан/)).toBeVisible()
+  await expect(page.locator('.venue-order-loyalty')).toContainText('Double Apple · Личный счёт гостя')
+  await expect(page.locator('.venue-order-loyalty')).toContainText('после полной оплаты их счёта')
+  await loyaltyShot(page, 'staff', '.venue-order-loyalty')
   await expect(page.getByText('Бонус предоставляется за счёт заведения. Сумма счёта гостя не меняется.')).toBeVisible()
   await expect(page.getByText(/Передайте заказ управляющему. Изменить бонус самостоятельно нельзя/)).toBeVisible()
   await expect(page.getByText('СЛУЖЕБНАЯ ПРИЧИНА')).toHaveCount(0)
@@ -33092,15 +33297,15 @@ test('loyalty review P2 applied only guest program stays visible after reload an
   await page.goto('?mode=guest#/catalog')
   const open = async () => { await page.getByRole('button', { name: 'Профиль', exact: true }).click(); await page.getByRole('button', { name: 'Лояльность', exact: true }).click() }
   await open()
-  await expect(page.getByText('Доступно наград · 0')).toBeVisible()
-  await expect(page.getByText('Зарезервировано в заказах · 0')).toBeVisible()
-  await expect(page.getByText('Выдано наград · 1')).toBeVisible()
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'Доступно' }).locator('strong')).toHaveText('0')
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'В резерве' }).locator('strong')).toHaveText('0')
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'Выдано' }).locator('strong')).toHaveText('1')
   await page.reload(); await open()
-  await expect(page.getByText('Выдано наград · 1')).toBeVisible()
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'Выдано' }).locator('strong')).toHaveText('1')
   program.progressCount = 1
   await page.getByRole('button', { name: 'Обновить', exact: true }).click()
   await expect(page.getByText('Прогресс программы · 1 из 2')).toBeVisible()
-  await expect(page.getByText('Доступно наград · 0')).toBeVisible()
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'Доступно' }).locator('strong')).toHaveText('0')
 })
 
 for (const kind of ['earned', 'compensation'] as const) test(`loyalty review P2 guest cancellation ${kind} promises only conditional reuse`, async ({ page }) => {
@@ -33115,8 +33320,8 @@ for (const kind of ['earned', 'compensation'] as const) test(`loyalty review P2 
   program.rewardsReserved = 0
   program.rewardsAvailable = kind === 'earned' ? 2 : 1
   await page.getByRole('button', { name: 'Обновить', exact: true }).click()
-  await expect(page.getByText(`Доступно наград · ${program.rewardsAvailable}`)).toBeVisible()
-  await expect(page.getByText('Зарезервировано в заказах · 0')).toBeVisible()
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'Доступно' }).locator('strong')).toHaveText(`${program.rewardsAvailable}`)
+  await expect(page.locator('.guest-rewards p').filter({ hasText: 'В резерве' }).locator('strong')).toHaveText('0')
   await expect(page.getByText(/VENUE_COMPENSATION|СЛУЖЕБНАЯ ПРИЧИНА|actorUserId|loyaltyHistory/)).toHaveCount(0)
 })
 

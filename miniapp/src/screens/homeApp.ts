@@ -44,12 +44,23 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
     root.replaceChildren(frame)
   }
 
-  const fail = (message: string) => {
+  const fail = (message: string, retryAccess = false) => {
+    status.hidden = false
+    status.setAttribute('role', 'status')
     status.textContent = message
     const retry = el('button', { text: 'Повторить' })
-    retry.addEventListener('click', () => window.location.reload())
+    retry.addEventListener('click', () => {
+      if (!directGuest || !retryAccess) return window.location.reload()
+      retry.disabled = true
+      status.textContent = 'Проверяем доступ к рабочим режимам…'
+      void start()
+    })
     actions.hidden = false
     actions.replaceChildren(retry)
+    if (directGuest) {
+      frame.classList.add('home-mode-bar')
+      root.prepend(frame)
+    }
   }
   const start = async () => {
     const [venue, platform, visit] = await Promise.all([
@@ -62,7 +73,8 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
     const explicitQr = launch.tableTokenStatus === 'valid' && launch.tableTokenAutoResolve
     if ((visit === 'unknown' && !explicitQr && window.location.hash !== '#/account/venue-application' &&
         !window.history.state?.hookahGuestNavigation) || (!venue.ok && venue.error.status !== 403) || (!platform.ok && platform.error.status !== 403)) {
-      fail('Не удалось проверить доступ или посещение. Повторите попытку; если сессия истекла, откройте приложение из Telegram заново.')
+      if (directGuest) fail('Не удалось проверить доступ к рабочим режимам.', true)
+      else fail('Не удалось проверить доступ или посещение. Повторите попытку; если сессия истекла, откройте приложение из Telegram заново.')
       return
     }
     const userId = launch.telegramUserId
@@ -103,6 +115,7 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
         window.location.reload()
       }
     }, { signal: controller.signal })
+    actions.replaceChildren()
     const buttons: HTMLButtonElement[] = []
     for (const mode of allowed) {
       const button = el('button', { text: labels[mode] })
@@ -148,7 +161,8 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
       }
     }
     if (directGuest) {
-      if (!actions.hidden) root.prepend(frame)
+      if (actions.hidden) frame.remove()
+      else root.prepend(frame)
       return
     }
     if (requested && !allowed.includes(requested as Mode) && !explicitTable) {

@@ -26,12 +26,20 @@ private const val FEATURE = "bookingRemindersM7c"
 private const val ENABLED = "features -> '$FEATURE' -> 'enabled' = 'true'::jsonb"
 
 // Keep the venue fence before booking and reminder locks. Opt-out waits for any in-flight transport.
+internal fun Connection.lockEnabledReminderRevision(bookingId: Long): String? {
+    if (metaData.databaseProductName != "PostgreSQL") return null
+    return rows(
+        """
+        SELECT COALESCE(features -> '$FEATURE' ->> 'revision', '0')
+        FROM venues WHERE id = (SELECT venue_id FROM bookings WHERE id = ?)
+          AND status <> 'DELETED' AND $ENABLED FOR KEY SHARE
+        """.trimIndent(),
+        bookingId,
+    ) { it.getString(1) }.singleOrNull()
+}
+
 internal fun Connection.lockReminderPermission(bookingId: Long): Boolean =
-    metaData.databaseProductName == "PostgreSQL" &&
-        rows(
-            "SELECT $ENABLED FROM venues WHERE id = (SELECT venue_id FROM bookings WHERE id = ?) FOR KEY SHARE",
-            bookingId,
-        ) { it.getBoolean(1) }.singleOrNull() == true
+    lockEnabledReminderRevision(bookingId) != null
 
 internal class BookingReminderSettings(private val dataSource: DataSource?) {
     suspend fun access(

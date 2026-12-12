@@ -42,6 +42,7 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class BookingReminderWorkerTest {
     private val unrestrictedScope = TelegramTrafficPolicy.unrestricted().outboundClaimScope
@@ -323,8 +324,9 @@ class BookingReminderWorkerTest {
 
                 suspend fun createQueued(): Long {
                     val booking = bookings.create(fixture.venueId, fixture.userId, start, 2, null, zone)
-                    bookings.updateByVenue(booking.id, fixture.venueId, BookingStatus.CONFIRMED)
-                    bookings.scheduleRemindersForBooking(booking.id, start.minus(Duration.ofDays(2)), zone)
+                    val event =
+                        checkNotNull(bookings.updateByVenue(booking.id, fixture.venueId, BookingStatus.CONFIRMED))
+                    bookings.scheduleRemindersForBooking(booking.id, start.minus(Duration.ofDays(2)), zone, event)
                     assertEquals(1, scheduler.runOnce().queuedCount)
                     return booking.id
                 }
@@ -333,10 +335,22 @@ class BookingReminderWorkerTest {
                     bookings.listReminderHistory(fixture.venueId, listOf(id)).getValue(id).map { it.status }
 
                 val off = bookings.create(fixture.venueId, fixture.userId, start, 2, null, zone)
-                bookings.updateByVenue(off.id, fixture.venueId, BookingStatus.CONFIRMED)
+                val missed = checkNotNull(bookings.updateByVenue(off.id, fixture.venueId, BookingStatus.CONFIRMED))
                 val initial = bookings.scheduleRemindersForBooking(off.id, start.minus(Duration.ofDays(2)), zone)
                 assertEquals(0, initial.pendingCount)
                 toggle(true)
+                // The scheduling callback for this confirmation arrives only after opt-in.
+                val anchor = start.minus(Duration.ofDays(2))
+                val latePlan = bookings.scheduleRemindersForBooking(off.id, anchor, zone, missed)
+                assertEquals(0, latePlan.pendingCount)
+                val moved =
+                    checkNotNull(
+                        bookings.updateByVenue(off.id, fixture.venueId, BookingStatus.CHANGED, start.plusSeconds(3600)),
+                    )
+                toggle(false)
+                toggle(true)
+                assertEquals(0, bookings.scheduleRemindersForBooking(off.id, anchor, zone, moved).pendingCount)
+                assertTrue(bookings.listReminderHistory(fixture.venueId, listOf(off.id)).isEmpty())
                 assertEquals(0, scheduler.runOnce().queuedCount)
                 val disabled = createQueued()
                 toggle(false)

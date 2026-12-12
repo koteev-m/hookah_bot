@@ -41,6 +41,7 @@ type ListRefs = {
   ownersButton: HTMLButtonElement
   placementsButton: HTMLButtonElement
   supportButton: HTMLButtonElement
+  pipelineButton: HTMLButtonElement
   analyticsButton: HTMLButtonElement
   list: HTMLDivElement
 }
@@ -71,7 +72,8 @@ function buildListDom(root: HTMLDivElement): ListRefs {
   const placementsButton = el('button', { className: 'button-small button-secondary', text: 'Размещения' }) as HTMLButtonElement
   const supportButton = el('button', { className: 'button-small button-secondary', text: 'Обращения' }) as HTMLButtonElement
   const analyticsButton = el('button', { className: 'button-small button-secondary', text: 'Аналитика' }) as HTMLButtonElement
-  append(cockpitActions, onboardingButton, ownersButton, placementsButton, supportButton, analyticsButton)
+  const pipelineButton = el('button', { className: 'button-small', text: 'Подключения' })
+  append(cockpitActions, pipelineButton, onboardingButton, ownersButton, placementsButton, supportButton, analyticsButton)
 
   const header = el('div', { className: 'card' })
   const title = el('h2', { text: 'Заведения' })
@@ -140,6 +142,7 @@ function buildListDom(root: HTMLDivElement): ListRefs {
     ownersButton,
     placementsButton,
     supportButton,
+    pipelineButton,
     analyticsButton,
     list
   }
@@ -322,6 +325,7 @@ export function renderPlatformVenuesListScreen(options: PlatformVenuesListOption
     on(refs.ownersButton, 'click', () => onNavigate('#/owners')),
     on(refs.placementsButton, 'click', () => onNavigate('#/placements')),
     on(refs.supportButton, 'click', () => onNavigate('#/support')),
+    on(refs.pipelineButton, 'click', () => onNavigate('#/pipeline')),
     on(refs.analyticsButton, 'click', () => onNavigate('#/analytics')),
     on(refs.statusFilter, 'change', filtersHandler),
     on(refs.subscriptionFilter, 'change', filtersHandler),

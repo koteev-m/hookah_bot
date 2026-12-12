@@ -47,7 +47,9 @@ legacy workflow-field compatibility and honest first-observation interpretation.
 
 
 Loyalty boundary (`HT-GROWTH-LOYALTY-PRODUCTIZE-002/003`): CLOSED alone never earns.
-Only fully settled, undisputed digital sales qualify fulfilled, attributed snapshot-priced units.
+For split sales the addressed bill must be closed and fully paid. Other bills can stay open.
+Legacy whole-order settlement still requires a closed, fully settled, undisputed digital sale.
+Only fulfilled, attributable snapshot-priced units qualify.
 Checkout reserves; explicit confirmed delivery applies. One active reward slot belongs to
 program + guest + table session across batches/orders. OWNER/MANAGER can compensate one proven
 paid-unit id/index without changing quantities, prices, receipts or historical bills. An affected
@@ -198,6 +200,9 @@ A staff order belongs to a verified operational visit. Guest checkout uses a ver
   without a Bot selection leave the table unselected. Automatic reads of staff-call status,
   tabs, active orders and extension options preserve both session timestamps. A guest action
   such as a confirmed QR scan can still renew the session.
+- At direct Guest entry with an active visit, a temporary work-access failure offers an
+  in-place retry. The cart stays mounted. Work controls require a successful role check
+  for the same user and remain subject to server-side authorization on entry.
 - A temporary restore failure retains the exact visit and the local cart for retry. A confirmed
   exit removes the matching user/token/session pointers and draft. A later confirmed visit
   can then be discovered independently.
@@ -590,11 +595,10 @@ smoke is [`ORDER-CONTEXT-MANUAL-001`](DEFERRED_MANUAL_SMOKE_BACKLOG.md#order-con
 опций, скидок, сборов и исключений. На первом этапе не добавляются скидки
 на несколько счетов и автоматическое пропорциональное распределение;
 общие суммы без однозначной атрибуции требуют существующей сверки до
-раздельного расчёта. Согласованная цель лояльности — полная подтверждённая
-оплата конкретного закрытого счёта и выполнение действующих условий
-фактической выдачи. Учитываются достоверно атрибутированные позиции.
-Оплата общего
-счёта не определяет получателя лояльности. Выданные награды, резервы,
+раздельного расчёта. Прогресс начисляется после фактической выдачи
+и полной подтверждённой оплаты конкретного закрытого счёта. Ждать оплаты
+других счетов не требуется. Учитываются достоверно атрибутированные позиции.
+Оплата общего счёта не определяет получателя лояльности. Выданные награды, резервы,
 история и коррекции сохраняются по действующим правилам.
 
 **Контракт для HT2.** Ниже определена семантика для фикстур. Готовность

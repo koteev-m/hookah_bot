@@ -10,7 +10,9 @@ import com.hookah.platform.backend.onboarding.VenueOnboardingService
 import com.hookah.platform.backend.support.SupportThreadRepository
 import com.hookah.platform.backend.support.platformSupportRoutes
 import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -63,11 +65,17 @@ internal fun Route.platformRoutes(
     supportThreadRepository: SupportThreadRepository,
     outboxEnqueuer: TelegramOutboxEnqueuer,
     telegramBotUsername: String? = null,
+    maintenanceActive: Boolean = false,
 ) {
     route("/platform") {
         get("/me") {
             call.requirePlatformOwner(platformConfig)
             call.respond(PlatformMeResponse(ok = true, ownerUserId = platformConfig.ownerUserId!!))
+        }
+        get("/pipeline") {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
+            call.requirePlatformOwner(platformConfig)
+            call.respond(platformVenueRepository.pipeline.read(call.request.queryParameters, maintenanceActive))
         }
         get("/users") {
             call.requirePlatformOwner(platformConfig)

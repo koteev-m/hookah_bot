@@ -865,7 +865,9 @@ abstract class LoyaltyLifecycleContract(private val postgres: Boolean) {
                     }
                 }
 
+                suspend fun overview() = repo.managementOverview(venue, 9001001).programs.single()
                 reconcile(personal, "partial-personal")
+                assertEquals(0L, overview().earnedFromPayments)
                 assertEquals(0L, number("SELECT count(*) FROM loyalty_paid_units"))
                 stored =
                     stored.copy(
@@ -874,6 +876,8 @@ abstract class LoyaltyLifecycleContract(private val postgres: Boolean) {
                     )
                 reconcile(personal, "closed-personal")
                 reconcile(personal, "closed-personal-replay")
+                assertEquals(1L, overview().earnedFromPayments)
+                assertEquals(1L, overview().available)
                 assertEquals(2L, number("SELECT count(*) FROM loyalty_paid_units WHERE active=TRUE"))
                 assertEquals(
                     2L,
@@ -1791,6 +1795,40 @@ abstract class LoyaltyLifecycleContract(private val postgres: Boolean) {
         }
 
     @Test
+    fun `venue overview requires current membership and separates historical balances from payments`() =
+        runBlocking {
+            fixture {
+                sql("INSERT INTO venue_members(venue_id,user_id,role) VALUES ($venue,9001003,'MANAGER')")
+                sql("INSERT INTO venues(name,city,address,status) VALUES ('Other','Test','Test','PUBLISHED')")
+                val other = number("SELECT max(id) FROM venues")
+                sql("INSERT INTO venue_members(venue_id,user_id,role) VALUES ($other,9001001,'OWNER')")
+                sql(
+                    "INSERT INTO guest_loyalty_progress(program_id, venue_id, user_id, rewards_available) " +
+                        "VALUES ($program, $venue, 9001002, 7)",
+                )
+                val summary = repo.managementOverview(venue, 9001003).programs.single()
+                assertEquals(listOf("Кальяны из меню"), summary.earnTargets)
+                assertEquals(listOf("Кальяны из меню"), summary.rewardTargets)
+                assertEquals(7L, summary.available)
+                assertEquals(0L, summary.earnedFromPayments)
+                assertEquals(0L, summary.issued)
+                assertTrue(repo.managementOverview(other, 9001001).programs.isEmpty())
+                sql("UPDATE venues SET status='DELETED' WHERE id=$venue")
+                assertFailsWith<com.hookah.platform.backend.api.ForbiddenException> {
+                    repo.managementOverview(venue, 9001001)
+                }
+                sql("UPDATE venues SET status='PUBLISHED' WHERE id=$venue")
+                assertFailsWith<com.hookah.platform.backend.api.ForbiddenException> {
+                    repo.managementOverview(other, 9001003)
+                }
+                sql("UPDATE venue_members SET role='STAFF' WHERE user_id=9001003")
+                assertFailsWith<com.hookah.platform.backend.api.ForbiddenException> {
+                    repo.managementOverview(venue, 9001003)
+                }
+            }
+        }
+
+    @Test
     fun `mistaken sponsored issue correction preserves commitment and later issue has one active expense`() =
         runBlocking {
             fixture {
@@ -1800,7 +1838,17 @@ abstract class LoyaltyLifecycleContract(private val postgres: Boolean) {
                 redeem(quote)
                 delivery(quote)
                 correct(source, 1)
+
+                suspend fun overview() = repo.managementOverview(venue, 9001001).programs.single()
+                val first = overview()
+                assertEquals(0L, first.earnedFromPayments)
+                assertEquals(1L, first.issued)
+                assertEquals(LoyaltyExpenseTotal("RUB", 1000, 1), first.expenses.single())
                 delivery(quote, false)
+                val corrected = overview()
+                assertEquals(0L, corrected.issued)
+                assertEquals(1L, corrected.reserved)
+                assertTrue(corrected.expenses.isEmpty())
                 assertEquals(
                     1L,
                     number(
@@ -1814,6 +1862,7 @@ abstract class LoyaltyLifecycleContract(private val postgres: Boolean) {
                 val confirmed = UUID.randomUUID().toString()
                 delivery(quote, id = confirmed)
                 delivery(quote, id = confirmed)
+                assertEquals(first, overview())
                 assertEquals(1L, number("SELECT count(*) FROM loyalty_correction_expenses WHERE resolved_at IS NULL"))
                 assertEquals(
                     2L,
