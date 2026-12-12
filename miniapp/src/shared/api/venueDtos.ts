@@ -607,7 +607,16 @@ export type StaffChatTestResponse = {
   message: string
 }
 
-export type VenueStaffCallDto = {
+type CallTransitions = {
+  acknowledgedAt?: string | null
+  completedAt?: string | null
+  cancelledAt?: string | null
+  finishKind?: 'OPERATOR' | 'ORDER_CLOSED' | null
+  acknowledgedBy?: string | null
+  completedBy?: string | null
+}
+
+export type VenueStaffCallDto = CallTransitions & {
   id: number
   tableId?: number | null
   tableNumber: number
@@ -630,19 +639,13 @@ export type VenueStaffCallsResponse = {
   items: VenueStaffCallDto[]
 }
 
-export type VenueStaffCallHistoryItem = {
+export type VenueStaffCallHistoryItem = CallTransitions & {
   id: number
   tableNumber: number
   reasonLabel: string
   status: 'DONE' | 'CANCELLED'
   statusLabel: string
   createdAt: string
-  acknowledgedAt?: string | null
-  completedAt?: string | null
-  cancelledAt?: string | null
-  finishKind?: 'OPERATOR' | 'ORDER_CLOSED' | null
-  acknowledgedBy?: string | null
-  completedBy?: string | null
 }
 
 export type VenueStaffCallHistoryResponse = {

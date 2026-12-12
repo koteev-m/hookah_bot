@@ -4281,7 +4281,18 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
   cursor: pointer;
 }
 
-.venue-call-history .menu-item-badge {
+.venue-call-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.venue-call-toolbar h2 { flex: 1 0 auto; font-size: 1.1rem; margin: 0; }
+.venue-call-toolbar > button { min-height: 44px; }
+.venue-call-toolbar p { width: 100%; margin: 0; }
+.venue-calls > .venue-order-sub { margin: .35rem 0 .8rem; }
+.venue-calls .venue-call-card { display: grid; min-width: 0; gap: .65rem; overflow-wrap: anywhere; }
+.venue-calls .venue-call-card .card-header { flex-wrap: wrap; gap: .35rem; }
+.venue-calls .venue-call-card h3 { font-size: 1rem; margin: 0; }
+.venue-calls .venue-call-card .venue-order-meta { display: grid; gap: .25rem; margin: 0; }
+.venue-calls .venue-call-card > button { min-height: 44px; }
+
+.venue-calls .menu-item-badge {
   flex-shrink: 0;
   white-space: nowrap;
 }

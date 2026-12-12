@@ -1209,11 +1209,7 @@ export function renderVenueHall(options: Options) {
         data.append(el('p', { text: `Итого по заказу: ${formatPrice(value.bill.finalPayableTotalMinor, value.bill.currency)}` }))
       })
     }
-    if (visit?.activeCallIds.length && access.permissions.includes('ORDER_QUEUE_VIEW')) {
-      const calls = el('a', { text: 'Открыть активные вызовы' })
-      calls.href = `#/calls?callId=${visit.activeCallIds[0]}&callVenue=${venueId}&${orderContext(visit, table)}`
-      card.append(calls)
-    }
+    if (visit) appendCalls(card, visit, table)
     if (visit?.seating && userId != null && access.permissions.includes('SEATING_OPERATE')) {
       disposeVisitBills = renderVenueVisitBills(card, { backendUrl, venueId, userId, visitId: visit.id,
         tableSessionId: visit.seating.tableSessionId, orderId: orderId ?? null, activeOrderId: visit.activeOrderId,
@@ -1225,6 +1221,21 @@ export function renderVenueHall(options: Options) {
     more.append(el('summary', { text: 'Ещё по этому столу' }))
     tableCard(table, true)
     more.append(form); content.append(card, more)
+  }
+
+  function appendCalls(container: HTMLElement, visit: OperationalVisit, table?: HallTable) {
+    if (!access.permissions.includes('ORDER_QUEUE_VIEW')) return
+    for (const id of visit.activeCallIds) {
+      const link = el('a', { className: 'button-secondary', text: `Открыть вызов №${id}` })
+      const target = () => {
+        const context = orderContext(visit, table)
+        if (!table && visit.seating) context.set('hallTableId', String(visit.seating.tableId))
+        link.href = `#/calls?callId=${id}&callVenue=${venueId}&${context}`
+      }
+      target()
+      link.addEventListener('click', target)
+      container.append(link)
+    }
   }
 
   function visitCard(visit: OperationalVisit) {
@@ -1273,11 +1284,7 @@ export function renderVenueHall(options: Options) {
         })
       })))
     }
-    if (visit.activeCallIds.length) {
-      const call = el('a', { text: 'Открыть активные вызовы' })
-      call.href = `#/calls?callId=${visit.activeCallIds[0]}`
-      row.append(call)
-    }
+    appendCalls(row, visit)
     if (visit.activeOrderId) row.append(el('p', { text: 'Для ухода завершите активный заказ.' }))
     if (visit.activeCallIds.length) {
       row.append(el('p', { text: `Для ухода завершите вызовы персонала: ${visit.activeCallIds.length}.` }))

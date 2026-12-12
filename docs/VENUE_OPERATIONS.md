@@ -830,6 +830,13 @@ Current vs target:
   is shown as automatic, including cancellations. A staff name requires one matching audit event
   for the same venue, call, transition and channel. Missing or ambiguous evidence leaves the actor
   unknown. No new actor writes, manual cancellation or quick replies are included.
+- The active queue and exact venue GET share the stored transition times and automatic closure
+  reason with history. Only Owner/Manager receive verified operator names within the history
+  window. Staff retain operational access without access to history or audit identities.
+  The queue shows device-local dates and times. No actor is inferred from the person viewing
+  or retrying the action. An uncertain result requires a fresh read before another action.
+  Returning to the foreground refreshes the queue and any open history. Each active call on a
+  visit or table has its own scoped link. Cancellation and notification rules are unchanged.
 - Opening an event from the work overview prioritizes the call ID, including a bill request with
   a linked order. `К обзору` restores the same venue, room and scroll position. Processing the
   call refreshes the existing overview monitor.

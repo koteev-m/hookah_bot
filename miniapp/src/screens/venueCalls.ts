@@ -48,11 +48,26 @@ function renderErrorActions(container: HTMLElement, actions: ApiErrorAction[]) {
   })
 }
 
-function formatTime(value?: string | null, locale?: string) {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleString(locale)
+function formatTime(value?: string | null) {
+  const time = Date.parse(value ?? '')
+  return Number.isFinite(time) ? new Date(time).toLocaleString('ru-RU') : 'нет данных'
+}
+
+function appendTransitions(meta: HTMLElement, call: VenueStaffCallDto | VenueStaffCallHistoryItem, showActors: boolean) {
+  const fact = (label: string, value: string) => meta.append(el('span', { text: `${label}: ${value}` }))
+  if (call.status === 'NEW') return
+  if (call.acknowledgedAt || call.status === 'ACK' || call.finishKind !== 'ORDER_CLOSED') {
+    fact('Принят', formatTime(call.acknowledgedAt))
+    if (showActors && call.acknowledgedAt) fact('Принял', call.acknowledgedBy || 'неизвестно')
+  }
+  if (call.status !== 'DONE' && call.status !== 'CANCELLED') return
+  if (call.status === 'DONE') fact('Завершён', formatTime(call.completedAt))
+  else fact('Отменён', formatTime(call.cancelledAt))
+  if (call.finishKind === 'ORDER_CLOSED') fact('Способ', 'Автоматически при закрытии заказа')
+  else {
+    fact('Способ', call.finishKind === 'OPERATOR' ? 'Вручную сотрудником' : 'неизвестно')
+    if (showActors && call.status === 'DONE') fact('Завершил', call.completedBy || 'неизвестно')
+  }
 }
 
 function appendBillRequestContext(meta: HTMLElement, call: VenueStaffCallDto) {
@@ -72,16 +87,17 @@ function appendBillRequestContext(meta: HTMLElement, call: VenueStaffCallDto) {
 
 function buildCallsDom(root: HTMLDivElement): CallsRefs {
   const wrapper = el('div', { className: 'venue-calls' })
-  const header = el('div', { className: 'card' })
+  const header = el('div', { className: 'venue-call-toolbar' })
   const title = el('h2', { text: 'Вызовы персонала' })
   const hint = el('p', {
     className: 'venue-order-sub',
-    text: 'Новые вызовы можно принять в работу и закрыть после выполнения.'
+    text: 'Время по настройкам устройства.'
   })
   const refreshButton = el('button', { className: 'button-secondary', text: 'Обновить' }) as HTMLButtonElement
-  append(header, title, hint, refreshButton)
+  append(header, title, refreshButton, hint)
 
-  const status = el('p', { className: 'status', text: '' })
+  const status = el('p', { className: 'venue-order-sub', text: '' })
+  status.setAttribute('role', 'status')
   const error = el('div', { className: 'error-card' })
   error.hidden = true
   const errorTitle = el('h3')
@@ -110,14 +126,16 @@ function buildCallsDom(root: HTMLDivElement): CallsRefs {
 function renderCallCard(
   call: VenueStaffCallDto,
   canAct: boolean,
-  onAck: (call: VenueStaffCallDto) => void,
-  onDone: (call: VenueStaffCallDto) => void
+  showActors: boolean,
+  process: (call: VenueStaffCallDto) => void
 ) {
-  const card = el('div', { className: 'card venue-call-card' })
+  const card = el('article', { className: 'card venue-call-card' })
+  card.dataset.callId = String(call.id)
+  card.tabIndex = -1
   const header = el('div', { className: 'card-header' })
   append(
     header,
-    el('h3', { text: `Стол №${call.tableNumber}` }),
+    el('h3', { text: `Стол №${call.tableNumber} · вызов №${call.id}` }),
     el('span', { className: 'menu-item-badge', text: call.statusLabel })
   )
 
@@ -133,18 +151,13 @@ function renderCallCard(
   }
   appendBillRequestContext(meta, call)
 
-  const actions = el('div', { className: 'button-row' })
-  const ackButton = el('button', { className: 'button-small', text: 'Принять' }) as HTMLButtonElement
-  const doneButton = el('button', { className: 'button-small button-secondary', text: 'Закрыть' }) as HTMLButtonElement
-  ackButton.disabled = !canAct || call.status !== 'NEW'
-  doneButton.disabled = !canAct || call.status !== 'ACK'
-  ackButton.title = ackButton.disabled ? (canAct ? '' : 'Недостаточно прав') : ''
-  doneButton.title = doneButton.disabled ? (canAct ? '' : 'Недостаточно прав') : ''
-  ackButton.addEventListener('click', () => onAck(call))
-  doneButton.addEventListener('click', () => onDone(call))
-  append(actions, ackButton, doneButton)
-
-  append(card, header, meta, actions)
+  appendTransitions(meta, call, showActors)
+  append(card, header, meta)
+  if (canAct && (call.status === 'NEW' || call.status === 'ACK')) {
+    const action = el('button', { text: call.status === 'NEW' ? 'Принять' : 'Закрыть' })
+    action.onclick = () => process(call)
+    card.append(action)
+  }
   return card
 }
 
@@ -155,24 +168,9 @@ function renderHistoryCard(call: VenueStaffCallHistoryItem) {
     el('span', { className: 'menu-item-badge', text: call.statusLabel }))
   const meta = el('div', { className: 'venue-order-meta' })
   const fact = (label: string, value: string) => meta.append(el('span', { text: `${label}: ${value}` }))
-  const unknownTime = 'нет данных'
   fact('Вид', call.reasonLabel)
-  fact('Создан', formatTime(call.createdAt, 'ru-RU'))
-  fact('Принят', call.acknowledgedAt ? formatTime(call.acknowledgedAt, 'ru-RU') : unknownTime)
-  if (call.acknowledgedAt) fact('Принял', call.acknowledgedBy ?? 'неизвестно')
-  if (call.status === 'DONE') {
-    fact('Завершён', call.completedAt ? formatTime(call.completedAt, 'ru-RU') : unknownTime)
-  } else {
-    fact('Отменён', call.cancelledAt ? formatTime(call.cancelledAt, 'ru-RU') : unknownTime)
-  }
-  if (call.finishKind === 'ORDER_CLOSED') fact('Способ', 'Автоматически при закрытии заказа')
-  else if (call.finishKind === 'OPERATOR') {
-    fact('Способ', 'Вручную сотрудником')
-    fact('Завершил', call.completedBy ?? 'неизвестно')
-  } else {
-    fact('Способ', 'неизвестно')
-    if (call.status === 'DONE') fact('Завершил', 'неизвестно')
-  }
+  fact('Создан', formatTime(call.createdAt))
+  appendTransitions(meta, call, true)
   append(card, header, meta)
   return card
 }
@@ -186,7 +184,6 @@ function mountHistory(wrapper: HTMLElement, options: VenueCallsOptions) {
   const refresh = el('button', { className: 'button-secondary', text: 'Обновить историю' })
   next.hidden = true
   append(panel, el('summary', { text: 'История за 7 дней' }),
-    el('p', { className: 'venue-order-sub', text: 'Время указано по настройкам устройства.' }),
     refresh, status, list, next)
   wrapper.append(panel)
 
@@ -239,7 +236,11 @@ function mountHistory(wrapper: HTMLElement, options: VenueCallsOptions) {
   next.onclick = () => { if (before) void load(before) }
   panel.ontoggle = () => { if (panel.open && !loaded && !controller) void load(null) }
   return {
-    refresh: () => { if (panel.open) void load(null) },
+    refresh: () => {
+      loaded = false
+      if (panel.open) void load(null)
+      else { controller?.abort(); controller = null }
+    },
     dispose: () => { disposed = true; controller?.abort(); panel.ontoggle = null }
   }
 }
@@ -254,6 +255,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   let loadAbort: AbortController | null = null
   let actionAbort: AbortController | null = null
   let loadSeq = 0
+  let reconcile = false
   const canAct = access.permissions.includes('ORDER_STATUS_UPDATE')
   const canReadHistory = (access.role === 'OWNER' || access.role === 'MANAGER') && access.permissions.includes('ORDER_QUEUE_VIEW')
   const history = canReadHistory ? mountHistory(refs.wrapper, options) : undefined
@@ -285,76 +287,91 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
     refs.error.hidden = false
   }
 
-  const renderCalls = (items: VenueStaffCallDto[]) => {
-    refs.list.replaceChildren()
-    if (!items.length) {
-      refs.list.appendChild(el('p', { className: 'venue-empty', text: callId ? 'Вызов не найден в этом заведении.' : 'Активных вызовов пока нет.' }))
-      return
-    }
-    items.forEach((call) => {
-      refs.list.appendChild(renderCallCard(call, canAct, (target) => void ackCall(target), (target) => void doneCall(target)))
-    })
+  function lockActions() {
+    refs.list.querySelectorAll('button').forEach(button => { button.disabled = true })
   }
 
-  const loadCalls = async () => {
-    hideError()
-    setStatus('Загрузка...')
-    if (loadAbort) {
-      loadAbort.abort()
+  function renderCalls(items: VenueStaffCallDto[]) {
+    const anchor = Array.from(refs.list.querySelectorAll<HTMLElement>('[data-call-id]'))
+      .find(row => row.getBoundingClientRect().bottom > 0)
+    const top = anchor?.getBoundingClientRect().top
+    const focused = document.activeElement?.closest<HTMLElement>('[data-call-id]')
+    const visible = items.filter(call => callId ? call.id === callId : call.status === 'NEW' || call.status === 'ACK')
+    refs.list.replaceChildren(...visible.map(call => renderCallCard(call, canAct, canReadHistory, processCall)))
+    if (!visible.length) refs.list.appendChild(el('p', { className: 'venue-empty',
+      text: callId ? 'Вызов не найден в этом заведении.' : 'Активных вызовов пока нет.' }))
+    if (focused && anchor) {
+      const same = refs.list.querySelector<HTMLElement>(`[data-call-id="${focused.dataset.callId}"]`)
+      same?.focus({ preventScroll: true })
     }
+    if (anchor && top != null && top < 0) {
+      const current = refs.list.querySelector<HTMLElement>(`[data-call-id="${anchor.dataset.callId}"]`)
+      if (current) window.scrollBy(0, current.getBoundingClientRect().top - top)
+    }
+  }
+
+  async function loadCalls() {
+    if (actionAbort || disposed) return
+    hideError()
+    setStatus('Загрузка…')
+    loadAbort?.abort()
     const controller = new AbortController()
     loadAbort = controller
     const seq = ++loadSeq
     const result = await venueGetStaffCalls(backendUrl, { venueId, limit: 50, callId }, deps, controller.signal)
     if (disposed || loadSeq !== seq) return
     loadAbort = null
-    if (!result.ok && result.error.code === REQUEST_ABORTED_CODE) return
     if (!result.ok) {
+      if (result.error.code === REQUEST_ABORTED_CODE) return
+      lockActions()
+      if ([401, 403].includes(result.error.status)) refs.list.replaceChildren()
       showError(result.error)
-      setStatus('')
+      setStatus(refs.list.childElementCount ? 'Данные устарели. Обновите вызовы перед действием.' : '')
       return
     }
     renderCalls(result.data.items)
-    setStatus(`Обновлено: ${new Date().toLocaleTimeString()}`)
+    if (reconcile) {
+      reconcile = false
+      onProcessed?.()
+    }
+    setStatus(`Обновлено: ${new Date().toLocaleTimeString('ru-RU')}`)
   }
 
-  const ackCall = async (call: VenueStaffCallDto) => {
-    if (!canAct) return
-    actionAbort?.abort()
+  async function processCall(call: VenueStaffCallDto) {
+    if (disposed || actionAbort || !canAct || (call.status !== 'NEW' && call.status !== 'ACK')) return
+    const accepting = call.status === 'NEW'
+    loadAbort?.abort()
+    loadSeq++
+    hideError()
+    lockActions()
+    refs.refreshButton.disabled = true
+    setStatus(accepting ? 'Принимаем вызов…' : 'Закрываем вызов…')
     const controller = new AbortController()
     actionAbort = controller
-    const result = await venueAckStaffCall(backendUrl, { venueId, staffCallId: call.id }, deps, controller.signal)
+    const command = accepting ? venueAckStaffCall : venueDoneStaffCall
+    const result = await command(backendUrl, { venueId, staffCallId: call.id }, deps, controller.signal)
     if (disposed) return
     actionAbort = null
+    refs.refreshButton.disabled = false
     if (!result.ok) {
+      if ([401, 403].includes(result.error.status)) refs.list.replaceChildren()
       showError(result.error)
+      reconcile = true
+      setStatus('Результат не подтверждён. Обновите вызовы, чтобы проверить статус.')
       return
     }
-    showToast(result.data.applied ? 'Вызов принят' : 'Вызов уже обработан')
-    onProcessed?.()
-    void loadCalls()
-  }
-
-  const doneCall = async (call: VenueStaffCallDto) => {
-    if (!canAct) return
-    actionAbort?.abort()
-    const controller = new AbortController()
-    actionAbort = controller
-    const result = await venueDoneStaffCall(backendUrl, { venueId, staffCallId: call.id }, deps, controller.signal)
-    if (disposed) return
-    actionAbort = null
-    if (!result.ok) {
-      showError(result.error)
-      return
-    }
-    showToast(result.data.applied ? 'Вызов закрыт' : 'Вызов уже обработан')
+    showToast(result.data.applied ? (accepting ? 'Вызов принят' : 'Вызов закрыт') : 'Вызов уже обработан')
     history?.refresh()
     onProcessed?.()
     void loadCalls()
   }
 
   const disposables: Array<() => void> = []
-  disposables.push(on(refs.refreshButton, 'click', () => void loadCalls()))
+  const refresh = () => { if (!actionAbort) { void loadCalls(); history?.refresh() } }
+  disposables.push(on(refs.refreshButton, 'click', refresh))
+  const resume = () => { if (document.visibilityState === 'visible') refresh() }
+  document.addEventListener('visibilitychange', resume)
+  disposables.push(() => document.removeEventListener('visibilitychange', resume))
 
   void loadCalls()
 

@@ -1775,6 +1775,80 @@ for (const role of ['MANAGER', 'STAFF'] as const) {
   })
 }
 
+test('staff call facts survive uncertain ACK, resume and exact return from the second call', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: browserName === 'webkit' ? 390 : 320, height: 800 })
+  await page.emulateMedia({ colorScheme: browserName === 'webkit' ? 'dark' : 'light' })
+  const hall = structuredClone(homeHall)
+  const seat = hall.tables[0].seating!
+  const visit = { id: seat.visitId, bookingId: null, bookingNumber: null, guestName: null, partySize: 4,
+    arrivedAt: seat.startedAt, reservedTableId: null, seating: seat, activeOrderId: null, activeCallIds: [7, 8] }
+  hall.visits = [visit]
+  const initial = { ...freeTableOverview, attention: [7, 8].map(n => ({
+    ...event(`call:${n}`, 'STAFF_CALL_CREATED'), tableId: 11, createdAt: '2030-08-10T15:50:00Z' })) }
+  const api = await fixture(page, initial, hall, 0, true)
+  const created = { id: 8, tableNumber: 3, status: 'NEW', statusLabel: 'Новый', reason: 'COALS',
+    reasonLabel: 'Заменить угли', createdAt: '2030-08-10T15:50:00Z', guestDisplayName: 'Анна' }
+  const accepted = { ...created, status: 'ACK', statusLabel: 'В работе', acknowledgedAt: '2030-08-10T15:51:15Z', acknowledgedBy: 'Мария' }
+  const completed = { ...accepted, status: 'DONE', statusLabel: 'Выполнен', completedAt: '2030-08-10T15:55:10Z', completedBy: 'Юрий', finishKind: 'OPERATOR' }
+  let current = created
+  let attempts = 0
+  let release!: () => void
+  const sent = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/venue/1/staff-calls?*', route => {
+    expect(new URL(route.request().url()).searchParams.get('callId')).toBe('8')
+    return route.fulfill({ json: { items: [current] } })
+  })
+  await page.route('**/api/venue/1/staff-calls/8/ack', async route => {
+    attempts++
+    await sent
+    current = accepted
+    api.set({ ...initial, attention: initial.attention.slice(0, 1) })
+    await route.abort('failed')
+  })
+  await page.route('**/api/venue/1/staff-calls/history*', route => route.fulfill({
+    json: { items: current === completed ? [completed] : [], nextCursor: null }
+  }))
+  await page.locator('[data-home-table="11"]').getByRole('link', { name: /Открыть стол/ }).click()
+  const table = page.locator('[data-work-table="11"]')
+  await expect(table.getByRole('link', { name: /Открыть вызов/ })).toHaveCount(2)
+  await table.getByRole('link', { name: 'Открыть вызов №8' }).click()
+  const card = page.locator('[data-call-id="8"]')
+  await expect(card.getByRole('button', { name: 'Закрыть' })).toHaveCount(0)
+  const accept = card.getByRole('button', { name: 'Принять' })
+  await accept.evaluate((node: HTMLButtonElement) => { node.click(); node.click() })
+  await expect(accept).toBeDisabled()
+  await expect.poll(() => attempts).toBe(1)
+  release()
+  await expect(page.getByText(/Результат не подтверждён/)).toBeVisible()
+  await expect(accept).toBeDisabled()
+  await page.locator('.venue-calls').getByRole('button', { name: 'Обновить', exact: true }).click()
+  await expect(card).toContainText('Принял: Мария')
+  await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 1')
+  await expect(card).toContainText(/Принят: 10.08.2030, \d\d:51:15/)
+  await expect(card.getByRole('button', { name: 'Закрыть' })).toBeEnabled()
+  const snapshot = async (name: string) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    if (process.env.OPS_SCREENSHOTS) await page.screenshot({ path: `${process.env.OPS_SCREENSHOTS}/${name}-${browserName}.png`, scale: 'css' })
+  }
+  await snapshot('calls')
+  const archive = page.locator('.venue-call-history')
+  await archive.locator('summary').click()
+  await expect(archive).toContainText('за 7 дней нет')
+  current = completed
+  visit.activeCallIds = [7]
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(card).toContainText('Завершил: Юрий')
+  await expect(card.getByRole('button')).toHaveCount(0)
+  await expect(archive).toContainText('Принял: Мария')
+  await expect(archive).toContainText('Завершил: Юрий')
+  await archive.evaluate(node => node.scrollIntoView({ block: 'start' }))
+  await snapshot('history')
+  await page.evaluate(() => (window as unknown as { testTelegramBack(): void }).testTelegramBack())
+  await expect(table.getByRole('link', { name: 'Открыть вызов №7' })).toBeVisible()
+  await expect(table.getByRole('link', { name: 'Открыть вызов №8' })).toHaveCount(0)
+  expect(attempts).toBe(1)
+})
+
 test('staff call history on mobile separates terminal facts, paginates and clears on denial', async ({ page, browserName }, testInfo) => {
   await page.setViewportSize({ width: 360, height: 680 })
   const api = await fixture(page, { ...homeSnapshot, role: 'MANAGER' }, homeHall)

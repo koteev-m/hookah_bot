@@ -71,6 +71,7 @@ class StaffCallRepository(
         venueId: Long,
         limit: Int,
         callId: Long? = null,
+        viewer: VenueRole? = null,
     ): List<StaffCallQueueItem> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         val activeSince = Instant.now().minus(ACTIVE_STAFF_CALL_WINDOW)
@@ -86,6 +87,9 @@ class StaffCallRepository(
                                sc.comment,
                                sc.status,
                                sc.created_at,
+                               sc.acknowledged_at, sc.acknowledged_channel,
+                               sc.completed_at, sc.completion_kind, sc.completion_channel,
+                               sc.cancelled_at, sc.cancellation_kind,
                                sc.order_id,
                                sc.tab_id,
                                sc.payment_method,
@@ -93,7 +97,7 @@ class StaffCallRepository(
                                t.type AS tab_type,
                                u.guest_display_name
                         FROM staff_calls sc
-                        JOIN venue_tables vt ON vt.id = sc.table_id
+                        JOIN venue_tables vt ON vt.id = sc.table_id AND vt.venue_id = sc.venue_id
                         LEFT JOIN orders o ON o.id = sc.order_id
                         LEFT JOIN tab t ON t.id = sc.tab_id
                         LEFT JOIN users u ON u.telegram_user_id = sc.created_by_user_id
@@ -109,13 +113,22 @@ class StaffCallRepository(
                         statement.setTimestamp(3, Timestamp.from(activeSince))
                         statement.setObject(4, callId, java.sql.Types.BIGINT)
                         statement.setInt(5, limit)
+                        val calls = mutableListOf<StaffCallQueueItem>()
+                        val rows = mutableListOf<HistoryRow>()
                         statement.executeQuery().use { rs ->
-                            val result = mutableListOf<StaffCallQueueItem>()
                             while (rs.next()) {
-                                result.add(rs.toStaffCallQueueItem())
+                                calls.add(rs.toStaffCallQueueItem())
+                                if (viewer != null && calls.last().status != "NEW") rows.add(rs.historyRow())
                             }
-                            result
                         }
+                        if (rows.isEmpty()) return@withContext calls
+                        val facts = rows.associate { it.item.id to it.item }.toMutableMap()
+                        if (viewer == VenueRole.OWNER || viewer == VenueRole.MANAGER) {
+                            val since = clock.instant().minus(staffCallHistoryWindow)
+                            val recent = rows.filter { it.sortAt >= since }
+                            connection.withStaffCallActors(venueId, recent).associateByTo(facts) { it.id }
+                        }
+                        calls.map { it.copy(transitions = facts[it.id]) }
                     }
                 }
             } catch (e: SQLException) {
@@ -1220,6 +1233,7 @@ data class StaffCallQueueItem(
     val orderDisplayLabel: String? = null,
     val tabDisplayLabel: String? = null,
     val guestDisplayName: String? = null,
+    val transitions: StaffCallHistoryItem? = null,
 )
 
 data class StaffOrderActivityItem(

@@ -252,7 +252,8 @@ test('current visit stays visible after arrival and can be seated or finished', 
   state.visits![0].activeCallIds = [9]
   await page.getByRole('button', { name: 'Обновить доступность' }).click()
   await expect(visit.getByRole('link', { name: 'Открыть заказ' })).toHaveAttribute('href', /orders\/71\?hallVisitId=42/)
-  await expect(visit.getByRole('link', { name: 'Открыть активные вызовы' })).toHaveAttribute('href', '#/calls?callId=9')
+  await expect(visit.getByRole('link', { name: 'Открыть вызов №9' })).toHaveAttribute('href',
+    /#\/calls\?callId=9&callVenue=1&hallVisitId=42&hallVenue=1&.*hallTableId=/)
   await expect(visit.getByRole('button', { name: 'Гости ушли' })).toHaveCount(0)
   state.visits![0].activeOrderId = null
   state.visits![0].activeCallIds = []
