@@ -154,6 +154,57 @@ class ScheduledPointsTest(unittest.TestCase):
         bp.pull_point(str(demand.parent) + "/", isolated_disk, isolated_state, name)
         self.assertEqual(bp.external_point(isolated_disk, isolated_state, name)["pin"], bp.verified(demand))
 
+    def test_on_demand_checks_projected_retention_before_capture(self):
+        now = datetime(2026, 1, 14, 15, tzinfo=timezone.utc)
+        directory = self.source / bp.ON_DEMAND
+        directory.mkdir(mode=0o750)
+        old = [point(directory, "full-202601%02dT000000Z" % day) for day in (1, 2)]
+        recipient = self.state / "recipient"
+        recipient.write_text("recipient")
+        marker = self.state / "on-demand-producer.json"
+        marker.write_text("previous evidence")
+        pins = self.state / "on-demand-qualified.sha256"
+
+        def write_pins(*selected):
+            pins.write_text("".join(bp.verified(p) + "  " + p.name + "\n" for p in selected))
+            pins.chmod(0o600)
+
+        def create():
+            bp.create(self.root / "plan", recipient, self.source, self.state / "qualified", on_demand=True)
+
+        with patch.object(bp, "datetime") as clock, patch.object(media.host, "operator_lock", side_effect=nullcontext), \
+                patch.object(media, "backup_locked") as capture:
+            clock.now.return_value = now
+            # With only the two existing points this would be a no-op. The third makes one overdue.
+            with self.assertRaisesRegex(Refused, "two qualified pins"):
+                create()
+            capture.assert_not_called()
+            self.assertEqual(sorted(directory.iterdir()), old)
+
+            old.extend(point(directory, "full-202601%02dT000000Z" % day) for day in (3, 4))
+            write_pins(*old[:2])
+            with self.assertRaisesRegex(Refused, "renew off-site restore qualification"):
+                create()
+            capture.assert_not_called()
+            self.assertEqual(sorted(directory.iterdir()), old)
+            self.assertEqual(marker.read_text(), "previous evidence")
+
+            write_pins(old[1], old[3])
+            lines = pins.read_text()
+            pins.write_text("0" * 64 + lines[64:])
+            with self.assertRaisesRegex(Refused, "custody receipt"):
+                create()
+            capture.assert_not_called()
+            self.assertEqual(sorted(directory.iterdir()), old)
+
+            write_pins(old[1], old[3])
+            capture.side_effect = lambda plan, dest, key, metadata_only, *, online: point(dest.parent, dest.name)
+            create()
+            capture.assert_called_once()
+        fresh = directory / now.strftime(bp.STAMP)
+        self.assertEqual(sorted(directory.iterdir()), [old[1], old[3], fresh])
+        self.assertEqual(json.loads(marker.read_bytes())["pin"], bp.verified(fresh))
+
     def test_catch_up_after_mac_was_unavailable_transfers_all_retained_slots(self):
         names = ("full-20260114T000001Z", "full-20260114T060001Z", "full-20260114T120001Z")
         for name in names:

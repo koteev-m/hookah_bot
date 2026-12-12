@@ -45,7 +45,7 @@ def slot_points(directory, slot):
 def external_rotation(directory, receipts, now):
     names = sorted(p.name for p in directory.iterdir() if backup.NAME.fullmatch(p.name))
     # Let the existing half-hour pull complete before reporting an overdue removal.
-    cutoff = datetime.fromtimestamp(now - 7 * 86400 - 35 * 60, timezone.utc).strftime(backup.STAMP)
+    cutoff = datetime.fromtimestamp(now - 7 * 86400 - backup.EXTERNAL_ROTATION_GRACE_SECONDS, timezone.utc).strftime(backup.STAMP)
     overdue = {n for n in names[:-2] if n < cutoff}
     if not overdue:
         return True
