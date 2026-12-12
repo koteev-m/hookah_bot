@@ -2,6 +2,9 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.analytics.AnalyticsEventRepository
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.api.FinalOrderBatchRejection
+import com.hookah.platform.backend.api.ForbiddenException
+import com.hookah.platform.backend.api.OrderBatchRejection
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
@@ -13,7 +16,9 @@ import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
 import com.hookah.platform.backend.miniapp.venue.menu.VenueMenuRepository
 import com.hookah.platform.backend.promotions.GiftDecisionCommand
 import com.hookah.platform.backend.promotions.GiftDecisionScopeTokenService
+import com.hookah.platform.backend.promotions.PromotionCompatibility
 import com.hookah.platform.backend.promotions.PromotionGiftDecisionAction
+import com.hookah.platform.backend.promotions.PromotionPolicy
 import com.hookah.platform.backend.test.PostgresTestEnv
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -1191,6 +1196,223 @@ class PromotionConfigurationConcurrencyPostgresTest {
                 assertEquals(2, finalRule.version)
                 assertEquals(listOf(categoryId), finalRule.targets.map { it.menuCategoryId })
                 assertTrue(readMenuCategoryDeleteAudits(dataSource, categoryId).isEmpty())
+            }
+        }
+
+    @Test
+    fun `compatibility binds the offered amounts to one revision and protects persisted batches`() =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val fixture = seedGiftConcurrencyFixture(ds)
+                val venue = fixture.venueId
+                val promotions = VenuePromotionRepository(ds)
+                val settings = promotions.compatibility
+                val promotion =
+                    promotions.createPromotion(
+                        venueId = venue,
+                        title = OLD_TITLE,
+                        description = "Compatibility",
+                        terms = null,
+                        startsAt = PROMOTION_START,
+                        endsAt = PROMOTION_END,
+                        templateType = VenuePromotionTemplateType.HAPPY_HOURS_PERCENT,
+                        createdByUserId = USER_ID,
+                        source = VenuePromotionLifecycleSource.VENUE_MINI_APP,
+                    )
+                VenuePromotionRuleRepository(ds).createHappyHoursDraftRule(
+                    venueId = venue,
+                    promotionId = promotion.id,
+                    target =
+                        HappyHoursRuleTargetInput(
+                            PromotionRuleTargetType.MENU_ITEM,
+                            menuItemId = fixture.triggerItemId,
+                        ),
+                    discountPercent = 10,
+                    weekdayWindows = listOf(PromotionWeekdayWindow(MONDAY, 600, 720)),
+                    createdByUserId = USER_ID,
+                )
+                val activated =
+                    promotions.mutatePromotionLifecycle(
+                        venueId = venue,
+                        promotionId = promotion.id,
+                        expectedStatus = VenuePromotionStatus.DRAFT,
+                        targetStatus = VenuePromotionStatus.ACTIVE,
+                        actorUserId = USER_ID,
+                        source = VenuePromotionLifecycleSource.VENUE_MINI_APP,
+                    )
+                assertEquals(VenuePromotionLifecycleOutcome.APPLIED, activated?.outcome)
+                val repo =
+                    ordersRepository(
+                        ds,
+                        OLD_ACTIVE_INSTANT,
+                        GiftDecisionScopeTokenService(
+                            signingSecret = GIFT_SCOPE_SECRET,
+                            clock = Clock.fixed(OLD_ACTIVE_INSTANT, ZoneOffset.UTC),
+                        ),
+                    )
+
+                suspend fun preview(decision: GiftDecisionCommand? = null) =
+                    assertNotNull(
+                        repo.previewGuestOrderBatch(
+                            venueId = venue,
+                            userId = USER_ID,
+                            items = fixture.cartItems,
+                            venueZoneId = UTC,
+                            tableSessionId = fixture.tableSessionId,
+                            tabId = fixture.tabId,
+                            giftDecisionCommand = decision,
+                        ),
+                    )
+
+                fun submit(
+                    key: String,
+                    command: GiftDecisionCommand,
+                    quote: GuestOrderCartPreview,
+                ): Result<CreatedOrderBatch> =
+                    ds.connection.use { c ->
+                        c.autoCommit = false
+                        val result =
+                            runCatching {
+                                assertNotNull(
+                                    repo.createGuestOrderBatch(
+                                        connection = c,
+                                        tableId = fixture.tableId,
+                                        venueId = venue,
+                                        tableSessionId = fixture.tableSessionId,
+                                        userId = USER_ID,
+                                        idempotencyKey = key,
+                                        tabId = fixture.tabId,
+                                        comment = null,
+                                        items = fixture.cartItems,
+                                        venueZoneId = UTC,
+                                        giftDecisionCommand = command,
+                                        expectedPreviewFingerprint = quote.pricingFingerprint,
+                                        authorizeNewBatch = { true },
+                                    ),
+                                )
+                            }
+                        if (result.isSuccess || result.exceptionOrNull() is FinalOrderBatchRejection) {
+                            c.commit()
+                        } else {
+                            c.rollback()
+                        }
+                        result
+                    }
+
+                assertFailsWith<ForbiddenException> { settings.access(venue, USER_ID) }
+                addPolicyMembers(ds, venue)
+                val legacy = assertNotNull(settings.access(venue, USER_ID))
+                assertEquals(PromotionCompatibility.LEGACY, legacy.mode)
+                val exclusive = legacy.copy(mode = PromotionCompatibility.EXCLUSIVE)
+                assertFailsWith<ForbiddenException> { settings.access(venue, USER_ID + 1, exclusive) }
+                assertFailsWith<ForbiddenException> { settings.access(venue, USER_ID + 2) }
+                val a = assertNotNull(settings.access(venue, USER_ID, exclusive))
+                assertEquals(a, settings.access(venue, USER_ID + 1))
+                assertNull(settings.access(venue, USER_ID, legacy.copy(mode = PromotionCompatibility.COMBINED)))
+                val offered = preview()
+                assertEquals(1000L, offered.giftOffer.discountRestoredOnSkipMinor)
+                val accept =
+                    GiftDecisionCommand(
+                        action = PromotionGiftDecisionAction.ACCEPT_FIXED,
+                        decisionScopeToken = assertNotNull(offered.decisionScopeToken),
+                    )
+                val skip = accept.copy(action = PromotionGiftDecisionAction.SKIP)
+                val accepted = preview(accept)
+                assertEquals(10000L, accepted.finalPayableTotalMinor)
+                val skipped = preview(skip)
+                assertEquals(9000L, skipped.finalPayableTotalMinor)
+
+                fun changePrice(price: Long) {
+                    ds.connection.use { c ->
+                        c.prepareStatement("UPDATE menu_items SET price_minor = ? WHERE id = ? AND venue_id = ?").use {
+                            it.setLong(1, price)
+                            it.setLong(2, fixture.triggerItemId)
+                            it.setLong(3, venue)
+                            assertEquals(1, it.executeUpdate())
+                        }
+                    }
+                }
+
+                changePrice(12000L)
+                val stale = submit("old-price", skip, skipped).exceptionOrNull()
+                assertEquals(OrderBatchRejection.PRICE_CHANGED, (stale as FinalOrderBatchRejection).code)
+                assertEquals(0, countRows(ds, "order_batches"))
+                changePrice(10000L)
+                val first = submit("skip-a", skip, skipped).getOrThrow()
+                assertEquals(9000L, first.pricing?.finalPayableTotalMinor)
+                val b = assertNotNull(settings.access(venue, USER_ID, a.copy(mode = PromotionCompatibility.COMBINED)))
+                val declined = submit("old-a", accept, accepted).exceptionOrNull()
+                assertEquals(OrderBatchRejection.PRICE_CHANGED, (declined as FinalOrderBatchRejection).code)
+                assertEquals(1, countRows(ds, "order_batches"))
+                assertEquals(0, countRows(ds, "order_promotion_reward_items"))
+                val combined = preview(accept)
+                assertEquals(9000L, combined.finalPayableTotalMinor)
+                val second = submit("new-b", accept, combined).getOrThrow()
+                assertEquals(9000L, second.pricing?.finalPayableTotalMinor)
+                assertEquals(1, countRows(ds, "order_promotion_reward_items"))
+                assertEquals(3, countRows(ds, "order_promotion_applications"))
+                assertNotNull(settings.access(venue, USER_ID, b.copy(mode = PromotionCompatibility.EXCLUSIVE)))
+                val replay = submit("new-b", accept, combined).getOrThrow()
+                assertTrue(replay.idempotencyReplay)
+                assertEquals(false, replay.recalculated)
+                assertEquals(combined.pricingFingerprint, replay.pricing?.pricingFingerprint)
+                assertEquals(second.batchId, replay.batchId)
+                assertEquals(9000L, replay.pricing?.finalPayableTotalMinor)
+                assertEquals(2, countRows(ds, "order_batches"))
+                assertEquals(1, countRows(ds, "order_promotion_reward_items"))
+            }
+        }
+
+    private fun addPolicyMembers(
+        ds: DataSource,
+        venue: Long,
+    ) {
+        ds.connection.use { c ->
+            c.createStatement().use { sql ->
+                sql.execute("INSERT INTO users(telegram_user_id) VALUES (${USER_ID + 1}), (${USER_ID + 2})")
+                sql.execute(
+                    "INSERT INTO venue_members(venue_id, user_id, role) VALUES " +
+                        "($venue, $USER_ID, 'OWNER'), ($venue, ${USER_ID + 1}, 'MANAGER'), " +
+                        "($venue, ${USER_ID + 2}, 'STAFF')",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `concurrent compatibility edits from the same revision have one audited winner`() =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val venue = seedFixture(ds).venueId
+                addPolicyMembers(ds, venue)
+                val settings = VenuePromotionRepository(ds).compatibility
+                val start = CyclicBarrier(2)
+                val executor = Executors.newFixedThreadPool(2)
+                try {
+                    val writes =
+                        listOf(PromotionCompatibility.EXCLUSIVE, PromotionCompatibility.COMBINED).map { mode ->
+                            executor.submit(
+                                Callable {
+                                    start.await(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                                    runBlocking { settings.access(venue, USER_ID, PromotionPolicy(mode, "0")) }
+                                },
+                            )
+                        }
+                    val saved = writes.mapNotNull { it.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS) }.single()
+                    assertEquals(saved, settings.access(venue, USER_ID))
+                    ds.connection.use { c ->
+                        c.createStatement().use { sql ->
+                            val query =
+                                "SELECT count(*) FROM audit_log WHERE action = 'PROMOTION_COMPATIBILITY_CHANGED'"
+                            sql.executeQuery(query).use {
+                                assertTrue(it.next())
+                                assertEquals(1, it.getInt(1))
+                            }
+                        }
+                    }
+                } finally {
+                    executor.shutdownNow()
+                }
             }
         }
 

@@ -597,7 +597,7 @@ A–G описывают направления. Работы по очеред�
 | B/E · `VENUE-DASHBOARD-001`, `VENUE-ORDER-QUEUE-ADVANCED-001`, `STAFF-CALL-OPS-POLISH-001` | Рабочее место смены с ожидающими действиями, переходами, статусами, временем и исполнителем | Далее · подтверждённые пробелы. Продвинутые фильтры и SLA отложены до реального объёма и надёжных событий | По результатам пилота | Текущие очереди и границы полномочий | Из ожидающего действия открывается точная запись с фактическими статусом и исполнителем |
 | D · `GROWTH-FAVORITE-MENU-001`, `HT-GROWTH-FAVORITE-MENU-SECTION-01`, `REPEAT-MANUAL-001`, `GROWTH-HISTORY-SNAPSHOT-AUDIT-001`, `GUEST-VISIT-COLD-RESTART-MANUAL-001` | Избранное, история, повтор и восстановление корзины | Далее · остаточная приёмка и исправление подтверждённых проблем. Ограничены утверждения о точных сценариях повтора и восстановления | Свободный поток | Недостающие fixtures из [smoke backlog](DEFERRED_MANUAL_SMOKE_BACKLOG.md) | Подтверждены изоляция, текущие цены и доступность, сохранение контекста и явная отправка |
 | E · `ANALYTICS-EVENT-COVERAGE-001`, `VENUE-STATS-ADVANCED-001`, `ANALYTICS-PLATFORM-DASHBOARD-001` | Одна конкретная метрика от события до экрана | Далее · реализация по выбранному определению. Ограничено обещание достоверности неподтверждённой метрики | Свободный поток | Определение, роли, источник факта | События, расчёт, экран и проверка совпадают. Недостаточность данных видна |
-| D · `GROWTH-PROMO-COMPAT-001`, `GROWTH-GIFT-RELEASE-001`, `GROWTH-LOYALTY-PRODUCTIZE-001` | Совместимость подарков, скидок и лояльности | Решение, P1 перед запуском сочетаний. Отдельно — приёмка действующего финансового цикла | Назначить после решения | Приоритет, совместимость и компенсация | Объяснимая сумма и доказанные оплата, отмена, коррекция и повтор |
+| D · `GROWTH-PROMO-COMPAT-001`, `GROWTH-GIFT-RELEASE-001`, `GROWTH-LOYALTY-PRODUCTIZE-001` | Совместимость подарков, скидок и лояльности | Режимы А и Б согласованы, локальная реализация HT2. Отдельно — приёмка действующего финансового цикла | HT2 | Приоритет, совместимость и компенсация | Объяснимая сумма и доказанные оплата, отмена, коррекция и повтор |
 | F · `AI-CORE-HARDENING-001`, `AI-OWNER-ONBOARDING-001` | Один полезный сценарий Owner/Manager поверх существующего ядра | Решение о сценарии, бюджете и данных. До него ограничено включение реального провайдера | Назначить после решения | Оценка качества, состав данных, лимиты | Согласованное качество, область прав и измеримый бюджет, обычный рабочий путь доступен |
 | G · `PRODUCT-INDEPENDENT-CLIENTS-001`, `AI-TELEGRAM-GUEST-MODE-001`, `AI-MANAGED-BOTS-001` | Следующий клиент или канал | Отложено до устойчивой эксплуатации и решения о конкретном канале | Назначить после решения | Спрос, идентичность и стоимость | Отдельно согласованная приёмка выбранного канала |
 
@@ -1991,13 +1991,9 @@ the standard audit actor field; `VENUE_MINI_APP` and `TELEGRAM_BOT` are server-d
 Payload excludes promotion text/configuration, reward/menu names, prices, media, raw requests or
 callbacks, Telegram data, `initData`, secrets and unrelated PII. No migration was added.
 
-Promotion Compatibility Policy status: **AUDIT / FUTURE IMPLEMENTATION**.
-
-Gift With Item smoke observed Happy Hours Percentage and Gift With Item being applied together.
-This is a product-policy gap, not a confirmed runtime bug in either current slice and not a reason
-to change their statuses. The future slice must add one server-owned compatibility policy for all
-executable promotions; no Happy Hours-, gift-, cashback-, personal-discount-, loyalty- or
-promo-code-specific stacking setting may become a parallel source of truth.
+[Promotion Compatibility Policy](GROWTH_RETENTION.md#promotion-compatibility-policy) · local A/B candidate.
+Existing smoke for each individual template remains historical evidence. New combinations
+require their own integration and acceptance before rollout.
 
 Product UX remains template-based over one Promotion Rules & Rewards Engine:
 
@@ -2008,25 +2004,11 @@ Product UX remains template-based over one Promotion Rules & Rewards Engine:
 5. Специальная цена — later.
 6. Бесплатная option/refill — later.
 
-Happy Hours is a schedule-based percentage preset, not a universal reward form. Schedule,
-targets, no-stacking resolution, preview, submit recalculation, ledger and History stay shared.
-That bounded no-stacking closure does not define cross-reward compatibility; the shared future
-policy must be reward-type-aware and resolve conflicts by compatibility mode, promotion priority
-and a deterministic winner/tie-break rule.
-
-Recommended defaults:
-
-- discount vs discount: `EXCLUSIVE`;
-- discount vs gift: `STACKABLE`;
-- gift vs gift: `EXCLUSIVE`, at most one gift;
-- cashback: a separate future policy within the same mechanism after its financial model exists.
-
-The modes are `STACKABLE` (compatible offers apply together), `EXCLUSIVE` (one best offer wins)
-and `OVERRIDE` (one promotion suppresses other rewards/discounts in scope). Guest surfaces expose
-only the final applied combination. Venue Owner/Manager surfaces must explain the resolved
-mode/priority result. Manual discounts must enter the same resolver without weakening actor/RBAC
-rules, and later loyalty/cashback/promo codes must reuse it. Acceptance requires deterministic,
-server-owned resolution that cannot accidentally add discounts.
+A uses one maximum percentage per eligible line and up to one explicitly chosen gift per
+submission. The gift displaces the discount only on its own trigger. B allows both on a
+positive-payable trigger after explicit Owner selection. The common server calculation
+protects loyalty, manual discounts and existing financial facts. OVERRIDE stays deferred.
+Future rewards must reuse the same compatibility mechanism.
 
 Happy Hours closure evidence includes staging creation/activation validation, weekday/time windows,
 item/category targets, current price and selected-option delta, cart preview, submit recalculation,
@@ -2408,7 +2390,7 @@ diagnosis. Savepoint simplification requires evidence under the canonical bookin
 | --- | --- | --- | --- | --- | --- | --- |
 | `REPEAT-MANUAL-001` — real Repeat Phase 1 evidence | `IN MAIN / ACCEPTANCE OPEN` | MRWI; Deferred Smoke, Growth, Core | Transient Repeat is in main with automated evidence. The exact two-venue/two-user/real-QR/menu-change remainder is in the smoke backlog. | Guest confidence / environment-only regressions. | Required fixtures/accounts. | P1 before claiming Repeat ready in those contexts or extending it into persistent templates. |
 | `GROWTH-GIFT-RELEASE-001` — close Gift With Item release gates | `IN_MAIN / ACCEPTANCE_OPEN` | MRWI; Growth, QA, roadmap | Bot/Mini App parity and automated evidence are in the release line. Remaining live application, bill and history proof belongs in the financial-cycle acceptance. | Guest/Venue promotion / release uncertainty. | No new product scope. | S / P1 before actively promoting the gift path in the affected pilot. |
-| `GROWTH-PROMO-COMPAT-001` — deterministic reward/discount compatibility | `BLOCKED_PRODUCT_DECISION` | MRWI; Growth, Security, Core | Happy Hours/Gift work and generic rule fields include stackable/conflict group; current candidate paths still hardcode behavior. Approve STACKABLE/EXCLUSIVE/OVERRIDE, priority/tie-break and manual/loyalty/code policy. | Guest bill/Venue revenue / accidental stacking. | Financial semantics decision. | L / POSSIBLE; promo engine/orders/bills/UI; D+F+A+S; before codes/advanced loyalty; P1. |
+| `GROWTH-PROMO-COMPAT-001` — deterministic reward/discount compatibility | `LOCAL_CANDIDATE` | MRWI, Growth, Security, Core | [Approved A/B policy](GROWTH_RETENTION.md#promotion-compatibility-policy) for new guest batches, price comparison, signed gift choice and reconfirmation. OVERRIDE deferred. | Guest bills and Venue revenue. | Owner enablement per venue after integration and acceptance. | Local checks only, staging pending. |
 | `SECURITY-PROMO-CONFIG-AUDIT-001` — transaction-bound promotion edit audit | `DONE / REGRESSION_ON_CHANGE` | HT-SECURITY-PROMO-CONFIG-AUDIT-001; Growth, Security | Effective Bot and Mini App promotion/rule configuration edits commit with one actor- and venue-scoped `VENUE_PROMOTION_CONFIGURATION_CHANGED` in the same transaction. | Safe old/new scalars and redacted field markers; repeats, denial and rollback produce no success audit. | Payload and scope documented in Growth & Retention. | PR #297 in main. Retain audit, no-op and rollback evidence when the writer changes. |
 | `VENUE-PROMOTION-OPEN-END-001` — optional end date for informational promotions | `DONE / REGRESSION_ON_CHANGE` | Growth, Product Spec, Testing / QA | Venue Owner/Manager can create or edit a `TEXT_ONLY` promotion in Telegram Bot and Venue Mini App with a venue-local start and either a dated end or «Без даты окончания». The server stores the open end as SQL `NULL`. An active open-ended promotion is visible from its start until paused or archived, subject to venue availability. Both edit directions use the same promotion record. | Venue campaign setup / artificial expiry and manual renewal. | Informational scope confirmed. Happy Hours, gifts and other automated mechanics retain their existing period policy. | PR #292 in main. Reuse PostgreSQL and synthetic Telegram acceptance. Scope WebView coverage to the changed or selected pilot path. |
 | `GROWTH-PROMO-UX-HARDENING-001` — race-safe accessible promotion lists | `DONE / REGRESSION_ON_CHANGE` | HT-GROWTH-PROMO-UX-HARDENING-001; Growth, QA | Empty states require a successful load. Current and archive share one snapshot. Open cards refresh at time boundaries, invalid periods show a warning, and both tabs support keyboard navigation and a non-color selection marker. | Open-ended and expired informational offers retain their lifecycle and available actions. | Existing guest visibility, pricing, RBAC and audit remain in force. | PR #300 in main. Retain boundary, invalid-date, keyboard and stale-load regressions. |

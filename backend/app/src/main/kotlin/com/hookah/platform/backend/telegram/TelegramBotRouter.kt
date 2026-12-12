@@ -197,6 +197,7 @@ import com.hookah.platform.backend.telegram.db.LoyaltyRepository
 import com.hookah.platform.backend.telegram.db.OrderBatchItemDetails
 import com.hookah.platform.backend.telegram.db.OrderBatchItemInput
 import com.hookah.platform.backend.telegram.db.OrderItemSelectedOptionDetails
+import com.hookah.platform.backend.telegram.db.OrderQuoteChanged
 import com.hookah.platform.backend.telegram.db.OrderServiceChargeDetails
 import com.hookah.platform.backend.telegram.db.OrdersRepository
 import com.hookah.platform.backend.telegram.db.PlacementKind
@@ -467,6 +468,7 @@ class TelegramBotRouter internal constructor(
     private val botDraftCartOrderSeq = AtomicLong(0L)
     private val botDraftCartRevision = AtomicLong(0L)
     private val reservedBotCheckoutRevisions = ConcurrentHashMap<BotDraftCartKey, Long>()
+    private val botCartQuotes = ConcurrentHashMap<BotDraftCartKey, String>()
     private val botDraftCartRevisions = ConcurrentHashMap<BotDraftCartKey, Long>()
     private val guestButtonInstance = UUID.randomUUID().toString()
     private val promotionTitleMaxLength = 80
@@ -1628,6 +1630,7 @@ class TelegramBotRouter internal constructor(
                 target.addAll(listOf(line.orderSeq, line.itemId, line.optionId, line.qty, line.preferenceNote))
             }
         }
+        if (raw.substringBefore(':') == "bot_menu_cart_checkout") botCartQuotes[key]?.let { target.add(it) }
         val fields = target.joinToString("") { value -> value?.toString()?.let { "${it.length}:$it" } ?: "-" }
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(fields.toByteArray())
         return "gv|" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest.copyOf(12)) + "|" + action
@@ -30135,6 +30138,7 @@ class TelegramBotRouter internal constructor(
                 return
             }
         if (
+            reorderPreview?.pricingFingerprint?.contains(":c1:") == true ||
             reorderPreview?.giftOffer?.status == PromotionGiftOfferStatus.FIXED_GIFT_AVAILABLE ||
             reorderPreview?.giftOffer?.status == PromotionGiftOfferStatus.GIFT_CHOICE_REQUIRED
         ) {
@@ -30152,8 +30156,12 @@ class TelegramBotRouter internal constructor(
             }
             enqueueMessage(
                 chatId,
-                "Для дозаказа доступен подарок. " +
-                    "Подтвердите или пропустите его в корзине, затем оформите заказ.",
+                if (reorderPreview.giftOffer.status == PromotionGiftOfferStatus.NO_GIFT) {
+                    "Позиция добавлена в корзину. Проверьте счёт и сумму перед подтверждением."
+                } else {
+                    "Для дозаказа доступен подарок. " +
+                        "Подтвердите или пропустите его в корзине, затем оформите заказ."
+                },
             )
             showBotMenuCart(chatId)
             return
@@ -30349,6 +30357,8 @@ class TelegramBotRouter internal constructor(
                 TelegramKeyboards.inlineBotMenuCartItemActions(item.lineId),
             )
         }
+        val quote = promotionPreview?.pricingFingerprint?.takeIf { it.contains(":c1:") }
+        if (quote == null) botCartQuotes.remove(key) else botCartQuotes[key] = quote
         sendBotCartScreenMessage(
             chatId,
             key,
@@ -30652,6 +30662,14 @@ class TelegramBotRouter internal constructor(
                 addAll(loyaltyLines)
                 addAll(giftLines)
                 addAll(giftOfferLines)
+                preview.giftOffer.discountRestoredOnSkipMinor?.let { difference ->
+                    if (preview.giftOffer.status != PromotionGiftOfferStatus.GIFT_UNAVAILABLE) {
+                        val skipped = preview.giftOffer.status == PromotionGiftOfferStatus.GIFT_SKIPPED
+                        val withGift = preview.finalPayableTotalMinor + if (skipped) difference else 0L
+                        add("С подарком — " + formatCompactMoney(withGift, preview.currency))
+                        add("Без подарка — " + formatCompactMoney(withGift - difference, preview.currency))
+                    }
+                }
             }
         return BotCartPromotionPreview(
             text = lines.joinToString("\n"),
@@ -31218,6 +31236,11 @@ class TelegramBotRouter internal constructor(
                 items = draftItems,
                 key = key,
             ) ?: return
+        if (botCartQuotes[key] != promotionPreview.pricingFingerprint.takeIf { it.contains(":c1:") }) {
+            enqueueMessage(chatId, "Сумма или условия изменились. Проверьте счёт и подтвердите заказ заново.")
+            showBotMenuCart(chatId)
+            return
+        }
         val giftOffer = promotionPreview.giftOffer
         val giftCallbackTag =
             currentBotGiftCallbackBinding(key, promotionPreview)?.tag
@@ -31921,6 +31944,9 @@ class TelegramBotRouter internal constructor(
         } catch (e: VisitGenerationChangedException) {
             enqueueMessage(chatId, "Визит изменился. Заново откройте корзину.")
             null
+        } catch (_: OrderQuoteChanged) {
+            enqueueMessage(chatId, "Условия изменились. Заказ не оформлен. Выберите позицию повторно в меню.")
+            null
         } catch (e: GiftDecisionRequiredException) {
             if (
                 giftFallbackItem != null &&
@@ -32038,6 +32064,9 @@ class TelegramBotRouter internal constructor(
             throw e
         } catch (e: VisitGenerationChangedException) {
             enqueueMessage(chatId, "Визит изменился. Заново откройте корзину.")
+            null
+        } catch (_: OrderQuoteChanged) {
+            enqueueMessage(chatId, "Условия изменились. Заказ не оформлен. Выберите позицию повторно в меню.")
             null
         } catch (e: GiftDecisionRequiredException) {
             if (
@@ -32652,6 +32681,7 @@ class TelegramBotRouter internal constructor(
     }
 
     private fun clearBotDraftCart(key: BotDraftCartKey) {
+        botCartQuotes.remove(key)
         botDraftCartRevisions.remove(key)
         botDraftCarts.remove(key)
         botDraftCartComments.remove(key)

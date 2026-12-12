@@ -1,0 +1,33 @@
+.promotion-policy summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 6px;
+}
+
+.promotion-policy > div, .promotion-policy label {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.promotion-policy > div {
+  margin-top: 10px;
+}
+
+.promotion-policy p {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.promotion-policy select {
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.promotion-policy-example {
+  background: var(--app-soft);
+  padding: 10px;
+  border-radius: 10px;
+}

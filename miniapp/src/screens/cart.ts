@@ -1058,6 +1058,12 @@ export function renderCartScreen(options: CartScreenOptions) {
         })
       )
     }
+    const restored = offer.discountRestoredOnSkipMinor
+    if (restored != null && Number.isSafeInteger(restored) && restored >= 0 && offer.status !== 'GIFT_UNAVAILABLE') {
+      const withGift = preview.finalPayableTotalMinor + (offer.status === 'GIFT_SKIPPED' ? restored : 0)
+      appendPreviewRow(card, 'С подарком', formatMoney(withGift, preview.currency))
+      appendPreviewRow(card, 'Без подарка', formatMoney(withGift - restored, preview.currency))
+    }
     const actions = el('div', { className: 'cart-gift-actions' })
     const skipButton = () => {
       const button = el('button', {
@@ -1925,6 +1931,11 @@ export function renderCartScreen(options: CartScreenOptions) {
         updateSubmitState()
         return
       }
+      if (currentFingerprint !== fingerprint) {
+        setMessage(CART_CHANGED_DURING_SUBMIT_MESSAGE)
+        updateSubmitState()
+        return
+      }
       previewLoading = false
       previewFailed = false
       previewMessage = ''
@@ -1942,7 +1953,10 @@ export function renderCartScreen(options: CartScreenOptions) {
         )
         updateSubmitState()
       }
-      setMessage(result.data.pricing.giftDecisionMessage?.trim() || GIFT_DECISION_STALE_MESSAGE)
+      const changed = result.data.pricing.pricingFingerprint.includes(':c1:')
+        ? 'Сумма или условия изменились. Проверьте счёт и подтвердите заказ заново.'
+        : GIFT_DECISION_STALE_MESSAGE
+      setMessage(result.data.pricing.giftDecisionMessage?.trim() || changed)
       return
     }
     const wasRecalculated = result.data.recalculated === true

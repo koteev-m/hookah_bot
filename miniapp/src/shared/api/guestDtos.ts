@@ -288,6 +288,7 @@ export type GiftRewardItemDto = {
 }
 
 export type GiftOfferDto = {
+  discountRestoredOnSkipMinor?: number | null
   status: GiftOfferStatus
   promotionId?: number | null
   promotionTitle?: string | null

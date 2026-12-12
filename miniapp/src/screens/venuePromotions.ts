@@ -1,3 +1,4 @@
+import { mountPromotionCompatibility } from './venuePromotionCompatibility'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
@@ -1624,6 +1625,9 @@ export function renderVenuePromotionsScreen(options: VenuePromotionsOptions) {
     on(refs.rewardAllowlist, 'change', renderRuleSummary)
   ]
 
+  if (canManage) {
+    disposables.push(mountPromotionCompatibility(refs.formCard, backendUrl, venueId, access.role === 'OWNER', deps))
+  }
   selectTab('current')
   const recheckOnVisible = () => {
     if (document.visibilityState === 'visible') recheckPromotionTime()

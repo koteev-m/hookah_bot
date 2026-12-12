@@ -324,6 +324,13 @@ Incomplete writes from an older Mini App return HTTP 428 before mutation. Read a
   different table session is an independent operation. Within one session, actor, venue, tab,
   normalized comment and canonical normalized lines are payload-bound by a versioned server SHA-256
   fingerprint.
+- For venues using [A or B](GROWTH_RETENTION.md#promotion-compatibility-policy), the guest
+  must confirm the current preview for this visit and bill. The opaque fingerprint binds the
+  policy revision, canonical lines, prices, benefit allocation, trigger and available rewards.
+  Checkout verifies it in the same transaction as the batch. A mismatch rolls back the proposed
+  financial writes. A closed `ORDER_BATCH_PRICE_CHANGED` rejection permits a fresh confirmation
+  with a new key after reviewing the authoritative preview. A tab change requires a new preview
+  and gift decision. An uncertain send still uses its original payload and key.
 - Exact replay returns the already committed batch before current menu/gift validation and produces
   no duplicate order, batch, analytics, outbox or staff notification. Reuse with a different
   fingerprint fails closed as `ORDER_IDEMPOTENCY_PAYLOAD_MISMATCH`.

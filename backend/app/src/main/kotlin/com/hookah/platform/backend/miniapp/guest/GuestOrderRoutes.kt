@@ -567,7 +567,11 @@ fun Route.guestOrderRoutes(
                         )
                     }.getOrThrow()
                 } catch (e: FinalOrderBatchRejection) {
-                    if (e.code != OrderBatchRejection.GIFT_DECISION_REQUIRED) throw e
+                    if (e.code != OrderBatchRejection.GIFT_DECISION_REQUIRED &&
+                        e.code != OrderBatchRejection.PRICE_CHANGED
+                    ) {
+                        throw e
+                    }
                     val previewVenueZoneId =
                         venueSettingsRepository.resolvePromotionZoneId(
                             table.venueId,
@@ -974,6 +978,7 @@ private fun PromotionGiftOffer.toDto(): GiftOfferDto =
         selectableRewardItems = selectableRewardItems.map { it.toDto() },
         selectedRewardItem = selectedRewardItem?.toDto(),
         unavailableReason = unavailableReason?.name,
+        discountRestoredOnSkipMinor = discountRestoredOnSkipMinor,
     )
 
 private fun PromotionGiftRewardItem.toDto(): GiftRewardItemDto =
