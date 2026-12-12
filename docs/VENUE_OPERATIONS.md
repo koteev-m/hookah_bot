@@ -447,7 +447,8 @@ Role behavior:
 действующий сервер проверяет стол, резервы, занятость и полномочия. Ранний
 приход и обслуживание без физической посадки доступны в рабочем зале.
 
-Карточка стола показывает фактическую посадку и отправки связанного заказа.
+В шапке карточки рядом с номером стола указан его текущий статус.
+Ниже показаны фактическая посадка и отправки связанного заказа.
 При наличии данных посещения и доступа к заказам обзор различает отсутствие заказа,
 открытый и закрытый заказ. Закрытие заказа не подтверждает оплату или уход.
 Ссылка занятого стола привязана к посещению. При смене гостей нужна свежая карточка.
@@ -833,7 +834,10 @@ Current vs target:
 - The active queue and exact venue GET share the stored transition times and automatic closure
   reason with history. Only Owner/Manager receive verified operator names within the history
   window. Staff retain operational access without access to history or audit identities.
-  The queue shows device-local dates and times. No actor is inferred from the person viewing
+  The queue and history group transitions by device-local date and retain seconds and verified
+  actors on each step. «Завершить вызов» is available for ACK with the existing action permission.
+  When the terminal call opened by ID also appears in history, its history row focuses the exact
+  card in place of a duplicate. No actor is inferred from the person viewing
   or retrying the action. An uncertain result requires a fresh read before another action.
   Returning to the foreground refreshes the queue and any open history. Each active call on a
   visit or table has its own scoped link. Cancellation and notification rules are unchanged.

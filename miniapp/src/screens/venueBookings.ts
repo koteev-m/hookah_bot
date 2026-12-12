@@ -94,10 +94,6 @@ function formatBookingTime(booking: VenueBookingDto): string {
   return day ? `${day}.${month}.${year}, ${timeInputValue(booking)}` : booking.scheduledAt
 }
 
-function partySizeLabel(value?: number | null): string {
-  return value == null ? 'гостей: —' : `гостей: ${value}`
-}
-
 function renderApiError(status: HTMLParagraphElement, error: ApiErrorInfo, isDebug: boolean) {
   const code = normalizeErrorCode(error)
   if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
@@ -478,9 +474,16 @@ function renderBookings(
       : booking.tableId ? 'Стол назначен' : 'Без стола'
     const identity = booking.displayNumber ? `Бронь №${booking.displayNumber}` : `Бронь #${booking.bookingId}`
     const date = sectionForBooking(booking) === 'history' ? ` · ${dateInputValue(booking).split('-').reverse().join('.')}` : ''
-    const count = booking.partySize == null ? '' : ` · ${guestCount(booking.partySize)}`
-    append(copy, el('span', { text: guest + count }),
-      el('span', { className: 'venue-booking-row-meta', text: `${table} · ${identity}${date}` }))
+    const title = bookingTitle(booking)
+    if (shell.open) summary.setAttribute('aria-description', title)
+    const count = booking.partySize == null ? 'гостей: —' : guestCount(booking.partySize)
+    const meta = el('span', { className: 'venue-booking-row-meta', text: table })
+    meta.append(el('span', { className: 'venue-booking-collapsed', text: ` · ${identity}${date}` }))
+    if (sectionForBooking(booking) !== 'history') {
+      meta.append(el('span', { className: 'venue-order-meta', text: ` · ${bookingStateLabel(booking)}` }))
+    }
+    if (clock.textContent && title.includes(clock.textContent)) clock.classList.add('venue-booking-collapsed')
+    append(copy, el('span', { text: `${guest} · ${count}` }), meta)
     if (unread != null && unread > 0) {
       const badge = el('span', { className: 'venue-booking-row-unread booking-unread-badge' })
       badge.dataset.eventType = 'messages'
@@ -501,6 +504,8 @@ function renderBookings(
     append(shell, summary, row)
     shell.addEventListener('toggle', () => {
       if (!shell.isConnected) return
+      if (shell.open) summary.setAttribute('aria-description', title)
+      else summary.removeAttribute('aria-description')
       if (shell.open) {
         shell.closest('.venue-bookings-list')?.querySelectorAll<HTMLDetailsElement>('.venue-booking-queue-row[open]').forEach(other => {
           if (other !== shell) other.open = false
@@ -510,18 +515,8 @@ function renderBookings(
         onToggle(null)
       }
     })
-    row.appendChild(el('h3', { text: bookingTitle(booking) }))
-    row.appendChild(
-      el('p', {
-        className: 'venue-order-meta',
-        text: `${partySizeLabel(booking.partySize)} · ${bookingStateLabel(booking)}`
-      })
-    )
-    row.appendChild(el('p', { className: 'venue-order-sub', text: `Гость: ${booking.guestDisplayName || 'Гость'}` }))
+    row.appendChild(el('h3', { text: title }))
     if (booking.source === 'STAFF') row.appendChild(el('p', { className: 'venue-order-sub', text: 'Создана сотрудником · гость без Telegram' }))
-    const tableLabel = booking.tableId ? `Стол №${booking.tableNumber ?? '—'}`
-      : booking.status === 'confirmed' ? 'Бронь без конкретного стола' : 'Стол не назначен'
-    row.append(el('p', { className: 'venue-order-sub', text: tableLabel }))
     if (hallVenueId != null && canManage && booking.status === 'seated') {
       const visit = el('a', { className: 'button-small button-secondary venue-booking-link', text: 'Найти посещение в зале' })
       visit.href = bookingVisitHref(hallVenueId, booking.bookingId, queueContext, !!homeContext, canManage)
@@ -546,7 +541,7 @@ function renderBookings(
     if (booking.comment) {
       row.appendChild(el('p', { className: 'venue-order-sub', text: booking.comment }))
     }
-    if (booking.status.toLowerCase() === 'changed') {
+    if (booking.status.toLowerCase() === 'changed' && !title.includes(formatBookingTime(booking))) {
       row.appendChild(el('p', { className: 'venue-order-sub', text: `Новое время: ${formatBookingTime(booking)}` }))
     }
     const guestConfirmationAt = booking.lastGuestConfirmationAt?.trim()
@@ -576,8 +571,10 @@ function renderBookings(
       row.appendChild(history)
     }
     if (reconciliation.status === 'READY_WITH_THREAD') {
-      const text = unread == null ? 'Есть переписка с гостем. Число непрочитанных неизвестно.' : 'Есть переписка с гостем.'
-      row.appendChild(el('p', { className: 'venue-order-sub', text }))
+      if (unread == null || !canManage || booking.source === 'STAFF') {
+        const text = unread == null ? 'Есть переписка с гостем. Число непрочитанных неизвестно.' : 'Есть переписка с гостем.'
+        row.appendChild(el('p', { className: 'venue-order-sub', text }))
+      }
     } else if (canManage && booking.source !== 'STAFF' && reconciliation.status === 'LOADING') {
       row.appendChild(el('p', { className: 'venue-order-sub', text: 'Сверяем переписку…' }))
     } else if (canManage && booking.source !== 'STAFF' && reconciliation.status === 'ERROR') {

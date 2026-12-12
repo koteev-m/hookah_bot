@@ -20,6 +20,7 @@ import {
 } from '../shared/bookingThreadReconciliation'
 import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/bookingLabel'
 import { append, el, on } from '../shared/ui/dom'
+import { guestCount } from '../shared/ui/guestCount'
 import { showToast } from '../shared/ui/toast'
 
 type VenueMessagesOptions = {
@@ -330,7 +331,8 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
       if (unread != null) card.dataset.unreadCount = String(unread)
       if (thread.bookingId != null) card.dataset.bookingId = String(thread.bookingId)
       const title = el('h3', { text: supportTitle(thread) })
-      const guest = el('p', { className: 'venue-order-sub', text: `Гость: ${guestDisplay(thread)}` })
+      const name = guestDisplay(thread)
+      const guest = el('p', { className: 'venue-order-sub', text: name === 'Гость' ? name : `Гость: ${name}` })
       const meta = el('p', {
         className: 'venue-order-sub',
         text: `${threadKindLabel(thread)} · ${statusLabel(thread.status)} · ${thread.assigneeScope === 'PLATFORM' ? 'Платформа' : 'Заведение'} · ${formatDateTime(thread.lastMessageAt || thread.createdAt)}`
@@ -527,7 +529,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     }
     renderThreadList()
     showThreadDetail(exactThread, result.data.messages, preservedDraft)
-    if (canLoadExactInitialTarget) {
+    if (canLoadExactInitialTarget || (source === 'selection' && exactThread.threadType === 'BOOKING_THREAD')) {
       const heading = refs.detail.querySelector<HTMLElement>('h3')
       if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); heading.scrollIntoView({ block: 'start' }) }
     }
@@ -539,13 +541,18 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     const messageAttempt = createBookingMessageAttempt()
     let detailDisposed = false
     let sendController: AbortController | null = null
-    const card = el('section', { className: 'card' })
+    const card = el('section', { className: bookingMessage ? 'card venue-booking-conversation' : 'card' })
     const title = el('h3', { text: supportTitle(thread) })
+    const name = guestDisplay(thread)
     const meta = el('p', {
       className: 'venue-order-sub',
       text: thread.booking
-        ? `${guestDisplay(thread)} · гостей: ${thread.booking.partySize ?? '—'} · ${venueBookingStatusLabel(thread.booking.status)}`
-        : `${guestDisplay(thread)} · ${thread.tableLabel ?? thread.orderDisplayLabel ?? thread.title} · ${thread.assigneeScope === 'PLATFORM' ? 'Передано платформе' : 'В работе заведения'}`
+        ? [
+            name === 'Гость' ? null : name,
+            thread.booking.partySize == null ? null : guestCount(thread.booking.partySize),
+            venueBookingStatusLabel(thread.booking.status)
+          ].filter(Boolean).join(' · ')
+        : `${name} · ${thread.tableLabel ?? thread.orderDisplayLabel ?? thread.title} · ${thread.assigneeScope === 'PLATFORM' ? 'Передано платформе' : 'В работе заведения'}`
     })
     const resolved = isResolvedThread(thread)
     const closed = isClosedThread(thread)
@@ -564,7 +571,8 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     textarea.className = 'venue-textarea'
     textarea.placeholder = 'Напишите ответ гостю.'
     textarea.maxLength = 1000
-    textarea.rows = 4
+    textarea.rows = bookingMessage ? 3 : 4
+    if (bookingMessage) textarea.setAttribute('aria-label', 'Ответ гостю')
     textarea.value = preservedDraft
     textarea.dataset.bookingComposer = String(bookingMessage)
     const status = el('p', { className: 'status', text: '' })
@@ -607,6 +615,14 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
       }
       bookingLink.href = `#/bookings?${target}`
       meta.after(bookingLink)
+    }
+    if (bookingMessage) {
+      if (!closed && !resolved && !platformScoped) title.after(el('span', {
+        className: 'venue-order-sub', text: statusLabel(thread.status)
+      }))
+      if (refs.detail.previousElementSibling === refs.list) refs.list.before(refs.detail)
+    } else if (refs.detail.nextElementSibling === refs.list) {
+      refs.list.after(refs.detail)
     }
     refs.detail.replaceChildren(card)
 

@@ -550,13 +550,15 @@ export function buildVenueHomeTables(options: Options) {
           card.dataset.tableState = table.state
           open.href = venueHomeHref(tableRoute, venueId)
           heading.append(open)
-          append(card, heading, el('p', { className: 'venue-home-table-state', text: tableStateLabel(table.state) }))
+          const title = el('div', { className: 'venue-home-table-title' })
+          append(title, heading, el('p', { className: 'venue-home-table-state', text: tableStateLabel(table.state) }))
+          card.append(title)
           if (table.seating) {
             const start = new Date(table.seating.startedAt)
             const seatedAt = Number.isFinite(start.getTime()) && dayKey.format(start) === today
               ? localTime.format(start) : venueDate(table.seating.startedAt, timezone)
             card.append(el('p', { text: `${guestCount(table.seating.partySize)} · с ${seatedAt}` }))
-            if (orderStatus) card.append(el('p', { text: orderStatus }))
+            if (orderStatus) card.append(el('p', { className: 'venue-home-table-order', text: orderStatus }))
           } else if (table.capacity != null) card.append(el('p', { text: `Мест: ${table.capacity}` }))
           card.append(action)
           if (table.reason) card.append(el('p', { className: 'venue-order-sub', text: table.reason }))

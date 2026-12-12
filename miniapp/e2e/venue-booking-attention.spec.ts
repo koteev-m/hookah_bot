@@ -123,6 +123,10 @@ test('PostgreSQL booking writer dashboard attention click opens exact Messages a
     await expect(detail).toContainText(live.targets.SEATED.text)
     await expect(detail.locator('h3').first()).toBeFocused()
     await expect(detail.getByText(live.targets.SEATED.text)).toBeInViewport()
+    await expect(page.locator(`.venue-message-thread-card[data-thread-id="${live.targets.SEATED.threadId}"]`)).toBeHidden()
+    await expect(page.locator('.venue-message-thread-card:visible').first()).toBeVisible()
+    await expect(page.locator('.venue-messages-list')).not.toContainText('Гость: Гость')
+    await expect(detail).toContainText('гость пришёл')
     await expect(detail).not.toContainText('Соседний разговор')
     writeFileSync(join(directory, 'append'), 'new guest message after open snapshot')
     await expect.poll(() => existsSync(join(directory, 'appended'))).toBe(true)
@@ -153,5 +157,13 @@ test('PostgreSQL booking writer dashboard attention click opens exact Messages a
     await expect(page.locator(`[data-booking-id="${live.pendingBookingId}"]`)).toHaveClass(/order-send-highlight/)
     await expect(page.locator(`[data-booking-id="${live.targets.SEATED.bookingId}"]`)).toHaveCount(0)
     expect(methods.every(method => method === 'GET')).toBe(true)
-  } finally { writeFileSync(join(directory, 'done'), 'browser finished') }
+  } finally {
+    // The highlighted booking can render before its last conversation GET finishes.
+    // Drain the proxy before the test context and the live Ktor fixture are disposed.
+    try {
+      await page.unrouteAll({ behavior: 'wait' })
+    } finally {
+      writeFileSync(join(directory, 'done'), 'browser finished')
+    }
+  }
 })

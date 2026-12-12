@@ -34,6 +34,9 @@ Pending booking не дублируется отдельной message task. Fut
   местному календарному дню прихода в часовом поясе заведения. Service date остаётся в деталях.
 - «Непрочитанные» фильтрует существующие переписки броней по маркеру текущего сотрудника.
   Просмотр списка и раскрытие записи не двигают маркер. Из переписки можно вернуться к той же брони.
+  Раскрытая запись объединяет гостя, число гостей, стол и статус в сводке. Полный заголовок
+  сохраняет номер и время брони. Проверенная переписка открывается перед списком других диалогов
+  без повторной карточки предпросмотра.
 
 Новый режим чтения `GET /api/venue/bookings?venueId=…&section=requests|expected|history` поддерживает
 `date=YYYY-MM-DD`, `outcome` для истории, `unread=1` для BOOKING_MANAGE и непрозрачный `cursor`.
@@ -327,7 +330,7 @@ Card fields:
 - party size;
 - guest comment where safe;
 - status;
-- назначенный стол или отметка «Стол не назначен»;
+- назначенный стол или отметка «Без стола»;
 - arrival deadline;
 - last booking-chat message preview where implemented;
 - attendance/reminder response where implemented.

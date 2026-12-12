@@ -92,8 +92,9 @@ async function fixture(page: Page, initial = empty(), initialHall?: HallState, i
   })
   if (appEntry) {
     await page.route('https://telegram.org/js/telegram-web-app.js', route => route.fulfill({ contentType: 'application/javascript', body: '' }))
-    await page.route('**/api/auth/telegram', route => route.fulfill({ json: {
-      token: 'synthetic', user: { telegramUserId: initial.userId }, expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600
+    await page.route('**/api/auth/telegram', async route => route.fulfill({ json: {
+      token: 'synthetic', user: { telegramUserId: initial.userId },
+      expiresAtEpochSeconds: await page.evaluate(() => Math.floor(Date.now() / 1000) + 3600)
     } }))
     await page.route('**/api/platform/me', route => route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } }))
     await page.route('**/api/guest/table/restore?*', route => route.fulfill({ json: { visitProtocol: 1, context: null } }))
@@ -889,6 +890,11 @@ test('shift overview keeps the visit identity, honest availability and hall retu
   await expect(card.locator('[data-home-event="call:7"]')).toHaveAttribute('href', '#/calls?callId=7&homeVenue=1')
   await expect(card.getByRole('link', { name: /Открыть стол/ })).toHaveAttribute('href', /workVisitId=41/)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  const title = card.locator('.venue-home-table-title')
+  expect(await title.evaluate(node => node.clientHeight)).toBeLessThanOrEqual(44)
+  for (const link of await card.getByRole('link').all()) {
+    expect(await link.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
+  }
   if (process.env.OPS_SCREENSHOTS) await page.screenshot({ path: `${process.env.OPS_SCREENSHOTS}/shift-${browserName}.png`, scale: 'css' })
   const replacement = structuredClone(hall)
   replacement.tables[0].seating!.visitId = 99
@@ -1759,14 +1765,17 @@ for (const role of ['MANAGER', 'STAFF'] as const) {
     await expect(page.locator('.venue-call-card')).toContainText('Стол №3')
     await expect(page.getByText('История за 7 дней', { exact: true })).toHaveCount(role === 'MANAGER' ? 1 : 0)
     expect(api.mutations()).toBe(0)
+    await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 5')
+    // The snapshot still contains the bill request when we open the already acknowledged call.
     const requestsBeforeCompletion = api.requests()
-    await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+    await page.getByRole('button', { name: 'Завершить вызов', exact: true }).click()
     await expect(page.locator('.venue-call-card')).toContainText('Выполнен')
     if (releasePending) {
       api.hold(null)
       releasePending()
     }
     await expect.poll(api.requests).toBe(requestsBeforeCompletion + 1)
+    await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 4')
     await page.getByRole('button', { name: '← К обзору' }).click()
     await expect(hall).toHaveValue('2')
     await expect(link).toHaveCount(0)
@@ -1785,6 +1794,7 @@ test('staff call facts survive uncertain ACK, resume and exact return from the s
   hall.visits = [visit]
   const initial = { ...freeTableOverview, attention: [7, 8].map(n => ({
     ...event(`call:${n}`, 'STAFF_CALL_CREATED'), tableId: 11, createdAt: '2030-08-10T15:50:00Z' })) }
+  await page.clock.setFixedTime(new Date('2030-08-10T15:55:40Z'))
   const api = await fixture(page, initial, hall, 0, true)
   const created = { id: 8, tableNumber: 3, status: 'NEW', statusLabel: 'Новый', reason: 'COALS',
     reasonLabel: 'Заменить угли', createdAt: '2030-08-10T15:50:00Z', guestDisplayName: 'Анна' }
@@ -1813,7 +1823,15 @@ test('staff call facts survive uncertain ACK, resume and exact return from the s
   await expect(table.getByRole('link', { name: /Открыть вызов/ })).toHaveCount(2)
   await table.getByRole('link', { name: 'Открыть вызов №8' }).click()
   const card = page.locator('[data-call-id="8"]')
-  await expect(card.getByRole('button', { name: 'Закрыть' })).toHaveCount(0)
+  await expect(card.getByRole('button', { name: 'Завершить вызов' })).toHaveCount(0)
+  await expect(card).toHaveAttribute('data-call-status', 'NEW')
+  await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 2')
+  if (process.env.OPS_SCREENSHOTS) {
+    const original = page.viewportSize()!
+    if (browserName === 'chromium') await page.setViewportSize({ width: 360, height: 800 })
+    await page.screenshot({ path: `${process.env.OPS_SCREENSHOTS}/call-new-${browserName}.png`, scale: 'css' })
+    await page.setViewportSize(original)
+  }
   const accept = card.getByRole('button', { name: 'Принять' })
   await accept.evaluate((node: HTMLButtonElement) => { node.click(); node.click() })
   await expect(accept).toBeDisabled()
@@ -1822,14 +1840,18 @@ test('staff call facts survive uncertain ACK, resume and exact return from the s
   await expect(page.getByText(/Результат не подтверждён/)).toBeVisible()
   await expect(accept).toBeDisabled()
   await page.locator('.venue-calls').getByRole('button', { name: 'Обновить', exact: true }).click()
-  await expect(card).toContainText('Принял: Мария')
+  await expect(card).toContainText('Принят · Мария')
   await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 1')
-  await expect(card).toContainText(/Принят: 10.08.2030, \d\d:51:15/)
-  await expect(card.getByRole('button', { name: 'Закрыть' })).toBeEnabled()
+  await expect(card.locator('.venue-call-day')).toHaveText(['10.08.2030'])
+  await expect(card.locator(`time[datetime="${accepted.acknowledgedAt}"]`)).toHaveText(/\d\d:51:15/)
+  await expect(card).toHaveAttribute('data-call-status', 'ACK')
+  await expect(card.getByRole('button', { name: 'Завершить вызов' })).toBeEnabled()
   const snapshot = async (name: string) => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     if (process.env.OPS_SCREENSHOTS) await page.screenshot({ path: `${process.env.OPS_SCREENSHOTS}/${name}-${browserName}.png`, scale: 'css' })
   }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  if (browserName === 'chromium') await page.setViewportSize({ width: 360, height: 800 })
   await snapshot('calls')
   const archive = page.locator('.venue-call-history')
   await archive.locator('summary').click()
@@ -1837,12 +1859,24 @@ test('staff call facts survive uncertain ACK, resume and exact return from the s
   current = completed
   visit.activeCallIds = [7]
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-  await expect(card).toContainText('Завершил: Юрий')
+  await expect(card).toContainText('Завершён · Юрий')
   await expect(card.getByRole('button')).toHaveCount(0)
-  await expect(archive).toContainText('Принял: Мария')
-  await expect(archive).toContainText('Завершил: Юрий')
-  await archive.evaluate(node => node.scrollIntoView({ block: 'start' }))
+  await expect(card).toHaveAttribute('data-call-status', 'DONE')
+  await expect(card).toContainText('Принят · Мария')
+  const jump = archive.getByRole('button', { name: /К вызову №8 · стол №3/ })
+  await expect(jump).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Стол №3 · вызов №8' })).toHaveCount(1)
+  await jump.click()
+  await expect(card).toBeFocused()
+  await expect(card).toBeInViewport()
+  await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 1')
   await snapshot('history')
+  await archive.locator('summary').click()
+  await expect(card).toBeVisible()
+  await archive.locator('summary').click()
+  await archive.getByRole('button', { name: 'Обновить историю' }).click()
+  await expect(jump).toBeVisible()
+  await expect(page.locator('.venue-call-card')).toHaveCount(1)
   await page.evaluate(() => (window as unknown as { testTelegramBack(): void }).testTelegramBack())
   await expect(table.getByRole('link', { name: 'Открыть вызов №7' })).toBeVisible()
   await expect(table.getByRole('link', { name: 'Открыть вызов №8' })).toHaveCount(0)
@@ -1865,7 +1899,7 @@ test('staff call history on mobile separates terminal facts, paginates and clear
     return route.fulfill({ json: cursor ? { items: [
       { ...base, id: 9, status: 'CANCELLED', statusLabel: 'Отменён' }
     ], nextCursor: null } : { items: [
-      { ...base, id: 11, status: 'DONE', statusLabel: 'Выполнен', completedAt: day, acknowledgedAt: day,
+      { ...base, id: 11, status: 'DONE', statusLabel: 'Выполнен', completedAt: '2030-08-11T16:01:15Z', acknowledgedAt: day,
         acknowledgedBy: 'Анна Смирнова', completedBy: 'Анна Смирнова', finishKind: 'OPERATOR' },
       { ...base, id: 10, status: 'DONE', statusLabel: 'Выполнен', completedAt: day, finishKind: 'ORDER_CLOSED' }
     ], nextCursor: `${day}|10` } })
@@ -1879,10 +1913,13 @@ test('staff call history on mobile separates terminal facts, paginates and clear
   await archive.getByRole('button', { name: 'Обновить историю' }).click()
   const manual = archive.locator('article').filter({ hasText: 'вызов №11' })
   await expect(manual).toContainText('Вручную сотрудником')
-  await expect(manual).toContainText('Завершил: Анна Смирнова')
+  await expect(manual).toContainText('Завершён · Анна Смирнова')
+  await expect(manual.locator('.venue-call-day')).toHaveText(['10.08.2030', '11.08.2030'])
+  await expect(manual.locator('time').last()).toHaveText(await page.evaluate(() =>
+    new Date('2030-08-11T16:01:15Z').toLocaleTimeString('ru-RU')))
   const automatic = archive.locator('article').filter({ hasText: 'вызов №10' })
   await expect(automatic).toContainText('Автоматически при закрытии заказа')
-  await expect(automatic.getByText('Завершил:', { exact: false })).toHaveCount(0)
+  await expect(automatic.locator('.venue-call-step').last().locator('span')).toHaveText('Завершён')
   await archive.getByRole('button', { name: 'Показать ещё' }).click()
   await expect(archive.locator('article')).toHaveCount(3)
   await expect(archive.locator('article').last()).toContainText('Отменён: нет данных')
