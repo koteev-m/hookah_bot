@@ -988,7 +988,7 @@ class DeploymentTests(unittest.TestCase):
             mock('ready')
             mock('observe')
             candidate = mock('candidate', return_value=new)
-            mock('participation_backends', side_effect=[[source], [source], [smoke], []])
+            backends = mock('participation_backends', side_effect=[[source], [source], [smoke], []])
             mock('cutover_backend', side_effect=lambda _, user=None, port=None: smoke if user else opened)
             docker = mock('run', return_value=b'[{"Containers":{"db-original":{}}}]')
             start = ('participation-cutover', record(new), '123', None)
@@ -1033,6 +1033,32 @@ class DeploymentTests(unittest.TestCase):
                     runner.participation(*opening)
                 answers[files[name]] = b't'
                 self.assertEqual(runner.state()['phase'], 'ACCEPTANCE')
+            # Lose the response to compose --no-start, then resume with the created PRODUCT.
+            def interrupted_create(*args, **kwargs):
+                if '--no-start' in args:
+                    raise KeyboardInterrupt
+                return compose(*args, **kwargs)
+
+            with patch.object(runner, 'compose', side_effect=interrupted_create), self.assertRaises(KeyboardInterrupt):
+                runner.participation(*opening)
+            self.assertEqual(runner.state()['phase'], 'OPENING')
+            backends.side_effect = None
+            backends.return_value = [opened]
+            dump.write_bytes(b'changed')
+            with self.assertRaisesRegex(s.Refused, 'CUTOVER_BACKUP_CHANGED'):
+                runner.participation(*opening)
+            dump.write_bytes(saved)
+            sidecar = dump.with_suffix('.json')
+            receipt = s.private_json(sidecar)
+            s.atomic(sidecar, dict(receipt, sha256='0' * 64))
+            with self.assertRaisesRegex(s.Refused, 'CUTOVER_BACKUP_CHANGED'):
+                runner.participation(*opening)
+            s.atomic(sidecar, receipt)
+            self.assertNotIn(['docker', 'start', 'opened'], [c.args[0] for c in docker.call_args_list])
+            with patch.object(runner, 'ready', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                runner.participation(*opening)
+            opened['State'].update(Status='running', Running=True)
+            answers[inventory] = b'new product writes'
             self.assertEqual(runner.participation(*opening)['status'], 'SUCCESS')
             self.assertEqual(runner.participation(*opening)['phase'], 'COMPLETE')
             commands = [c.args[0] for c in docker.call_args_list]

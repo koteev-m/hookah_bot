@@ -1061,6 +1061,8 @@ class Staging(PdfWorkerAdmission):
         app = self.cutover_backend(target)
         require(app['Id'] != st['smoke_container'], 'CUTOVER_SMOKE_WRITER_REMAINS')
         if app['State']['Status'] == 'created':
+            if st.get('strict_transition') == SPLIT_BILLS_CUTOVER:
+                self.verify_participation_backup(st)
             self.quiet_database(st, migrated=True)
             verify()
             self.run(['docker', 'start', app['Id']])

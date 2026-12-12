@@ -1007,6 +1007,18 @@ def server(args):
     return 0 if result in ("done", "acceptance") else 2
 
 
+def check_custodian_holds(state, *, on_demand):
+    # Called under the custodian's root lock. A pending restore outlives the choice of release point.
+    for directory in (state, state / points.ON_DEMAND, state / "participation"):
+        selected = directory == state or (on_demand and directory == state / points.ON_DEMAND)
+        if not selected and not os.path.lexists(directory):
+            continue
+        points.private_directory(directory)
+        require(not os.path.lexists(directory / "restore-pending")
+                and not (selected and os.path.lexists(directory / "release-hold")),
+                "unresolved backup or restore issue")
+
+
 def mac_backup(config, requested_tools, *, name=None, scheduled=None):
     state = Path(config["receipts"])
     # Protect against unmount/remount and concurrent transfers throughout the read-back.
@@ -1016,8 +1028,7 @@ def mac_backup(config, requested_tools, *, name=None, scheduled=None):
         if name is None:
             launch = output("launchctl", "print", f"gui/{os.getuid()}/com.hookahtootah.production-db-backup")
             require(re.search(r"(?m)^\s*last exit code = 0\s*$", launch), "Mac backup transfer is unverified or failed")
-        require(not any(os.path.lexists(state / n) for n in ("release-hold", "restore-pending")),
-                "unresolved scheduled backup or restore issue")
+        check_custodian_holds(state, on_demand=name is not None)
         if name is not None:
             require(isinstance(scheduled, dict) and scheduled.keys() == {"point", "pin"},
                     "missing scheduled transfer evidence")
@@ -1078,11 +1089,8 @@ def handle_request(message, config, args, port, release):
         require(getattr(args, "strict_transition", None) in guarded
                 and args.accept_jvm and args.accept_jvm == message["instance"], "unexpected opening request")
         state = Path(config["receipts"])
-        receipts = (state, state / points.ON_DEMAND) if getattr(args, "on_demand_point", None) else (state,)
-        for directory in receipts:
-            points.private_directory(directory)
-            require(not any(os.path.lexists(directory / n) for n in ("release-hold", "restore-pending")),
-                    "unresolved backup or restore issue")
+        with points.exclusive(state):
+            check_custodian_holds(state, on_demand=bool(getattr(args, "on_demand_point", None)))
         return True
     if message["kind"] == "backup":
         name = message.get("point")

@@ -270,13 +270,18 @@ class OrdinaryUpdateTest(Fixture):
             with self.assertRaisesRegex(u.Refused, "unresolved backup or restore issue"):
                 u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release)
             latch.unlink()
-        args.on_demand_point = "full-20260114T120001Z"
-        on_demand = receipts / bp.ON_DEMAND
-        on_demand.mkdir(mode=0o700)
-        (on_demand / "restore-pending").touch()
-        with self.assertRaisesRegex(u.Refused, "unresolved backup or restore issue"):
-            u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release)
-        (on_demand / "restore-pending").unlink()
+        for child in (bp.ON_DEMAND, "participation"):
+            directory = receipts / child
+            self.assertFalse(directory.exists())
+            directory.mkdir(mode=0o700)
+            latch = directory / "restore-pending"
+            latch.touch()
+            for point in (None, "full-20260114T120001Z"):
+                args.on_demand_point = point
+                with self.subTest(child=child, point=point), self.assertRaisesRegex(
+                        u.Refused, "unresolved backup or restore issue"):
+                    u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release)
+            latch.unlink()
         self.assertIs(u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release), True)
         with self.assertRaisesRegex(u.Refused, "unexpected opening request"):
             u.handle_request(dict(request, instance="other"), {"receipts": str(receipts)}, args, 0, self.release)
@@ -668,6 +673,38 @@ class BoundariesTest(Fixture):
             with self.assertRaisesRegex(u.Refused, "transfer is unverified"):
                 u.mac_backup({"receipts": str(state), "toshiba_uuid": "fixture"}, "tools")
             backup.assert_not_called()
+
+    def test_scheduled_admission_refuses_unfinished_restore_in_any_receipt_scope(self):
+        state = self.root / "receipts"
+        spool = self.root / "Hookah-Production-Scheduled"
+        state.mkdir(mode=0o700)
+        spool.mkdir(mode=0o700)
+        config = {"receipts": str(state), "toshiba_uuid": "fixture"}
+        now = datetime.now(timezone.utc)
+        name = (now - timedelta(hours=1)).strftime(bp.STAMP)
+        bp.record(state, name, bp.verified(point(spool, name)))
+        evidence = bp.external_point(spool, state, name)
+        u.atomic(state / "release-restore.json", dict(evidence, result="PASS", tools="tools", completed=now.timestamp()))
+        device = self.root / "device"
+        stat = os.stat
+        device_info = SimpleNamespace(st_rdev=spool.stat().st_dev)
+
+        def disk_stat(path, *args, **kwargs):
+            return device_info if path == device else stat(path, *args, **kwargs)
+
+        with patch.object(bp, "VOLUME", self.root), \
+                patch.object(bp, "external_disk", return_value={"DeviceNode": device}), \
+                patch.object(u.os, "stat", side_effect=disk_stat), patch.object(u, "output", return_value="last exit code = 0"):
+            self.assertEqual(u.mac_backup(config, "tools"), {"fresh": evidence, "tested": name})
+            for child in (bp.ON_DEMAND, "participation"):
+                directory = state / child
+                directory.mkdir(mode=0o700)
+                latch = directory / "restore-pending"
+                latch.touch()
+                with self.subTest(child=child), self.assertRaisesRegex(u.Refused, "unresolved"):
+                    u.mac_backup(config, "tools")
+                latch.unlink()
+            self.assertEqual(u.mac_backup(config, "tools"), {"fresh": evidence, "tested": name})
 
     def test_on_demand_admission_uses_its_own_receipt_and_restore_instead_of_agent_exit(self):
         state = self.root / "receipts"
