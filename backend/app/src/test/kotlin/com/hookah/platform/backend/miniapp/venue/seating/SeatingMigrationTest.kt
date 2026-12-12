@@ -127,7 +127,8 @@ class SeatingMigrationTest {
                     table.first(),
                     session,
                 )
-            val current = config().load()
+            val current = config().target(next).load()
+            assertEquals(listOf(next), current.info().pending().map { it.version.version })
             assertEquals(1, current.migrate().migrationsExecuted)
             current.validate()
             assertEquals(before, history(current).dropLast(1))
