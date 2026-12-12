@@ -1,7 +1,7 @@
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { guestGetFavoriteItems, guestGetMenuItemPhoto, guestRemoveFavoriteItem } from '../shared/api/guestApi'
 import type { GuestFavoriteItemDto } from '../shared/api/guestDtos'
-import { getTelegramContext } from '../shared/telegram'
+import { guestBookingScope, matchesGuestBookingScope } from '../shared/guestBookingScope'
 import { append, el } from '../shared/ui/dom'
 import { loadMenuPhoto, menuPhotoId, menuPhotoImage } from '../shared/ui/menuPhoto'
 import { formatPrice } from '../shared/ui/price'
@@ -12,10 +12,11 @@ export function mountGuestFavoriteItems(
   isDebug: boolean,
   onOpenItem: (item: GuestFavoriteItemDto) => void
 ) {
-  const actor = getTelegramContext().telegramUserId
+  const scope = guestBookingScope()
   const controller = new AbortController()
   const signal = controller.signal
-  const deps = { getAccessToken, clearSession, isDebug }
+  const isCurrent = () => !signal.aborted && matchesGuestBookingScope(scope)
+  const deps = { getAccessToken, clearSession: () => { if (isCurrent()) clearSession() }, isDebug }
   const section = el('section', { className: 'guest-favorite-items' })
   section.dataset.testid = 'favorite-items-list'
   const heading = el('h2', { id: 'favorite-menu-items-title', text: 'Позиции меню' })
@@ -32,7 +33,6 @@ export function mountGuestFavoriteItems(
   const photoLoaders = new Map<number, () => void>()
   let cursor: string | null = null
   let busy = false
-  const isCurrent = () => !signal.aborted && actor === getTelegramContext().telegramUserId
   const clearList = () => {
     photoLoaders.forEach(dispose => dispose())
     photoLoaders.clear()

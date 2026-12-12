@@ -234,6 +234,14 @@
 .guest-shell .venue-screen > div:empty { display: none; }
 .guest-shell .guest-loyalty-program p { margin: 0; }
 .guest-shell .guest-loyalty-program .status { font-size: .875rem; }
+.guest-shell .visit-repeat-card .status { font: inherit; font-size: .9375rem; }
+.guest-shell .visit-repeat-card [role="alert"] {
+  padding: .75rem;
+  color: var(--guest-text);
+  background: var(--guest-soft);
+  border-inline-start: 3px solid var(--guest-accent);
+  font-weight: 600;
+}
 .guest-shell .venue-support-messages { display: grid; gap: .5rem; }
 .guest-chat-message { max-width: 92%; justify-self: start; padding: .625rem .75rem; border-radius: .75rem; background: var(--guest-soft); }
 .guest-chat-message[data-author="GUEST"] { justify-self: end; border-inline-start: 2px solid var(--guest-accent); }

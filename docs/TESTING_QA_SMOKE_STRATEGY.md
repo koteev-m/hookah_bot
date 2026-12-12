@@ -856,7 +856,10 @@ authorization evidence. Cover home Guest/STAFF/MANAGER/OWNER/Platform selection,
 switching (including blocked Venue saves/uploads), multi-venue selection, revoked membership,
 denied auth, failed access/context reads,
 active Guest/confirmed Platform visit priority, explicit exit, QR confirmation denial, old modes
-and Telegram BackButton/return/reopen. Re-run the complete Playwright suite when main routing
+and Telegram BackButton/return/reopen. With an active visit in A, explicitly enter a permitted
+cabinet B and return to the same order, writable shared bill and cart. Check a failed rights
+read, revoked membership, blocked cart save and a frozen bill. Compare persisted guest and
+accounting data across a real Ktor/PostgreSQL mode change. Re-run the complete Playwright suite when main routing
 changes, plus TypeScript/Vite build, relevant backend Telegram/auth/Guest/RBAC tests and Kotlin
 compile/ktlint. No weakened assertions, retries or skipped failures count as acceptance.
 

@@ -24,9 +24,9 @@ import type {
 } from '../shared/api/guestDtos'
 import type { ApiErrorInfo } from '../shared/api/types'
 import { addLinesToCart } from '../shared/state/cartStore'
-import { chooseGuestTab } from '../shared/state/guestTabSelection'
+import { chooseGuestTab, setSelectedGuestTabId } from '../shared/state/guestTabSelection'
 import { updateItemCache } from '../shared/state/itemCache'
-import type { TableContextSnapshot } from '../shared/state/tableContext'
+import { getTableContext, type TableContextSnapshot } from '../shared/state/tableContext'
 import { append, el, on } from '../shared/ui/dom'
 import { formatPrice } from '../shared/ui/price'
 import { renderGuestProfile, type GuestProfileDraft } from './guestProfile'
@@ -217,38 +217,73 @@ function renderVisitRepeatBlock(
   isDebug: boolean,
   signal: AbortSignal,
   tableContext: TableContextSnapshot,
-  onNavigateCart: () => void
+  onNavigateCart: () => void,
+  currentHistory: () => boolean
 ) {
   const section = el('section', { className: 'card visit-repeat-card' })
   const title = el('h3', { text: 'Повторить заказ' })
   const message = el('p', { className: 'status', text: '' })
   const repeatButton = el('button', { className: 'button-secondary', text: 'Повторить заказ' }) as HTMLButtonElement
-  let planPending = false
   let added = false
   const disposables: Array<() => void> = []
-
-  const showContextError = (): boolean => {
-    const activeTable =
-      tableContext.status === 'resolved' &&
-      tableContext.tableSessionActive &&
-      tableContext.tableSessionId != null &&
-      tableContext.venueId != null
-    if (!activeTable) {
-      message.textContent = 'Чтобы повторить заказ, отсканируйте QR на столе в этом заведении.'
-      return true
-    }
-    if (tableContext.venueId !== visit.venueId) {
-      message.textContent = 'Этот заказ можно повторить только в том же заведении.'
-      return true
-    }
-    if (!tableContext.orderAllowed) {
-      message.textContent = 'Заведение сейчас недоступно для заказа.'
+  const deps = { ...requestDeps(isDebug), clearSession: () => { if (currentHistory()) clearSession() } }
+  const tableSessionId = tableContext.tableSessionId
+  const canRepeat = (status: HTMLElement) => {
+    if (!currentHistory()) return false
+    const table = getTableContext()
+    if (table.status !== 'resolved' || !table.tableSessionActive || !table.tableSessionId || !table.venueId) {
+      status.textContent = 'Чтобы повторить заказ, отсканируйте QR на столе в этом заведении.'
+    } else if (table.venueId !== visit.venueId) {
+      status.textContent = 'Этот заказ можно повторить только в том же заведении.'
+    } else if (!table.orderAllowed) {
+      status.textContent = 'Заведение сейчас недоступно для заказа.'
+    } else if (table.tableSessionId !== tableSessionId || table.tableToken !== tableContext.tableToken ||
+      table.visitGeneration !== tableContext.visitGeneration || table.tableId !== tableContext.tableId) {
+      status.textContent = 'Посещение изменилось. Откройте историю заново.'
+    } else {
       return true
     }
     return false
   }
 
-  const renderPlan = (plan: GuestVisitRepeatPlanResponse) => {
+  // Both reads are repeated at confirmation. A preview neither reserves prices nor grants bill access.
+  const readPlan = async (status: HTMLElement, expectedTabId?: number) => {
+    if (!canRepeat(status) || !tableSessionId) return
+    status.textContent = 'Проверяем счёт, цены и наличие…'
+    const tabs = await guestGetTabs(backendUrl, tableSessionId, deps, signal)
+    if (!canRepeat(status)) return
+    if (!tabs.ok) {
+      status.textContent = 'Не удалось проверить выбранный счёт. Попробуйте ещё раз.'
+      return
+    }
+    const selected = () => chooseGuestTab(tabs.data.tabs, tableSessionId, 'checkout')
+    const tabId = selected()?.id
+    if (!tabId || (expectedTabId !== undefined && expectedTabId !== tabId)) {
+      status.textContent = 'Выберите доступный счёт в корзине и откройте повтор заказа заново.'
+      return
+    }
+    const result = await guestBuildVisitRepeatPlan(backendUrl, visit.visitId, {
+      tableSessionId, tabId, orderId: visit.orders.length > 1 ? order.orderId : undefined
+    }, deps, signal)
+    if (!canRepeat(status)) return
+    if (selected()?.id !== tabId) {
+      status.textContent = 'Выбранный счёт изменился. Откройте повтор заказа заново.'
+      return
+    }
+    if (!result.ok) {
+      status.textContent = result.error.status === 403
+        ? 'Этот счёт недоступен для повторения заказа.'
+        : 'Не удалось подготовить повтор заказа. Попробуйте ещё раз.'
+      return
+    }
+    if (result.data.venueId !== visit.venueId || result.data.sourceOrderId !== order.orderId) {
+      status.textContent = 'Не удалось безопасно проверить повтор заказа.'
+      return
+    }
+    return { plan: result.data, tabId }
+  }
+
+  const renderPlan = (plan: GuestVisitRepeatPlanResponse, tabId: number, changed = false) => {
     const content: Node[] = [
       title,
       el('p', {
@@ -256,6 +291,11 @@ function renderVisitRepeatBlock(
         text: 'Добавим доступные позиции в корзину по текущим ценам.'
       })
     ]
+    if (changed) {
+      const notice = el('p', { className: 'status', text: 'Цены или доступность изменились. Проверьте обновлённый состав.' })
+      notice.setAttribute('role', 'alert')
+      content.push(notice)
+    }
     if (plan.eligibleLines.length > 0) {
       const eligibleTitle = el('h4', { text: 'Доступно' })
       const eligibleList = el('div', { className: 'venue-order-items repeat-eligible-lines' })
@@ -317,10 +357,20 @@ function renderVisitRepeatBlock(
       text: 'Перейти в корзину'
     }) as HTMLButtonElement
     cartButton.hidden = true
+    addMessage.setAttribute('role', 'status')
     disposables.push(
-      on(addButton, 'click', () => {
+      on(addButton, 'click', async () => {
         if (added || addButton.disabled) return
         addButton.disabled = true
+        const latest = await readPlan(addMessage, tabId)
+        if (!latest) {
+          addButton.disabled = false
+          return
+        }
+        if (JSON.stringify(latest.plan) !== JSON.stringify(plan)) {
+          renderPlan(latest.plan, tabId, true)
+          return
+        }
         updateItemCache(
           plan.eligibleLines.map((line) => ({
             itemId: line.itemId,
@@ -357,6 +407,7 @@ function renderVisitRepeatBlock(
               : 'Не удалось добавить позиции в корзину.'
           return
         }
+        setSelectedGuestTabId(tableSessionId, tabId)
         added = true
         addMessage.textContent = 'Доступные позиции добавлены в корзину.'
         cartButton.hidden = false
@@ -369,62 +420,11 @@ function renderVisitRepeatBlock(
 
   disposables.push(
     on(repeatButton, 'click', async () => {
-      if (planPending || added || showContextError()) return
-      const tableSessionId = tableContext.tableSessionId
-      if (!tableSessionId) return
-      planPending = true
+      if (repeatButton.disabled || added) return
       repeatButton.disabled = true
-      repeatButton.textContent = 'Готовим preview...'
-      message.textContent = ''
-      const deps = requestDeps(isDebug)
-      const tabsResult = await guestGetTabs(backendUrl, tableSessionId, deps, signal)
-      if (!tabsResult.ok) {
-        planPending = false
-        repeatButton.disabled = false
-        repeatButton.textContent = 'Повторить заказ'
-        if (tabsResult.error.code !== REQUEST_ABORTED_CODE) {
-          message.textContent = 'Не удалось проверить выбранный счёт. Попробуйте ещё раз.'
-        }
-        return
-      }
-      const selectedTab = chooseGuestTab(tabsResult.data.tabs, tableSessionId)
-      if (!selectedTab) {
-        planPending = false
-        repeatButton.disabled = false
-        repeatButton.textContent = 'Повторить заказ'
-        message.textContent = 'Выберите доступный счёт для текущего стола.'
-        return
-      }
-      const result = await guestBuildVisitRepeatPlan(
-        backendUrl,
-        visit.visitId,
-        {
-          tableSessionId,
-          tabId: selectedTab.id,
-          orderId: visit.orders.length > 1 ? order.orderId : undefined
-        },
-        deps,
-        signal
-      )
-      planPending = false
-      if (!result.ok) {
-        repeatButton.disabled = false
-        repeatButton.textContent = 'Повторить заказ'
-        if (result.error.code !== REQUEST_ABORTED_CODE) {
-          message.textContent =
-            result.error.status === 403
-              ? 'Этот счёт недоступен для повторения заказа.'
-              : 'Не удалось подготовить повтор заказа. Попробуйте ещё раз.'
-        }
-        return
-      }
-      if (result.data.venueId !== visit.venueId || result.data.sourceOrderId !== order.orderId) {
-        repeatButton.disabled = false
-        repeatButton.textContent = 'Повторить заказ'
-        message.textContent = 'Не удалось безопасно проверить повтор заказа.'
-        return
-      }
-      renderPlan(result.data)
+      const preview = await readPlan(message)
+      repeatButton.disabled = false
+      if (preview) renderPlan(preview.plan, preview.tabId)
     })
   )
 
@@ -653,7 +653,8 @@ function renderVisitDetail(
   tableContext: TableContextSnapshot,
   onNavigateCart: () => void,
   onBack: () => void,
-  orderHistory: boolean
+  orderHistory: boolean,
+  currentHistory: () => boolean
 ) {
   const wrapper = el('div', { className: 'venue-settings' })
   const header = el('section', { className: 'card' })
@@ -680,7 +681,8 @@ function renderVisitDetail(
       isDebug,
       signal,
       tableContext,
-      onNavigateCart
+      onNavigateCart,
+      currentHistory
     )
     append(wrapper, renderVisitOrder(order), repeatBlock.element)
     return repeatBlock
@@ -710,7 +712,15 @@ function renderHistorySection(
   navigate: (hash: string) => void
 ) {
   const controller = new AbortController()
-  const deps = requestDeps(isDebug)
+  const scope = guestBookingScope()
+  const currentHistory = () => {
+    if (controller.signal.aborted) return false
+    if (matchesGuestBookingScope(scope)) return true
+    controller.abort()
+    root.replaceChildren(el('p', { className: 'status', text: 'Откройте историю заново для текущего аккаунта.' }))
+    return false
+  }
+  const deps = { ...requestDeps(isDebug), clearSession: () => { if (currentHistory()) clearSession() } }
   const params = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
   const kind = params.get('kind') === 'orders' ? 'orders' : params.get('kind') === 'bookings' ? 'bookings' : 'visits'
   const visitId = parsePositiveInt(params.get('visit'))
@@ -743,32 +753,25 @@ function renderHistorySection(
   let cursor: number | null = null
   let detailDispose: (() => void) | undefined
   let loading = false
-  const scope = guestBookingScope()
 
   const load = async (reset = false) => {
-    if (!matchesGuestBookingScope(scope)) {
-      list.replaceChildren()
-      more.hidden = true
-      status.textContent = 'Откройте историю заново для текущего аккаунта.'
-      return
-    }
-    if (loading) return
+    if (!currentHistory() || loading) return
     loading = true
     if (refresh) refresh.disabled = true
     more.hidden = true
     status.textContent = 'Загружаем историю…'
     if (visitId) {
       const result = await guestGetVisitDetail(backendUrl, visitId, deps, controller.signal)
-      if (controller.signal.aborted) return
+      if (!currentHistory()) return
       if (result.ok) {
         detailDispose = renderVisitDetail(root, result.data.visit, backendUrl, isDebug,
-          controller.signal, tableContext, onNavigateCart, onBack, kind === 'orders')
+          controller.signal, tableContext, onNavigateCart, onBack, kind === 'orders', currentHistory)
         return
       }
     } else if (kind === 'bookings') {
       const suffix = cursor === null ? '' : `?beforeId=${cursor}`
       const result = await requestApi<GuestBookingListResponse>(backendUrl, `/api/guest/bookings/archive${suffix}`, { signal: controller.signal }, deps)
-      if (controller.signal.aborted) return
+      if (!currentHistory()) return
       if (result.ok) {
         for (const booking of result.data.items) {
           const card = el('article', { className: 'card' })
@@ -784,15 +787,8 @@ function renderHistorySection(
         return
       }
     } else {
-      const result = await guestGetVisits(backendUrl, { limit: 20, cursor: reset ? null : cursor, withOrders: kind === 'orders' }, {
-        ...deps, clearSession: () => { if (matchesGuestBookingScope(scope)) clearSession() }
-      }, controller.signal)
-      if (controller.signal.aborted) return
-      if (!matchesGuestBookingScope(scope)) {
-        loading = false
-        void load()
-        return
-      }
+      const result = await guestGetVisits(backendUrl, { limit: 20, cursor: reset ? null : cursor, withOrders: kind === 'orders' }, deps, controller.signal)
+      if (!currentHistory()) return
       if (result.ok) {
         if (reset) { list.replaceChildren(); cursor = null }
         for (const item of result.data.items) {
@@ -821,7 +817,7 @@ function renderHistorySection(
   }
   more.addEventListener('click', () => void load())
   refresh?.addEventListener('click', () => void load(true))
-  const unbind = refresh ? onGuestBookingResume(() => void load(true)) : undefined
+  const unbind = onGuestBookingResume(() => { if (currentHistory() && refresh) void load(true) })
   void load()
   return () => { unbind?.(); controller.abort(); detailDispose?.() }
 }
@@ -876,7 +872,15 @@ function renderFavoritesSection(
   navigate: GuestAccountScreenOptions['navigate']
 ) {
   const controller = new AbortController()
-  const deps = requestDeps(isDebug)
+  const scope = guestBookingScope()
+  const currentFavorites = () => {
+    if (disposed) return false
+    if (matchesGuestBookingScope(scope)) return true
+    dispose()
+    root.replaceChildren(el('p', { className: 'status', text: 'Откройте избранное заново для текущего аккаунта.' }))
+    return false
+  }
+  const deps = { ...requestDeps(isDebug), clearSession: () => { if (currentFavorites()) clearSession() } }
   let cardDisposables: Array<() => void> = []
   let disposed = false
   let venues: GuestFavoriteVenueDto[] = []
@@ -917,7 +921,7 @@ function renderFavoritesSection(
   }
 
   const removeFavorite = async (venueId: number) => {
-    if (disposed || pendingVenueIds.has(venueId)) return
+    if (!currentFavorites() || pendingVenueIds.has(venueId)) return
     pendingVenueIds.add(venueId)
     message.textContent = ''
     renderList()
@@ -925,7 +929,7 @@ function renderFavoritesSection(
     mutationControllers.add(mutationController)
     const result = await guestRemoveFavoriteVenue(backendUrl, venueId, deps, mutationController.signal)
     mutationControllers.delete(mutationController)
-    if (disposed || (!result.ok && result.error.code === REQUEST_ABORTED_CODE)) return
+    if (!currentFavorites() || (!result.ok && result.error.code === REQUEST_ABORTED_CODE)) return
     pendingVenueIds.delete(venueId)
     if (result.ok) {
       venues = venues.filter((venue) => venue.venueId !== venueId)
@@ -950,12 +954,12 @@ function renderFavoritesSection(
     navigate(`#/venue/${item.venueId}?browseMenu=1&favoriteItemId=${item.itemId}`))
   backButton.addEventListener('click', onBack)
   const loadPage = async () => {
-    if (loading) return
+    if (!currentFavorites() || loading) return
     loading = true
     more.hidden = true
     message.textContent = 'Загружаем избранное…'
     const result = await guestGetFavoriteVenues(backendUrl, deps, controller.signal, cursor)
-    if (disposed) return
+    if (!currentFavorites()) return
     loading = false
     if (!result.ok) {
       message.textContent = 'Не удалось загрузить избранное.'
@@ -972,15 +976,19 @@ function renderFavoritesSection(
     renderList()
   }
   more.addEventListener('click', () => void loadPage())
+  const unbind = onGuestBookingResume(currentFavorites)
   void loadPage()
 
-  return () => {
+  function dispose() {
+    if (disposed) return
     disposed = true
+    unbind()
     controller.abort()
     disposeItems()
     mutationControllers.forEach((mutationController) => mutationController.abort())
     cardDisposables.forEach((dispose) => dispose())
   }
+  return dispose
 }
 
 export function renderGuestAccountScreen(options: GuestAccountScreenOptions) {

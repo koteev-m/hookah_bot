@@ -1936,7 +1936,6 @@ async function mockGuestApi(
     promotions?: Array<Omit<VenuePromotionFixture, 'status'>>
     visitHistory?: GuestVisitHistoryFixture
     initialFavoriteVenueIds?: number[]
-    favoriteMutationDelayMs?: number
     favoriteMutationFailureOnce?: boolean
     isolateFavoriteUsers?: boolean
     venueAvailable?: boolean
@@ -2258,9 +2257,6 @@ async function mockGuestApi(
       )
       const gate = deferredIndex >= 0 ? deferredFavoriteMutations.splice(deferredIndex, 1)[0] : null
       await gate?.promise
-      if (options.favoriteMutationDelayMs) {
-        await new Promise((resolve) => setTimeout(resolve, options.favoriteMutationDelayMs))
-      }
       if (favoriteMutationFailureOnce) {
         favoriteMutationFailureOnce = false
         await route.fulfill(
@@ -10682,22 +10678,31 @@ test('guest sees active happy hours in venue detail and no cart discount outside
 
 test('guest favorite venues stay consistent across catalog venue detail and account', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
-  const api = await mockGuestApi(page, { favoriteMutationDelayMs: 250 })
+  const api = await mockGuestApi(page)
+  await page.route('**/api/guest/favorites/items?*', route => route.fulfill(jsonResponse({
+    items: [{ venueId: 1, venueName: 'Микс', categoryId: 20, itemId: 200,
+      name: 'Double Apple', priceMinor: 150000, currency: 'RUB' }], nextCursor: null
+  })))
 
   await page.goto(`?mode=guest#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   const catalogFavorite = page.locator('.catalog-item .favorite-toggle')
   await expect(catalogFavorite).toHaveAttribute('aria-pressed', 'false')
+  const added = api.deferNextFavoriteMutation(1, 'POST')
   await catalogFavorite.click()
+  await expect.poll(() => api.getFavoriteMutationRequests()).toEqual([{ venueId: 1, method: 'POST' }])
   await expect(catalogFavorite).toBeDisabled()
   await expect(catalogFavorite).toHaveAttribute('aria-pressed', 'true')
+  added()
   await expect(catalogFavorite).toBeEnabled()
   await expect(catalogFavorite).toHaveText('♥')
 
   await page.getByRole('button', { name: 'Открыть', exact: true }).click()
   const detailFavorite = page.getByRole('button', { name: 'В избранном' })
   await expect(detailFavorite).toHaveAttribute('aria-pressed', 'true')
+  const removed = api.deferNextFavoriteMutation(1, 'DELETE')
   await detailFavorite.click()
   await expect(page.getByRole('button', { name: 'В избранное' })).toBeDisabled()
+  removed()
   await expect(page.getByRole('button', { name: 'В избранное' })).toBeEnabled()
   await page.getByRole('button', { name: 'В избранное' }).click()
   await expect(page.getByRole('button', { name: 'В избранном' })).toBeEnabled()
@@ -10712,7 +10717,8 @@ test('guest favorite venues stay consistent across catalog venue detail and acco
 
   await page.setViewportSize({ width: 390, height: 820 })
   await expectNoHorizontalOverflow(page)
-  await page.screenshot({ path: test.info().outputPath('guest-favorites-390.png') })
+  await expect(page.getByTestId('favorite-item-200')).toContainText(/1\s500/)
+  await page.screenshot({ path: test.info().outputPath('guest-favorites-390.png'), scale: 'css' })
 
   await page.getByRole('button', { name: 'Открыть заведение' }).click()
   await expect.poll(() => page.evaluate(() => window.location.hash)).toBe('#/venue/1')
@@ -10727,8 +10733,10 @@ test('guest favorite venues stay consistent across catalog venue detail and acco
 
   await page.evaluate(() => { window.location.hash = '#/account' })
   await page.getByRole('button', { name: 'Избранное' }).click()
+  const removedFromProfile = api.deferNextFavoriteMutation(1, 'DELETE')
   await page.getByRole('button', { name: 'Удалить из избранного' }).click()
   await expect(page.locator('.favorite-venue-list .button-danger')).toBeDisabled()
+  removedFromProfile()
   await expect(page.getByText('Пока нет избранных заведений. Добавляйте их из каталога или карточки заведения.')).toBeVisible()
 
   api.setFavoriteVenueIds(123456789, [1])
@@ -10742,14 +10750,34 @@ test('guest favorite venues stay consistent across catalog venue detail and acco
 
 test('guest favorite mutation rolls back and shows safe error', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
-  await mockGuestApi(page, { favoriteMutationDelayMs: 150, favoriteMutationFailureOnce: true })
+  const api = await mockGuestApi(page, { favoriteMutationFailureOnce: true })
+  const failed = api.deferNextFavoriteMutation(1, 'POST')
 
   await page.goto(`?mode=guest#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   await page.locator('.catalog-item .favorite-toggle').click()
   await expect(page.locator('.catalog-item .favorite-toggle')).toBeDisabled()
+  failed()
   await expect(page.locator('.catalog-item .favorite-toggle')).toBeEnabled()
   await expect(page.locator('.catalog-item .favorite-toggle')).toHaveAttribute('aria-pressed', 'false')
   await expect(page.getByText('Не удалось изменить избранное.')).toBeVisible()
+})
+
+test('guest favorites hide the previous account on resume without mutating favorites', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockGuestApi(page, { isolateFavoriteUsers: true })
+  api.setFavoriteVenueIds(123456789, [1])
+  await page.goto('?mode=guest#/account/favorites')
+  await expect(page.getByRole('heading', { name: 'Микс' })).toBeVisible()
+  await page.evaluate(initData => {
+    const app = (window as any).Telegram.WebApp
+    app.initData = initData
+    app.initDataUnsafe.user.id = 987654321
+    window.dispatchEvent(new Event('focus'))
+  }, otherMockInitData)
+  await expect(page.getByRole('heading', { name: 'Микс' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Удалить из избранного' })).toHaveCount(0)
+  expect(api.getFavoriteVenueIds(123456789)).toEqual([1])
+  expect(api.getFavoriteVenueIds(987654321)).toEqual([])
 })
 
 test('guest favorite venues are isolated between accounts', async ({ page }) => {
@@ -11742,7 +11770,38 @@ test('guest history shows completed visits and safe closed order detail', async 
   await expect(missingDetailVisit).toBeVisible()
 })
 
-test('guest repeats eligible history lines into the current cart only after confirmation', async ({ page }) => {
+async function openRepeatOrder(page: Page) {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const plan = {
+    eligibleLines: [
+      {
+        itemId: 200,
+        itemName: 'Double Apple',
+        quantity: 2,
+        selectedOption: {
+          optionId: 301,
+          name: 'Ягодный',
+          currentPriceDelta: { amountMinor: 25000, currency: 'RUB' }
+        },
+        preferenceNote: 'покрепче',
+        currentItemPrice: { amountMinor: 150000, currency: 'RUB' },
+        currentUnitPrice: { amountMinor: 175000, currency: 'RUB' },
+        currentLineTotal: { amountMinor: 350000, currency: 'RUB' }
+      }
+    ],
+    skippedLines: [
+      {
+        itemName: 'Вода',
+        quantity: 1,
+        selectedOptionName: null,
+        reason: 'ITEM_UNAVAILABLE',
+        message: 'Позиция больше недоступна.'
+      }
+    ],
+    currentTotal: { amountMinor: 350000, currency: 'RUB' },
+    sourceOrderId: 904,
+    venueId: 1
+  }
   await installTelegramWebApp(page, 123456789)
   const api = await mockGuestApi(page, {
     menuCategories: [
@@ -11820,36 +11879,7 @@ test('guest repeats eligible history lines into the current cart only after conf
       },
       repeatPlans: {
         21: {
-          904: {
-            eligibleLines: [
-              {
-                itemId: 200,
-                itemName: 'Double Apple',
-                quantity: 2,
-                selectedOption: {
-                  optionId: 301,
-                  name: 'Ягодный',
-                  currentPriceDelta: { amountMinor: 25000, currency: 'RUB' }
-                },
-                preferenceNote: 'покрепче',
-                currentItemPrice: { amountMinor: 150000, currency: 'RUB' },
-                currentUnitPrice: { amountMinor: 175000, currency: 'RUB' },
-                currentLineTotal: { amountMinor: 350000, currency: 'RUB' }
-              }
-            ],
-            skippedLines: [
-              {
-                itemName: 'Вода',
-                quantity: 1,
-                selectedOptionName: null,
-                reason: 'ITEM_UNAVAILABLE',
-                message: 'Позиция больше недоступна.'
-              }
-            ],
-            currentTotal: { amountMinor: 350000, currency: 'RUB' },
-            sourceOrderId: 904,
-            venueId: 1
-          }
+          904: plan
         }
       }
     }
@@ -11862,6 +11892,83 @@ test('guest repeats eligible history lines into the current cart only after conf
   await page.getByRole('button', { name: 'История' }).click()
   await page.getByRole('button', { name: 'Подробнее' }).click()
 
+  return { api, plan }
+}
+
+test('guest repeat rechecks current prices and availability before adding to cart', async ({ page }, info) => {
+  const { api, plan } = await openRepeatOrder(page)
+  await page.getByRole('button', { name: 'Повторить заказ' }).click()
+  const card = page.locator('.visit-repeat-card')
+  await expect(card.locator('.visit-repeat-total')).toContainText(/3\s500/)
+  const line = plan.eligibleLines[0]
+  line.currentItemPrice.amountMinor = 155000
+  line.currentUnitPrice.amountMinor = 180000
+  line.currentLineTotal.amountMinor = plan.currentTotal.amountMinor = 360000
+  const add = card.getByRole('button', { name: 'Добавить в корзину' })
+  await add.click()
+  await expect(card).toContainText('Цены или доступность изменились')
+  await expect(card.locator('.visit-repeat-total')).toContainText(/3\s600/)
+  await expect(card.getByRole('button', { name: 'Перейти в корзину' })).toBeHidden()
+  await card.evaluate(node => node.scrollIntoView({ block: 'center' }))
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: info.outputPath('repeat-price.png'), scale: 'css' })
+  plan.eligibleLines = []
+  plan.currentTotal.amountMinor = 0
+  plan.skippedLines.push({ ...plan.skippedLines[0], itemName: line.itemName, quantity: line.quantity })
+  await add.click()
+  await expect(card).toContainText('Сейчас ни одну позицию из этого заказа повторить нельзя.')
+  await expect(add).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Корзина \([1-9]/ })).toHaveCount(0)
+  expect(api.getRepeatPlanRequests()).toHaveLength(3)
+  expect(api.getAddBatchRequests()).toEqual([])
+})
+
+test('guest repeat requires a writable bill and never defaults to a shared bill', async ({ page }) => {
+  const { api } = await openRepeatOrder(page)
+  const bill = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
+  const repeat = page.getByRole('button', { name: 'Повторить заказ' })
+  api.setTabs([{ ...bill, canAddItems: false }])
+  await repeat.click()
+  const card = page.locator('.visit-repeat-card')
+  await expect(card).toContainText('Выберите доступный счёт')
+  api.setTabs([{ ...bill, type: 'SHARED', id: 89 }])
+  await repeat.click()
+  await expect(repeat).toBeEnabled()
+  await expect(card).toContainText('Выберите доступный счёт')
+  expect(api.getRepeatPlanRequests()).toHaveLength(0)
+  api.setTabs([bill])
+  await repeat.click()
+  await expect(card.locator('.visit-repeat-total')).toBeVisible()
+  api.setTabs([{ ...bill, canAddItems: false }, { ...bill, id: 89, type: 'SHARED' }])
+  await card.getByRole('button', { name: 'Добавить в корзину' }).click()
+  await expect(card).toContainText('Выберите доступный счёт')
+  await expect(card.getByRole('button', { name: 'Перейти в корзину' })).toBeHidden()
+  expect(api.getRepeatPlanRequests()).toHaveLength(1)
+  expect(api.getAddBatchRequests()).toEqual([])
+})
+
+test('guest repeat drops a confirmation arriving after the guest changes', async ({ page }) => {
+  const { api } = await openRepeatOrder(page)
+  await page.getByRole('button', { name: 'Повторить заказ' }).click()
+  const card = page.locator('.visit-repeat-card')
+  await expect(card.locator('.visit-repeat-total')).toBeVisible()
+  await page.route('**/api/guest/visits/21/repeat-plan', async route => {
+    await page.evaluate(initData => {
+      const webApp = (window as any).Telegram.WebApp
+      webApp.initData = initData
+      webApp.initDataUnsafe.user.id = 987654321
+    }, otherMockInitData)
+    await route.fallback()
+  })
+  await card.getByRole('button', { name: 'Добавить в корзину' }).click()
+  await expect(page.getByText('Откройте историю заново для текущего аккаунта.')).toBeVisible()
+  await expect(page.getByText(/Double Apple/)).toHaveCount(0)
+  expect(api.getRepeatPlanRequests()).toHaveLength(2)
+  expect(api.getAddBatchRequests()).toEqual([])
+})
+
+test('guest repeats eligible history lines into the current cart only after confirmation', async ({ page }) => {
+  const { api } = await openRepeatOrder(page)
   const repeatButton = page.getByRole('button', { name: 'Повторить заказ' })
   await expect(repeatButton).toBeVisible()
   await repeatButton.evaluate((button: HTMLButtonElement) => {
@@ -11885,6 +11992,7 @@ test('guest repeats eligible history lines into the current cart only after conf
   await addButton.click()
   await addButton.click({ force: true })
   await expect(page.getByText('Доступные позиции добавлены в корзину.')).toBeVisible()
+  expect(api.getRepeatPlanRequests()).toHaveLength(2)
   expect(api.getAddBatchRequests()).toHaveLength(0)
 
   await page.getByRole('button', { name: 'Перейти в корзину' }).click()
