@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 import production_host as host
 from production_profile import (BILLING_CORRECTIONS_SCHEMA, MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA,
-                                OPERATIONAL_ORDERS_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS,
+                                OPERATIONAL_ORDERS_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS, SPLIT_BILLS_SCHEMA,
                                 VENUE_BRANDING_SCHEMA, Refused, check_media, require, schema_contracts, verified_database)
 
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -41,6 +41,7 @@ MEDIA_INVENTORIES = {
     # V151 adds financial state with no new media keys or repair writers.
     BILLING_CORRECTIONS_SCHEMA: MediaInventory(None, ()),
     OPERATIONAL_ORDERS_SCHEMA: MediaInventory(None, ()),
+    SPLIT_BILLS_SCHEMA: MediaInventory(None, ()),
 }
 
 

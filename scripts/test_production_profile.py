@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import subprocess
+import sys
 import os
 from pathlib import Path
 import tempfile
@@ -387,6 +388,63 @@ class ProductionProfileTest(unittest.TestCase):
         broken[-1] = dict(broken[-1], checksum=0)
         with self.assertRaisesRegex(p.Refused, "Flyway"):
             p.check_history(json.dumps(broken), range(151, 156))
+
+    def test_split_bills_requires_exact_v155_predecessor_and_full_v156_before_serving(self):
+        old = json.loads(p.render(self.values, self.release))
+        old.update({"x-hookah-schema": 155, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[155],
+                    "x-hookah-transition": {"from": p.CUMULATIVE_TARGET, "to": p.release_identity(old)}})
+        self.path.write_text(json.dumps(old))
+        newer = dict(self.release, revision="4"*40,
+                     image="ghcr.io/koteev-m/hookah_bot/backend@sha256:" + "4"*64)
+        new = json.loads(p.render(self.values, newer))
+        new.update({"x-hookah-schema": 156, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[156],
+                    "x-hookah-transition": {"from": p.release_identity(old), "to": p.release_identity(new)}})
+        target = self.folder / "target"
+        target.write_text(json.dumps(new))
+        p.confirm_transition(self.path, target.read_bytes(), offline=True)
+        with self.assertRaisesRegex(p.Refused, "offline cutover"):
+            p.confirm_transition(self.path, target.read_bytes())
+        for pair in ((151, 156), (154, 156), (155, 157), (156, 155), (156, 156)):
+            with self.subTest(pair=pair), self.assertRaises(p.Refused):
+                p.strict_transition(*pair)
+        with self.assertRaisesRegex(p.Refused, "unapproved plan schema"):
+            p.plan_schema(new | {"x-hookah-sql-manifest": p.RESTORE_MANIFESTS[155]})
+        successor = copy.deepcopy(old)
+        successor.update({"x-hookah-schema": 156, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[156],
+                          "x-hookah-transition": {"from": p.release_identity(new), "to": p.release_identity(old)}})
+        p.confirm_transition(target, json.dumps(successor).encode())
+        successor["services"]["backend"]["environment"]["TELEGRAM_BOT_ENABLED"] = "true"
+        with self.assertRaisesRegex(p.Refused, "only the backend"):
+            p.confirm_transition(target, json.dumps(successor).encode())
+
+        rows = p.source_manifest(restore_schema=156)
+        self.assertEqual(rows[:-1], p.source_manifest(restore_schema=155))
+        self.assertEqual(rows[-1], dict(version=156, script="V156__split_bill_accounts.sql", checksum=-407369911,
+                         sha256="85550462278f9fd79e1121155891862ea302337f81a5f3c7ce6ccb1c2dc00834"))
+        history = [dict(row, success=True) for row in p.history_for(rows)]
+        subprocess.run([sys.executable, "-B", p.__file__, "history", "--schema", "156"],
+                       input=json.dumps(history), text=True, check=True)
+        for field in (dict(checksum=0), dict(script="other.sql"), dict(success=False)):
+            with self.subTest(field=field), self.assertRaises(p.Refused):
+                p.check_history(json.dumps(history[:-1] + [history[-1] | field]), [156])
+        with self.assertRaisesRegex(p.Refused, "Flyway"):
+            p.check_history(json.dumps(history[:-1]), [156])
+        self.assertEqual(p.schema_contracts(156), ("billing-corrections-schema.sql",
+                         "operational-orders-schema.sql", "split-bills-schema.sql"))
+        with patch.object(p, "cluster_identity", return_value={"container": "test"}), patch.object(p, "pg_query") as query:
+            query.side_effect = [json.dumps(history[:-1]), "t", "t"]
+            p.database_identity(target, self.path)
+            query.side_effect = [json.dumps(history), "t", "t", "f"]
+            with self.assertRaisesRegex(p.Refused, "split-bills-schema"):
+                p.database_identity(target)
+            query.side_effect = [json.dumps(history), "t", "t", "t"]
+            p.database_identity(target)
+        transition = p.strict_transition(155, 156)
+        self.assertEqual(transition.inventory_sql, "split-bills-inventory.sql")
+        self.assertEqual(transition.pristine_sql, "split-bills-pristine.sql")
+        for table in ("order_tab_settlement_locks", "split_bill_tab_requests"):
+            self.assertIn(table, (p.PROFILE / transition.pristine_sql).read_text())
+            self.assertNotIn(table, p.recovery_admission_sql(156))
 
     def test_rejects_green_ci_for_other_branch_without_downloading(self):
         run = {"id": 10, "repository": {"full_name": p.REPO}, "head_repository": {"full_name": p.REPO},

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from production_profile import BILLING_CORRECTIONS_SCHEMA, MENU_ITEM_PHOTO_SCHEMA, PROFILE, VENUE_BRANDING_SCHEMA, Refused, check_history, plan_schema
+from production_profile import MENU_ITEM_PHOTO_SCHEMA, PROFILE, VENUE_BRANDING_SCHEMA, Refused, check_history, plan_schema
 sys.path.insert(0, str(PROFILE))
 import media_backup as media
 import restore_test as recovery
@@ -35,7 +35,7 @@ class ProductionMediaBackupTest(unittest.TestCase):
     def test_future_media_contract_is_schema_scoped_and_preserves_old_inventory(self):
         key = "venue-branding/12345678-0000-0000-0000-000000000001.png"
         row = [key, 10, "a" * 64, "b" * 64, True]
-        future = BILLING_CORRECTIONS_SCHEMA + 1
+        future = max(media.RESTORABLE_SCHEMAS) + 1
         contract = media.MediaInventory(media.BRANDING_INVENTORY, ((rf"venue-branding/{media.UUID}\.png", 10),))
         with patch.object(media, "RESTORABLE_SCHEMAS", (*media.RESTORABLE_SCHEMAS, future)), \
                 self.assertRaisesRegex(Refused, "explicit media inventory"):
@@ -151,8 +151,9 @@ class ProductionMediaBackupTest(unittest.TestCase):
     def test_restore_manifests_and_queries_do_not_grant_production_admission(self):
         from production_profile import history_for, recovery_admission_sql, source_manifest
 
+        self.assertTrue({148, 149, 150, 151, 155, 156}.issubset(media.RESTORABLE_SCHEMAS))
         for schema, rows in ((147, source_manifest()), *((n, source_manifest(restore_schema=n))
-                             for n in (148, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA, 155))):
+                             for n in media.RESTORABLE_SCHEMAS if n > 147)):
             with self.subTest(schema=schema):
                 raw = [dict(row, success=True) for row in history_for(rows)]
                 check_history(json.dumps(raw), [schema])
@@ -167,9 +168,19 @@ class ProductionMediaBackupTest(unittest.TestCase):
                     with self.assertRaises(Refused):
                         plan_schema({"x-hookah-schema": schema})
 
-    def test_v151_and_v155_have_no_new_media_keys_or_repair_tables(self):
+    def test_split_bill_sql_is_bound_to_the_qualified_restore_tools(self):
+        root = PROFILE.parents[1]
+        approved = media.recovery_tools(root)
+        original = Path.read_bytes
+        for part in ("inventory", "pristine", "schema"):
+            changed = PROFILE / f"split-bills-{part}.sql"
+            with self.subTest(part=part), patch.object(
+                    Path, "read_bytes", lambda path: original(path) + (b"\n" if path == changed else b"")):
+                self.assertNotEqual(media.recovery_tools(root), approved)
+
+    def test_financial_and_order_migrations_have_no_new_media_keys_or_repair_tables(self):
         flatten = lambda n: tuple(table for contract in media.media_inventories(n) for table in contract.repair_tables)
-        for schema in (151, 155):
+        for schema in (151, 155, 156):
             with self.subTest(schema=schema):
                 self.assertEqual(media.inventory_sql(150), media.inventory_sql(schema))
                 self.assertEqual(media.branding_inventory_sql(150), media.branding_inventory_sql(schema))

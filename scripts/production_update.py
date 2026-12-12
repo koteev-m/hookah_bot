@@ -141,14 +141,19 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
             tooling.append(path)
             continue
         raise Refused("strict procedure required: changes outside ordinary application scope")
-    if migrating and PRODUCTION_CONTROLLER_PATHS.intersection(tooling):
+    controller_paths = PRODUCTION_CONTROLLER_PATHS
+    if strict_pair == profile.SPLIT_BILLS_TRANSITION:
+        # V155 images preceding #345 also pick up its media registry. Only the
+        # separately enrolled, restore-qualified operator supplies the V156 extension.
+        controller_paths = controller_paths | {"deploy/production/media_backup.py", "scripts/test_production_media_backup.py"}
+    if migrating and controller_paths.intersection(tooling):
         # A separately qualified strict controller may follow the already approved application image.
         # Only these files (outside the application's build) may differ in a descendant operator checkout.
         relation = subprocess.run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", new, operator_sha],
                                   cwd=ROOT)
         require(relation.returncode in (0, 1), "cannot establish candidate/operator ancestry")
         if relation.returncode == 0:
-            tooling = [path for path in tooling if path not in PRODUCTION_CONTROLLER_PATHS]
+            tooling = [path for path in tooling if path not in controller_paths]
     if tooling:
         result = subprocess.run(["git", "--no-optional-locks", "diff", "--no-ext-diff", "--quiet",
                                  operator_sha, new, "--", *[":(literal)" + path for path in tooling]], cwd=ROOT)
@@ -770,11 +775,12 @@ class ParticipationCutover(Update):
             require(not self.args.accept_jvm, "start maintenance before accepting it")
             self.prepare()
         self.plans()
-        strict_v155 = (self.source_schema, self.target_schema) == profile.OPERATIONAL_ORDERS_TRANSITION
-        if strict_v155 and self.record["phase"] in ("closing", "cold-backup", "replacement", "migration"):
+        contract = profile.STRICT_TRANSITIONS.get((self.source_schema, self.target_schema))
+        opening_clearance = contract is not None and contract.opening_clearance
+        if opening_clearance and self.record["phase"] in ("closing", "cold-backup", "replacement", "migration"):
             require(not self.args.accept_jvm, "complete closed technical acceptance before accepting a JVM")
         if self.record["phase"] == "closing":
-            if self.enable_venue_branding or strict_v155:
+            if self.enable_venue_branding or opening_clearance:
                 require(not self.args.accept_jvm, "complete closed technical acceptance before accepting a JVM")
                 if not fresh and os.path.lexists(profile.GATE):
                     # A lost result may leave OLD serving, even if its timer was already stopped.
@@ -827,7 +833,7 @@ class ParticipationCutover(Update):
                 return "acceptance"
             cid = self.record["target_id"]
             require(traffic.state(self.old, self.new, cid) == "NEW running", "accepted target changed")
-            if strict_v155:
+            if opening_clearance:
                 require(ask("allow-opening", instance=instance) is True, "Mac did not authorize opening")
             try:
                 self.arm_backups()
@@ -1067,7 +1073,9 @@ def handle_request(message, config, args, port, release):
                     "isolated cold restore proof mismatch")
             return result
     if message["kind"] == "allow-opening":
-        require(getattr(args, "strict_transition", None) == "151:155"
+        guarded = {f"{source}:{target}" for (source, target), contract in profile.STRICT_TRANSITIONS.items()
+                   if contract.opening_clearance}
+        require(getattr(args, "strict_transition", None) in guarded
                 and args.accept_jvm and args.accept_jvm == message["instance"], "unexpected opening request")
         state = Path(config["receipts"])
         receipts = (state, state / points.ON_DEMAND) if getattr(args, "on_demand_point", None) else (state,)
