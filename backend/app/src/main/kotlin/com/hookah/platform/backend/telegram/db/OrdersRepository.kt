@@ -27,10 +27,13 @@ import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepositor
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingShiftOpening
+import com.hookah.platform.backend.miniapp.venue.accounting.isSplitAccount
+import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBill
 import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
 import com.hookah.platform.backend.miniapp.venue.seating.authorizeSeating
 import com.hookah.platform.backend.miniapp.venue.seating.conflict
 import com.hookah.platform.backend.miniapp.venue.seating.insert
+import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingContext
 import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingVenue
 import com.hookah.platform.backend.miniapp.venue.seating.longOrNull
 import com.hookah.platform.backend.miniapp.venue.seating.rows
@@ -568,9 +571,10 @@ class OrdersRepository(
                       OR gbi.user_id IS NOT NULL
                       OR EXISTS (
                           SELECT 1
-                          FROM tab_member tm
+                          FROM tab_member tm JOIN tab t ON t.id=tm.tab_id
                           WHERE tm.tab_id = ob.tab_id
                             AND tm.user_id = ?
+                            AND t.type IN ('PERSONAL','SHARED')
                       )
                   )
                 LIMIT 1
@@ -821,7 +825,8 @@ class OrdersRepository(
                           )
                           AND (
                               (t.status = 'ACTIVE' AND tm.user_id IS NOT NULL
-                               AND (t.type = 'SHARED' OR t.owner_user_id = actor.telegram_user_id))
+                               AND (t.type = 'SHARED' OR
+                                    (t.type = 'PERSONAL' AND t.owner_user_id = actor.telegram_user_id)))
                               OR (ob.tab_id IS NULL AND (
                                   ob.author_user_id = actor.telegram_user_id
                                   OR EXISTS (
@@ -1097,6 +1102,10 @@ class OrdersRepository(
         guestComment: String,
         tabId: Long? = null,
     ): Long? {
+        connection.requireWritableBill(orderId, null)
+        if (tabId != null && connection.isSplitAccount(tabId)) {
+            throw InvalidInputException("Для этого счёта отправьте позиции через Mini App.")
+        }
         val isH2 = connection.metaData.databaseProductName.contains("H2", ignoreCase = true)
         val returningClause = if (isH2) "" else " RETURNING id"
         val generatedKeys = if (isH2) Statement.RETURN_GENERATED_KEYS else Statement.NO_GENERATED_KEYS
@@ -2003,6 +2012,7 @@ class OrdersRepository(
              AND t.venue_id = ts.venue_id
              AND t.table_session_id = ts.id
              AND t.status = 'ACTIVE'
+             AND t.type IN ('PERSONAL','SHARED')
             JOIN tab_member tm
               ON tm.tab_id = t.id
              AND tm.user_id = ?
@@ -2103,6 +2113,7 @@ class OrdersRepository(
         requestId: String,
         items: List<OrderBatchItemInput>,
         audit: AuditLogRepository,
+        tabId: Long?,
         stageBatch: (Long, Long) -> Unit,
     ): Pair<Long, Long> {
         if (requestId.length !in 1..64 || requestId.isBlank() ||
@@ -2113,6 +2124,9 @@ class OrdersRepository(
         ) {
             throw InvalidInputException("Проверьте состав и количество позиций.")
         }
+        if (tabId != null && (tabId <= 0 || items.any { !it.preferenceNote.isNullOrBlank() })) {
+            throw InvalidInputException("Проверьте счёт и уберите заметки из позиций, доступных гостю.")
+        }
         lockSeatingVenue(connection, venueId)
         authorizeSeating(connection, venueId, actor)
         if (connection.rows("SELECT id FROM venues WHERE id=? AND status <> 'DELETED'", venueId) {
@@ -2121,7 +2135,8 @@ class OrdersRepository(
         ) {
             throw ForbiddenException()
         }
-        val fingerprint = sha256(Json.encodeToString(items))
+        val itemPayload = Json.encodeToString(items)
+        val fingerprint = sha256(if (tabId == null) itemPayload else "tab:$tabId:$itemPayload")
         val prior =
             connection.rows(
                 """
@@ -2150,6 +2165,25 @@ class OrdersRepository(
             ) { it.longOrNull("table_id") to it.longOrNull("table_session_id") }.singleOrNull()
                 ?: throw NotFoundException()
         val (tableId, sessionId) = location
+        if (tabId != null) {
+            if (sessionId == null || tableId == null) throw NotFoundException()
+            lockSeatingContext(connection, sessionId)
+            val eligibleTab =
+                connection.rows(
+                    """
+                    SELECT t.id FROM tab t JOIN table_sessions s ON s.id=t.table_session_id
+                    WHERE t.id=? AND t.venue_id=? AND t.table_session_id=? AND t.status='ACTIVE'
+                      AND (t.type IN ('SHARED','ANONYMOUS') OR (t.type='PERSONAL' AND t.owner_user_id IS NOT NULL))
+                      AND s.venue_id=t.venue_id AND s.table_id=? AND s.status='ACTIVE'
+                      AND s.ended_at IS NULL AND s.expires_at > CURRENT_TIMESTAMP
+                    """.trimIndent(),
+                    tabId,
+                    venueId,
+                    sessionId,
+                    tableId,
+                ) { it.getLong(1) }.singleOrNull()
+            if (eligibleTab == null) throw NotFoundException()
+        }
         val attached =
             connection.rows(
                 "SELECT id FROM orders WHERE venue_id=? AND operational_visit_id=? AND status='ACTIVE' FOR UPDATE",
@@ -2157,6 +2191,14 @@ class OrdersRepository(
                 visitId,
             ) { it.getLong(1) }.singleOrNull()
         val existingOrder = attached ?: sessionId?.let { findActiveOrderForUpdate(connection, it) }
+        if (tabId != null && existingOrder != null &&
+            connection.rows(
+                "SELECT id FROM orders WHERE id=? AND venue_id=? AND table_session_id=?",
+                existingOrder, venueId, sessionId,
+            ) { it.getLong(1) }.isEmpty()
+        ) {
+            conflict("Счёт не связан с текущим заказом посещения.")
+        }
         lockGuestOrderMenuSelections(connection, items)
         validateCartMenuSelections(connection, venueId, items)
         val catalogue = loadCheckoutMenuItems(connection, venueId, items.map { it.itemId }.toSet())
@@ -2176,13 +2218,15 @@ class OrdersRepository(
                 AccountingShiftOpening(clock).open(connection, venueId, actor, "DIGITAL_ORDER")
                 insertActiveOrder(connection, venueId, tableId, sessionId, seatingZone(connection, venueId), visitId)
             }
+        connection.requireWritableBill(orderId, tabId)
         val batchId =
             connection.insert(
                 """
-                INSERT INTO order_batches (order_id, source, status, status_history_complete)
-                VALUES (?, 'STAFF', 'NEW', TRUE)
+                INSERT INTO order_batches (order_id, tab_id, source, status, status_history_complete)
+                VALUES (?, ?, 'STAFF', 'NEW', TRUE)
                 """.trimIndent(),
                 orderId,
+                tabId,
             )
         insertBatchItems(connection, batchId, items, catalogue, options)
         connection.write(
@@ -2203,6 +2247,7 @@ class OrdersRepository(
                 put("venueId", venueId)
                 put("orderId", orderId)
                 put("visitId", visitId)
+                if (tabId != null) put("tabId", tabId)
             },
         )
         stageBatch(orderId, batchId)
@@ -2325,6 +2370,7 @@ class OrdersRepository(
         tabId: Long,
         comment: String?,
     ): Long {
+        connection.requireWritableBill(orderId, tabId)
         val sql =
             """
             INSERT INTO order_batches (order_id, tab_id, author_user_id, source, status, guest_comment, status_history_complete)
@@ -2824,6 +2870,9 @@ class OrdersRepository(
                                     return@use null
                                 }
                                 checkActiveParticipation(connection, userId, tableSessionId, expectedVisitGeneration)
+                                findActiveOrderId(connection, tableSessionId)?.let { orderId ->
+                                    connection.requireWritableBill(orderId, tabId)
+                                }
                             }
                             validateCartMenuSelections(connection, venueId, items)
                             val checkoutMenuItems = loadCheckoutMenuItems(connection, venueId, itemIds)

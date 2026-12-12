@@ -16,6 +16,7 @@ internal fun OrderDetail.toAccountingSale(closed: Boolean): AccountingSale {
     val bill = toOrderBillSnapshot()
     val items = batches.flatMap { it.items }.associateBy { it.batchItemId }
     val batchById = batches.associateBy { it.batchId }
+    val chargeTabById = serviceCharges.associate { it.id to it.tabId }
     val lines =
         bill.activeItems.map { item ->
             val original = items.getValue(item.batchItemId)
@@ -39,6 +40,7 @@ internal fun OrderDetail.toAccountingSale(closed: Boolean): AccountingSale {
                     qty = charge.qty,
                     unitPriceMinor = charge.unitPriceMinor,
                     source = "SERVICE_CHARGE",
+                    tabId = chargeTabById[charge.id],
                 )
             }
     val sources = batches.map { it.source }.distinct()

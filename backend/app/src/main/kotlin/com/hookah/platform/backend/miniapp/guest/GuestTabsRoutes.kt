@@ -17,7 +17,10 @@ import com.hookah.platform.backend.miniapp.guest.db.CreateInviteResult
 import com.hookah.platform.backend.miniapp.guest.db.GuestTableContextLifecycleRepository
 import com.hookah.platform.backend.miniapp.guest.db.GuestTabsRepository
 import com.hookah.platform.backend.miniapp.guest.db.GuestVenueRepository
+import com.hookah.platform.backend.miniapp.guest.db.SplitBillTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionContext
+import com.hookah.platform.backend.miniapp.guest.db.createSplitBillTab
+import com.hookah.platform.backend.miniapp.guest.db.requireSeatedBillSession
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import io.ktor.server.application.call
@@ -115,9 +118,23 @@ fun Route.guestTabsRoutes(
     post("/tabs/shared") {
         val request = call.receive<CreateSharedTabRequest>()
         val userId = call.requireUserId()
+        val creation = request.requestId?.let { SplitBillTabRequest.parse(it, request.label) }
+        if (request.label != null && creation == null) throw InvalidInputException("Не указан ключ операции.")
         val tab =
             mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
-                guestTabsRepository.createSharedTab(connection, session.venueId, session.id, userId)
+                if (creation == null) {
+                    guestTabsRepository.createSharedTab(connection, session.venueId, session.id, userId)
+                } else {
+                    connection.requireSeatedBillSession(session.venueId, session.id)
+                    connection.createSplitBillTab(
+                        session.venueId,
+                        session.id,
+                        userId,
+                        requiredVisitGeneration(session.id, request.expectedVisitGeneration),
+                        "SHARED",
+                        creation,
+                    )
+                }
             }
         call.respond(GuestTabResponse(tab.toDto()))
     }
@@ -225,4 +242,6 @@ private fun com.hookah.platform.backend.miniapp.guest.db.GuestTabModel.toDto(): 
         type = type,
         ownerUserId = ownerUserId,
         status = status,
+        label = label,
+        canAddItems = canAddItems,
     )

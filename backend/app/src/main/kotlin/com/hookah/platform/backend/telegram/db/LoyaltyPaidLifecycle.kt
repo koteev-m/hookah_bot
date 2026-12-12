@@ -47,6 +47,7 @@ internal class LoyaltyPaidLifecycle(private val audit: TransactionalAuditLogWrit
     private data class Purchase(
         val item: Long,
         val batch: Long,
+        val tab: Long?,
         val menuItem: Long,
         val guest: Long,
         val qty: Int,
@@ -322,7 +323,9 @@ internal class LoyaltyPaidLifecycle(private val audit: TransactionalAuditLogWrit
             order,
             venue,
         ) { Json.decodeFromString<AccountingSale>(it.getString(1)) }.singleOrNull()?.let {
-            onSale(c, venue, it, "sale:${it.id}:v:${it.version}", actor)
+            // Split eligibility is reconciled by the exact settlement command. An unrelated
+            // order transition must not re-evaluate previously paid tabs under changing terms.
+            if (it.tabSettlements.isEmpty()) onSale(c, venue, it, "sale:${it.id}:v:${it.version}", actor)
         }
     }
 
@@ -332,32 +335,52 @@ internal class LoyaltyPaidLifecycle(private val audit: TransactionalAuditLogWrit
         sale: AccountingSale,
         fact: String,
         actor: Long,
+        tabId: Long? = null,
     ): LoyaltyAccrualResult {
         check(!c.autoCommit)
         val order = sale.orderId ?: return LoyaltyAccrualResult(0, 0, 0, 0)
         if (sale.id != "order:$order") return LoyaltyAccrualResult(order, 0, 0, 0)
+        val split = sale.tabSettlements.isNotEmpty()
+        val settlement =
+            if (split) {
+                sale.tabSettlements.singleOrNull { it.tabId == tabId } ?: throw ForbiddenException()
+            } else {
+                if (tabId != null) throw ForbiddenException()
+                null
+            }
         val state =
             c.lq(
                 "SELECT status FROM orders WHERE id = ? AND " +
-                    "venue_id = ? AND table_id IS NOT DISTINCT FROM ?",
-                order, venue, sale.tableId,
+                    "venue_id = ? AND (? OR table_id IS NOT DISTINCT FROM ?)",
+                order, venue, split, sale.tableId,
             ) {
                 it.getString(1)
             }.singleOrNull() ?: throw ForbiddenException()
         val closed = state == "CLOSED"
-        val paid =
-            closed &&
+        val legacyPaid =
+            !split && closed &&
                 sale.orderClosed &&
                 sale.cancelReason == null &&
                 sale.disputeReason == null &&
                 sale.issue == null &&
                 sale.payable > 0 && sale.paid == sale.payable && sale.payments.any { it.voidReason == null }
-        val candidates = if (paid) purchases(c, venue, order) else emptyList()
+        val paidLineIds =
+            if (settlement != null && settlement.closed && settlement.payableMinor > 0 &&
+                state in setOf("ACTIVE", "CLOSED") && sale.cancelReason == null &&
+                sale.payments.filter { it.voidReason == null && it.tabId == tabId }.sumOf { it.amountMinor } ==
+                settlement.payableMinor
+            ) {
+                settlement.lineIds.toSet()
+            } else {
+                emptySet()
+            }
+        val candidates = if (legacyPaid || paidLineIds.isNotEmpty()) purchases(c, venue, order, split) else emptyList()
         val desired =
-            candidates.flatMap { p ->
+            candidates.filter { !split || (it.tab == tabId && "item:${it.item}" in paidLineIds) }.flatMap { p ->
                 val line =
                     sale.lines.singleOrNull {
                         it.id == "item:${p.item}" &&
+                            (!split || it.tabId == p.tab) &&
                             it.menuItemId == p.menuItem &&
                             it.qty == p.qty &&
                             it.unitPriceMinor == p.price
@@ -385,9 +408,12 @@ internal class LoyaltyPaidLifecycle(private val audit: TransactionalAuditLogWrit
             }.toMap()
         val existing =
             c.lq(
-                "SELECT id, order_batch_item_id, unit_index, active FROM loyalty_paid_units " +
-                    "WHERE order_id = ? ORDER BY id",
+                "SELECT u.id, u.order_batch_item_id, u.unit_index, u.active FROM loyalty_paid_units u " +
+                    "WHERE u.order_id = ? AND (? OR EXISTS (SELECT 1 FROM order_batches b " +
+                    "WHERE b.id = u.batch_id AND b.order_id = u.order_id AND b.tab_id = ?)) ORDER BY u.id",
                 order,
+                !split,
+                tabId,
             ) {
                 Triple(it.getLong(1), it.getLong(2) to it.getInt(3), it.getBoolean(4))
             }
@@ -515,6 +541,7 @@ internal class LoyaltyPaidLifecycle(private val audit: TransactionalAuditLogWrit
         c: Connection,
         venue: Long,
         order: Long,
+        split: Boolean,
     ): List<Purchase> =
         c.lq(
             "SELECT i.id, b.id, i.menu_item_id, i.qty, i.base_unit_price_minor_snapshot " +
@@ -522,7 +549,9 @@ internal class LoyaltyPaidLifecycle(private val audit: TransactionalAuditLogWrit
                 "i.loyalty_semantic_type_snapshot, COALESCE(g.user_id, CASE WHEN NOT EXISTS " +
                 "(SELECT 1 FROM venue_members m WHERE m.venue_id = o.venue_id " +
                 "AND m.user_id = b.author_user_id) THEN b.author_user_id END, CASE WHEN " +
-                "t.type = 'PERSONAL' THEN t.owner_user_id END) AS guest " +
+                "t.type = 'PERSONAL' THEN t.owner_user_id END) AS guest, " +
+                "t.id, t.type, t.owner_user_id, b.source, b.author_user_id, g.user_id, " +
+                "(t.venue_id = o.venue_id AND t.table_session_id = o.table_session_id) AS scoped_tab " +
                 "FROM orders o JOIN order_batches b ON b.order_id = o.id JOIN " +
                 "order_batch_items i ON i.order_batch_id = b.id " +
                 "JOIN menu_items mi ON mi.id = i.menu_item_id AND mi.venue_id = o.venue_id " +
@@ -542,13 +571,33 @@ internal class LoyaltyPaidLifecycle(private val audit: TransactionalAuditLogWrit
             Purchase(
                 it.getLong(1),
                 it.getLong(2),
+                it.getObject(8)?.let { _ -> it.getLong(8) },
                 it.getLong(3),
-                it.getObject(7)?.let { _ -> it.getLong(7) } ?: 0,
+                if (split) splitPurchaseGuest(it) else it.getLong(7),
                 it.getInt(4),
                 it.getLong(5),
                 it.getString(6),
             )
         }.filter { it.price > 0 }
+
+    private fun splitPurchaseGuest(row: ResultSet): Long {
+        if (!row.getBoolean(14)) return 0
+        val type = row.getString(9)
+        val owner = row.getLong(10)
+        val source = row.getString(11)
+        val author = row.getLong(12)
+        val checkoutGuest = row.getLong(13)
+        if (source == "STAFF") {
+            return if (type == "PERSONAL" && author == 0L && checkoutGuest == 0L) owner else 0
+        }
+        if (author > 0 && checkoutGuest > 0 && author != checkoutGuest) return 0
+        val guest = if (checkoutGuest > 0) checkoutGuest else author
+        return when (type) {
+            "PERSONAL" -> guest.takeIf { it == owner } ?: 0
+            "SHARED" -> guest
+            else -> 0
+        }
+    }
 
     private data class PaidUnitState(
         val cycle: String,

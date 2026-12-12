@@ -776,6 +776,7 @@ class LoyaltyRepository(
         sale: AccountingSale,
         fact: String,
         actor: Long,
+        tabId: Long? = null,
     ): LoyaltyAccrualResult {
         lockVenue(connection, venueId)
         val stored =
@@ -790,7 +791,7 @@ class LoyaltyRepository(
                 Json.decodeFromString<AccountingSale>(it.getString(1))
             }.singleOrNull()
         if (stored != sale) throw com.hookah.platform.backend.api.ForbiddenException()
-        return paid.onSale(connection, venueId, sale, fact, actor)
+        return paid.onSale(connection, venueId, sale, fact, actor, tabId)
     }
 
     fun confirmBatchDelivery(

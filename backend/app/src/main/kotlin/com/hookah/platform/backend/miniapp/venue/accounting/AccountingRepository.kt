@@ -86,11 +86,11 @@ class AccountingRepository(
             val events =
                 c.query(
                     """
-                    SELECT id, action, created_at, old_json, new_json
+                    SELECT id, action, created_at, old_json, new_json, tab_id
                     FROM venue_accounting_events
                     WHERE shift_id = ? AND sale_id = ? AND id < ?
                       AND action IN ('CREATE', 'EDIT', 'PAY', 'PAY_SPLIT', 'VOID_PAYMENT',
-                                     'CANCEL', 'DISPUTE', 'RESOLVE', 'RECONCILE_TEXT')
+                                     'CANCEL', 'DISPUTE', 'RESOLVE', 'RECONCILE_TEXT', 'FREEZE_TAB')
                     ORDER BY id DESC
                     LIMIT 21
                     """.trimIndent(),
@@ -104,6 +104,7 @@ class AccountingRepository(
                         it.getTimestamp(3).toInstant().toString(),
                         eventBalance(it.getString(4), saleId),
                         eventBalance(it.getString(5), saleId),
+                        (it.getObject(6) as? Number)?.toLong(),
                     )
                 }
             AccountingSaleHistory(events.take(20), events.getOrNull(19)?.id?.takeIf { events.size > 20 })
@@ -131,6 +132,11 @@ class AccountingRepository(
     ): AccountingReport =
         transaction(venueId, actor) { c, role ->
             if (!command.requestId.matches(Regex("[A-Za-z0-9-]{16,80}"))) invalid("Недопустимый ключ операции.")
+            if (command.tabId != null && command.action !in setOf("FREEZE_TAB", "PAY", "PAY_SPLIT", "VOID_PAYMENT") ||
+                command.tabId == null && (command.expectedTabVersion != null || command.expectedTabPayableMinor != null)
+            ) {
+                invalid("Проверьте команду расчёта и выбранный счёт.")
+            }
             if (command.reason != null && command.reason.length > 500) invalid("Причина должна быть до 500 символов.")
             if (command.lines.size > 100) invalid("В продаже может быть не более 100 позиций.")
             if (command.action == "CLOSE" && role == "STAFF") throw ForbiddenException()
@@ -266,151 +272,80 @@ class AccountingRepository(
                     it.id == command.saleId
                 } ?: throw NotFoundException()
             }
-        if (old != null && old.version != command.expectedVersion) {
+        if (command.tabId == null && old?.orderId?.let { c.usesSplitBillMode(it) } == true) {
+            conflict("Для раздельного расчёта выберите конкретный счёт.")
+        }
+        if (command.tabId == null && old != null && old.version != command.expectedVersion) {
             conflict(
                 "Запись уже изменена. Обновите отчёт перед исправлением или оплатой.",
             )
         }
-        if (old != null && command.action != "RECONCILE_TEXT" &&
+        if (command.tabId == null && old != null && command.action != "RECONCILE_TEXT" &&
             (!old.orderClosed || old.issue != null || old.sourceWarning != null)
         ) {
             conflict("Сначала завершите и проверьте исходный заказ. Его расчётная сумма ещё может измениться.")
         }
         val changed =
-            when (command.action) {
-                "RECONCILE_TEXT" -> reconcileText(c, report, checkNotNull(old), actor, command)
-                "CREATE" -> {
-                    val tableId =
-                        command.tableId ?: throw InvalidInputException(
-                            "Выберите стол.", buildJsonObject { put("field", "table") },
-                        )
-                    val label =
-                        c.query(
-                            "SELECT table_number FROM venue_tables WHERE id = ? AND venue_id = ? AND " +
-                                "is_active = TRUE",
-                            tableId, report.venueId,
-                        ) {
-                            "Стол ${it.getInt(1)}"
-                        }.singleOrNull() ?: throw NotFoundException(
-                            "Стол недоступен. Выберите другой стол.", buildJsonObject { put("field", "table") },
-                        )
-                    AccountingSale(
-                        id = "manual:${UUID.randomUUID()}",
-                        tableId = tableId,
-                        tableLabel = label,
-                        source = "MANUAL",
-                        createdAt = now().toInstant().toString(),
-                        lines = lines(c, report.venueId, command, null),
-                    )
-                }
-                "EDIT" -> {
-                    reason(command)
-                    val sale = checkNotNull(old)
-                    if (sale.textReconciliation != null) {
-                        conflict(
-                            "Исправьте подтверждённый итог через форму сверки заказа.",
+            if (command.tabId != null) {
+                changeTabSettlement(c, checkNotNull(old), command, report.venueId, command.tabId)
+            } else {
+                when (command.action) {
+                    "RECONCILE_TEXT" -> reconcileText(c, report, checkNotNull(old), actor, command)
+                    "CREATE" -> {
+                        val tableId =
+                            command.tableId ?: throw InvalidInputException(
+                                "Выберите стол.", buildJsonObject { put("field", "table") },
+                            )
+                        val label =
+                            c.query(
+                                "SELECT table_number FROM venue_tables WHERE id = ? AND venue_id = ? AND " +
+                                    "is_active = TRUE",
+                                tableId, report.venueId,
+                            ) {
+                                "Стол ${it.getInt(1)}"
+                            }.singleOrNull() ?: throw NotFoundException(
+                                "Стол недоступен. Выберите другой стол.", buildJsonObject { put("field", "table") },
+                            )
+                        AccountingSale(
+                            id = "manual:${UUID.randomUUID()}",
+                            tableId = tableId,
+                            tableLabel = label,
+                            source = "MANUAL",
+                            createdAt = now().toInstant().toString(),
+                            lines = lines(c, report.venueId, command, null),
                         )
                     }
-                    if (sale.cancelReason != null) {
-                        conflict(
-                            "Отменённая запись сохраняется в истории и не редактируется.",
-                        )
-                    }
-                    sale.copy(lines = lines(c, report.venueId, command, sale))
-                }
-                "PAY" -> {
-                    val sale = checkNotNull(old)
-                    if (sale.cancelReason != null) conflict("Нельзя оплатить отменённую запись.")
-                    if (command.paymentMethod !in setOf("CASH", "CARD", "TRANSFER")) {
-                        invalid(
-                            "Выберите наличные, карту или перевод.",
-                        )
-                    }
-                    val amount = command.amountMinor ?: invalid("Введите сумму оплаты.")
-                    if (amount <= 0 || amount > sale.payable - sale.paid) {
-                        conflict(
-                            "Сумма должна быть больше нуля и не превышать неоплаченный остаток.",
-                        )
-                    }
-                    sale.copy(
-                        payments =
-                            sale.payments +
-                                AccountingPayment(
-                                    command.requestId,
-                                    checkNotNull(command.paymentMethod),
-                                    amount,
-                                    now().toInstant().toString(),
-                                ),
-                    )
-                }
-                "PAY_SPLIT" -> {
-                    val sale = checkNotNull(old)
-                    if (sale.cancelReason != null) conflict("Нельзя оплатить отменённую запись.")
-                    if (command.amountMinor != null || command.paymentMethod != null) {
-                        invalid("Для комбинированной оплаты укажите только её составляющие.")
-                    }
-                    val components = command.paymentComponents
-                    if (components.size !in 2..3 || components.map { it.method }.distinct().size != components.size ||
-                        components.any {
-                            it.method !in setOf("CASH", "CARD", "TRANSFER") ||
-                                it.amountMinor <= 0 || it.amountMinor > MAX_SALE_MINOR
+                    "EDIT" -> {
+                        reason(command)
+                        val sale = checkNotNull(old)
+                        if (sale.textReconciliation != null) {
+                            conflict(
+                                "Исправьте подтверждённый итог через форму сверки заказа.",
+                            )
                         }
-                    ) {
-                        invalid("Укажите два или три разных способа с положительными суммами.")
-                    }
-                    val amount = components.sumOf { it.amountMinor }
-                    val remaining = sale.payable - sale.paid
-                    if (amount > remaining) conflict("Сумма оплаты превышает остаток.")
-                    if (amount < remaining && !command.acknowledgePartial) {
-                        invalid("Подтвердите частичную оплату и оставшийся неоплаченный остаток.")
-                    }
-                    val recordedAt = now().toInstant().toString()
-                    sale.copy(
-                        payments =
-                            sale.payments +
-                                components.map {
-                                    AccountingPayment(
-                                        "${command.requestId}:${it.method}", it.method, it.amountMinor, recordedAt,
-                                    )
-                                },
-                    )
-                }
-                "VOID_PAYMENT" -> {
-                    val sale = checkNotNull(old)
-                    val reason = reason(command)
-                    if (sale.payments.none {
-                            it.id == command.paymentId && it.voidReason == null
+                        if (sale.cancelReason != null) {
+                            conflict(
+                                "Отменённая запись сохраняется в истории и не редактируется.",
+                            )
                         }
-                    ) {
-                        conflict("Оплата уже исправлена или не найдена.")
+                        sale.copy(lines = lines(c, report.venueId, command, sale))
                     }
-                    sale.copy(
-                        payments =
-                            sale.payments.map {
-                                if (it.id == command.paymentId) {
-                                    it.copy(
-                                        voidReason = reason,
-                                    )
-                                } else {
-                                    it
-                                }
-                            },
-                    )
-                }
-                "CANCEL" -> checkNotNull(old).copy(cancelReason = reason(command))
-                "DISPUTE" -> checkNotNull(old).copy(disputeReason = reason(command))
-                "RESOLVE" -> {
-                    if (old?.textReconciliation != null) {
-                        conflict(
-                            "Детализация текстового заказа остаётся неизвестной. " +
-                                "Закрытие требует подтверждения руководителя.",
-                        )
+                    "PAY", "PAY_SPLIT", "VOID_PAYMENT" -> changePayments(checkNotNull(old), command)
+                    "CANCEL" -> checkNotNull(old).copy(cancelReason = reason(command))
+                    "DISPUTE" -> checkNotNull(old).copy(disputeReason = reason(command))
+                    "RESOLVE" -> {
+                        if (old?.textReconciliation != null) {
+                            conflict(
+                                "Детализация текстового заказа остаётся неизвестной. " +
+                                    "Закрытие требует подтверждения руководителя.",
+                            )
+                        }
+                        reason(command)
+                        checkNotNull(old).copy(disputeReason = null)
                     }
-                    reason(command)
-                    checkNotNull(old).copy(disputeReason = null)
-                }
-                else -> invalid("Неизвестная операция учёта.")
-            }.let { it.copy(version = (old?.version ?: 0) + 1) }
+                    else -> invalid("Неизвестная операция учёта.")
+                }.let { it.copy(version = (old?.version ?: 0) + 1) }
+            }
         if (changed.paid > changed.payable) {
             conflict(
                 "Исправление создаёт переплату. Сначала исправьте ошибочную запись оплаты. " +
@@ -445,8 +380,10 @@ class AccountingRepository(
             buildJsonObject {
                 put("old", money(accountingTotals(listOfNotNull(old))))
                 put("new", money(accountingTotals(listOf(changed))))
+                command.tabId?.let { put("tabId", it) }
             },
             command.reason?.trim(),
+            command.tabId,
         )
         loyalty.reconcilePaidSale(
             c,
@@ -454,9 +391,203 @@ class AccountingRepository(
             changed,
             "accounting:${command.requestId}:v:${changed.version}",
             actor,
+            tabId = command.tabId,
         )
         return changed.id
     }
+
+    private fun changeTabSettlement(
+        c: Connection,
+        sale: AccountingSale,
+        command: AccountingCommand,
+        venueId: Long,
+        tabId: Long,
+    ): AccountingSale {
+        val orderId = sale.orderId ?: throw NotFoundException()
+        val locked = sale.tabSettlements.singleOrNull { it.tabId == tabId }
+        if (command.expectedTabVersion != (locked?.version ?: 0L)) {
+            conflict("Расчёт счёта изменился. Обновите данные.")
+        }
+        if (sale.cancelReason != null || sale.disputeReason != null ||
+            sale.issue != null || sale.sourceWarning != null ||
+            sale.textReconciliation != null || sale.payments.any { it.tabId == null } ||
+            (sale.version > 0 && sale.tabSettlements.isEmpty())
+        ) {
+            conflict("Исходная продажа требует сверки перед раздельным расчётом.")
+        }
+        val current = sale
+        val lines = current.lines.filter { it.tabId == tabId }
+        if (command.action == "FREEZE_TAB") {
+            if (locked != null || current.orderClosed) conflict("Начать расчёт этого счёта уже нельзя.")
+            val batches =
+                c.query(
+                    """
+                    SELECT b.tab_id, b.status FROM order_batches b
+                    JOIN orders o ON o.id=b.order_id
+                    LEFT JOIN tab t ON t.id=b.tab_id AND t.venue_id=o.venue_id AND t.table_session_id=o.table_session_id
+                    WHERE o.id=? AND ((t.id IS NULL AND b.status NOT IN ('CLOSED','REJECTED'))
+                                      OR (t.id=? AND t.status='ACTIVE'))
+                    """.trimIndent(),
+                    orderId,
+                    tabId,
+                ) { (it.getObject(1) as? Number)?.toLong() to it.getString(2) }
+            if (batches.any { it.first != tabId } || current.lines.any { it.tabId == null } ||
+                batches.none { it.first == tabId } ||
+                batches.any { it.second !in setOf("DELIVERED", "REJECTED", "CLOSED") }
+            ) {
+                conflict("Укажите счёт для всех позиций и завершите выдачу позиций выбранного счёта.")
+            }
+            val seated =
+                c.query(
+                    """
+                    SELECT t.id FROM tab t JOIN orders o ON o.table_session_id=t.table_session_id
+                    JOIN table_seatings s ON s.table_session_id=o.table_session_id AND s.released_at IS NULL
+                    JOIN table_sessions ts ON ts.id=s.table_session_id
+                    WHERE o.id=? AND o.venue_id=? AND t.id=? AND t.venue_id=o.venue_id
+                      AND t.status='ACTIVE' AND s.venue_id=o.venue_id AND s.table_id=o.table_id
+                      AND ts.status='ACTIVE' AND ts.ended_at IS NULL AND ts.expires_at > CURRENT_TIMESTAMP
+                    """.trimIndent(),
+                    orderId,
+                    venueId,
+                    tabId,
+                ) { it.getLong(1) }.singleOrNull()
+            if (seated == null) throw NotFoundException()
+            val amount = lines.sumOf { it.payable }
+            if (amount != command.expectedTabPayableMinor) {
+                conflict("Сумма счёта изменилась. Проверьте итог.")
+            }
+            val closed = amount == 0L
+            c.exec(
+                "INSERT INTO order_tab_settlement_locks(order_id,tab_id,fully_paid) VALUES (?,?,?)",
+                orderId,
+                tabId,
+                closed,
+            )
+            if (closed) closeTab(c, tabId)
+            return current.copy(
+                tabSettlements =
+                    current.tabSettlements +
+                        AccountingTabSettlement(tabId, amount, 1, closed, lines.map { it.id }.sorted()),
+            )
+        }
+        val frozen = locked ?: conflict("Сначала начните расчёт выбранного счёта.")
+        if (lines.map { it.id }.sorted() != frozen.lineIds || lines.sumOf { it.payable } != frozen.payableMinor) {
+            conflict("Состав замороженного счёта изменился. Нужна сверка.")
+        }
+        val targetPayments = current.payments.filter { it.tabId == tabId }
+        val changed =
+            changePayments(current.copy(lines = lines, payments = targetPayments), command)
+                .payments.map { it.copy(tabId = tabId) }
+        val changedById = changed.associateBy { it.id }
+        val oldIds = targetPayments.map { it.id }.toSet()
+        val paid = changed.filter { it.voidReason == null }.sumOf { it.amountMinor }
+        val closed = paid == frozen.payableMinor
+        if (!frozen.closed && closed) closeTab(c, tabId)
+        c.exec(
+            "UPDATE order_tab_settlement_locks SET fully_paid=? WHERE order_id=? AND tab_id=?",
+            closed,
+            orderId,
+            tabId,
+        )
+        return current.copy(
+            payments = current.payments.map { changedById[it.id] ?: it } + changed.filterNot { it.id in oldIds },
+            tabSettlements =
+                current.tabSettlements.map {
+                    if (it.tabId == tabId) it.copy(version = it.version + 1, closed = closed, paidMinor = paid) else it
+                },
+        )
+    }
+
+    private fun closeTab(
+        c: Connection,
+        tabId: Long,
+    ) {
+        c.exec("UPDATE tab SET status='CLOSED' WHERE id=?", tabId)
+    }
+
+    private fun changePayments(
+        sale: AccountingSale,
+        command: AccountingCommand,
+    ): AccountingSale =
+        when (command.action) {
+            "PAY" -> {
+                if (sale.cancelReason != null) conflict("Нельзя оплатить отменённую запись.")
+                if (command.paymentMethod !in setOf("CASH", "CARD", "TRANSFER")) {
+                    invalid(
+                        "Выберите наличные, карту или перевод.",
+                    )
+                }
+                val amount = command.amountMinor ?: invalid("Введите сумму оплаты.")
+                if (amount <= 0 || amount > sale.payable - sale.paid) {
+                    conflict(
+                        "Сумма должна быть больше нуля и не превышать неоплаченный остаток.",
+                    )
+                }
+                sale.copy(
+                    payments =
+                        sale.payments +
+                            AccountingPayment(
+                                command.requestId,
+                                checkNotNull(command.paymentMethod),
+                                amount,
+                                now().toInstant().toString(),
+                            ),
+                )
+            }
+            "PAY_SPLIT" -> {
+                if (sale.cancelReason != null) conflict("Нельзя оплатить отменённую запись.")
+                if (command.amountMinor != null || command.paymentMethod != null) {
+                    invalid("Для комбинированной оплаты укажите только её составляющие.")
+                }
+                val components = command.paymentComponents
+                if (components.size !in 2..3 || components.map { it.method }.distinct().size != components.size ||
+                    components.any {
+                        it.method !in setOf("CASH", "CARD", "TRANSFER") ||
+                            it.amountMinor <= 0 || it.amountMinor > MAX_SALE_MINOR
+                    }
+                ) {
+                    invalid("Укажите два или три разных способа с положительными суммами.")
+                }
+                val amount = components.sumOf { it.amountMinor }
+                val remaining = sale.payable - sale.paid
+                if (amount > remaining) conflict("Сумма оплаты превышает остаток.")
+                if (amount < remaining && !command.acknowledgePartial) {
+                    invalid("Подтвердите частичную оплату и оставшийся неоплаченный остаток.")
+                }
+                val recordedAt = now().toInstant().toString()
+                sale.copy(
+                    payments =
+                        sale.payments +
+                            components.map {
+                                AccountingPayment(
+                                    "${command.requestId}:${it.method}", it.method, it.amountMinor, recordedAt,
+                                )
+                            },
+                )
+            }
+            "VOID_PAYMENT" -> {
+                val reason = reason(command)
+                if (sale.payments.none {
+                        it.id == command.paymentId && it.voidReason == null
+                    }
+                ) {
+                    conflict("Оплата уже исправлена или не найдена.")
+                }
+                sale.copy(
+                    payments =
+                        sale.payments.map {
+                            if (it.id == command.paymentId) {
+                                it.copy(
+                                    voidReason = reason,
+                                )
+                            } else {
+                                it
+                            }
+                        },
+                )
+            }
+            else -> invalid("Неизвестная операция оплаты.")
+        }
 
     private fun reconcileText(
         c: Connection,
@@ -705,6 +836,36 @@ class AccountingRepository(
                 venueId,
             ) { it.getLong(1) to it.getString(2) }.map { (id, status) ->
                 val cached = saved["order:$id"]
+                if (!cached?.tabSettlements.isNullOrEmpty()) {
+                    val snapshot = checkNotNull(cached)
+                    val live = checkNotNull(orders.loadOrderDetail(c, venueId, id)).toAccountingSale(status == "CLOSED")
+                    val frozenIds = snapshot.tabSettlements.map { it.tabId }.toSet()
+                    val intact =
+                        snapshot.tabSettlements.all { settlement ->
+                            val frozenLines = snapshot.lines.filter { it.tabId == settlement.tabId }.sortedBy { it.id }
+                            live.lines.filter { it.tabId == settlement.tabId }.sortedBy { it.id } == frozenLines &&
+                                frozenLines.map { it.id } == settlement.lineIds &&
+                                frozenLines.sumOf { it.payable } == settlement.payableMinor
+                        }
+                    return@map live.copy(
+                        lines =
+                            if (intact) {
+                                live.lines
+                            } else {
+                                live.lines.filterNot { it.tabId in frozenIds } +
+                                    snapshot.lines.filter { it.tabId in frozenIds }
+                            },
+                        payments = snapshot.payments,
+                        tabSettlements = snapshot.tabSettlements,
+                        version = snapshot.version,
+                        issue =
+                            if (intact && live.lines.none { it.tabId == null } && status != "CANCELLED") {
+                                live.issue
+                            } else {
+                                "Состав раздельного расчёта расходится с заказом. Нужна сверка."
+                            },
+                    )
+                }
                 val textIncomplete =
                     cached != null && c.query(
                         "SELECT COUNT(*) FROM order_batches b WHERE b.order_id=? AND b.source='CHAT' " +
@@ -846,12 +1007,13 @@ class AccountingRepository(
         new: String,
         payload: JsonObject,
         reason: String? = null,
+        tabId: Long? = null,
     ) {
         c.exec(
             "INSERT INTO venue_accounting_events (shift_id, sale_id, actor_user_id, " +
-                "created_at, action, reason_text, old_json, new_json) VALUES (?, ?, ?, ?, ?, " +
-                "?, ?, ?)",
-            shift, sale, actor, now(), action, reason, old, new,
+                "created_at, action, reason_text, old_json, new_json, tab_id) VALUES (?, ?, ?, ?, ?, " +
+                "?, ?, ?, ?)",
+            shift, sale, actor, now(), action, reason, old, new, tabId,
         )
         audit.appendJson(c, actor, "VENUE_ACCOUNTING_$action", "venue_accounting_shift", shift, payload)
     }

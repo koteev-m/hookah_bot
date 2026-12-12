@@ -2,9 +2,12 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingCommand
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingPayment
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingPaymentInput
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingRepository
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingSale
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingTabSettlement
+import com.hookah.platform.backend.miniapp.venue.accounting.toAccountingSale
 import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
 import com.hookah.platform.backend.miniapp.venue.orders.OrderActionActor
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
@@ -770,6 +773,138 @@ abstract class LoyaltyLifecycleContract(private val postgres: Boolean) {
                 sql("UPDATE order_batches SET author_user_id=NULL WHERE id=${unattributed.batch}")
                 earn(unattributed.order)
                 assertEquals(0L, number("SELECT count(*) FROM guest_loyalty_ledger"))
+            }
+        }
+
+    @Test
+    fun `closed split tabs earn independently from fulfilled attributable units`() =
+        runBlocking {
+            fixture {
+                val first = order(1)
+                sql("UPDATE orders SET status='ACTIVE' WHERE id=${first.order}")
+                val session = number("SELECT table_session_id FROM orders WHERE id=${first.order}")
+                sql(
+                    "INSERT INTO tab (venue_id,table_session_id,type,owner_user_id) " +
+                        "VALUES ($venue,$session,'PERSONAL',9001002)",
+                )
+                val personal = number("SELECT max(id) FROM tab")
+                sql(
+                    "INSERT INTO tab (venue_id,table_session_id,type,owner_user_id) " +
+                        "VALUES ($venue,$session,'SHARED',9001002)",
+                )
+                val shared = number("SELECT max(id) FROM tab")
+                sql("UPDATE order_batches SET tab_id=$personal WHERE id=${first.batch}")
+
+                fun batch(
+                    tab: Long,
+                    source: String,
+                    author: Long?,
+                    fulfilled: Boolean = true,
+                ) {
+                    sql(
+                        "INSERT INTO order_batches (order_id,tab_id,source,author_user_id,status) " +
+                            "VALUES (${first.order},$tab,'$source',$author,'DELIVERED')",
+                    )
+                    val id = number("SELECT max(id) FROM order_batches")
+                    val issued = if (fulfilled) "CURRENT_TIMESTAMP" else "NULL"
+                    val issuer = if (fulfilled) "9001001" else "NULL"
+                    sql(
+                        "INSERT INTO order_batch_items " +
+                            "(order_batch_id,menu_item_id,qty,base_unit_price_minor_snapshot," +
+                            "item_name_snapshot,currency_snapshot,loyalty_semantic_type_snapshot,fulfilled_at," +
+                            "fulfilled_by_user_id) VALUES ($id,$item,1,1000,'Hookah','RUB','HOOKAH',$issued,$issuer)",
+                    )
+                }
+                batch(personal, "STAFF", null)
+                batch(shared, "MINIAPP", 9001003)
+                batch(shared, "STAFF", null)
+                batch(shared, "MINIAPP", 9001003, fulfilled = false)
+                val snapshot = immutableOrder(first).toAccountingSale(closed = false)
+                val a =
+                    AccountingTabSettlement(
+                        personal,
+                        2000,
+                        1,
+                        false,
+                        snapshot.lines.filter { it.tabId == personal }.map { it.id },
+                    )
+                val b =
+                    AccountingTabSettlement(
+                        shared,
+                        3000,
+                        1,
+                        false,
+                        snapshot.lines.filter { it.tabId == shared }.map { it.id },
+                    )
+                val firstReceipt = AccountingPayment("first", "CASH", 1000, snapshot.createdAt, tabId = personal)
+                val completion = AccountingPayment("completion", "CARD", 1000, snapshot.createdAt, tabId = personal)
+                val otherReceipt = AccountingPayment("other", "CARD", 3000, snapshot.createdAt, tabId = shared)
+                var stored = snapshot.copy(tabSettlements = listOf(a, b), payments = listOf(firstReceipt))
+
+                fun reconcile(
+                    tab: Long,
+                    fact: String,
+                ) {
+                    ds.connection.use { c ->
+                        c.autoCommit = false
+                        c.prepareStatement("DELETE FROM venue_accounting_sales WHERE id=? AND shift_id=?").use {
+                            it.setString(1, stored.id)
+                            it.setLong(2, shift)
+                            it.executeUpdate()
+                        }
+                        c.prepareStatement(
+                            "INSERT INTO venue_accounting_sales (id,shift_id,snapshot_json) VALUES (?,?,?)",
+                        ).use {
+                            it.setString(1, stored.id)
+                            it.setLong(2, shift)
+                            it.setString(3, Json.encodeToString(AccountingSale.serializer(), stored))
+                            it.executeUpdate()
+                        }
+                        repo.reconcilePaidSale(c, venue, stored, fact, 9001001, tab)
+                        c.commit()
+                    }
+                }
+
+                reconcile(personal, "partial-personal")
+                assertEquals(0L, number("SELECT count(*) FROM loyalty_paid_units"))
+                stored =
+                    stored.copy(
+                        tabSettlements = listOf(a.copy(closed = true, version = 2), b),
+                        payments = stored.payments + completion,
+                    )
+                reconcile(personal, "closed-personal")
+                reconcile(personal, "closed-personal-replay")
+                assertEquals(2L, number("SELECT count(*) FROM loyalty_paid_units WHERE active=TRUE"))
+                assertEquals(
+                    2L,
+                    number("SELECT count(*) FROM guest_loyalty_ledger WHERE user_id=9001002 AND event_type='EARN'"),
+                )
+                stored =
+                    stored.copy(
+                        tabSettlements = listOf(stored.tabSettlements.first(), b.copy(closed = true, version = 2)),
+                        payments = stored.payments + otherReceipt,
+                    )
+                reconcile(shared, "closed-shared")
+                assertEquals(3L, number("SELECT count(*) FROM loyalty_paid_units WHERE active=TRUE"))
+                assertEquals(
+                    1L,
+                    number("SELECT count(*) FROM guest_loyalty_ledger WHERE user_id=9001003 AND event_type='EARN'"),
+                )
+                stored =
+                    stored.copy(
+                        tabSettlements = listOf(a.copy(version = 3), stored.tabSettlements.last()),
+                        payments = listOf(firstReceipt, completion.copy(voidReason = "Correction"), otherReceipt),
+                    )
+                reconcile(personal, "personal-void")
+                reconcile(personal, "personal-void-replay")
+                assertEquals(1L, number("SELECT count(*) FROM loyalty_paid_units WHERE active=TRUE"))
+                assertEquals(
+                    1L,
+                    number(
+                        "SELECT count(*) FROM loyalty_paid_units u JOIN loyalty_accumulation_cycles c " +
+                            "ON c.id=u.cycle_id WHERE u.active=TRUE AND c.user_id=9001003",
+                    ),
+                )
             }
         }
 

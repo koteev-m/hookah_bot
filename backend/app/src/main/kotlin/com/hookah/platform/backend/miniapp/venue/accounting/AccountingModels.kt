@@ -26,6 +26,7 @@ data class AccountingLine(
     val payable: Long get() = gross - discount - gift
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AccountingPayment(
     val id: String,
@@ -33,7 +34,21 @@ data class AccountingPayment(
     val amountMinor: Long,
     val recordedAt: String,
     val voidReason: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val tabId: Long? = null,
 )
+
+@Serializable
+data class AccountingTabSettlement(
+    val tabId: Long,
+    val payableMinor: Long,
+    val version: Long,
+    val closed: Boolean,
+    val lineIds: List<String>,
+    val paidMinor: Long = 0,
+) {
+    val remainingMinor: Long get() = payableMinor - paidMinor
+}
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
@@ -60,6 +75,8 @@ data class AccountingSale(
     val textReconciliationAvailable: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val textReconciliation: AccountingTextReconciliation? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val tabSettlements: List<AccountingTabSettlement> = emptyList(),
 ) {
     val payable: Long get() =
         if (cancelReason == null) {
@@ -130,6 +147,7 @@ data class AccountingReport(
     val createdSaleId: String? = null,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AccountingSaleEvent(
     val id: String,
@@ -137,6 +155,8 @@ data class AccountingSaleEvent(
     val recordedAt: String,
     val before: AccountingEventBalance?,
     val after: AccountingEventBalance?,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val tabId: Long? = null,
 )
 
 @Serializable
@@ -200,6 +220,12 @@ data class AccountingCommand(
     val paymentComponents: List<AccountingPaymentInput> = emptyList(),
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val acknowledgePartial: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val tabId: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val expectedTabVersion: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val expectedTabPayableMinor: Long? = null,
 )
 
 internal fun accountingTotals(sales: List<AccountingSale>): AccountingTotals {

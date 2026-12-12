@@ -7,6 +7,7 @@ import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.api.ShiftExtensionTermsChangedException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
+import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBill
 import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingVenue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -564,6 +565,7 @@ class ShiftExtensionRepository(
                                 orderId = request.orderId,
                                 now = now,
                             )
+                        connection.requireWritableBill(request.orderId, request.tabId)
                         val chargeInserted =
                             insertServiceChargeIfMissing(
                                 connection = connection,

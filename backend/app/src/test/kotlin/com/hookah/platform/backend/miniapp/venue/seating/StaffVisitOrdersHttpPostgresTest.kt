@@ -106,7 +106,11 @@ class StaffVisitOrdersHttpPostgresTest {
                 fun payload(
                     key: String,
                     qty: Int,
-                ) = """{"requestId":"$key","items":[{"itemId":$menuItem,"qty":$qty}]}"""
+                    tabId: Long? = null,
+                ): String {
+                    val target = if (tabId == null) "" else ""","tabId":$tabId"""
+                    return """{"requestId":"$key","items":[{"itemId":$menuItem,"qty":$qty}]$target}"""
+                }
 
                 val original = payload("first", 2)
                 request(path(), original, user = 1003L, expected = HttpStatusCode.Forbidden)
@@ -171,12 +175,40 @@ class StaffVisitOrdersHttpPostgresTest {
                 val guestOrder = Json.parseToJsonElement(active).jsonObject.getValue("order").jsonObject
                 assertEquals(1, guestOrder.getValue("batches").let { it as kotlinx.serialization.json.JsonArray }.size)
 
+                val targeted = payload("targeted", 1, tab)
+                val targetReceipt = request(path(), targeted)
+                assertEquals(orderId, id(targetReceipt, "orderId"))
+                assertEquals(targetReceipt, request(path(), targeted))
+                request(path(), payload("targeted", 1), expected = HttpStatusCode.Conflict)
+                request(path(otherVenue), targeted, expected = HttpStatusCode.NotFound)
+                request(path(), targeted, user = 1003L, expected = HttpStatusCode.Forbidden)
+                request(
+                    path(),
+                    targeted.replace("\"qty\":1", "\"qty\":1,\"preferenceNote\":\"staff-only\""),
+                    expected = HttpStatusCode.BadRequest,
+                )
+                request(
+                    path(),
+                    payload("unknown-tab", 1, Long.MAX_VALUE),
+                    expected = HttpStatusCode.NotFound,
+                )
+                val targetBatch = id(targetReceipt, "batchId")
+                val afterTarget =
+                    Json.parseToJsonElement(request(guestOrderPath, user = 1003L))
+                        .jsonObject.getValue("order").jsonObject
+                val visibleBatches = afterTarget.getValue("batches") as kotlinx.serialization.json.JsonArray
+                assertEquals(
+                    setOf(id(guestResponse, "batchId"), targetBatch),
+                    visibleBatches.map { id(it.toString(), "batchId") }.toSet(),
+                )
+                request(guestOrderPath, user = 1004L, expected = HttpStatusCode.Forbidden)
+
                 hall(cmd("MOVE").copy(id = seated.id, revision = seated.revision, tableId = tables[2]))
                 val sale = accounting().sales.single()
                 assertEquals(initial.id, sale.id)
                 assertEquals(tables[2], sale.tableId)
-                assertEquals(listOf("MINIAPP", "STAFF", "STAFF"), sale.lines.map { it.source }.sorted())
-                assertEquals(400L, sale.payable)
+                assertEquals(listOf("MINIAPP", "STAFF", "STAFF", "STAFF"), sale.lines.map { it.source }.sorted())
+                assertEquals(500L, sale.payable)
                 for (status in listOf("accepted", "cooking", "delivering", "delivered")) {
                     request("/api/venue/orders/$orderId/status?venueId=$venue", """{"nextStatus":"$status"}""")
                 }
@@ -198,14 +230,14 @@ class StaffVisitOrdersHttpPostgresTest {
                         saleId = sale.id,
                         expectedVersion = shift.sales.single().version,
                         paymentMethod = "CASH",
-                        amountMinor = 400,
+                        amountMinor = 500,
                     )
                 repeat(2) {
                     request("/api/venue/$venue/accounting/commands", seatingJson.encodeToString(payment), user = OWNER)
                 }
                 val paid = accounting()
                 assertEquals(1, paid.sales.size)
-                assertEquals(400L, paid.sales.single().paid)
+                assertEquals(500L, paid.sales.single().paid)
                 assertEquals(1, paid.sales.single().payments.size)
                 ds.connection.use { c ->
                     assertEquals(
@@ -216,7 +248,7 @@ class StaffVisitOrdersHttpPostgresTest {
                         ) { it.getInt(1) }.single(),
                     )
                     assertEquals(
-                        2,
+                        3,
                         c.rows(
                             "SELECT COUNT(*) FROM audit_log WHERE action='STAFF_ORDER_SUBMITTED'",
                         ) { it.getInt(1) }.single(),
@@ -267,15 +299,127 @@ class StaffVisitOrdersHttpPostgresTest {
                 )
                 val finalReport = accounting()
                 assertEquals(2, finalReport.sales.size)
-                assertEquals(500L, finalReport.totals.paidMinor)
+                assertEquals(600L, finalReport.totals.paidMinor)
                 ds.connection.use { c ->
                     assertEquals(
-                        4,
+                        5,
                         c.rows(
                             "SELECT COUNT(*) FROM telegram_outbox WHERE method='guestCheckoutStaff'",
                         ) { it.getInt(1) }.single(),
                     )
                 }
+
+                val splitVisit = hall(cmd("ARRIVE_WALK_IN").copy(partySize = 2))
+                hall(cmd("SEAT").copy(id = splitVisit.id, tableId = tables[0]))
+                val splitSession =
+                    seatingJson.decodeFromString<HallState>(request(hallPath))
+                        .visits.single { it.id == splitVisit.id }.seating!!.tableSessionId
+                val accounts =
+                    ds.connection.use { c ->
+                        List(2) {
+                            c.insert(
+                                "INSERT INTO tab(venue_id,table_session_id,type) VALUES (?,?,'ANONYMOUS')",
+                                venue,
+                                splitSession,
+                            )
+                        }
+                    }
+                val splitPath = "/api/venue/visits/${splitVisit.id}/order-submissions?venueId=$venue"
+                val splitOrder = id(request(splitPath, payload("split-first", 2, accounts[0])), "orderId")
+                val splitOrderPath = "/api/venue/orders/$splitOrder"
+                for (status in listOf("accepted", "cooking", "delivering", "delivered")) {
+                    request("$splitOrderPath/status?venueId=$venue", """{"nextStatus":"$status"}""")
+                }
+                val splitSaleId = "order:$splitOrder"
+                val freeze =
+                    AccountingCommand(
+                        requestId = "freeze-first-account",
+                        action = "FREEZE_TAB",
+                        shiftId = finalReport.shiftId,
+                        saleId = splitSaleId,
+                        tabId = accounts[0],
+                        expectedTabVersion = 0,
+                        expectedTabPayableMinor = 200,
+                    )
+
+                suspend fun settle(
+                    command: AccountingCommand,
+                    expected: HttpStatusCode = HttpStatusCode.OK,
+                ) {
+                    request(
+                        "/api/venue/$venue/accounting/commands",
+                        seatingJson.encodeToString(command),
+                        user = OWNER,
+                        expected = expected,
+                    )
+                }
+
+                settle(freeze)
+                request(splitPath, payload("frozen-target", 1, accounts[0]), expected = HttpStatusCode.Conflict)
+                request(splitPath, payload("unallocated", 1), expected = HttpStatusCode.Conflict)
+                settle(
+                    payment.copy(requestId = "forbid-whole-order-payment", saleId = splitSaleId),
+                    HttpStatusCode.Conflict,
+                )
+                val partial =
+                    freeze.copy(
+                        requestId = "partial-first-account",
+                        action = "PAY",
+                        expectedTabVersion = 1,
+                        expectedTabPayableMinor = null,
+                        paymentMethod = "CASH",
+                        amountMinor = 100,
+                    )
+                coroutineScope {
+                    val retries = List(2) { async { settle(partial) } }
+                    retries.forEach { it.await() }
+                }
+                assertEquals(100L, accounting().sales.single { it.id == splitSaleId }.paid)
+                val complete = partial.copy(requestId = "complete-first-account", expectedTabVersion = 2)
+                val concurrentPayments =
+                    coroutineScope {
+                        listOf(complete, complete.copy(requestId = "parallel-first-account")).map { command ->
+                            async {
+                                client.post("/api/venue/$venue/accounting/commands") {
+                                    bearerAuth(tokens.issueToken(OWNER).token)
+                                    contentType(ContentType.Application.Json)
+                                    setBody(seatingJson.encodeToString(command))
+                                }.status
+                            }
+                        }.map { it.await() }
+                    }
+                assertEquals(setOf(HttpStatusCode.OK, HttpStatusCode.Conflict), concurrentPayments.toSet())
+                val paidTab = accounting().sales.single { it.id == splitSaleId }.tabSettlements.single()
+                assertTrue(paidTab.closed)
+                assertEquals(0L, paidTab.remainingMinor)
+                assertEquals(splitOrder, id(request(splitPath, payload("split-other", 1, accounts[1])), "orderId"))
+                val splitSale = accounting().sales.single { it.id == splitSaleId }
+                assertEquals(300L, splitSale.payable)
+                assertEquals(200L, splitSale.paid)
+                assertTrue(!splitSale.orderClosed)
+                for (status in listOf("accepted", "cooking", "delivering", "delivered")) {
+                    request("$splitOrderPath/status?venueId=$venue", """{"nextStatus":"$status"}""")
+                }
+                settle(
+                    freeze.copy(requestId = "freeze-other-account", tabId = accounts[1], expectedTabPayableMinor = 100),
+                )
+                settle(partial.copy(requestId = "pay-other-account", tabId = accounts[1]))
+                settle(
+                    partial.copy(
+                        requestId = "correct-first-account",
+                        action = "VOID_PAYMENT",
+                        expectedTabVersion = 3,
+                        paymentMethod = null,
+                        amountMinor = null,
+                        paymentId = partial.requestId,
+                        reason = "Исправление тестовой записи",
+                    ),
+                )
+                val afterCorrection = accounting().sales.single { it.id == splitSaleId }
+                assertEquals(200L, afterCorrection.paid)
+                assertEquals(100L, afterCorrection.tabSettlements.single { it.tabId == accounts[0] }.remainingMinor)
+                assertEquals(0L, afterCorrection.tabSettlements.single { it.tabId == accounts[1] }.remainingMinor)
+                request(splitPath, payload("void-stays-frozen", 1, accounts[0]), expected = HttpStatusCode.NotFound)
                 ds.connection.use { c -> c.write("UPDATE venues SET status='DELETED' WHERE id=?", venue) }
                 request(path(), original, expected = HttpStatusCode.Forbidden)
             }

@@ -30,6 +30,8 @@ data class GuestTabModel(
     val type: String,
     val ownerUserId: Long?,
     val status: String,
+    val label: String? = null,
+    val canAddItems: Boolean = true,
 )
 
 data class RestorableTableContext(
@@ -171,6 +173,7 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
                         LEFT JOIN guest_visit_generations g ON g.user_id = tm.user_id AND g.table_session_id = ts.id
                         WHERE tm.user_id = ?
                           AND t.status = 'ACTIVE'
+                          AND (t.type = 'SHARED' OR (t.type = 'PERSONAL' AND t.owner_user_id = tm.user_id))
                           AND ts.status = 'ACTIVE'
                           AND ts.ended_at IS NULL
                           AND ts.expires_at > now()
@@ -462,13 +465,15 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
     ): List<GuestTabModel> =
         connection.prepareStatement(
             """
-            SELECT t.id, t.venue_id, t.table_session_id, t.type, t.owner_user_id, t.status
+            SELECT t.id, t.venue_id, t.table_session_id, t.type, t.owner_user_id, t.status, t.split_bill_label,
+                   $splitBillWritableProjection
             FROM tab t
             JOIN tab_member tm ON tm.tab_id = t.id
             WHERE t.venue_id = ?
               AND t.table_session_id = ?
               AND tm.user_id = ?
               AND t.status = 'ACTIVE'
+              AND (t.type = 'SHARED' OR (t.type = 'PERSONAL' AND t.owner_user_id = tm.user_id))
             ORDER BY t.id
             """.trimIndent(),
         ).use { statement ->
@@ -742,6 +747,7 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
               AND t.venue_id = ?
               AND t.table_session_id = ?
               AND t.status = 'ACTIVE'
+              AND (t.type = 'SHARED' OR (t.type = 'PERSONAL' AND t.owner_user_id = tm.user_id))
               AND tm.user_id = ?
               ${if (forUpdate) "FOR UPDATE" else ""}
             """.trimIndent(),
@@ -790,8 +796,8 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
     ): GuestTabModel? {
         return connection.prepareStatement(
             """
-            SELECT id, venue_id, table_session_id, type, owner_user_id, status
-            FROM tab
+            SELECT id, venue_id, table_session_id, type, owner_user_id, status, split_bill_label, $splitBillWritableProjection
+            FROM tab t
             WHERE venue_id = ?
               AND table_session_id = ?
               AND type = 'PERSONAL'
@@ -826,13 +832,14 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
     ): GuestTabModel? {
         return connection.prepareStatement(
             """
-            SELECT id, venue_id, table_session_id, type, owner_user_id, status
-            FROM tab
+            SELECT id, venue_id, table_session_id, type, owner_user_id, status, split_bill_label, $splitBillWritableProjection
+            FROM tab t
             WHERE venue_id = ?
               AND table_session_id = ?
               AND type = 'SHARED'
               AND owner_user_id = ?
               AND status = 'ACTIVE'
+              AND split_bill_label IS NULL
             ORDER BY id
             FOR UPDATE
             """.trimIndent(),
@@ -852,7 +859,8 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
     ): Pair<Long, GuestTabModel>? {
         return connection.prepareStatement(
             """
-            SELECT ti.id AS invite_id, t.id, t.venue_id, t.table_session_id, t.type, t.owner_user_id, t.status
+            SELECT ti.id AS invite_id, t.id, t.venue_id, t.table_session_id, t.type, t.owner_user_id, t.status,
+                   t.split_bill_label, $splitBillWritableProjection
             FROM tab_invite ti
             JOIN tab t ON t.id = ti.tab_id
             WHERE ti.token = ?
@@ -886,6 +894,7 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
               AND table_session_id = ?
               AND type = 'SHARED'
               AND status = 'ACTIVE'
+              AND split_bill_label IS NULL
               AND owner_user_id = ?
               AND id <> ?
               AND NOT EXISTS (
@@ -1049,5 +1058,7 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
             type = rs.getString("type"),
             ownerUserId = rs.getLong("owner_user_id").takeIf { !rs.wasNull() },
             status = rs.getString("status"),
+            label = rs.getString("split_bill_label"),
+            canAddItems = rs.getString("status") == "ACTIVE" && rs.getBoolean("split_bill_writable"),
         )
 }
