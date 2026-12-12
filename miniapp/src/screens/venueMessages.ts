@@ -15,6 +15,7 @@ import { createBookingMessageAttempt } from '../shared/bookingMessageAttempt'
 import {
   bookingThreadError,
   bookingThreadLoading,
+  verifiedUnreadCount,
   type BookingThreadReconciliationState
 } from '../shared/bookingThreadReconciliation'
 import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/bookingLabel'
@@ -116,9 +117,9 @@ function previewText(thread: SupportThreadDto): string {
   return value.length > 120 ? `${value.slice(0, 117)}...` : value
 }
 
-function unreadCount(thread: SupportThreadDto): number {
-  const value = thread.unreadCount ?? 0
-  return Number.isSafeInteger(value) && value > 0 ? value : 0
+function unreadCount(thread: SupportThreadDto): number | null {
+  const count = verifiedUnreadCount(thread.unreadCount)
+  return thread.threadType === 'BOOKING_THREAD' ? count : count ?? 0
 }
 
 function lastMessageTimestamp(thread: SupportThreadDto): number {
@@ -129,7 +130,7 @@ function lastMessageTimestamp(thread: SupportThreadDto): number {
 
 function sortConversationThreads(items: SupportThreadDto[]): SupportThreadDto[] {
   return [...items].sort((left, right) => {
-    const unreadOrder = Number(unreadCount(right) > 0) - Number(unreadCount(left) > 0)
+    const unreadOrder = Number((unreadCount(right) ?? 0) > 0) - Number((unreadCount(left) ?? 0) > 0)
     if (unreadOrder !== 0) return unreadOrder
     const messageTimeOrder = lastMessageTimestamp(right) - lastMessageTimestamp(left)
     if (messageTimeOrder !== 0) return messageTimeOrder
@@ -325,7 +326,8 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
       card.dataset.selected = String(thread.threadId === selectedThreadId)
       card.dataset.threadId = String(thread.threadId)
       card.dataset.threadType = thread.threadType
-      card.dataset.unreadCount = String(unreadCount(thread))
+      const unread = unreadCount(thread)
+      if (unread != null) card.dataset.unreadCount = String(unread)
       if (thread.bookingId != null) card.dataset.bookingId = String(thread.bookingId)
       const title = el('h3', { text: supportTitle(thread) })
       const guest = el('p', { className: 'venue-order-sub', text: `Гость: ${guestDisplay(thread)}` })
@@ -334,8 +336,9 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
         text: `${threadKindLabel(thread)} · ${statusLabel(thread.status)} · ${thread.assigneeScope === 'PLATFORM' ? 'Платформа' : 'Заведение'} · ${formatDateTime(thread.lastMessageAt || thread.createdAt)}`
       })
       const preview = el('p', { className: 'message-preview', text: previewText(thread) })
-      const unread = unreadCount(thread)
-      if (unread > 0) {
+      if (unread == null) {
+        card.appendChild(el('span', { className: 'venue-order-sub', text: 'Число непрочитанных неизвестно.' }))
+      } else if (unread > 0) {
         card.appendChild(el('span', { className: 'menu-item-badge', text: `Новых: ${unread}` }))
       }
       const openButton = el('button', { className: 'button-small', text: 'Открыть' }) as HTMLButtonElement
@@ -440,6 +443,19 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     }
     selectedThreadId = threadId
     abortController?.abort()
+    // This GET advances the read cursor. Preserve the known pair even on a refresh.
+    const linkedBooking = threadId === initialThreadId ? initialBookingId : undefined
+    const knownThread = detailThread?.threadId === threadId ? detailThread : inventoryThread
+    const bookingId = linkedBooking ?? (knownThread?.threadType === 'BOOKING_THREAD' ? knownThread.bookingId : undefined)
+    if ((knownThread?.threadType === 'BOOKING_THREAD' && (!Number.isSafeInteger(bookingId) || (bookingId ?? 0) <= 0)) ||
+      (inventoryThread && (inventoryThread.venueId !== venueId ||
+        (bookingId != null && (inventoryThread.threadType !== 'BOOKING_THREAD' || inventoryThread.bookingId !== bookingId)) ||
+        (knownThread != null && inventoryThread.threadType !== knownThread.threadType)))) {
+      abortController = null
+      reconciliationState = bookingThreadError()
+      showReconciliationError('Не удалось загрузить сообщения. Состав переписки изменился. Обновите переписку перед ответом.')
+      return
+    }
     const controller = new AbortController()
     abortController = controller
     reconciliationState = bookingThreadLoading()
@@ -453,7 +469,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     }
     const result = await venueGetSupportThread(
       backendUrl,
-      { venueId, threadId, threadTypes: copy.threadTypes, bookingId: canLoadExactInitialTarget ? initialBookingId : undefined },
+      { venueId, threadId, threadTypes: copy.threadTypes, bookingId: bookingId ?? undefined },
       deps,
       controller.signal
     )
@@ -474,8 +490,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     if (
       exactThread.threadId !== threadId ||
       exactThread.venueId !== venueId ||
-      (canLoadExactInitialTarget && initialBookingId != null &&
-        (exactThread.threadType !== 'BOOKING_THREAD' || exactThread.bookingId !== initialBookingId)) ||
+      (bookingId != null && (exactThread.threadType !== 'BOOKING_THREAD' || exactThread.bookingId !== bookingId)) ||
       !copy.threadTypes.some((threadType) => threadType === exactThread.threadType) ||
       (exactThread.threadType === 'BOOKING_THREAD' &&
         (!Number.isSafeInteger(exactThread.bookingId) || (exactThread.bookingId ?? 0) <= 0)) ||

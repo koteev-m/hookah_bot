@@ -45,6 +45,19 @@ export function bookingQueueContext(queue: VenueBookingQueueParams): string {
   return [queue.section, queue.date ?? '', queue.outcome ?? '', queue.unread ? 'unread' : ''].join('~').replace(/~+$/, '')
 }
 
+// The hall focuses a visit by its booking. Back resolves the booking again under current permissions.
+export function bookingVisitHref(
+  venueId: number, bookingId: number, queue: string | null, fromHome: boolean, canViewHistory: boolean
+): string {
+  const query = new URLSearchParams({ bookingVenue: String(venueId), visitBookingId: String(bookingId) })
+  if (queue) query.set('queue', queue)
+  if (canViewHistory && (queue || fromHome)) {
+    query.set('bookingId', String(bookingId))
+    if (fromHome) query.set('bookingHomeVenue', String(venueId))
+  }
+  return `#/hall?${query}`
+}
+
 export function nextBookingDate(date: string): string {
   const time = new Date(`${date}T00:00:00Z`)
   time.setUTCDate(time.getUTCDate() + 1)

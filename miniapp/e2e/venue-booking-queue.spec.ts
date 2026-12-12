@@ -64,7 +64,8 @@ async function install(page: Page, options: { dark?: boolean; items?: VenueBooki
   const hall = () => ({
     venueId: 1, timezone: 'Europe/Moscow', halls, tables, bookings: hallBookings(),
     visits: [{ id: 35, bookingId: 60, bookingNumber: 60, guestName: 'Мария', partySize: 2,
-      arrivedAt: '2030-01-11T12:30:00Z', reservedTableId: 5, seating: tables[3].seating }],
+      arrivedAt: '2030-01-11T12:30:00Z', reservedTableId: 5, seating: tables[3].seating,
+      activeOrderId: null, activeCallIds: [] }],
     immediateSeatSafe: true, rules: { revision: 1, usePlan: false, guestTableChoice: false, limitDuration: false, bufferMinutes: 0 }
   })
   let fail = false
@@ -78,6 +79,9 @@ async function install(page: Page, options: { dark?: boolean; items?: VenueBooki
   let venueToday = today
   const queries: URLSearchParams[] = []
   let markReadCalls = 0
+  let includeCount = true
+  let inventoryBooking = 21
+  const readTargets: (string | null)[] = []
   const thread = {
     threadId: 92, bookingId: 21, venueId: 1, venueName: 'Микс', category: 'BOOKING', threadType: 'BOOKING_THREAD',
     assigneeScope: 'VENUE', status: 'OPEN', statusLabel: 'В работе', title: 'Бронь №21', contextLabel: 'Бронь №21',
@@ -170,11 +174,12 @@ async function install(page: Page, options: { dark?: boolean; items?: VenueBooki
         if (slowConversations) await slowConversations
         return route.fulfill({ json: {
         items: (q.get('bookingIds') ?? '').split(',').map(Number).map(bookingId => bookingId === 21
-          ? { bookingId, status: 'WITH_THREAD', thread: { ...thread, unreadCount: unread } }
+          ? { bookingId, status: 'WITH_THREAD', thread: { ...thread, unreadCount: includeCount ? unread : undefined } }
           : { bookingId, status: 'NO_THREAD' })
       } })
-      case '/api/venue/1/support/threads': return route.fulfill({ json: { items: [{ ...thread, unreadCount: unread }] } })
+      case '/api/venue/1/support/threads': return route.fulfill({ json: { items: [{ ...thread, bookingId: inventoryBooking, unreadCount: includeCount ? unread : undefined }] } })
       case '/api/venue/1/support/threads/92':
+        readTargets.push(q.get('bookingId'))
         markReadCalls++
         unread = 0
         return route.fulfill({ json: { thread: { ...thread, unreadCount: unread }, messages: [{
@@ -189,6 +194,7 @@ async function install(page: Page, options: { dark?: boolean; items?: VenueBooki
     }
   })
   return {
+    readTargets, omitCount: () => { includeCount = false }, changeInventory: () => { inventoryBooking = 23 },
     assignmentCalls: () => assignmentCalls, guestMessage: () => { unread++ },
     partialDashboard: () => { partialDashboard = true }, dashboardFailed: () => { dashboardFailed = true },
     queries, markReadCalls: () => markReadCalls, fail: () => { fail = true }, recover: () => { fail = false },
@@ -285,6 +291,7 @@ test('venue bookings production evidence covers compact states, pagination, date
 
 test('venue bookings unread stays in its section and Telegram Back restores the exact booking and filters', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.clock.install()
   const api = await install(page)
   await open(page)
   await expect(booking(page, 21)).toHaveAttribute('data-unread-count', '2')
@@ -297,6 +304,10 @@ test('venue bookings unread stays in its section and Telegram Back restores the 
   expect(api.markReadCalls()).toBe(0)
   await booking(page, 21).getByRole('button', { name: 'Открыть переписку' }).click()
   await expect(page.locator('.venue-messages-detail')).toContainText('Будем вовремя.')
+  await expect(page.locator('[data-nav-route="messages"]')).toHaveAttribute('data-unread-count', '0')
+  await page.clock.fastForward(15_000)
+  await expect(homeNav(page, 'Главная')).toHaveAccessibleDescription('Ожидают действия во всём заведении: 5')
+  await snap(page, 'booking-chat', browserName)
   await page.evaluate(() => (window as unknown as { bookingTestBack: () => void }).bookingTestBack())
   await expect(booking(page, 21)).toHaveAttribute('data-highlighted', 'true')
   await expect(booking(page, 21).getByRole('button', { name: 'Открыть переписку' })).toBeVisible()
@@ -386,6 +397,115 @@ const showHome = async (page: Page) => {
 const freeTables = (page: Page) => page.getByRole('group', { name: 'Показать столы' }).getByRole('button', { name: 'Свободные' })
 const refreshHome = (page: Page) => page.getByRole('button', { name: 'Обновить обзор', exact: true }).click()
 const back = (page: Page) => page.evaluate(() => (window as unknown as { bookingTestBack: () => void }).bookingTestBack())
+
+test('venue bookings finds the seated visit by booking and returns to the filtered history', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: browserName === 'webkit' ? 390 : 320, height: 800 })
+  const api = await install(page, { dark: browserName === 'webkit' })
+  await open(page, '?bookingVenue=1&queue=history~2030-01-11~SEATED')
+  const row = booking(page, 60)
+  await expect(row).toHaveAttribute('data-unread-count', '0')
+  await expand(page, 60)
+  const visitLink = row.getByRole('link', { name: 'Найти посещение в зале' })
+  await expect(visitLink).toBeInViewport()
+  await snap(page, 'booking-seated', browserName)
+  await visitLink.click()
+  const current = page.locator('[data-hall-visit-id="35"]')
+  await expect(current).toBeFocused()
+  await expect(current).toContainText('Мария')
+  await expect(current).toContainText('Стол №105')
+  await expect(current).toContainText('Бронь №60')
+  await expect(page.getByText(/больше не ожидает посадки/)).toHaveCount(0)
+  await snap(page, 'booking-visit', browserName)
+  await back(page)
+  await expect(row).toHaveAttribute('data-highlighted', 'true')
+  await expect(visitLink).toBeVisible()
+  await expect(screen(page).getByLabel('Исход брони')).toHaveValue('SEATED')
+  await expect(screen(page).getByLabel('Дата посещения', { exact: true })).toHaveValue('today')
+  await page.route('**/api/venue/1/hall', route => route.fulfill({ json: {
+    venueId: 1, timezone: 'Europe/Moscow', rules: { usePlan: false }, halls: [], tables: [], bookings: [],
+    visits: [{ id: 38, bookingId: 66, bookingNumber: 60, guestName: 'Другой гость', arrivedAt: asOf,
+      partySize: 2, reservedTableId: null, seating: null, activeOrderId: null, activeCallIds: [] }]
+  } }))
+  await visitLink.click()
+  await expect(page.getByText('Текущее посещение по этой брони не найдено.')).toBeVisible()
+  await expect(page.locator('.hall-visit.order-send-highlight')).toHaveCount(0)
+  expect(api.markReadCalls()).toBe(0)
+})
+
+test('venue bookings opens assigned arrival during a pending conversation check', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: browserName === 'webkit' ? 390 : 360, height: 800 })
+  const api = await install(page, { dark: browserName === 'webkit' })
+  const release = api.delayConversations()
+  await open(page, '?bookingId=21&bookingVenue=1&queue=expected&homeVenue=1')
+  const row = booking(page, 21)
+  try {
+    await expect(row.getByText('Сверяем переписку…')).toBeVisible()
+    await expect(row.getByRole('button', { name: 'Отменить' })).toBeDisabled()
+    await expect(row.getByRole('button', { name: 'Не пришёл' })).toBeDisabled()
+    await expect(row.getByRole('button', { name: 'Написать гостю' })).toHaveCount(0)
+    await row.getByRole('button', { name: 'Гости пришли' }).click()
+    await expect(page.getByLabel('Стол для гостей')).toHaveValue('2')
+    await expect(page.locator('.hall-editor')).toContainText('Бронь №21')
+  } finally { release() }
+  await back(page)
+  await expect(row).toHaveAttribute('data-unread-count', '2')
+  await expect(row.getByRole('button', { name: 'Отменить' })).toBeEnabled()
+  await expect(row.getByRole('button', { name: 'Открыть переписку' })).toBeVisible()
+  await snap(page, 'booking-arrival', browserName)
+  expect(api.markReadCalls()).toBe(0)
+})
+
+test('venue bookings keeps unknown unread distinct and binds every message read to the original booking', async ({ page }) => {
+  const api = await install(page)
+  api.omitCount()
+  await open(page, '?bookingId=21&bookingVenue=1&queue=expected')
+  const row = booking(page, 21)
+  await expect(row).toContainText('Число непрочитанных неизвестно')
+  await expect(row).not.toHaveAttribute('data-unread-count')
+  expect(api.markReadCalls()).toBe(0)
+  await row.getByRole('button', { name: 'Открыть переписку' }).click()
+  const detail = page.locator('.venue-messages-detail')
+  await expect(detail).toContainText('Будем вовремя.')
+  const draft = detail.locator('[data-booking-composer]')
+  await draft.fill('Уточним время')
+  const refresh = page.getByRole('button', { name: '🔄 Обновить', exact: true })
+  await refresh.click()
+  await expect.poll(() => api.readTargets).toEqual(['21', '21'])
+  await expect(draft).toBeEnabled()
+  await expect(draft).toHaveValue('Уточним время')
+  api.changeInventory()
+  await refresh.click()
+  await expect(detail.locator('.booking-thread-reconciliation-error')).toContainText('Состав переписки изменился')
+  await expect(draft).toBeDisabled()
+  await expect(draft).toHaveValue('Уточним время')
+  await expect(page.locator('.venue-message-thread-card')).not.toHaveAttribute('data-unread-count')
+  await expect(page.locator('.venue-message-thread-card')).toContainText('Число непрочитанных неизвестно')
+  expect(api.markReadCalls()).toBe(2)
+})
+
+test('venue bookings blocks a second send until a mismatched conversation response is reconciled', async ({ page }) => {
+  await install(page)
+  let sends = 0
+  await page.route('**/api/venue/bookings/1/message?*', route => {
+    sends++
+    return route.fulfill({ json: { thread: { threadId: 92, threadType: 'BOOKING_THREAD', bookingId: 21, venueId: 1 } } })
+  })
+  await open(page, '?bookingId=1&bookingVenue=1&queue=requests')
+  const row = booking(page, 1)
+  await row.getByRole('button', { name: 'Написать гостю' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox').fill('Подтвердите время')
+  const send = dialog.getByRole('button', { name: 'Отправить' })
+  await send.click()
+  await expect(dialog).toContainText('Не удалось подтвердить отправку')
+  await expect(send).toBeDisabled()
+  await expect(dialog.getByRole('textbox')).toHaveValue('Подтвердите время')
+  await dialog.getByRole('button', { name: 'Отмена' }).click()
+  await expect(row.getByRole('button', { name: /Открыть переписку|Написать гостю/ })).toHaveCount(0)
+  await row.getByRole('button', { name: 'Обновить переписку' }).click()
+  await expect(row.getByRole('button', { name: 'Написать гостю' })).toBeEnabled()
+  expect(sends).toBe(1)
+})
 
 test('joint venue home and bookings retain precise navigation and independent counters', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 844 })

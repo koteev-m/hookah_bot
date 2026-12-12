@@ -3990,6 +3990,14 @@ body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])):not(:has(.venue-ow
 .hall-editor input,.hall-editor select { max-width:100%; min-width:0; box-sizing:border-box; }
 .hall-plan-preview { display:block; width:100%; max-height:400px; object-fit:contain; }
 .hall-table { overflow-wrap:anywhere; }
+.hall-visits .hall-visit { margin-block: .75rem; scroll-margin-block-start: .75rem; overflow-wrap: anywhere; }
+.hall-visits + a.button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--app-text);
+  font-weight: 600;
+}
 
 .hall-marker-label { display:block; pointer-events:none; }
 

@@ -2,6 +2,10 @@ import type { BookingThreadReconciliationItemDto, SupportThreadDto } from './api
 
 export const BOOKING_THREAD_RECONCILIATION_BATCH_SIZE = 100
 
+export function verifiedUnreadCount(value?: number | null): number | null {
+  return value != null && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
 export type BookingThreadReconciliationState =
   | { status: 'LOADING'; thread: null }
   | { status: 'READY_NO_THREAD'; thread: null }

@@ -129,6 +129,13 @@ test('PostgreSQL booking writer dashboard attention click opens exact Messages a
     await expect(detail).not.toContainText('Новое после снимка')
     const unread = await page.request.get(`${live.base}/api/venue/${live.venueId}/dashboard?monitoringVersion=3`, { headers: { Authorization: `Bearer ${live.token}` } })
     expect((await unread.json()).attention.some((event: any) => event.threadId === live.targets.SEATED.threadId)).toBe(true)
+    const refreshed = page.waitForRequest(request => {
+      const url = new URL(request.url())
+      return url.pathname === `/api/venue/${live.venueId}/support/threads/${live.targets.SEATED.threadId}`
+    })
+    await page.getByRole('button', { name: '🔄 Обновить', exact: true }).click()
+    expect(new URL((await refreshed).url()).searchParams.get('bookingId')).toBe(String(live.targets.SEATED.bookingId))
+    await expect(detail).toContainText('Новое после снимка')
     for (const width of [360, 390, 1440]) {
       await page.setViewportSize({ width, height: 800 }); await page.reload()
       await expect(detail).toContainText(live.targets.SEATED.text)
