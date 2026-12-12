@@ -25,6 +25,7 @@ MEMBERS = {"database.dump.age", "media.tar.age", "schema-version", "postgres-ima
 VOLUME = Path("/Volumes/TOSHIBA EXT")
 SOURCE = "ht-production-backup-read:./"
 ON_DEMAND = "on-demand"
+EXTERNAL_ROTATION_GRACE_SECONDS = 35 * 60
 RSYNC = ("rsync", "--timeout=120", "-e",
          "ssh -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3")
 
@@ -74,12 +75,14 @@ def publish(point, dest, *, shared=False):
     sync_directory(dest.parent)
 
 
-def expire(directory, qualified, now):
-    points = sorted(p for p in directory.iterdir() if NAME.fullmatch(p.name))
+def retention_candidates(directory, qualified, now, *, incoming=None):
+    points = [p for p in directory.iterdir() if NAME.fullmatch(p.name)]
+    if incoming is not None:
+        points.append(incoming)
     cutoff = (now - timedelta(days=7)).strftime(STAMP)
-    old = [p for p in points[:-2] if p.name < cutoff]
+    old = [p for p in sorted(points)[:-2] if p.name < cutoff]
     if not old:
-        return
+        return old, {}
     # Independently restore-tested, off-site custody pins, kept outside the rsync export.
     require(qualified.is_file() and not qualified.is_symlink(), "retention deferred: two qualified pins required")
     st = qualified.stat()
@@ -92,6 +95,11 @@ def expire(directory, qualified, now):
     require(len(pins) == 2, "two distinct qualified points required")
     for name, pin in pins.items():
         verified(directory / name, pin)
+    return old, pins
+
+
+def expire(directory, qualified, now):
+    old, pins = retention_candidates(directory, qualified, now)
     for p in old:
         if p.name not in pins and p.name < max(pins):
             # A crash during removal must not leave a published partial point.
@@ -130,8 +138,19 @@ def create(plan, recipient_file, spool, qualified, *, on_demand=False):
                             "reconcile the production update before capturing an on-demand point")
                 require(directory.stat().st_gid == spool.stat().st_gid, "on-demand spool group differs")
                 directory.chmod(0o2750)
+                demand_pins = qualified.parent / "on-demand-qualified.sha256"
+                incoming = directory / now.strftime(STAMP)
+                require(not os.path.lexists(incoming), "point already exists; retry with a new timestamp")
+                # Include the new point when counting the two newest retained slots.
+                old, pins = retention_candidates(directory, demand_pins, now, incoming=incoming)
+                if old:
+                    require(all(p.name <= max(pins) for p in old),
+                            "retention deferred: renew off-site restore qualification")
+                    for p in old:
+                        if p.name not in pins:
+                            members(p)
                 dest = capture(plan, recipient_file, directory, now, locked=True)
-                expire(directory, qualified.parent / "on-demand-qualified.sha256", now)
+                expire(directory, demand_pins, now)
                 atomic(qualified.parent / "on-demand-producer.json",
                        {"version": producer(recipient_file), "point": dest.name, "pin": verified(dest)})
             return
@@ -356,14 +375,19 @@ def status(spool, now):
     due = now - timedelta(hours=2)
     slot = due.replace(hour=due.hour // 6 * 6, minute=0, second=0, microsecond=0)
     names = [p.name for p in spool.iterdir() if NAME.fullmatch(p.name) and (p / "SHA256SUMS").is_file()]
+    latest_due = []
     missing = []
-    for _ in range(4):
+    for offset in range(4):
         start, end = slot.strftime(STAMP), (slot + timedelta(hours=6)).strftime(STAMP)
-        if not any(start <= name < end for name in names):
+        completed = [name for name in names if start <= name < end]
+        if offset == 0:
+            latest_due = completed
+        if not completed:
             missing.append(start)
         slot -= timedelta(hours=6)
     require(not missing, "missing scheduled UTC slots: " + ", ".join(missing))
     print("Four scheduled points present; disk reserve available")
+    return latest_due
 
 
 def capture_budget(now):

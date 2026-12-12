@@ -922,7 +922,7 @@ class StrictCutover(QualifiedCutover):
 
 
 def verify_backup(plan, config, *, on_demand_point=None):
-    points.status(config["BACKUP_SPOOL"], points.datetime.now(points.timezone.utc))
+    latest_due = points.status(config["BACKUP_SPOOL"], points.datetime.now(points.timezone.utc))
     version = points.producer(config["AGE_RECIPIENT_FILE"], config["BACKUP_TOOL"].parents[2])
     state = config["QUALIFIED_POINTS"].parent
     spool = config["BACKUP_SPOOL"]
@@ -930,8 +930,10 @@ def verify_backup(plan, config, *, on_demand_point=None):
         marker = private_json(state / "on-demand-producer.json")
         require(marker["version"] == version and marker["point"] == on_demand_point,
                 "requested point does not match the enrolled on-demand producer")
+        require(len(latest_due) == 1, "expected one complete point in the latest due scheduled slot")
+        scheduled = {"point": latest_due[0], "pin": points.verified(spool / latest_due[0])}
         spool = spool / points.ON_DEMAND
-        evidence = ask("backup", tools=version["tools"], point=on_demand_point)
+        evidence = ask("backup", tools=version["tools"], point=on_demand_point, scheduled=scheduled)
     else:
         marker = private_json(state / "scheduled-producer.json")
         require(marker["version"] == version and points.NAME.fullmatch(marker["first"]),
@@ -999,16 +1001,29 @@ def server(args):
     return 0 if result in ("done", "acceptance") else 2
 
 
-def mac_backup(config, requested_tools, *, name=None):
+def mac_backup(config, requested_tools, *, name=None, scheduled=None):
     state = Path(config["receipts"])
     # Protect against unmount/remount and concurrent transfers throughout the read-back.
     disk = points.external_disk(config["toshiba_uuid"])
     directory = points.VOLUME / ("Hookah-Production-On-Demand" if name else "Hookah-Production-Scheduled")
     with points.exclusive(state), points.exclusive(directory):
-        launch = output("launchctl", "print", f"gui/{os.getuid()}/com.hookahtootah.production-db-backup")
-        require(re.search(r"(?m)^\s*last exit code = 0\s*$", launch), "Mac backup transfer is unverified or failed")
+        if name is None:
+            launch = output("launchctl", "print", f"gui/{os.getuid()}/com.hookahtootah.production-db-backup")
+            require(re.search(r"(?m)^\s*last exit code = 0\s*$", launch), "Mac backup transfer is unverified or failed")
         require(not any(os.path.lexists(state / n) for n in ("release-hold", "restore-pending")),
                 "unresolved scheduled backup or restore issue")
+        if name is not None:
+            require(isinstance(scheduled, dict) and scheduled.keys() == {"point", "pin"},
+                    "missing scheduled transfer evidence")
+            planned = points.VOLUME / "Hookah-Production-Scheduled"
+            with points.exclusive(planned):
+                require(planned.stat().st_dev == os.stat(disk["DeviceNode"]).st_rdev, "external disk changed")
+                external = points.external_point(planned, state, scheduled["point"])
+                require(external["pin"] == scheduled["pin"], "scheduled external point differs from production")
+                rotation_cutoff = points.datetime.now(points.timezone.utc) - points.timedelta(
+                    seconds=points.EXTERNAL_ROTATION_GRACE_SECONDS)
+                old, pins = points.retention_candidates(planned, state / "qualified.sha256", rotation_cutoff)
+                require(all(p.name in pins for p in old), "scheduled external rotation is overdue")
         result = points.release_backup(directory, state / points.ON_DEMAND if name else state, time.time(),
                                        requested_tools, name=name)
         require(directory.stat().st_dev == os.stat(disk["DeviceNode"]).st_rdev
@@ -1064,7 +1079,7 @@ def handle_request(message, config, args, port, release):
     if message["kind"] == "backup":
         name = message.get("point")
         require(name == getattr(args, "on_demand_point", None), "unexpected backup point request")
-        return mac_backup(config, message["tools"], name=name)
+        return mac_backup(config, message["tools"], name=name, scheduled=message.get("scheduled"))
     require(message["kind"] == "browser" and message["sha"] in (args.approved_sha, args.compatible_from),
             "unexpected production operator message")
     try:
