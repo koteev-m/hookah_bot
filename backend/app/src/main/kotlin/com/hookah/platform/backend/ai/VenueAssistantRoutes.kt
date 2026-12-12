@@ -29,6 +29,7 @@ private data class AssistantResult(
     val action: String,
     val status: String,
     val text: String,
+    val findings: List<OperationalFinding>,
 )
 
 fun Route.venueAssistantRoutes(
@@ -57,12 +58,13 @@ fun Route.venueAssistantRoutes(
                     } else {
                         AiAssistantAnswer("Помощник отключён.", AiAnswerStatus.DISABLED)
                     }
+                "OPERATIONS" -> assistant.diagnoseOperations(principal, venue)
                 "SHIFT" -> assistant.summarizeVenue(AiVenueSummaryCommand(principal, venue, AiVenueSummaryType.ORDERS))
                 else -> throw InvalidInputException("Unsupported assistant request")
             }
         if (answer.status == AiAnswerStatus.DENIED || resolveVenueRole(access, user, venue).name != role.name) {
             throw ForbiddenException()
         }
-        call.respond(AssistantResult(venue, query.action, answer.status.name, answer.text))
+        call.respond(AssistantResult(venue, query.action, answer.status.name, answer.text, answer.findings))
     }
 }

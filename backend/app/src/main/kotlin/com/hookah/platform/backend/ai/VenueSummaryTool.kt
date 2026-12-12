@@ -250,6 +250,7 @@ class VenueSummaryTool(
             }
         val open = snapshot.metrics["finance.openShifts"]
         val closed = snapshot.metrics["finance.closedReports"]
+        val openCoverage = snapshot.metrics["finance.openReportCoverage"]
         val date = Instant.parse(snapshot.period.from).atZone(zone).toLocalDate()
         val asOf = Instant.parse(snapshot.asOf).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"))
         val activeOrders =
@@ -288,7 +289,7 @@ class VenueSummaryTool(
                 },
             attentionLines =
                 buildList {
-                    if (open?.value != "0" && snapshot.metrics["finance.openReportCoverage"]?.availability != "AVAILABLE") {
+                    if (open?.value != "0" && openCoverage?.availability != "AVAILABLE") {
                         add("Данные открытой смены неполны. Проверьте документы в учёте смены.")
                     }
                     if (closed?.availability != "AVAILABLE") add("Доступны не все отчёты закрытых смен.")

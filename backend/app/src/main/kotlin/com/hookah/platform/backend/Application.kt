@@ -7,6 +7,7 @@ import com.hookah.platform.backend.ai.AiAssistantService
 import com.hookah.platform.backend.ai.AiContextAssembler
 import com.hookah.platform.backend.ai.AiToolRegistry
 import com.hookah.platform.backend.ai.AuditLogAiAuditLogger
+import com.hookah.platform.backend.ai.OperationsDiagnosticsTool
 import com.hookah.platform.backend.ai.PromotionDiagnosticsTool
 import com.hookah.platform.backend.ai.VenueSummaryTool
 import com.hookah.platform.backend.ai.createAiAssistantClient
@@ -643,12 +644,14 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
         )
     val kpiRepository = KpiRepository(dataSource)
     val venueAccessRepository = VenueAccessRepository(dataSource)
+    val dashboard = VenueDashboardRepository(dataSource, stagingMaintenancePolicy.active)
     val aiAssistantService =
         AiAssistantService(
             config = aiAssistantConfig,
             client = createAiAssistantClient(aiAssistantConfig, httpClient, json),
             toolRegistry =
                 AiToolRegistry(
+                    operationsTool = OperationsDiagnosticsTool(dashboard, venueSettingsRepository),
                     promotionDiagnosticsTool =
                         PromotionDiagnosticsTool(
                             promotionRepository = venuePromotionRepository,
@@ -1750,7 +1753,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     auditLogRepository = auditLogRepository,
                 )
                 venueAssistantRoutes(venueAccessRepository, aiAssistantService)
-                venueDashboardRoutes(VenueDashboardRepository(dataSource, stagingMaintenancePolicy.active))
+                venueDashboardRoutes(dashboard)
                 seatingRoutes(
                     seatingRepository,
                     hallPlanService,

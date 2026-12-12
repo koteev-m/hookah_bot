@@ -5,7 +5,7 @@
   overflow-wrap: anywhere;
 }
 .venue-assistant :is(h2, h3, p) { margin: 0; }
-.venue-assistant header p, .venue-assistant .assistant-output > p { color: var(--app-muted); margin-top: .25rem; }
+.venue-assistant small, .venue-assistant .assistant-output > p { color: var(--app-muted); margin-top: .25rem; }
 .venue-assistant .assistant-report > :is(div, details) { border-top: 1px solid var(--app-border); padding-top: .75rem; }
 .venue-assistant .assistant-report p { margin-top: .4rem; line-height: 1.4; font-size: .94rem; }
 .venue-assistant .assistant-links { display: flex; gap: .4rem; flex-wrap: wrap; }
@@ -14,3 +14,10 @@
 }
 .venue-assistant .assistant-links a { background: var(--app-soft); border-radius: var(--app-control-radius); }
 .venue-assistant button { min-height: 44px; }
+
+.venue-assistant .assistant-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.venue-assistant .assistant-controls button { padding: .6rem .45rem; line-height: 1.25; }
+.venue-assistant .assistant-controls [aria-pressed=true] { color: var(--app-on-accent); background: var(--app-accent); }
+.venue-assistant .assistant-report a { display: inline-flex; align-items: center; min-height: 44px; color: var(--app-accent); font-weight: 600; }
+.venue-assistant .assistant-report > div:has(a) { padding-top: .35rem; }
+.venue-assistant .assistant-report > div:has(a) + div { margin-top: -.5rem; }

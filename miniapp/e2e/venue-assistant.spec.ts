@@ -48,7 +48,8 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
     if (path === '/api/platform/me') return route.fulfill({ status: 403, json: {} })
     if (path === '/api/guest/table/restore') return route.fulfill({ json: { visitProtocol: 1, context: null } })
     if (path === '/api/venue/me') return route.fulfill({ json: { userId: 7, venues: state.revoked ? [] : [{
-      venueId: 1, venueName: 'Микс', role, permissions: [], venueStatus: 'PUBLISHED'
+      venueId: 1, venueName: 'Микс', role, permissions: role === 'STAFF' ? [] : ['STAFF_CHAT_LINK', 'MENU_VIEW', 'TABLE_VIEW', 'BOOKING_VIEW',
+        ...(role === 'OWNER' ? ['VENUE_SETTINGS'] : [])], venueStatus: 'PUBLISHED'
     }] } })
     if (path !== '/api/venue/1/assistant') {
       expect(route.request().method(), path).toBe('GET')
@@ -61,6 +62,15 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
     const { action } = query
     state.requests.push(action)
     if (action !== 'CHECK') await state.hold
+    if (action === 'OPERATIONS') return route.fulfill({ json: {
+      venueId: 1, action, status: 'OK', text: 'Обзор заведения · 12.12.2026 10:45 UTC. Проверены доступные разделы. Доставка сообщений не проверялась.',
+      findings: [
+        { target: 'BOOKINGS', explanation: 'Ожидают решения: 2. Проверьте заявки на бронь.' },
+        { target: 'MENU', explanation: 'Недоступных позиций: 3, вариантов: 1. Сверьте стоп-лист с наличием.' },
+        { target: 'CHAT', explanation: 'Чат персонала не привязан. Уведомления в общий чат не поступают.' },
+        ...(role === 'OWNER' ? [{ target: 'NOTIFICATIONS', explanation: 'Отключены уведомления: заказы. Сверьте настройки.' }] : [])
+      ]
+    } })
     if (state.failure || state.revoked) return route.fulfill({ status: state.failure || 403, json: {} })
     return route.fulfill({ json: {
       venueId: state.foreign ? 2 : 1, action, status: disabled ? 'DISABLED' : 'OK', text: action === 'CHECK' ? '' : summary
@@ -146,3 +156,17 @@ test('actor changes during a pending shift request', async ({ page }) => {
   await expect(page.locator('.venue-assistant')).toHaveCount(0)
   await expect(page.getByText(/остаток 1000/)).toHaveCount(0)
 })
+
+for (const role of ['OWNER', 'MANAGER']) {
+  test('operational findings link only to permitted screens for ' + role, async ({ page }) => {
+    await fixture(page, role)
+    await page.getByText('Что проверить?').click()
+    await expect(page.getByText(/Сверьте стоп-лист/)).toBeVisible()
+    const card = page.locator('.assistant-report')
+    await expect(card.getByText(/Уведомления →/)).toHaveCount(role === 'OWNER' ? 1 : 0)
+    await expect(card.getByText('Чат персонала →')).toHaveAttribute('href', '#/chat')
+    await capture(page, role + '-operations')
+    await card.getByText('Брони →').click()
+    await expect(page).toHaveURL(/#\/bookings$/)
+  })
+}

@@ -49,6 +49,13 @@ enum class AiAnswerStatus { OK, DISABLED, DENIED, ERROR }
 data class AiAssistantAnswer(
     val text: String,
     val status: AiAnswerStatus = AiAnswerStatus.ERROR,
+    val findings: List<OperationalFinding> = emptyList(),
+)
+
+private data class ToolOutput(
+    val text: String,
+    val usage: AiAssistantUsage? = null,
+    val findings: List<OperationalFinding> = emptyList(),
 )
 
 class AiAssistantService(
@@ -66,6 +73,15 @@ class AiAssistantService(
     val isEnabled: Boolean
         get() = config.enabled
 
+    suspend fun diagnoseOperations(
+        principal: AiAssistantPrincipal,
+        venueId: Long,
+    ): AiAssistantAnswer =
+        execute(principal, venueId, "OPERATIONS_DIAGNOSTICS") {
+            val report = toolRegistry.diagnoseOperations(venueId, principal)
+            ToolOutput(report.source, findings = report.findings)
+        }
+
     suspend fun diagnosePromotion(command: AiPromotionDiagnosticsCommand): AiAssistantAnswer =
         execute(command.principal, command.venueId, TOOL_PROMOTION_DIAGNOSTICS, command.promotionId) {
             val zone = venueSettingsRepository.resolvePromotionZoneId(command.venueId, DEFAULT_ZONE)
@@ -79,7 +95,7 @@ class AiAssistantService(
                         venueZoneId = zone,
                     ),
                 )
-            AiAssistantCompletionResponse(contextAssembler.renderPromotionDiagnostics(diagnostics))
+            ToolOutput(contextAssembler.renderPromotionDiagnostics(diagnostics))
         }
 
     suspend fun draftText(command: AiDraftTextCommand): AiAssistantAnswer =
@@ -104,7 +120,7 @@ class AiAssistantService(
                 } else {
                     "Черновик. Проверьте текст перед публикацией."
                 }
-            response.copy(text = "$label\n\n${response.text.trim()}")
+            ToolOutput("$label\n\n${response.text.trim()}", response.usage)
         }
 
     suspend fun summarizeVenue(command: AiVenueSummaryCommand): AiAssistantAnswer =
@@ -119,7 +135,7 @@ class AiAssistantService(
                     ),
                 )
             check(summary.venueId == command.venueId && summary.type == command.type)
-            AiAssistantCompletionResponse(contextAssembler.renderVenueSummary(summary))
+            ToolOutput(contextAssembler.renderVenueSummary(summary))
         }
 
     private suspend fun execute(
@@ -127,7 +143,7 @@ class AiAssistantService(
         venueId: Long,
         toolName: String,
         entityId: Long? = null,
-        operation: suspend () -> AiAssistantCompletionResponse,
+        operation: suspend () -> ToolOutput,
     ): AiAssistantAnswer {
         if (!config.enabled) return AiAssistantAnswer("Помощник отключён в конфигурации.", AiAnswerStatus.DISABLED)
         val role =
@@ -158,7 +174,7 @@ class AiAssistantService(
             logSafely(
                 event.copy(principal = principal.copy(role = currentRole), success = true, usage = response.usage),
             )
-            AiAssistantAnswer(response.text.limitForTelegram(), AiAnswerStatus.OK)
+            AiAssistantAnswer(response.text.limitForTelegram(), AiAnswerStatus.OK, response.findings)
         } catch (e: CancellationException) {
             throw e
         } catch (_: ForbiddenException) {

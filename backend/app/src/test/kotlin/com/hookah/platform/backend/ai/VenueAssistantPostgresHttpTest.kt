@@ -77,6 +77,14 @@ class VenueAssistantPostgresHttpTest {
                     assertTrue("Открытой смены нет" in body && "Europe/Moscow" in body, body)
                     assertFalse("private name" in body)
                 }
+                sql("UPDATE venue_settings SET notify_orders_enabled=FALSE WHERE venue_id=101")
+                val operations = ask(7, action = "OPERATIONS").bodyAsText()
+                assertTrue("NOTIFICATIONS" in operations && "Отключены уведомления: заказы" in operations, operations)
+                assertTrue("Нет активных столов" in operations && "Чат персонала не привязан" in operations)
+                assertFalse("private name" in operations)
+                val manager = ask(8, "MANAGER", action = "OPERATIONS").bodyAsText()
+                assertTrue("Чат персонала не привязан" in manager)
+                assertFalse("NOTIFICATIONS" in manager || "Отключены уведомления" in manager)
                 sql("DELETE FROM venue_members WHERE user_id=8 AND venue_id=101")
                 assertEquals(HttpStatusCode.Forbidden, ask(8, "MANAGER").status)
             }
