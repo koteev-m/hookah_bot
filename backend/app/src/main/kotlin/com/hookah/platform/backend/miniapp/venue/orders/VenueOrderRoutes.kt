@@ -44,7 +44,11 @@ private val instantFormatter = DateTimeFormatter.ISO_OFFSET_DATE_TIME
 private val venueOrderRoutesLogger = LoggerFactory.getLogger("VenueOrderRoutes")
 
 @Serializable
-private data class StaffOrderSubmission(val requestId: String, val items: List<OrderBatchItemInput>)
+private data class StaffOrderSubmission(
+    val requestId: String,
+    val items: List<OrderBatchItemInput>,
+    val tabId: Long? = null,
+)
 
 @Serializable
 private data class StaffOrderReceipt(val orderId: Long, val batchId: Long)
@@ -62,6 +66,7 @@ fun Route.venueOrderRoutes(
 ) {
     route("/venue") {
         if (staffOrders != null && seating != null && auditLogRepository != null) {
+            venueVisitTabsRoutes(seating, auditLogRepository)
             post("/visits/{visitId}/order-submissions") {
                 val userId = call.requireUserId()
                 val venueId = call.requireVenueId()
@@ -77,6 +82,7 @@ fun Route.venueOrderRoutes(
                             payload.requestId,
                             payload.items,
                             auditLogRepository,
+                            payload.tabId,
                         ) { order, batch ->
                             checkoutNotifications?.stageStaff(connection, venueId, order, batch, liveCard = true)
                         }

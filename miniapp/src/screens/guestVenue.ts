@@ -58,6 +58,7 @@ import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { guestRouteHash } from '../shared/guestNavigation'
 import { loadMenuPhoto, menuPhotoId, menuPhotoImage } from '../shared/ui/menuPhoto'
 import { formatPrice } from '../shared/ui/price'
+import { formatGuestCartEstimate } from '../shared/utils/guestCartPricing'
 import { showToast } from '../shared/ui/toast'
 import { renderGuestShiftExtensionCard, type GuestShiftExtensionAvailability } from './guestShiftExtension'
 import { createGuestMenuFavorites } from './guestMenuFavorites'
@@ -828,6 +829,14 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   const readOnlyPreview = options.readOnlyPreview === true
   let privateMedia = false
   const refs = buildVenueDom(root, readOnlyPreview)
+  const menuCart = el('button', { className: 'guest-menu-cart' })
+  const menuCartCaption = el('span', { text: 'Корзина' })
+  const menuCartEstimate = el('span', { className: 'guest-menu-cart-estimate' })
+  menuCart.hidden = true
+  menuCart.type = 'button'
+  append(menuCart, menuCartCaption, menuCartEstimate)
+  if (!readOnlyPreview) refs.menuBody.before(menuCart)
+  menuCart.addEventListener('click', () => navigate('#/cart'))
   const venueLayoutStart = document.createComment('venue header position')
   refs.header.before(venueLayoutStart)
   const visitActionHome = options.visitActions?.parentElement
@@ -1341,6 +1350,14 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
 
   const updateMenuOrderState = (snapshot: ReturnType<typeof getCartSnapshot> = getCartSnapshot()) => {
     const canOrder = canPlaceOrders()
+    menuCart.hidden = !isTableVenueContext() || !shouldShowOrderMenu()
+    menuCartCaption.textContent = snapshot.totalQty ? `Корзина (${snapshot.totalQty})` : 'Корзина'
+    const estimate = formatGuestCartEstimate(snapshot.items.values())
+    menuCartEstimate.textContent = snapshot.totalQty
+      ? estimate ? `Предварительно ${estimate}` : 'Сумма в корзине'
+      : ''
+    menuCart.setAttribute('aria-label', [`Открыть корзину`, snapshot.totalQty ? `Позиций: ${snapshot.totalQty}` : '',
+      menuCartEstimate.textContent].filter(Boolean).join('. '))
     itemRefs.forEach((itemRefs, itemId) => {
       const qty = Array.from(snapshot.items.values()).reduce(
         (sum, line) => (line.itemId === itemId ? sum + line.qty : sum),
@@ -2302,6 +2319,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
             }))
           }))
         )
+        updateMenuOrderState()
       } else {
         const infoData = detailsResult.data as VenueInfoSectionsResponse
         renderPreQrInfo(venueResult.data.venue, Array.isArray(infoData.sections) ? infoData.sections : [])

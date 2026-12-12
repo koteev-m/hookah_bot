@@ -1,7 +1,10 @@
 package com.hookah.platform.backend.miniapp.guest.api
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GuestTabDto(
     val id: Long,
@@ -9,6 +12,10 @@ data class GuestTabDto(
     val type: String,
     val ownerUserId: Long?,
     val status: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val label: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val canAddItems: Boolean = true,
 )
 
 @Serializable
@@ -26,6 +33,8 @@ data class CreatePersonalTabRequest(
 data class CreateSharedTabRequest(
     val tableSessionId: Long = 0,
     val expectedVisitGeneration: String? = null,
+    val requestId: String? = null,
+    val label: String? = null,
 )
 
 @Serializable

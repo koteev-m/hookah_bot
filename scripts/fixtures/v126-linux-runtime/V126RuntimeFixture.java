@@ -10,6 +10,8 @@ import org.flywaydb.core.api.MigrationInfoService;
 
 /** Test-only launcher using the image's actual Flyway and PostgreSQL driver. */
 public final class V126RuntimeFixture {
+    private static final int CURRENT_SCHEMA = 156;
+
     public static void main(String[] args) throws Exception {
         String url = System.getenv("DB_JDBC_URL");
         String user = System.getenv("DB_USER");
@@ -23,12 +25,12 @@ public final class V126RuntimeFixture {
                 .locations("classpath:db/migration/postgresql").load();
             flyway.validate();
             MigrationInfoService info = flyway.info();
-            if (info.current() == null || !info.current().getVersion().toString().equals("155")
-                || info.applied().length != 155 || info.pending().length != 0
+            if (info.current() == null || !info.current().getVersion().toString().equals(Integer.toString(CURRENT_SCHEMA))
+                || info.applied().length != CURRENT_SCHEMA || info.pending().length != 0
                 || Arrays.stream(info.all()).anyMatch(migration -> migration.getState().isFailed())) {
-                throw new IllegalStateException("Current runtime must have exact validated V155 head");
+                throw new IllegalStateException("Current runtime must have exact validated V" + CURRENT_SCHEMA + " head");
             }
-            System.out.println("FIXTURE_VALIDATED_CURRENT_155");
+            System.out.println("FIXTURE_VALIDATED_CURRENT_" + CURRENT_SCHEMA);
         } else if (args.length == 2 && args[0].equals("identity")) {
             // Execute the production identity SQL unchanged through actual backend JDBC.
             try (Connection connection = DriverManager.getConnection(url, user, password);

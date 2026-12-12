@@ -714,6 +714,8 @@ type GuestTableScopeFixture = {
 }
 
 type GuestTabFixture = {
+  label?: string
+  canAddItems?: boolean
   id: number
   tableSessionId: number
   type: 'PERSONAL' | 'SHARED'
@@ -13548,7 +13550,7 @@ test('cart ux creates and selects a shared bill and exposes its invitation insid
   await expect(page.getByRole('combobox', { name: 'Выберите счёт' })).toHaveValue('122')
   await expect(page.getByText('Код приглашения: 0123')).toBeVisible()
   expect(writes).toEqual([
-    { tableSessionId: 77, expectedVisitGeneration: '0' },
+    { tableSessionId: 77, expectedVisitGeneration: '0', requestId: expect.any(String) },
     { tableSessionId: 77, expectedVisitGeneration: '0' }
   ])
   expect(api.getAddBatchRequests()).toEqual([])
@@ -35548,7 +35550,7 @@ test('rejoin ux fresh Bot WebView reads its original session before opening a pe
   }
 })
 
-test('rejoin ux offers a personal bill with only a shared bill and keeps the selection until clicked', async ({ page }) => {
+test('rejoin ux offers a personal bill and requires explicit selection of the sole shared bill', async ({ page }) => {
   await installQrScanner(page)
   const shared = { id: 122, tableSessionId: 77, type: 'SHARED' as const, status: 'ACTIVE' as const, ownerUserId: 123456789 }
   const api = await mockGuestApi(page, { restoreContext: buildRestoreContext({ tabId: 122 }), tabs: [shared] })
@@ -35565,6 +35567,9 @@ test('rejoin ux offers a personal bill with only a shared bill and keeps the sel
   const open = page.getByRole('button', { name: 'Открыть личный счёт' })
   await expect(open).toBeVisible()
   expect(opens).toEqual([])
+  expect(api.getPreviewRequests()).toEqual([])
+  await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeDisabled()
+  await page.getByRole('combobox', { name: 'Выберите счёт' }).selectOption('122')
   await expect.poll(() => api.getPreviewRequests().map(x => x.tabId)).toContain(122)
   await open.click()
   await expect(open).toBeHidden()
@@ -37239,4 +37244,216 @@ test('venue branding local candidate keeps guest actions and menu scoped to one 
   await expect(guest.locator('.venue-brand-cover img')).toHaveCount(0)
   await expect(guest.locator('.venue-brand-title')).toHaveAttribute('data-branding-title-size', 'small')
   await expect(guest.locator('.venue-brand-title')).toHaveText('Соседнее заведение у Старой оранжереи и Большого ботанического павильона')
+})
+
+
+test.describe('HT-SPLIT-BILLS-001 guest checkout', () => {
+  test.use({ isMobile: true, hasTouch: true })
+
+  test('menu cart amount, explicit shared choice and frozen bill recovery', async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await installTelegramWebApp(page, 123456789)
+    await installPolishTheme(page, 'light')
+    const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
+    const shared = { ...personal, id: 122, type: 'SHARED', label: 'Общий счёт №1' } as const
+    const second = { ...shared, id: 123, label: 'Общий счёт №2' }
+    const api = await mockGuestApi(page, {
+      restoreContext: buildRestoreContext(),
+      tabs: [personal, shared, second]
+    })
+    await page.route(/\/api\/guest\/favorites\/items\?/, route => route.fulfill(jsonResponse({ items: [] })))
+    await page.goto('?mode=guest')
+    await expect(page.locator(':root')).toHaveAttribute('data-color-scheme', 'light')
+    await page.getByRole('button', { name: /Кальянное меню/ }).click()
+    await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
+    const menuCart = page.getByRole('button', { name: /Открыть корзину/ })
+    await expect(menuCart).toContainText('Корзина (1)')
+    await expect(menuCart).toContainText(/Предварительно.*1\s*500,00\s*₽/)
+    await expectNoHorizontalOverflow(page)
+    const venueButton = page.locator('.guest-nav').getByRole('button', { name: 'Заведение', exact: true })
+    expect(await venueButton.evaluate(button => {
+      const range = document.createRange()
+      range.selectNodeContents(button)
+      return range.getClientRects().length
+    })).toBe(1)
+    const screenshotDir = process.env.HT_SPLIT_GUEST_SCREENSHOTS
+    if (screenshotDir) {
+      await page.screenshot({ path: screenshotDir + '/guest-menu-' + info.project.name + '-390-light.png' })
+    }
+    await menuCart.click()
+    await expect(page.locator('.cart-accounts summary')).toContainText('Личный счёт')
+    await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(personal.id)
+    await openGuestCartAccounts(page)
+    const selector = page.getByRole('combobox', { name: 'Выберите счёт' })
+    await expect(selector.locator('option')).toHaveText(['Личный счёт', shared.label, second.label])
+    await selector.selectOption(String(second.id))
+    await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(second.id)
+    await expectNoHorizontalOverflow(page)
+    if (screenshotDir) {
+      await page.screenshot({ path: screenshotDir + '/guest-cart-accounts-' + info.project.name + '-390-light.png' })
+    }
+
+    const attemptedBatches: unknown[] = []
+    await page.route('**/api/guest/order/add-batch', async route => {
+      attemptedBatches.push(route.request().postDataJSON())
+      api.setTabs([personal, shared, { ...second, canAddItems: false }])
+      await route.fulfill(jsonResponse({ error: { code: 'ACCOUNTING_CONFLICT', message: 'Счёт в расчёте' } }, 409))
+    }, { times: 1 })
+    const send = page.getByRole('button', { name: 'Отправить', exact: true })
+    await send.click()
+    await expect(page.getByText('Выбранный счёт недоступен. Корзина сохранена. Выберите другой счёт для заказа.', { exact: true })).toBeVisible()
+    await expect(send).toBeDisabled()
+    expect(attemptedBatches).toEqual([expect.objectContaining({ tabId: second.id })])
+    await expect(page.locator('.cart-item')).toHaveCount(1)
+    await expect(selector.locator('option').filter({ hasText: second.label })).toHaveCount(0)
+    await expectNoHorizontalOverflow(page)
+    if (screenshotDir) {
+      await page.screenshot({ path: screenshotDir + '/guest-cart-unavailable-' + info.project.name + '-390-light.png' })
+    }
+    await selector.selectOption(String(personal.id))
+    await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(personal.id)
+    await send.click()
+    await expect.poll(() => api.getAddBatchRequests().at(-1)?.tabId).toBe(personal.id)
+  })
+
+  test('long menu keeps the cart reachable and a new cart sends to the only personal bill', async ({ page }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    await installTelegramWebApp(page, 123456789)
+    await installPolishTheme(page, 'dark')
+    const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
+    const categories = buildDefaultGuestMenu()
+    const item = categories[0].items[0]
+    categories[0].items.push(...Array.from({ length: 18 }, (_, index) => ({
+      ...item, id: 900 + index, name: `Позиция длинного меню ${index + 1}`
+    })))
+    const api = await mockGuestApi(page, {
+      restoreContext: buildRestoreContext(), tabs: [personal], menuCategories: categories
+    })
+    await page.route(/\/api\/guest\/favorites\/items\?/, route => route.fulfill(jsonResponse({ items: [] })))
+    await page.goto('?mode=guest')
+    await page.getByRole('button', { name: /Кальянное меню/ }).click()
+    const add = page.getByRole('button', { name: 'Добавить', exact: true })
+    await expect(add).toHaveCount(19)
+    await add.last().click()
+    await expect(page.getByText('Позиция длинного меню 18', { exact: true })).toBeInViewport()
+    await expect(page.getByRole('button', { name: /Открыть корзину/ })).not.toBeInViewport()
+    const stickyCart = page.locator('.guest-nav').getByRole('button', { name: 'Корзина (1)', exact: true })
+    await expect(stickyCart).toBeInViewport()
+    await expectNoHorizontalOverflow(page)
+    const screenshotDir = process.env.HT_SPLIT_GUEST_SCREENSHOTS
+    if (screenshotDir) {
+      await page.screenshot({ path: `${screenshotDir}/guest-long-menu-${info.project.name}.png`, scale: 'css' })
+    }
+
+    await stickyCart.click()
+    await expect(page.locator('.cart-accounts summary')).toContainText('Личный счёт')
+    await expect(page.getByRole('combobox', { name: 'Выберите счёт' })).toBeHidden()
+    await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(personal.id)
+    await page.getByRole('button', { name: 'Отправить', exact: true }).click()
+    await expect.poll(() => api.getAddBatchRequests().at(-1)?.tabId).toBe(personal.id)
+  })
+
+  test('shared creation retries the same request and can create a separate bill', async ({ page }, info) => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    await installTelegramWebApp(page, 123456789)
+    await installPolishTheme(page, 'dark')
+    const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
+    const shared = { ...personal, id: 122, type: 'SHARED', label: 'Общий счёт №1' } as const
+    const second = { ...shared, id: 123, label: 'Общий счёт №2' }
+    const api = await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal] })
+    const keys: string[] = []
+    await page.route('**/api/guest/tabs/shared', async route => {
+      keys.push(route.request().postDataJSON().requestId)
+      if (keys.length === 1) {
+        api.setTabs([personal, shared])
+        await route.abort('failed')
+        return
+      }
+      if (keys.length === 2) {
+        await route.fulfill(jsonResponse({ tab: shared }))
+        return
+      }
+      api.setTabs([personal, shared, second])
+      await route.fulfill(jsonResponse({ tab: second }))
+    })
+    await page.route('**/api/guest/tabs/*/invite', route =>
+      route.fulfill(jsonResponse({ token: '0123', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 300 })))
+    await page.goto('?mode=guest')
+    await expect(page.locator(':root')).toHaveAttribute('data-color-scheme', 'dark')
+    await page.getByRole('button', { name: 'Корзина', exact: true }).click()
+    await openGuestCartAccounts(page)
+    const create = page.getByRole('button', { name: 'Создать общий счёт' })
+    await create.click()
+    await expect.poll(() => keys.length).toBe(1)
+    await expect(page.getByText('Не удалось создать общий счёт.', { exact: true })).toBeVisible()
+    await page.reload()
+    await openGuestCartAccounts(page)
+    await create.click()
+    const selector = page.getByRole('combobox', { name: 'Выберите счёт' })
+    await expect(selector).toHaveValue(String(shared.id))
+    await create.click()
+    await expect(selector).toHaveValue(String(second.id))
+    await expect(selector.locator('option')).toHaveText(['Личный счёт', shared.label, second.label])
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
+    await expectNoHorizontalOverflow(page)
+    const screenshotDir = process.env.HT_SPLIT_GUEST_SCREENSHOTS
+    if (screenshotDir) {
+      await page.screenshot({ path: screenshotDir + '/guest-cart-shared-' + info.project.name + '-360-dark.png' })
+    }
+  })
+})
+
+
+test('HT-SPLIT-BILLS-001 refreshes a bill rejected during preview', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
+  const shared = { ...personal, id: 122, type: 'SHARED', label: 'Общий счёт №1' } as const
+  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal, shared] })
+  await openDefaultGuestCart(page)
+  await page.route('**/api/guest/order/preview', async route => {
+    expect(route.request().postDataJSON()).toMatchObject({ tabId: shared.id })
+    api.setTabs([personal, { ...shared, canAddItems: false }])
+    await route.fulfill(jsonResponse({ error: { code: 'ACCOUNTING_CONFLICT', message: 'Счёт в расчёте' } }, 409))
+  }, { times: 1 })
+  await openGuestCartAccounts(page)
+  const selector = page.getByRole('combobox', { name: 'Выберите счёт' })
+  await selector.selectOption(String(shared.id))
+  await expect(page.getByRole('status').filter({ hasText: /Выбранный счёт недоступен.*Корзина сохранена/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeDisabled()
+  await expect(page.locator('.cart-item')).toHaveCount(1)
+  expect(api.getAddBatchRequests()).toEqual([])
+  await selector.selectOption(String(personal.id))
+  await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeEnabled()
+})
+
+test('HT-SPLIT-BILLS-001 retains one shared bill through the previous QR path before seating', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
+  const shared = { ...personal, id: 122, type: 'SHARED' } as const
+  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal] })
+  const attempts: unknown[] = []
+  await page.route('**/api/guest/tabs/shared', async route => {
+    const payload = route.request().postDataJSON()
+    attempts.push(payload)
+    if (payload.requestId) {
+      await route.fulfill(jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
+      return
+    }
+    api.setTabs([personal, shared])
+    await route.fulfill(jsonResponse({ tab: shared }))
+  })
+  await page.route('**/api/guest/tabs/122/invite', route =>
+    route.fulfill(jsonResponse({ token: '0123', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 300 })))
+  await page.goto('?mode=guest')
+  await page.getByRole('button', { name: 'Корзина', exact: true }).click()
+  await openGuestCartAccounts(page)
+  await page.getByRole('button', { name: 'Создать общий счёт' }).click()
+  await expect(page.getByRole('combobox', { name: 'Выберите счёт' })).toHaveValue(String(shared.id))
+  await expect(page.getByText('Код приглашения: 0123')).toBeVisible()
+  expect(attempts).toEqual([
+    { tableSessionId: 77, expectedVisitGeneration: '0', requestId: expect.any(String) },
+    { tableSessionId: 77, expectedVisitGeneration: '0' }
+  ])
 })

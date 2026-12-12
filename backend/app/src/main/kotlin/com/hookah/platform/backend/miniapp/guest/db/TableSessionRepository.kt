@@ -563,6 +563,7 @@ class TableSessionRepository(
                   WHERE t.venue_id = ts.venue_id
                     AND t.table_session_id = ts.id
                     AND t.status = 'ACTIVE'
+                    AND t.type IN ('PERSONAL', 'SHARED')
                     AND tm.user_id = ?
               )
             LIMIT 1
@@ -594,6 +595,7 @@ class TableSessionRepository(
               ON t.id = ob.tab_id
              AND t.table_session_id = o.table_session_id
              AND t.status = 'ACTIVE'
+             AND t.type IN ('PERSONAL', 'SHARED')
             LEFT JOIN tab_member tm
               ON tm.tab_id = t.id
              AND tm.user_id = ?
@@ -791,6 +793,7 @@ class TableSessionRepository(
             WHERE t.venue_id = ?
               AND t.table_session_id = ?
               AND t.status = 'ACTIVE'
+              AND t.type IN ('PERSONAL', 'SHARED')
               AND tm.user_id = ?
               ${if (tabId != null) "AND t.id = ?" else ""}
             LIMIT 1
@@ -866,6 +869,7 @@ class TableSessionRepository(
                   WHERE t.venue_id = ts.venue_id
                     AND t.table_session_id = ts.id
                     AND t.status = 'ACTIVE'
+                    AND t.type IN ('PERSONAL', 'SHARED')
                     AND tm.user_id = ?
               )
             ORDER BY ts.started_at DESC, ts.id DESC

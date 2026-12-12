@@ -1,22 +1,23 @@
-import { venueGetMenu, venueGetOrderDetail } from '../shared/api/venueApi'
+import { venueGetMenu, venueGetOrderDetail, venueGetVisitTabs } from '../shared/api/venueApi'
 import { ApiErrorCodes } from '../shared/api/types'
 import { requestApi } from '../shared/api/request'
 import { seatingDeps, type HallTable, type OperationalVisit } from '../shared/api/seating'
-import type { VenueMenuCategoryDto } from '../shared/api/venueDtos'
+import type { VenueMenuCategoryDto, VenueVisitTabDto } from '../shared/api/venueDtos'
 import { append, el } from '../shared/ui/dom'
 import { formatPrice } from '../shared/ui/price'
 
 type Line = { itemId: number; qty: number; selectedOptionId?: number; preferenceNote?: string }
-type Submission = { requestId: string; items: Line[] }
+type Submission = { requestId: string; items: Line[]; tabId?: number }
 type Options = {
   root: HTMLElement; backendUrl: string; venueId: number; userId: number
-  visit: OperationalVisit; table: HallTable | null; onSaved: (orderId: number) => void
+  visit: OperationalVisit; table: HallTable | null; requestedTabId?: number; onSaved: (orderId: number) => void
 }
 
-export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit, table, onSaved }: Options) {
+export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit, table, requestedTabId, onSaved }: Options) {
   const controller = new AbortController()
   const attemptKey = `hookah:staff-order:${userId}:${venueId}:${visit.id}`
   const draftKey = `${attemptKey}:draft`
+  const tabKey = `${attemptKey}:tab`
   function read<T>(key: string): T | null {
     try { return JSON.parse(sessionStorage.getItem(key) ?? 'null') as T | null } catch { return null }
   }
@@ -33,6 +34,13 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   let categories: VenueMenuCategoryDto[] = []
   let categoryId: number | null = null
   let loaded = false
+  let tabsReady = !visit.seating
+  let tabs: VenueVisitTabDto[] = []
+  let selectedTab = requestedTabId ?? read<number>(tabKey)
+  let mustSelect = selectedTab != null
+  const writableTabs = () => tabs.filter(tab => tab.canAddItems)
+  const targetTab = () => writableTabs().find(tab => tab.tabId === selectedTab)
+    ?? (!mustSelect && selectedTab == null && writableTabs().length === 1 ? writableTabs()[0] : undefined)
   const heading = el('h3', { text: visit.activeOrderId ? 'Добавить позиции' : 'Принять заказ' })
   const summary = el('p', { text: `${table ? `Стол №${table.number}` : 'Без стола'} · гостей: ${visit.partySize ?? '—'}` })
   const status = el('p', { className: 'status' }); status.setAttribute('role', 'status')
@@ -49,9 +57,12 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   send.className = 'button'
   const retryMenu = button('Обновить меню', () => void loadMenu())
   retryMenu.hidden = true
+  const target = el('div', { className: 'venue-staff-order-target' })
+  const retryTabs = button('Обновить счета', () => void loadTabs())
+  retryTabs.hidden = true
   append(editor, search, filters, products, basket)
-  append(basket, el('h4', { text: 'К отправке' }), lines, totals)
-  append(root, heading, summary, status, retryMenu, editor, send)
+  append(basket, el('h4', { text: 'К отправке' }), lines, totals, target)
+  append(root, heading, summary, status, retryMenu, retryTabs, editor, send)
 
   const orderId = visit.activeOrderId
   if (orderId != null) {
@@ -103,7 +114,34 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     })
     const quantity = draft.reduce((sum, line) => sum + line.qty, 0)
     totals.textContent = known && currency ? `Позиций: ${quantity} · ${formatPrice(subtotal, currency)}` : `Позиций: ${quantity}`
-    send.disabled = sending || (!attempt && (!loaded || !known || quantity === 0))
+    const bill = targetTab()
+    const needsTab = Boolean(visit.seating && (tabs.length || mustSelect))
+    const hasNotes = Boolean(bill && draft.some(line => line.preferenceNote))
+    target.replaceChildren()
+    if (visit.seating && !tabsReady) target.append(el('p', { text: 'Проверяем доступные счета…' }))
+    if (tabsReady && needsTab) {
+      if (bill) target.append(el('p', { text: `Счёт: ${bill.label}` }))
+      if (writableTabs().length > 1 || !bill && writableTabs().length) {
+        const select = el('select', { className: 'venue-input' })
+        select.setAttribute('aria-label', 'Счёт для отправки')
+        select.add(new Option('Выберите счёт', ''))
+        writableTabs().forEach(tab => select.add(new Option(tab.label, String(tab.tabId), false, bill?.tabId === tab.tabId)))
+        select.onchange = () => {
+          selectedTab = Number(select.value) || null
+          mustSelect = true
+          write(tabKey, selectedTab)
+          paintBasket()
+          paintCatalog()
+          target.querySelector('select')?.focus({ preventScroll: true })
+        }
+        target.append(select)
+      }
+      if (!bill) target.append(el('p', { text: writableTabs().length
+        ? 'Выберите доступный счёт. Черновик сохранён.'
+        : 'Нет счетов для новых позиций. Создайте счёт в карточке стола.' }))
+      if (hasNotes) target.append(el('p', { text: 'Уберите позиции с заметками и добавьте их без заметок для отправки на счёт.' }))
+    }
+    send.disabled = sending || (!attempt && (!loaded || !known || !tabsReady || quantity === 0 || needsTab && !bill || hasNotes))
     editor.hidden = Boolean(attempt)
     send.textContent = attempt ? 'Проверить отправку' : submitLabel
   }
@@ -140,9 +178,10 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
         const settings = el('details')
         settings.append(el('summary', { text: item.options.length ? 'Вариант и пожелание' : 'Пожелание' }))
         if (item.options.length) settings.append(variant)
-        append(settings, el('label', { text: 'Пожелание к позиции' }), note)
+        if (!targetTab()) append(settings, el('label', { text: 'Пожелание к позиции' }), note)
         note.id = `staff-note-${item.id}`
-        settings.querySelector('label')!.htmlFor = note.id
+        const noteLabel = settings.querySelector('label')
+        if (noteLabel) noteLabel.htmlFor = note.id
         const add = button('Добавить', () => {
           const selectedOptionId = variant.value ? Number(variant.value) : undefined
           const preferenceNote = note.value.trim() || undefined
@@ -154,12 +193,30 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
           status.textContent = `Добавлено: ${item.name}.`
         })
         add.setAttribute('aria-label', `Добавить: ${item.name}`)
-        append(product, settings, add)
+        append(product, item.options.length || !targetTab() ? settings : null, add)
         group.append(product)
       }
       products.append(group)
     }
     if (!products.childElementCount) products.append(el('p', { text: 'Позиции не найдены.' }))
+  }
+
+  async function loadTabs() {
+    if (!visit.seating) return
+    tabsReady = false
+    retryTabs.hidden = true
+    paintBasket()
+    const response = await venueGetVisitTabs(backendUrl, venueId, visit.id, seatingDeps, controller.signal)
+    if (controller.signal.aborted) return
+    if (!response.ok || !Array.isArray(response.data.tabs)) {
+      status.textContent = (!response.ok && response.error.message) || 'Не удалось проверить счета. Черновик сохранён.'
+      retryTabs.hidden = !response.ok && [401, 403].includes(response.error.status)
+      return
+    }
+    tabs = response.data.tabs
+    tabsReady = true
+    paintBasket()
+    if (loaded) paintCatalog()
   }
 
   async function loadMenu() {
@@ -192,7 +249,9 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
 
   async function submit() {
     if (sending || send.disabled) return
-    const next = attempt ?? { requestId: crypto.randomUUID(), items: draft.map(line => ({ ...line })) }
+    const bill = targetTab()
+    const next = attempt ?? { requestId: crypto.randomUUID(), items: draft.map(line => ({ ...line })),
+      ...(bill ? { tabId: bill.tabId } : {}) }
     if (!write(attemptKey, next)) {
       status.textContent = 'Не удалось сохранить ключ отправки. Черновик остаётся на экране.'
       return
@@ -207,12 +266,17 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     if (controller.signal.aborted) return
     sending = false
     if (response.ok) {
-      write(attemptKey, null); write(draftKey, null); onSaved(response.data.orderId); return
+      write(attemptKey, null); write(draftKey, null); write(tabKey, null); onSaved(response.data.orderId); return
     }
     if ([400, 401, 403, 404, 409, 422].includes(response.error.status)) {
       attempt = null
       write(attemptKey, null)
-      if ([401, 403, 404].includes(response.error.status)) {
+      if (next.tabId != null && [404, 409].includes(response.error.status)) {
+        selectedTab = null
+        mustSelect = true
+        write(tabKey, -1)
+        void loadTabs()
+      } else if ([401, 403, 404].includes(response.error.status)) {
         editor.replaceChildren()
         loaded = false
       } else if (response.error.status === 400 || response.error.code === ApiErrorCodes.CART_MENU_SELECTION_UNAVAILABLE) {
@@ -231,6 +295,6 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   search.oninput = paintCatalog
   paintBasket()
   if (attempt) status.textContent = 'Проверьте результат предыдущей отправки.'
-  else void loadMenu()
+  else void loadMenu().then(() => loadTabs())
   return () => controller.abort()
 }

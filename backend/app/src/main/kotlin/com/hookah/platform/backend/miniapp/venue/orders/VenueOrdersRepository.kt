@@ -8,6 +8,11 @@ import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.miniapp.guest.db.VisitFeedbackRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
 import com.hookah.platform.backend.miniapp.venue.VenueRole
+import com.hookah.platform.backend.miniapp.venue.accounting.hasUnsettledSplitBill
+import com.hookah.platform.backend.miniapp.venue.accounting.requireNoFrozenBills
+import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBillBatch
+import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBillItem
+import com.hookah.platform.backend.miniapp.venue.accounting.usesSplitBillMode
 import com.hookah.platform.backend.telegram.db.LoyaltyRepository
 import com.hookah.platform.backend.telegram.db.OrderLoyaltyExpense
 import com.hookah.platform.backend.telegram.db.OrderLoyaltyHistoryEntry
@@ -162,6 +167,7 @@ data class OrderServiceChargeDetail(
     val totalMinor: Long,
     val currency: String,
     val createdAt: Instant,
+    val tabId: Long? = null,
 )
 
 data class OrderBatchItemDetail(
@@ -1139,7 +1145,20 @@ class VenueOrdersRepository(
                         val current = resolveOrderWorkflowStatus(orderRow.status, orderRow.batches)
                         val transitionAllowed =
                             if (nextStatus == OrderWorkflowStatus.CLOSED) {
-                                canCloseOrder(orderRow)
+                                if (connection.usesSplitBillMode(orderId)) {
+                                    orderRow.status == "ACTIVE" &&
+                                        orderRow.batches.isNotEmpty() &&
+                                        orderRow.batches.all {
+                                            it.status in
+                                                setOf(
+                                                    OrderWorkflowStatus.DELIVERED,
+                                                    OrderWorkflowStatus.CLOSED,
+                                                )
+                                        } &&
+                                        !connection.hasUnsettledSplitBill(orderId)
+                                } else {
+                                    canCloseOrder(orderRow)
+                                }
                             } else {
                                 allowedNextStatuses(current).contains(nextStatus)
                             }
@@ -1282,6 +1301,7 @@ class VenueOrdersRepository(
                                 applied = false,
                             )
                         }
+                        connection.requireWritableBillBatch(batchId)
                         val now = clock.instant().truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC)
                         val updated =
                             connection.prepareStatement(
@@ -1632,6 +1652,7 @@ class VenueOrdersRepository(
                                 applied = false,
                             )
                         }
+                        connection.requireNoFrozenBills(orderId)
                         val now = clock.instant().truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC)
                         val latestBatchId =
                             currentWorkflowBatchId(orderRow.batches) ?: orderRow.batches.firstOrNull()?.batchId
@@ -1748,6 +1769,7 @@ class VenueOrdersRepository(
                                         applied = false,
                                     )
                                 }
+                        connection.requireWritableBillBatch(latestBatchId)
                         val previousBatchStatus = readBatchStatus(connection, latestBatchId)
                         val updated = updateLatestBatchRejected(connection, latestBatchId, reasonCode, reasonText, now)
                         if (updated != 1) {
@@ -1940,6 +1962,7 @@ class VenueOrdersRepository(
                             runCatching { connection.rollback() }
                             return@use false
                         }
+                        connection.requireWritableBillItem(orderId, batchItemId)
                         val returnedReward =
                             connection.prepareStatement(
                                 "SELECT id FROM loyalty_redemptions WHERE order_batch_item_id = ? AND " +
@@ -2201,6 +2224,7 @@ class VenueOrdersRepository(
                             runCatching { connection.rollback() }
                             return@use false
                         }
+                        connection.requireWritableBillItem(orderId, batchItemId)
                         if (
                             discountPercent > 0 &&
                             hasPromotionConflict(
@@ -2336,8 +2360,9 @@ class VenueOrdersRepository(
         reasonCode: String,
         reasonText: String,
         now: OffsetDateTime,
-    ): Int =
-        connection.prepareStatement(
+    ): Int {
+        connection.requireWritableBillItem(null, batchItemId)
+        return connection.prepareStatement(
             """
             UPDATE order_batch_items
             SET item_status = 'CANCELED',
@@ -2361,14 +2386,16 @@ class VenueOrdersRepository(
             statement.setLong(5, batchItemId)
             statement.executeUpdate()
         }
+    }
 
     private fun excludeBatchItem(
         connection: Connection,
         batchItemId: Long,
         reasonText: String,
         now: OffsetDateTime,
-    ): Int =
-        connection.prepareStatement(
+    ): Int {
+        connection.requireWritableBillItem(null, batchItemId)
+        return connection.prepareStatement(
             """
             UPDATE order_batch_items
             SET is_excluded = TRUE,
@@ -2384,6 +2411,7 @@ class VenueOrdersRepository(
             statement.setLong(3, batchItemId)
             statement.executeUpdate()
         }
+    }
 
     private fun loadLinkedPromotionRewardsForUpdate(
         connection: Connection,
@@ -2979,7 +3007,8 @@ class VenueOrdersRepository(
                    unit_price_minor,
                    total_minor,
                    currency,
-                   created_at
+                   created_at,
+                   tab_id
             FROM order_service_charges
             WHERE order_id = ?
             ORDER BY created_at, id
@@ -3003,6 +3032,7 @@ class VenueOrdersRepository(
                                 totalMinor = rs.getLong("total_minor"),
                                 currency = rs.getString("currency"),
                                 createdAt = rs.getTimestamp("created_at").toInstant(),
+                                tabId = (rs.getObject("tab_id") as? Number)?.toLong(),
                             ),
                         )
                     }

@@ -1,4 +1,4 @@
-import type { VenueNotificationSettingsDto } from './venueDtos'
+import type { VenueNotificationSettingsDto, VenueVisitTabDto } from './venueDtos'
 import type { MenuFeaturedResponse } from './venueDtos'
 import { requestApi, requestBinary, type RequestDependencies } from './request'
 import type { OwnerBillingOverviewResponse } from './billingDtos'
@@ -2294,5 +2294,15 @@ export async function venueUpdateFeatured(
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ itemIds: params.itemIds, expectedVersion: params.expectedVersion, operationId: params.operationId })
+  }, deps)
+}
+
+export function venueGetVisitTabs(url: string, venueId: number, visitId: number, deps: RequestDependencies, signal: AbortSignal) {
+  return requestApi<{ tabs: VenueVisitTabDto[] }>(url, `/api/venue/visits/${visitId}/tabs?venueId=${venueId}`, { signal }, deps)
+}
+
+export function venueCreateVisitTab(url: string, venueId: number, visitId: number, body: { requestId: string; label?: string }, deps: RequestDependencies, signal: AbortSignal) {
+  return requestApi<VenueVisitTabDto>(url, `/api/venue/visits/${visitId}/tabs?venueId=${venueId}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
   }, deps)
 }

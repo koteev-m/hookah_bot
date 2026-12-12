@@ -1346,6 +1346,18 @@ class SeatingRepository(
                     "является оплатой и не списывает долг.",
             )
         }
+        val hasSplitDebt =
+            c.rows(
+                """
+                SELECT 1 FROM orders o JOIN order_tab_settlement_locks s ON s.order_id=o.id
+                JOIN venue_accounting_shifts sh ON sh.id=o.accounting_shift_id AND sh.venue_id=o.venue_id
+                WHERE o.venue_id=? AND o.table_session_id=? AND s.fully_paid=FALSE AND sh.status='OPEN'
+                LIMIT 1
+                """.trimIndent(),
+                venue,
+                seat.tableSessionId,
+            ) { it.getInt(1) }.isNotEmpty()
+        if (hasSplitDebt) conflict("Сначала оплатите остаток по отдельным счетам посещения.")
         val calls =
             c.rows(
                 "SELECT COUNT(*) FROM staff_calls WHERE table_session_id = ? AND status IN ('NEW','ACK')",

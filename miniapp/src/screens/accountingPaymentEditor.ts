@@ -8,8 +8,11 @@ export const paymentNames: Record<string, string> = { CASH: 'Наличные', 
 const methodLabels = { CASH: 'Наличными', CARD: 'Картой', SPLIT: 'Смешанная', TRANSFER: 'Переводом' } as const
 const money = (v: number) => formatPrice(v, 'RUB')
 export type PaymentDraft = { version: number; method: string; partial: boolean; amount: string; components: Record<string, string>; acknowledge: boolean }
-export function accountingPaymentEditor(options: { remaining: number; draft: PaymentDraft; save: () => void; submit: (body: Partial<AccountingCommand>) => void }) {
-  const { remaining, draft } = options
+export function accountingPaymentEditor(options: {
+  remaining: number; draft: PaymentDraft; save: () => void; submit: (body: Partial<AccountingCommand>) => void
+  inferPartial?: boolean
+}) {
+  const { remaining, draft, inferPartial = false } = options
   const form = el('form', { className: 'card accounting-payment-form' }); form.noValidate = true
   const errors = new Map<string, string>()
   let attempted = false
@@ -71,7 +74,7 @@ export function accountingPaymentEditor(options: { remaining: number; draft: Pay
     for (const key of split() ? Object.keys(paymentNames) : ['amount']) {
       const text = key === 'amount' ? draft.amount : draft.components[key] ?? ''
       if (split() && !text.trim()) continue
-      try { parts.push({ method: key === 'amount' ? draft.method : key, amountMinor: key === 'amount' && !draft.partial ? remaining : accountingMinor(text) }) }
+      try { parts.push({ method: key === 'amount' ? draft.method : key, amountMinor: key === 'amount' && !draft.partial && !inferPartial ? remaining : accountingMinor(text) }) }
       catch { problems.set(key, 'Введите допустимую сумму: рубли и не более двух знаков после запятой.') }
     }
     // An incomplete/invalid component makes the total unknown, never a valid zero.
@@ -84,8 +87,8 @@ export function accountingPaymentEditor(options: { remaining: number; draft: Pay
     }
     if (totals.length) problems.set('total', totals.join(' '))
     const partialNeeded = sum != null && sum > 0 && sum < remaining
-    if (!draft.partial && (partialNeeded || (sum == null && errors.has('partial')))) problems.set('partial', 'Включите частичную оплату и подтвердите оставшийся неоплаченный остаток.')
-    if (draft.partial && !draft.acknowledge && (partialNeeded || (sum == null && errors.has('ack')))) problems.set('ack', 'Для частичной оплаты подтвердите оставшийся неоплаченный остаток.')
+    if (!inferPartial && !draft.partial && (partialNeeded || (sum == null && errors.has('partial')))) problems.set('partial', 'Включите частичную оплату и подтвердите оставшийся неоплаченный остаток.')
+    if ((inferPartial || draft.partial) && !draft.acknowledge && (partialNeeded || (!inferPartial && sum == null && errors.has('ack')))) problems.set('ack', 'Для частичной оплаты подтвердите оставшийся неоплаченный остаток.')
     return { parts, sum, problems }
   }
   const syncErrors = () => {
@@ -110,10 +113,10 @@ export function accountingPaymentEditor(options: { remaining: number; draft: Pay
     errors.set(key, info instanceof Error ? info.message : info.message ?? 'Оплата не записана. Проверьте актуальную продажу.'); syncErrors(); focusError(key)
   }
   const update = () => {
-    components.hidden = !split(); amountRow.hidden = split(); amount.readOnly = !draft.partial
-    if (!draft.partial) amount.value = accountingDecimal(remaining)
-    ackRow.hidden = !draft.partial
+    components.hidden = !split(); amountRow.hidden = split(); amount.readOnly = !inferPartial && !draft.partial
+    if (amount.readOnly) amount.value = accountingDecimal(remaining)
     const state = validation(), { sum } = state
+    ackRow.hidden = inferPartial ? !(sum != null && sum > 0 && sum < remaining) : !draft.partial
     if (attempted) {
       // Reconcile dependent local constraints; keep independent server errors intact.
       for (const key of ['amount', 'CASH', 'CARD', 'TRANSFER', 'total', 'partial', 'ack']) {
@@ -135,8 +138,11 @@ export function accountingPaymentEditor(options: { remaining: number; draft: Pay
   partial.onchange = () => { draft.partial = partial.checked; draft.amount = accountingDecimal(remaining); amount.value = draft.amount; changed() }
   amount.oninput = () => { draft.amount = amount.value; changed() }
   ack.onchange = () => { draft.acknowledge = ack.checked; options.save(); update() }
-  append(form, methods, amountRow, components, add('Частичная оплата', partial, 'partial'), ackRow, total,
-    error, progress, send, el('p', { className: 'muted', text: 'Запись фактически полученных денег. Без списания, банковской сверки и фискализации.' }))
+  append(form, methods, amountRow, components)
+  if (inferPartial) append(form, total, ackRow)
+  else append(form, add('Частичная оплата', partial, 'partial'), ackRow, total)
+  append(form, error, progress, send,
+    el('p', { className: 'muted', text: 'Запись фактически полученных денег. Без списания, банковской сверки и фискализации.' }))
   form.onsubmit = event => {
     event.preventDefault(); if (busy) return
     attempted = true

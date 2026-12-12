@@ -258,6 +258,8 @@ def compatibility(old, new, review=None):
         require(not any(row['version'] in OFFLINE_CUTOVER_VERSIONS for row in new[len(old):]),
                 'PARTICIPATION_OFFLINE_CUTOVER_REQUIRED')
         require(all(row['version'] != 151 for row in new[len(old):]), 'BILLING_OFFLINE_CUTOVER_REQUIRED')
+        # A pre-V156 writer cannot preserve individual settlement locks while serving orders.
+        require(all(row['version'] != 156 for row in new[len(old):]), 'SPLIT_BILLS_OFFLINE_CUTOVER_REQUIRED')
         require(review is not None and review.get('from_manifest') == digest(old)
                 and review.get('to_manifest') == digest(new)
                 and review.get('backward_compatible') is True

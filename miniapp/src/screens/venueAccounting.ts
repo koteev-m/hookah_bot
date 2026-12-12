@@ -4,7 +4,7 @@ import { accountingStamp, orderedSales, paymentOperations, venueDay, type Paymen
 import { accountingPaymentEditor, paymentNames, type PaymentDraft } from './accountingPaymentEditor'
 import { accountingTextReconciliation } from './accountingTextReconciliation'
 import { accountingSaleEditor, accountingDecimal as decimal, accountingMinor as minor, type LineDraft } from './accountingSaleEditor'
-import { accountingCommand, accountingReport, accountingSaleHistory, accountingState, linePayable, salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingSale, type AccountingShiftHeader } from '../shared/api/accounting'
+import { accountingCommand, accountingReport, accountingSaleHistory, accountingState, linePayable, salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingSale, type AccountingShiftHeader, type AccountingTabSettlement } from '../shared/api/accounting'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { venueGetMenu, venueGetTables } from '../shared/api/venueApi'
 import type { VenueAccessDto, VenueMenuCategoryDto, VenueTableDto } from '../shared/api/venueDtos'
@@ -72,6 +72,7 @@ export function renderVenueAccountingScreen(options: Options) {
   let tables: VenueTableDto[] = []
   let categories: VenueMenuCategoryDto[] = []
   let catalogUnavailable = false
+  let selectedBill: { saleId: string; tabId: number } | null = null
   let editor: ReturnType<typeof accountingSaleEditor> | ReturnType<typeof accountingPaymentEditor> | null = null
   let denied = false
   let saving = false
@@ -237,7 +238,9 @@ export function renderVenueAccountingScreen(options: Options) {
         const recorded = added.filter(p => !p.voidReason)
         if (recorded.length && sale) {
           const components = recorded.map(p => `${money(p.amountMinor)} · ${paymentNames[p.method] ?? p.method}`).join(' + ')
-          successNotice = `Оплата записана: ${components}. Осталось оплатить ${money(Math.max(0, salePayable(sale) - salePaid(sale)))}.`
+          const bill = sale.tabSettlements?.find(tab => tab.tabId === body.tabId)
+          const remaining = bill ? bill.payableMinor - bill.paidMinor : salePayable(sale) - salePaid(sale)
+          successNotice = `Оплата записана: ${components}. Осталось оплатить ${money(Math.max(0, remaining))}.`
         } else {
           successNotice = added.length
             ? 'Запись этой оплаты уже исправлена. Сверьте учтённые оплаты и остаток.'
@@ -273,6 +276,24 @@ export function renderVenueAccountingScreen(options: Options) {
     }))
     host.append(box); reason.focus()
   }
+  const paymentForm = (host: HTMLElement, sale: AccountingSale, remaining: number, bill?: AccountingTabSettlement) => {
+    const version = bill?.version ?? sale.version
+    const key = `${scope}:draft:${report!.shiftId}:payment:${sale.id}${bill ? `:${bill.tabId}` : ''}`
+    const saved = storageRead<PaymentDraft>(key)
+    if (saved && saved.version !== version) {
+      append(host, el('p', { text: 'Продажа изменилась. Черновик оплаты сохранён. Проверьте актуальный остаток перед новой записью.' }),
+        button('Начать оплату актуального остатка', () => { storageRemove(key); render() }))
+      return
+    }
+    const draft: PaymentDraft = saved ?? { version, method: 'CASH', partial: false, amount: decimal(remaining), components: {}, acknowledge: false }
+    let copies: StoredCopy[] = saved ? [{ key, value: JSON.stringify(saved) }] : []
+    const save = () => { if (storageWrite(key, draft)) copies = [{ key, value: JSON.stringify(draft) }] }
+    const target = bill ? { tabId: bill.tabId, expectedTabVersion: version } : { expectedVersion: version }
+    editor = accountingPaymentEditor({ remaining, draft, save, inferPartial: bill != null, submit: extra =>
+      submit({ action: 'PAY', shiftId: report!.shiftId, saleId: sale.id, ...target, ...extra }, copies) })
+    host.append(editor.form)
+  }
+
   const paymentBlock = (sale: AccountingSale, operation: PaymentOperation, corrections: boolean) => {
     const block = el('section', { className: 'card accounting-payment-operation' })
     block.dataset.paymentOperation = operation.key; block.dataset.saleId = sale.id
@@ -287,7 +308,7 @@ export function renderVenueAccountingScreen(options: Options) {
       const label = el('p', { id: `accounting-component-${crypto.randomUUID()}`, text: `${paymentNames[payment.method] ?? payment.method} · ${money(payment.amountMinor)}` })
       row.append(label)
       if (payment.voidReason) row.append(el('p', { className: 'accounting-payment-corrected', text: `Исправлено: ${payment.voidReason}` }))
-      if (corrections && !payment.voidReason) {
+      if (corrections && payment.tabId == null && !sale.tabSettlements?.length && !payment.voidReason) {
         const correct = button('Исправить запись оплаты', () => reasonAction(sale, 'VOID_PAYMENT', 'Отменить запись оплаты', 'Это отменит только учётную запись и увеличит остаток. Реальные деньги не возвращаются. Для верной суммы затем запишите новую оплату.', { paymentId: payment.id }))
         correct.setAttribute('aria-describedby', label.id); row.append(correct)
       }
@@ -438,23 +459,28 @@ export function renderVenueAccountingScreen(options: Options) {
     if (report!.status === 'CLOSED') box.append(el('p', { className: 'muted', text: 'Смена закрыта. Запись доступна для просмотра.' }))
     box.append(button('К отчёту', () => navigate()))
     content.appendChild(box)
-    const editable = report!.status === 'OPEN' && sale.orderClosed && !sale.issue && !sale.sourceWarning
-    if (!sale.orderClosed) append(box, el('p', { text: 'Сначала завершите заказ в разделе «Заказы», затем запишите оплату. Завершение заказа само по себе не подтверждает поступление денег.' }))
+    const splitBilling = Boolean(sale.tabSettlements?.length)
+    const editable = report!.status === 'OPEN' && sale.orderClosed && !sale.issue && !sale.sourceWarning && !splitBilling
+    if (splitBilling) box.append(el('p', { text: 'Оплата ведётся по отдельным счетам. Счета текущего посещения доступны в карточке стола.' }))
+    else if (!sale.orderClosed) append(box, el('p', { text: 'Сначала завершите заказ в разделе «Заказы», затем запишите оплату. Завершение заказа само по себе не подтверждает поступление денег.' }))
     const operations = paymentOperations(sale)
     const paymentHistory = el('details', { className: 'card accounting-payment-history' }); paymentHistory.append(el('summary', { text: `Оплаты по этой продаже · операций: ${operations.length}` }))
     operations.forEach(operation => paymentHistory.append(paymentBlock(sale, operation, editable)))
     if (!operations.length) paymentHistory.append(el('p', { text: 'По этой продаже оплата ещё не записана.' }))
-    if (editable && !sale.cancelReason && remaining > 0) {
-      const key = `${scope}:draft:${report!.shiftId}:payment:${sale.id}`
-      const saved = storageRead<PaymentDraft>(key)
-      if (saved && saved.version !== sale.version) {
-        content.append(el('p', { text: 'Продажа изменилась. Черновик оплаты сохранён. Проверьте актуальный остаток перед новой записью.' }), button('Начать оплату актуального остатка', () => { storageRemove(key); render() }))
-      } else {
-        const draft: PaymentDraft = saved ?? { version: sale.version, method: 'CASH', partial: false, amount: decimal(remaining), components: {}, acknowledge: false }
-        let copies: StoredCopy[] = saved ? [{ key, value: JSON.stringify(saved) }] : []
-        const save = () => { if (storageWrite(key, draft)) copies = [{ key, value: JSON.stringify(draft) }] }
-        editor = accountingPaymentEditor({ remaining, draft, save, submit: extra => submit({ action: 'PAY', shiftId: report!.shiftId, saleId: sale.id, expectedVersion: sale.version, ...extra }, copies) })
-        content.append(editor.form)
+    if (editable && !sale.cancelReason && remaining > 0) paymentForm(content, sale, remaining)
+    if (splitBilling && report!.status === 'OPEN' && sale.orderClosed && !sale.issue && !sale.sourceWarning
+      && !sale.cancelReason && !sale.disputeReason && !sale.textReconciliation) {
+      for (const bill of sale.tabSettlements ?? []) {
+        const balance = bill.payableMinor - bill.paidMinor
+        if (bill.closed || balance <= 0) continue
+        const panel = el('section', { className: 'card' })
+        append(panel, el('h3', { text: `Счёт №${bill.tabId}` }), el('p', { text: `Остаток ${money(balance)}` }))
+        if (selectedBill?.saleId === sale.id && selectedBill.tabId === bill.tabId) {
+          paymentForm(panel, sale, balance, bill)
+        } else {
+          panel.append(button(`К оплате счёта №${bill.tabId}`, () => { selectedBill = { saleId: sale.id, tabId: bill.tabId }; render() }))
+        }
+        content.append(panel)
       }
     }
     content.append(paymentHistory, saleDetails)
@@ -516,7 +542,7 @@ export function renderVenueAccountingScreen(options: Options) {
       append(entries, el('h3', { text: 'Продажи и оплаты текущей смены' }), el('p', { text: 'Открытой смены пока нет. Продажи и оплаты ещё не записаны.' }))
       append(content, totals, entries)
     } else {
-      if (activeSale && !view) { detail(activeSale); return }
+      if (activeSale && (!view || activeSale.tabSettlements?.length)) { detail(activeSale); return }
       const shift = el('section', { className: 'card accounting-shift-summary' })
       append(shift, el('h3', { text: report.status === 'OPEN' ? 'Смена открыта' : 'Смена закрыта' }), el('p', { text: `Открыта ${date(report.openedAt, report.timezone)}` }))
       if (report.closedAt) shift.append(el('p', { text: `Закрыта ${date(report.closedAt, report.timezone)}` }))

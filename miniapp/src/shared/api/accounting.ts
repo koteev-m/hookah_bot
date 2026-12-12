@@ -5,11 +5,15 @@ export type AccountingLine = {
   source: string; tabId: number | null; baseDiscountMinor: number; baseGiftMinor: number
   discountMinor: number; giftReason: string | null; discountPercent?: string | null
 }
-export type AccountingPayment = { id: string; method: string; amountMinor: number; recordedAt: string; voidReason: string | null }
+export type AccountingPayment = { id: string; method: string; amountMinor: number; recordedAt: string; voidReason: string | null; tabId?: number | null }
+export type AccountingTabSettlement = {
+  tabId: number; payableMinor: number; paidMinor: number; version: number; closed: boolean; lineIds: string[]
+}
 export type AccountingTextReconciliation = { confirmedAccruedMinor: number; confirmationSource: string; reason: string; actorUserId: number; recordedAt: string; originalIssue: string | null; originalSourceWarning: string | null }
 export type AccountingSale = {
   id: string; tableId: number | null; tableLabel: string; source: string; orderId: number | null; displayNumber: number | null
   orderClosed: boolean; createdAt: string; currency: string; lines: AccountingLine[]; payments: AccountingPayment[]
+  tabSettlements?: AccountingTabSettlement[]
   version: number; cancelReason: string | null; disputeReason: string | null; originalPayableMinor: number | null; issue: string | null; sourceWarning?: string | null; textReconciliationAvailable?: boolean; textReconciliation?: AccountingTextReconciliation | null
 }
 export type AccountingTotals = {
@@ -27,6 +31,7 @@ export type AccountingState = { current: AccountingReport | null; history: Accou
 export type AccountingLineInput = { id?: string; menuItemId?: number; name?: string; qty: number; unitPriceMinor?: number; discountMinor?: number; giftReason?: string | null; discountPercent?: string | null }
 export type AccountingCommand = {
   requestId: string; action: string; shiftId?: number; saleId?: string; expectedVersion?: number; tableId?: number
+  tabId?: number; expectedTabVersion?: number; expectedTabPayableMinor?: number
   lines?: AccountingLineInput[]; reason?: string; paymentMethod?: string; amountMinor?: number; paymentId?: string
   expectedReportHash?: string; acknowledgeUnpaid?: boolean; confirmationSource?: string
   paymentComponents?: { method: string; amountMinor: number }[]; acknowledgePartial?: boolean
@@ -46,9 +51,9 @@ export function accountingSaleHistory(url: string, venueId: number, shiftId: num
   const query = new URLSearchParams({ saleId, ...(beforeId ? { beforeId } : {}) })
   return requestApi<AccountingSaleHistory>(url, `/api/venue/${venueId}/accounting/${shiftId}/sale-history?${query}`, { signal }, deps)
 }
-export function accountingCommand(url: string, venueId: number, body: AccountingCommand, deps: RequestDependencies) {
+export function accountingCommand(url: string, venueId: number, body: AccountingCommand, deps: RequestDependencies, signal?: AbortSignal) {
   return requestApi<AccountingReport>(url, `/api/venue/${venueId}/accounting/commands`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal
   }, deps)
 }
 export function linePayable(line: AccountingLine) {

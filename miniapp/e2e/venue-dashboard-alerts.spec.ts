@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { DashboardSnapshot } from '../src/shared/api/venueDashboardApi'
 import type { HallState, HallTable, TableBooking, SeatingCommand } from '../src/shared/api/seating'
-import { salePaid, type AccountingCommand, type AccountingReport, type AccountingSale } from '../src/shared/api/accounting'
+import { salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingSale } from '../src/shared/api/accounting'
 import accountingWire from './fixtures/accounting-http.json' with { type: 'json' }
 import httpContract from './fixtures/venue-dashboard-http.json' with { type: 'json' }
 import { writeFileSync } from 'node:fs'
@@ -1966,23 +1966,32 @@ for (const startsWithBooking of [false, true]) test(
       isAvailable: true, options: [{ id: 8, name: 'Большой чайник', priceDeltaMinor: 1000, isAvailable: true }] }] },
     { id: 2, name: 'Десерты', items: [{ id: 22, name: 'Чизкейк', currency: 'RUB', priceMinor: 38000, isAvailable: false, options: [] }] }
   ] } }))
+  await page.route('**/api/venue/visits/42/tabs?venueId=1', route => route.fulfill({ json: { tabs: [] } }))
   let closed = false
   const settledSale: AccountingSale = {
     ...accountingWire.created.sales[0], id: 'order:71', orderId: 71, displayNumber: 45, source: 'STAFF',
     tableId: 12, tableLabel: 'Стол 3', createdAt: '2030-08-10T16:00:00Z', payments: [], originalPayableMinor: 91000,
-    lines: [{ ...accountingWire.created.sales[0].lines[0], source: 'STAFF', unitPriceMinor: 46000 },
-      { ...accountingWire.created.sales[0].lines[0], id: 'addon:72', source: 'STAFF', unitPriceMinor: 45000 }]
+    lines: [{ ...accountingWire.created.sales[0].lines[0], source: 'STAFF', tabId: null, unitPriceMinor: 46000 },
+      { ...accountingWire.created.sales[0].lines[0], id: 'addon:72', source: 'STAFF', tabId: null, unitPriceMinor: 45000 }]
   }
   const payments: AccountingCommand[] = []
-  const shift = (): AccountingReport => ({
-    ...accountingWire.digitalClosed, shiftId: 11, status: 'OPEN',
-    sales: closed ? [settledSale] : [],
-    totals: { ...accountingWire.empty.totals, salesCount: closed ? 1 : 0, ordersCount: closed ? 1 : 0,
-      grossMinor: 91000, accruedMinor: 91000, paidMinor: salePaid(settledSale), unpaidMinor: 91000 - salePaid(settledSale),
-      cashMinor: settledSale.payments.filter(p => p.method === 'CASH').reduce((sum, p) => sum + p.amountMinor, 0),
-      cardMinor: settledSale.payments.filter(p => p.method === 'CARD').reduce((sum, p) => sum + p.amountMinor, 0) },
-    unpaidSaleIds: salePaid(settledSale) < 91000 ? ['order:71'] : []
-  })
+  const shift = (): AccountingReport => {
+    const sales = submissions.length ? [{
+      ...settledSale, orderClosed: closed, version: closed ? settledSale.version : 0,
+      originalPayableMinor: submissions.length > 1 ? 91000 : 46000,
+      lines: settledSale.lines.slice(0, submissions.length)
+    }] : []
+    const accrued = sales.reduce((sum, sale) => sum + salePayable(sale), 0)
+    const paid = salePaid(settledSale)
+    return {
+      ...accountingWire.digitalClosed, shiftId: 11, status: 'OPEN', sales,
+      totals: { ...accountingWire.empty.totals, salesCount: sales.length, ordersCount: sales.length,
+        grossMinor: accrued, accruedMinor: accrued, paidMinor: paid, unpaidMinor: accrued - paid,
+        cashMinor: settledSale.payments.filter(p => p.method === 'CASH').reduce((sum, p) => sum + p.amountMinor, 0),
+        cardMinor: settledSale.payments.filter(p => p.method === 'CARD').reduce((sum, p) => sum + p.amountMinor, 0) },
+      unpaidSaleIds: accrued > paid ? ['order:71'] : []
+    }
+  }
   await page.route('**/api/venue/1/accounting/11', route => route.fulfill({ json: shift() }))
   await page.route('**/api/venue/1/accounting/commands', async route => {
     const command = route.request().postDataJSON() as AccountingCommand
