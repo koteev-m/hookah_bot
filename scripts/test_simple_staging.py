@@ -708,9 +708,9 @@ class DeploymentTests(unittest.TestCase):
         product = {'Id': 'product', 'State': {'Status': 'created', 'Running': False}}
         with patch.object(runner, 'cutover_backend', side_effect=lambda _, user=None, port=None: app if user else product), \
                 patch.object(runner, 'ready'), patch.object(runner, 'observe'), patch.object(runner, 'quiet_database'), \
-                patch.object(runner, 'billing_cutover_files', return_value={'proof': b'sql'}), \
-                patch.object(runner, 'billing_cutover_inventory', return_value='changed') as current, \
-                patch.object(runner, 'billing_cutover_query', return_value=b't') as check, \
+                patch.object(runner, 'cutover_files', return_value={'proof': b'sql'}), \
+                patch.object(runner, 'cutover_inventory', return_value='changed') as current, \
+                patch.object(runner, 'cutover_query', return_value=b't') as check, \
                 patch.object(runner, 'participation_backends', side_effect=[[app], []]):
             with self.assertRaisesRegex(s.Refused, 'HISTORICAL_ROWS_CHANGED'):
                 runner.participation('participation-cutover', None, None, operation['operation'])
@@ -739,14 +739,17 @@ class DeploymentTests(unittest.TestCase):
         s.atomic(runner.compose_file, product)
         smoke = {'Id': 'admitted-smoke', 'State': {'Status': 'running', 'Running': True}}
         operation = dict(smoke_container=smoke['Id'], smoke_user='123', smoke_port=28080,
-                         historical_rows='recorded')
+                         historical_rows='recorded', strict_transition=s.BILLING_CUTOVER,
+                         previous={'manifest': real_manifest()[:150]}, target={'manifest': real_manifest()[:151]})
         with patch.object(runner, 'participation_backends', side_effect=[[smoke], []]), \
                 patch.object(runner, 'cutover_backend', return_value=smoke), \
                 patch.object(runner, 'run') as docker, patch.object(runner, 'quiet_database') as quiet, \
-                patch.object(runner, 'billing_cutover_inventory', return_value='changed'), \
+                patch.object(runner, 'cutover_files', return_value={'proof': b'sql'}), \
+                patch.object(runner, 'cutover_inventory', return_value='changed'), \
                 patch.object(runner, 'compose') as compose:
             with self.assertRaisesRegex(s.Refused, 'HISTORICAL_ROWS_CHANGED'):
-                runner.open_billing_product(operation, target, product, {'proof': b'sql'})
+                _, verify = runner.sql_cutover_checks(operation)
+                runner.open_strict_product(operation, target, product, verify)
         docker.assert_any_call(['docker', 'stop', '--time', '30', smoke['Id']])
         quiet.assert_called_once_with(operation, migrated=True)
         compose.assert_not_called()
@@ -764,11 +767,282 @@ class DeploymentTests(unittest.TestCase):
             path = self.root / name
             path.write_bytes((source / name).read_bytes())
             path.chmod(0o600)
-        files = self.r.billing_cutover_files()
+        files = self.r.cutover_files(s.BILLING_CUTOVER_SQL, 'BILLING')
         self.assertEqual(set(files), set(s.BILLING_CUTOVER_SQL))
         (self.root / 'billing-corrections-pristine.sql').write_text('SELECT TRUE;')
         with self.assertRaisesRegex(s.Refused, 'SQL_CHANGED'):
-            self.r.billing_cutover_files()
+            self.r.cutover_files(s.BILLING_CUTOVER_SQL, 'BILLING')
+
+    def reservation_manifests(self):
+        old = real_manifest()[:152]
+        return old, real_manifest()[:153]
+
+    def test_open_reservation_strict_contract_fences_ordinary_deploy_even_with_review(self):
+        old, new = self.reservation_manifests()
+        s.reservation_cutover_manifests(old, new)
+        review = dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
+                      backward_compatible=True, reason='Synthetic ordinary compatibility attestation.')
+        with self.assertRaisesRegex(s.Refused, 'RESERVATION_OFFLINE_CUTOVER_REQUIRED'):
+            s.compatibility(old, new, review)
+        s.compatibility(new, new)
+        new[-1]['checksum'] = 0
+        with self.assertRaisesRegex(s.Refused, 'RESERVATION_CUTOVER_MANIFEST_MISMATCH'):
+            s.reservation_cutover_manifests(old, new)
+
+    def test_open_reservation_requires_exact_cold_restore_before_start_and_separate_open(self):
+        self.install()
+        runner = self.r
+        old, target = image('a'), image('b')
+        old['manifest'], target['manifest'] = self.reservation_manifests()
+        runner.config['runtime'][s.PDF_FLAG] = 'true'
+        operation = runner.state()
+        cold_sha = '1' * 64
+        operation.update(status='APPLYING', action='participation-cutover', phase='PREPARE',
+                         strict_transition=s.RESERVATION_CUTOVER, ci_attempt=1, smoke_user='123',
+                         smoke_port=28080, previous=old, target=target, historical_rows='fingerprint',
+                         backup={'sha256': cold_sha}, runtime_hash=s.digest(runner.config['runtime']))
+        fenced = runner.document(old)
+        del fenced['services']['backend']
+        s.atomic(runner.compose_file, fenced)
+        operation['compose_hash'] = s.digest(fenced)
+        runner.save(operation)
+        resume = ('participation-cutover', None, None, operation['operation'])
+        closed = {'Id': 'closed', 'State': {'Status': 'created', 'Running': False}}
+        product = {'Id': 'product', 'State': {'Status': 'created', 'Running': False}}
+        with patch.object(runner, 'require_free_smoke_port'), patch.object(runner, 'quiet_database'), \
+                patch.object(runner, 'verify_participation_backup'), patch.object(runner, 'compose') as compose, \
+                patch.object(runner, 'reservation_cutover_inventory', return_value='fingerprint'), \
+                patch.object(runner, 'verify_reservation_cutover') as verify, \
+                patch.object(runner, 'cutover_backend', side_effect=lambda _, user=None, port=None: closed if user else product), \
+                patch.object(runner, 'ready'), patch.object(runner, 'observe'), \
+                patch.object(runner, 'participation_backends', side_effect=[[closed], []]), \
+                patch.object(runner, 'run') as docker:
+            for supplied in (None, '2' * 64):
+                with self.assertRaisesRegex(s.Refused, 'CUTOVER_EXTERNAL_RESTORE_REQUIRED'):
+                    runner.participation(*resume, restored_backup_sha256=supplied)
+                self.assertEqual(runner.state()['phase'], 'PREPARE')
+            compose.assert_not_called()
+            docker.assert_not_called()
+            runner.participation(*resume, restored_backup_sha256=cold_sha)
+            self.assertEqual(runner.state()['restored_backup_sha256'], cold_sha)
+            self.assertEqual(runner.state()['phase'], 'ACCEPTANCE')
+            self.assertEqual(docker.call_args_list[0].args[0], ['docker', 'start', 'closed'])
+            self.assertNotIn('product', [arg for call in docker.call_args_list for arg in call.args[0]])
+            runner.rows = s.history_for(target['manifest'])
+            runner.participation('participation-open', None, None, operation['operation'])
+            self.assertEqual(runner.state()['phase'], 'COMPLETE')
+            commands = [call.args[0] for call in docker.call_args_list]
+            self.assertLess(commands.index(['docker', 'rm', 'closed']), commands.index(['docker', 'start', 'product']))
+            self.assertEqual(verify.call_count, 3)
+
+    def test_operational_visit_requires_exact_cold_restore_before_start_and_separate_open(self):
+        self.install()
+        runner = self.r
+        old, target = image('a'), image('b')
+        old['manifest'], target['manifest'] = (real_manifest()[:153], real_manifest()[:155])
+        runner.config['runtime'][s.PDF_FLAG] = 'true'
+        operation = runner.state()
+        cold_sha = '1' * 64
+        operation.update(status='APPLYING', action='participation-cutover', phase='PREPARE',
+                         strict_transition=s.OPERATIONAL_VISIT_CUTOVER, ci_attempt=1, smoke_user='123',
+                         smoke_port=28080, previous=old, target=target, historical_rows='fingerprint',
+                         backup={'sha256': cold_sha}, runtime_hash=s.digest(runner.config['runtime']))
+        fenced = runner.document(old)
+        del fenced['services']['backend']
+        s.atomic(runner.compose_file, fenced)
+        operation['compose_hash'] = s.digest(fenced)
+        runner.save(operation)
+        resume = ('participation-cutover', None, None, operation['operation'])
+        closed = {'Id': 'closed', 'State': {'Status': 'created', 'Running': False}}
+        product = {'Id': 'product', 'State': {'Status': 'created', 'Running': False}}
+        with patch.object(runner, 'require_free_smoke_port'), patch.object(runner, 'quiet_database'), \
+                patch.object(runner, 'verify_participation_backup'), patch.object(runner, 'compose') as compose, \
+                patch.object(runner, 'operational_visit_inventory', return_value='fingerprint'), \
+                patch.object(runner, 'verify_operational_visit_cutover') as verify, \
+                patch.object(runner, 'cutover_backend', side_effect=lambda _, user=None, port=None: closed if user else product), \
+                patch.object(runner, 'ready'), patch.object(runner, 'observe'), \
+                patch.object(runner, 'participation_backends', side_effect=[[closed], []]), \
+                patch.object(runner, 'run') as docker:
+            for supplied in (None, '2' * 64):
+                with self.assertRaisesRegex(s.Refused, 'CUTOVER_EXTERNAL_RESTORE_REQUIRED'):
+                    runner.participation(*resume, restored_backup_sha256=supplied)
+                self.assertEqual(runner.state()['phase'], 'PREPARE')
+            compose.assert_not_called()
+            docker.assert_not_called()
+            runner.participation(*resume, restored_backup_sha256=cold_sha)
+            self.assertEqual(runner.state()['restored_backup_sha256'], cold_sha)
+            self.assertEqual(runner.state()['phase'], 'ACCEPTANCE')
+            self.assertEqual(docker.call_args_list[0].args[0], ['docker', 'start', 'closed'])
+            self.assertNotIn('product', [arg for call in docker.call_args_list for arg in call.args[0]])
+            runner.rows = s.history_for(target['manifest'])
+            runner.participation('participation-open', None, None, operation['operation'])
+            self.assertEqual(runner.state()['phase'], 'COMPLETE')
+            commands = [call.args[0] for call in docker.call_args_list]
+            self.assertLess(commands.index(['docker', 'rm', 'closed']), commands.index(['docker', 'start', 'product']))
+            self.assertEqual(verify.call_count, 3)
+
+    def install_split_sql(self):
+        source = Path(s.__file__).resolve().parents[1] / 'deploy/production'
+        for name in s.SPLIT_BILLS_SQL:
+            path = self.root / name
+            path.write_bytes((source / name).read_bytes())
+            path.chmod(0o600)
+
+    def test_split_bills_cli_separates_admission_restore_and_open(self):
+        runner = Mock()
+        runner.participation.return_value = {}
+        proof, operation = 'a' * 64, 'b' * 32
+
+        def invoke(action, *args):
+            argv = ['simple_staging.py', action, '--directory', str(self.root), *args]
+            with patch.object(s.sys, 'argv', argv), patch.object(s.sys, 'platform', 'linux'), \
+                    patch.object(s.os, 'geteuid', return_value=0), contextlib.redirect_stdout(io.StringIO()):
+                return s.main()
+
+        with patch.object(s, 'shared_lock', side_effect=lambda **kw: contextlib.nullcontext()) as lock, \
+                patch.object(s, 'Staging', return_value=runner):
+            self.assertEqual(invoke('participation-cutover', '--strict-transition', '155:156'), 1)
+            self.assertEqual(invoke('participation-open', '--operation', operation, '--restored-backup-sha256', proof), 1)
+            runner.participation.assert_not_called()
+            candidate = self.root / 'candidate.json'
+            s.atomic(candidate, record(image('b')))
+            # Validate the fixture under its real owner before simulating the Linux root CLI.
+            with patch.object(s, 'private_json', return_value=s.private_json(candidate)) as read:
+                self.assertEqual(invoke('participation-cutover', '--strict-transition', '155:156', '--attempt', '2',
+                                        '--candidate', str(candidate), '--smoke-port', '28080', '--smoke-user', '123'), 0)
+                read.assert_called_once_with(candidate)
+            runner.participation.assert_called_once_with('participation-cutover', record(image('b')), '123', None,
+                                                         smoke_port=28080, strict='155:156', attempt=2)
+            self.assertEqual(invoke('participation-cutover', '--operation', operation, '--restored-backup-sha256', proof), 0)
+            runner.participation.assert_called_with('participation-cutover', None, None, operation, smoke_port=None,
+                                                    restored_backup_sha256=proof)
+            self.assertEqual(invoke('participation-open', '--operation', operation), 0)
+            runner.participation.assert_called_with('participation-open', None, None, operation, smoke_port=None)
+            self.assertEqual(lock.call_count, 3)
+
+    def test_split_bills_requires_exact_manifests_and_private_pinned_sql(self):
+        rows = real_manifest()
+        s.split_bills_cutover_manifests(rows[:155], rows)
+        for version in (1, 155, 156):
+            drift = copy.deepcopy(rows)
+            drift[version - 1]['checksum'] += 1
+            with self.subTest(version=version), self.assertRaisesRegex(s.Refused, 'MANIFEST_MISMATCH'):
+                s.split_bills_cutover_manifests(drift[:155], drift)
+        for before, after in ((154, 156), (155, 155), (156, 155)):
+            with self.subTest(before=before, after=after), self.assertRaisesRegex(s.Refused, 'MANIFEST_MISMATCH'):
+                s.split_bills_cutover_manifests(rows[:before], rows[:after])
+        self.install_split_sql()
+        for name in s.SPLIT_BILLS_SQL:
+            path = self.root / name
+            original = path.read_bytes()
+            path.chmod(0o644)
+            with self.subTest(name=name), self.assertRaisesRegex(s.Refused, 'SQL_NOT_PRIVATE'):
+                self.r.cutover_files(s.SPLIT_BILLS_SQL, 'SPLIT_BILLS')
+            path.chmod(0o600)
+            path.write_bytes(original + b'\n')
+            with self.subTest(name=name), self.assertRaisesRegex(s.Refused, 'SQL_CHANGED'):
+                self.r.cutover_files(s.SPLIT_BILLS_SQL, 'SPLIT_BILLS')
+            path.write_bytes(original)
+
+    def test_split_bills_fences_v155_until_restore_then_requires_separate_open(self):
+        self.install()
+        self.install_split_sql()
+        runner = self.r
+        runner.config['runtime'][s.PDF_FLAG] = 'true'
+        rows = real_manifest()
+        old, new = image('a'), image('b')
+        old['manifest'], new['manifest'] = rows[:155], rows
+        runner.rows = s.history_for(old['manifest'])
+        product = runner.document(old)
+        s.atomic(runner.compose_file, product)
+        state = runner.state()
+        state.update(target=old, compose_hash=s.digest(product), runtime_hash=s.digest(runner.config['runtime']))
+        runner.save(state)
+        source = {'Id': 'old', 'Image': old['id']}
+        smoke = {'Id': 'closed', 'State': {'Status': 'created', 'Running': False}}
+        opened = {'Id': 'opened', 'State': {'Status': 'created', 'Running': False}}
+        metadata = {'Id': old['id'], 'Config': {'Labels': {'org.opencontainers.image.revision': old['revision'],
+                                                            'org.opencontainers.image.source': s.SOURCE}}}
+        files = runner.cutover_files(s.SPLIT_BILLS_SQL, 'SPLIT_BILLS')
+        answers = {sql: b't\n' for sql in files.values()}
+        inventory = files['split-bills-inventory.sql']
+        answers[inventory] = b'original\n'
+
+        def compose(*args, payload=None, **kwargs):
+            if 'psql' in args:
+                self.assertIn('cutover_from=155', args)
+                return answers[payload]
+            if 'pg_dump' in args:
+                return b'synthetic-dump'
+            return b''
+
+        with contextlib.ExitStack() as stack:
+            def mock(name, **kwargs):
+                return stack.enter_context(patch.object(runner, name, **kwargs))
+
+            mock('require_free_smoke_port')
+            mock('inspect_image', return_value=metadata)
+            mock('db', side_effect=lambda sql: '170011' if sql.startswith('SHOW') else '0')
+            mock('compose', side_effect=compose)
+            mock('backup', wraps=s.Staging.backup.__get__(runner))
+            mock('ready')
+            mock('observe')
+            candidate = mock('candidate', return_value=new)
+            mock('participation_backends', side_effect=[[source], [source], [smoke], []])
+            mock('cutover_backend', side_effect=lambda _, user=None, port=None: smoke if user else opened)
+            docker = mock('run', return_value=b'[{"Containers":{"db-original":{}}}]')
+            start = ('participation-cutover', record(new), '123', None)
+            options = dict(strict='155:156', smoke_port=28080, attempt=2)
+            answers[files['operational-orders-schema.sql']] = b'f'
+            with self.assertRaisesRegex(s.Refused, 'SCHEMA_OR_OPERATIONS_CHANGED'):
+                runner.participation(*start, **options)
+            docker.assert_not_called()
+            answers[files['operational-orders-schema.sql']] = b't'
+            result = runner.participation(*start, **options)
+            candidate.assert_called_with(record(new), expected_attempt=2)
+            self.assertEqual(result['phase'], 'PREPARE')
+            self.assertNotIn('backend', s.private_json(runner.compose_file)['services'])
+            self.assertEqual(runner.state()['ci_attempt'], 2)
+            resume = ('participation-cutover', None, None, result['operation'])
+            opening = ('participation-open', None, None, result['operation'])
+            with self.assertRaisesRegex(s.Refused, 'CUTOVER_NOT_ACCEPTED'):
+                runner.participation(*opening)
+            for proof in (None, '0' * 64):
+                with self.assertRaisesRegex(s.Refused, 'EXTERNAL_RESTORE_REQUIRED'):
+                    runner.participation(*resume, restored_backup_sha256=proof)
+            self.assertFalse(any(c.args[0][:2] == ['docker', 'start'] for c in docker.call_args_list))
+            answers[inventory] = b'changed'
+            with self.assertRaisesRegex(s.Refused, 'HISTORICAL_ROWS_CHANGED'):
+                runner.participation(*resume, restored_backup_sha256=result['sha256'])
+            self.assertEqual(runner.state()['phase'], 'PREPARE')
+            answers[inventory] = b'original\n'
+            self.assertEqual(runner.participation(*resume)['phase'], 'ACCEPTANCE')
+            self.assertEqual(runner.state()['restored_backup_sha256'], result['sha256'])
+            runner.rows = s.history_for(new['manifest'])
+            smoke['State'].update(Status='running', Running=True)
+            self.assertEqual(runner.participation(*resume)['phase'], 'ACCEPTANCE')
+            dump = Path(result['backup'])
+            saved = dump.read_bytes()
+            dump.write_bytes(b'changed')
+            with self.assertRaisesRegex(s.Refused, 'CUTOVER_BACKUP_CHANGED'):
+                runner.participation(*opening)
+            dump.write_bytes(saved)
+            for name in (*s.SPLIT_BILLS_SOURCE_CHECKS, 'split-bills-schema.sql', 'split-bills-pristine.sql'):
+                answers[files[name]] = b'f'
+                with self.subTest(name=name), self.assertRaisesRegex(s.Refused, 'SCHEMA_OR_OPERATIONS_CHANGED'):
+                    runner.participation(*opening)
+                answers[files[name]] = b't'
+                self.assertEqual(runner.state()['phase'], 'ACCEPTANCE')
+            self.assertEqual(runner.participation(*opening)['status'], 'SUCCESS')
+            self.assertEqual(runner.participation(*opening)['phase'], 'COMPLETE')
+            commands = [c.args[0] for c in docker.call_args_list]
+            self.assertEqual([cmd for cmd in commands if cmd[1] in ('rm', 'start')],
+                             [['docker', 'rm', 'old'], ['docker', 'start', 'closed'],
+                              ['docker', 'rm', 'closed'], ['docker', 'start', 'opened']])
+            self.assertEqual(runner.state()['binding'], state['binding'])
+            self.assertEqual(s.private_json(runner.compose_file), runner.document(new))
+            with self.assertRaisesRegex(s.Refused, 'SCHEMA_ROLLBACK_FORBIDDEN'):
+                runner.apply('rollback')
 
     def test_changed_historical_sql_rejected(self):
         self.install(); target = self.r.images[image('b')['image']]; target['manifest'][0]['sha256'] = 'changed'
@@ -1006,10 +1280,21 @@ class ContractTests(unittest.TestCase):
         with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
             s.compatibility(current[:147], current[:150])
         v150, v151, v152 = current[:150], current[:151], current[:152]
-        with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
+        with self.assertRaisesRegex(s.Refused, 'RESERVATION_OFFLINE_CUTOVER_REQUIRED'):
             s.compatibility(v152, current[:153])
-        with self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW'):
-            s.compatibility(current[:153], current[:155])
+        s.operational_visit_cutover_manifests(current[:153], current[:155])
+        for start, end in ((153, 154), (153, 155), (154, 155)):
+            old, new = current[:start], current[:end]
+            for attestation in (None, reviewed(old, new)):
+                with self.subTest(start=start, end=end), self.assertRaisesRegex(
+                        s.Refused, 'OPERATIONAL_VISIT_OFFLINE_CUTOVER_REQUIRED'):
+                    s.compatibility(old, new, attestation)
+        s.compatibility(current[:155], current[:155])
+        for version in (153, 154, 155):
+            drift = copy.deepcopy(current[:155])
+            drift[version - 1]['checksum'] = 0
+            with self.subTest(version=version), self.assertRaisesRegex(s.Refused, 'MANIFEST_MISMATCH'):
+                s.operational_visit_cutover_manifests(current[:153], drift)
         v155 = current[:155]
         for attestation in (None, reviewed(v155, current)):
             with self.subTest(attestation=attestation), self.assertRaisesRegex(s.Refused, 'SPLIT_BILLS_OFFLINE_CUTOVER'):

@@ -250,6 +250,31 @@ BILLING_CUTOVER_SQL = {
         'f0e039c56b568b39c5b278223e4fd898c348a77c14dd9351ac0cb7977443f51c',
 }
 OFFLINE_CUTOVER_VERSIONS = frozenset({144, 145, 146, 147})
+RESERVATION_CUTOVER = '152:153'
+RESERVATION_CUTOVER_MANIFESTS = (
+    '21ef99cab7eca5329223a3984ddda7b027d290458e626df8e2646e43dd0e33e1',
+    '400d280a3ec8b45a7e049c03acdbe5a42b978fd6ec3591e28af31f8fc3ebb91a',
+)
+OPERATIONAL_VISIT_CUTOVER = '153:155'
+OPERATIONAL_VISIT_MANIFESTS = (
+    RESERVATION_CUTOVER_MANIFESTS[1],
+    '5f45795f0b5923e2e6e641d31d697494c34d9fc69cea01aaab6195698e6bc9d1',
+)
+SPLIT_BILLS_CUTOVER = '155:156'
+SPLIT_BILLS_MANIFESTS = (
+    OPERATIONAL_VISIT_MANIFESTS[1],
+    'd6dfa29ff74976893f0e96fdefb9a05bbaee53a00175fccd6d07658d94019f88',
+)
+SPLIT_BILLS_SOURCE_CHECKS = ('billing-corrections-schema.sql', 'operational-orders-schema.sql')
+SPLIT_BILLS_SQL = {
+    'billing-corrections-schema.sql': BILLING_CUTOVER_SQL['billing-corrections-schema.sql'],
+    'operational-orders-schema.sql': '40e9ca30f19cb5dc8144b06d36928f96804b288679cdb8e9222d1a8bf79f7b26',
+    'split-bills-inventory.sql': '9959aa629eb2805154ed8d89f138026d465d04c41226f1a6eb26c522c829f85c',
+    'split-bills-schema.sql': '646b659694bc417cea1742aa1bffbc036382802254c6b0e3b8548025e0dd34a4',
+    'split-bills-pristine.sql': '42a4339d65cdbfab86178ecc98b91089ac34260b09f02ebb6d092a5e99165810',
+}
+EXTERNAL_RESTORE_CUTOVERS = (RESERVATION_CUTOVER, OPERATIONAL_VISIT_CUTOVER, SPLIT_BILLS_CUTOVER)
+STRICT_CUTOVERS = (BILLING_CUTOVER, *EXTERNAL_RESTORE_CUTOVERS)
 
 
 def compatibility(old, new, review=None):
@@ -258,6 +283,9 @@ def compatibility(old, new, review=None):
         require(not any(row['version'] in OFFLINE_CUTOVER_VERSIONS for row in new[len(old):]),
                 'PARTICIPATION_OFFLINE_CUTOVER_REQUIRED')
         require(all(row['version'] != 151 for row in new[len(old):]), 'BILLING_OFFLINE_CUTOVER_REQUIRED')
+        require(all(row['version'] != 153 for row in new[len(old):]), 'RESERVATION_OFFLINE_CUTOVER_REQUIRED')
+        require(all(row['version'] not in (154, 155) for row in new[len(old):]),
+                'OPERATIONAL_VISIT_OFFLINE_CUTOVER_REQUIRED')
         # A pre-V156 writer cannot preserve individual settlement locks while serving orders.
         require(all(row['version'] != 156 for row in new[len(old):]), 'SPLIT_BILLS_OFFLINE_CUTOVER_REQUIRED')
         require(review is not None and review.get('from_manifest') == digest(old)
@@ -461,6 +489,24 @@ def billing_cutover_manifests(old, new):
     require(len(old) == 150 and len(new) == 151 and new[:150] == old
             and (digest(old), digest(new)) == BILLING_CUTOVER_MANIFESTS,
             'BILLING_CUTOVER_MANIFEST_MISMATCH')
+
+
+def reservation_cutover_manifests(old, new):
+    require(len(old) == 152 and len(new) == 153 and new[:152] == old
+            and (digest(old), digest(new)) == RESERVATION_CUTOVER_MANIFESTS,
+            'RESERVATION_CUTOVER_MANIFEST_MISMATCH')
+
+
+def operational_visit_cutover_manifests(old, new):
+    require(len(old) == 153 and len(new) == 155 and new[:153] == old
+            and (digest(old), digest(new)) == OPERATIONAL_VISIT_MANIFESTS,
+            'OPERATIONAL_VISIT_CUTOVER_MANIFEST_MISMATCH')
+
+
+def split_bills_cutover_manifests(old, new):
+    require(len(old) == 155 and len(new) == 156 and new[:155] == old
+            and (digest(old), digest(new)) == SPLIT_BILLS_MANIFESTS,
+            'SPLIT_BILLS_CUTOVER_MANIFEST_MISMATCH')
 
 
 class Staging(PdfWorkerAdmission):
@@ -864,36 +910,136 @@ class Staging(PdfWorkerAdmission):
         return self.db("SELECT md5(jsonb_agg(to_jsonb(h) ORDER BY installed_rank)::text) "
                        "FROM flyway_schema_history h WHERE version::int <= 143")
 
-    def billing_cutover_files(self):
+    def cutover_files(self, checksums, label):
         files = {}
-        for name, checksum in BILLING_CUTOVER_SQL.items():
+        for name, checksum in checksums.items():
             path = self.root / name
             st = path.lstat()
             require(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
-                    and not st.st_mode & 0o077, 'BILLING_CUTOVER_SQL_NOT_PRIVATE')
+                    and not st.st_mode & 0o077, label + '_CUTOVER_SQL_NOT_PRIVATE')
             raw = path.read_bytes()
-            require(hashlib.sha256(raw).hexdigest() == checksum, 'BILLING_CUTOVER_SQL_CHANGED')
+            require(hashlib.sha256(raw).hexdigest() == checksum, label + '_CUTOVER_SQL_CHANGED')
             files[name] = raw
         return files
 
-    def billing_cutover_query(self, files, name):
+    def cutover_query(self, files, name, source):
         return self.compose('exec', '-T', 'postgres', 'psql', '-XqAtw', '-v', 'ON_ERROR_STOP=1',
-                            '-v', 'cutover_from=150', '-U', 'hookah', '-d', 'hookah',
+                            '-v', f'cutover_from={source}', '-U', 'hookah', '-d', 'hookah',
                             payload=files[name])
 
-    def billing_cutover_inventory(self, files):
-        result = self.billing_cutover_query(files, 'participation-inventory.sql')
-        require(bool(result), 'BILLING_CUTOVER_EMPTY_INVENTORY')
+    def cutover_inventory(self, files, name, source):
+        result = self.cutover_query(files, name, source)
+        require(bool(result.strip()), 'CUTOVER_EMPTY_INVENTORY')
         return hashlib.sha256(result).hexdigest()
 
-    def verify_billing_cutover(self, st, files):
-        require(self.billing_cutover_inventory(files) == st['historical_rows'],
-                'CUTOVER_HISTORICAL_ROWS_CHANGED')
-        for name in ('billing-corrections-schema.sql', 'billing-corrections-pristine.sql'):
-            require(self.billing_cutover_query(files, name).strip() == b't',
-                    'BILLING_CUTOVER_SCHEMA_OR_OPERATIONS_CHANGED')
+    def verify_cutover_sql(self, files, checks, source, label):
+        for name in checks:
+            require(self.cutover_query(files, name, source).strip() == b't',
+                    label + '_CUTOVER_SCHEMA_OR_OPERATIONS_CHANGED')
 
-    def open_billing_product(self, st, target, product, files):
+    def sql_cutover_checks(self, st):
+        target = st['target']
+        if st['strict_transition'] == SPLIT_BILLS_CUTOVER:
+            split_bills_cutover_manifests(st['previous']['manifest'], target['manifest'])
+            source, label, pins = 155, 'SPLIT_BILLS', SPLIT_BILLS_SQL
+            inventory_name = 'split-bills-inventory.sql'
+            checks = (*SPLIT_BILLS_SOURCE_CHECKS, 'split-bills-schema.sql', 'split-bills-pristine.sql')
+        else:
+            require(st['strict_transition'] == BILLING_CUTOVER, 'CUTOVER_OPTIONS_INVALID')
+            billing_cutover_manifests(st['previous']['manifest'], target['manifest'])
+            source, label, pins = 150, 'BILLING', BILLING_CUTOVER_SQL
+            inventory_name = 'participation-inventory.sql'
+            checks = ('billing-corrections-schema.sql', 'billing-corrections-pristine.sql')
+        files = self.cutover_files(pins, label)
+
+        def inventory():
+            return self.cutover_inventory(files, inventory_name, source)
+
+        def verify():
+            require(inventory() == st['historical_rows'], 'CUTOVER_HISTORICAL_ROWS_CHANGED')
+            self.verify_cutover_sql(files, checks, source, label)
+
+        return inventory, verify
+
+    def reservation_cutover_inventory(self):
+        return self.db("""
+            SELECT row_to_json(s)::text FROM (
+                SELECT
+                    (SELECT encode(sha256(convert_to(jsonb_agg(to_jsonb(h) ORDER BY installed_rank)::text,
+                                                     'UTF8')), 'hex')
+                     FROM public.flyway_schema_history h WHERE version::int <= 152) AS history,
+                    (SELECT encode(sha256(convert_to(COALESCE(string_agg(
+                         (to_jsonb(b)-'open_period_agreed')::text, E'\\n' ORDER BY id), ''), 'UTF8')), 'hex')
+                     FROM public.bookings b) AS bookings
+            ) s
+        """)
+
+    def verify_reservation_cutover(self, st):
+        require(self.reservation_cutover_inventory() == st['historical_rows'],
+                'CUTOVER_HISTORICAL_ROWS_CHANGED')
+        require(self.db("""
+            SELECT (EXISTS (
+                SELECT 1 FROM pg_constraint WHERE conrelid='public.bookings'::regclass
+                  AND conname='booking_table_interval_valid' AND contype='c' AND convalidated
+            ) AND NOT EXISTS (
+                SELECT 1 FROM pg_constraint WHERE conrelid='public.bookings'::regclass
+                  AND conname='booking_table_interval'
+            ) AND NOT EXISTS (
+                SELECT 1 FROM public.bookings WHERE open_period_agreed IS DISTINCT FROM FALSE
+            ))::text
+        """) == 'true', 'RESERVATION_CUTOVER_SCHEMA_OR_DATA_CHANGED')
+
+    def operational_visit_inventory(self):
+        # Compare the source projection, including the full Flyway receipts for V1–V153.
+        relations = {
+            'flyway_schema_history': ((), 'WHERE version::int <= 153'),
+            'visits': (('operational_arrived_at', 'operational_ended_at', 'operational_party_size'), ''),
+            'orders': (('operational_visit_id',), ''),
+            'bookings': ((), ''),
+            'table_seatings': ((), ''),
+            'table_sessions': ((), ''),
+            'tab': ((), ''),
+            'tab_member': ((), ''),
+            'order_batches': ((), ''),
+            'order_batch_items': ((), ''),
+            'venue_accounting_shifts': ((), ''),
+            'venue_accounting_sales': ((), ''),
+            'venue_accounting_events': ((), ''),
+        }
+        fields = []
+        for table, (new_columns, where) in relations.items():
+            row = 'to_jsonb(r)' + ''.join(f" - '{column}'" for column in new_columns)
+            fields.append(
+                f"'{table}', (SELECT encode(sha256(convert_to(COALESCE(string_agg("
+                "entry, chr(10) ORDER BY entry COLLATE \"C\"), ''), 'UTF8')), 'hex') FROM "
+                f"(SELECT ({row})::text AS entry FROM public.{table} r {where}) scoped)"
+            )
+        return self.db("SET TIME ZONE 'UTC'; SELECT jsonb_build_object(" + ','.join(fields) + ")::text").splitlines()[-1]
+
+    def verify_operational_visit_cutover(self, st):
+        require(self.operational_visit_inventory() == st['historical_rows'],
+                'CUTOVER_HISTORICAL_ROWS_CHANGED')
+        require(self.db("""
+            SELECT (
+                (SELECT count(*) FROM pg_constraint WHERE convalidated AND (
+                    (conrelid='public.visits'::regclass AND conname IN
+                        ('visits_operational_interval', 'uq_visits_venue_id')) OR
+                    (conrelid='public.orders'::regclass AND conname IN
+                        ('fk_orders_operational_visit', 'chk_orders_operational_location'))
+                )) = 4
+                AND EXISTS (
+                    SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.uq_orders_active_operational_visit')
+                      AND indrelid='public.orders'::regclass AND indisunique AND indisvalid AND indpred IS NOT NULL
+                )
+                AND NOT EXISTS (SELECT 1 FROM public.visits WHERE operational_arrived_at IS NOT NULL
+                    OR operational_ended_at IS NOT NULL OR operational_party_size IS NOT NULL)
+                AND NOT EXISTS (SELECT 1 FROM public.orders WHERE operational_visit_id IS NOT NULL
+                    OR table_id IS NULL OR table_session_id IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM public.staff_order_submissions)
+            )::text
+        """) == 'true', 'OPERATIONAL_VISIT_CUTOVER_SCHEMA_OR_DATA_CHANGED')
+
+    def open_strict_product(self, st, target, product, verify):
         apps = self.participation_backends()
         require(len(apps) <= 1, 'CUTOVER_UNKNOWN_WRITER')
         if apps and apps[0]['Id'] == st['smoke_container']:
@@ -907,7 +1053,7 @@ class Staging(PdfWorkerAdmission):
 
         if not apps:
             self.quiet_database(st, migrated=True)
-            self.verify_billing_cutover(st, files)
+            verify()
             atomic(self.compose_file, product)
             self.compose('up', '--no-start', '--no-deps', '--pull', 'never', 'backend')
 
@@ -916,7 +1062,7 @@ class Staging(PdfWorkerAdmission):
         require(app['Id'] != st['smoke_container'], 'CUTOVER_SMOKE_WRITER_REMAINS')
         if app['State']['Status'] == 'created':
             self.quiet_database(st, migrated=True)
-            self.verify_billing_cutover(st, files)
+            verify()
             self.run(['docker', 'start', app['Id']])
         else:
             require(app['State']['Running'], 'CUTOVER_PRODUCT_OUTCOME_UNKNOWN')
@@ -929,12 +1075,22 @@ class Staging(PdfWorkerAdmission):
         if strict == BILLING_CUTOVER:
             require(len(old['manifest']) == 150 and digest(old['manifest']) == BILLING_CUTOVER_MANIFESTS[0],
                     'CUTOVER_SOURCE_MISMATCH')
-            self.billing_cutover_files()
+            self.cutover_files(BILLING_CUTOVER_SQL, 'BILLING')
+        elif strict == RESERVATION_CUTOVER:
+            require(len(old['manifest']) == 152 and digest(old['manifest']) == RESERVATION_CUTOVER_MANIFESTS[0],
+                    'CUTOVER_SOURCE_MISMATCH')
+        elif strict == OPERATIONAL_VISIT_CUTOVER:
+            require(len(old['manifest']) == 153 and digest(old['manifest']) == OPERATIONAL_VISIT_MANIFESTS[0],
+                    'CUTOVER_SOURCE_MISMATCH')
+        elif strict == SPLIT_BILLS_CUTOVER:
+            require(len(old['manifest']) == 155 and digest(old['manifest']) == SPLIT_BILLS_MANIFESTS[0],
+                    'CUTOVER_SOURCE_MISMATCH')
+            files = self.cutover_files(SPLIT_BILLS_SQL, 'SPLIT_BILLS')
         else:
             require(participation_identity(old) == PARTICIPATION_SOURCE, 'CUTOVER_SOURCE_MISMATCH')
         require(self.config['runtime'].get(PDF_FLAG) == 'true', 'CUTOVER_PDF_REQUIRED')
         self.observe(old, st['binding']); self.ready(old)
-        if strict == BILLING_CUTOVER:
+        if strict:
             require(type(attempt) is int and attempt > 0 and record and record['revision'] != old['revision']
                     and record['image'] != old['image'], 'CUTOVER_CANDIDATE_MISMATCH')
         else:
@@ -948,8 +1104,15 @@ class Staging(PdfWorkerAdmission):
         require(re.fullmatch(r'17[0-9]{4}', self.db('SHOW server_version_num')),
                 'CUTOVER_POSTGRES_17_REQUIRED')
         new = self.candidate(record, expected_attempt=attempt if strict else 2)
-        if strict:
+        if strict == BILLING_CUTOVER:
             billing_cutover_manifests(old['manifest'], new['manifest'])
+        elif strict == RESERVATION_CUTOVER:
+            reservation_cutover_manifests(old['manifest'], new['manifest'])
+        elif strict == OPERATIONAL_VISIT_CUTOVER:
+            operational_visit_cutover_manifests(old['manifest'], new['manifest'])
+        elif strict == SPLIT_BILLS_CUTOVER:
+            split_bills_cutover_manifests(old['manifest'], new['manifest'])
+            self.verify_cutover_sql(files, SPLIT_BILLS_SOURCE_CHECKS, 155, 'SPLIT_BILLS')
         else:
             require(participation_identity(new) == PARTICIPATION_TARGET and new['manifest'][:143] == old['manifest'],
                     'CUTOVER_TARGET_MISMATCH')
@@ -964,13 +1127,20 @@ class Staging(PdfWorkerAdmission):
         self.save(st)
         return st
 
-    def participation(self, action, record, user, operation, *, smoke_port=None, strict=None, attempt=None):
+    def participation(self, action, record, user, operation, *, smoke_port=None, strict=None, attempt=None,
+                      restored_backup_sha256=None):
         self.host_check()
         st = self.state()
-        require(strict in (None, BILLING_CUTOVER) and (attempt is None or strict == BILLING_CUTOVER),
+        require((strict is None and attempt is None) or
+                (strict in STRICT_CUTOVERS and type(attempt) is int and attempt > 0),
                 'CUTOVER_OPTIONS_INVALID')
         require(st and st['config_binding'] == self.config_binding() and
                 st['runtime_hash'] == digest(self.config['runtime']), 'CUTOVER_CONFIG_CHANGED')
+        if restored_backup_sha256 is not None:
+            require(action == 'participation-cutover' and st.get('strict_transition') in EXTERNAL_RESTORE_CUTOVERS
+                    and st.get('status') == 'APPLYING' and st.get('phase') == 'PREPARE'
+                    and operation == st['operation'] and
+                    re.fullmatch(r'[0-9a-f]{64}', restored_backup_sha256), 'CUTOVER_RESTORE_OPTIONS_INVALID')
         if (action == 'participation-open' and st.get('action') == 'participation-cutover'
                 and st['status'] == 'SUCCESS' and st.get('phase') == 'COMPLETE'):
             require(operation == st['operation'] and record is None and user is None and smoke_port is None
@@ -996,10 +1166,19 @@ class Staging(PdfWorkerAdmission):
         smoke_port = st.get('smoke_port')
         self.check_smoke_port(smoke_port)
         target, binding = st['target'], st['binding']
-        files = None
-        if st.get('strict_transition') == BILLING_CUTOVER:
-            billing_cutover_manifests(st['previous']['manifest'], target['manifest'])
-            files = self.billing_cutover_files()
+        inventory = self.participation_history
+        verify = None
+        requires_restore = st.get('strict_transition') in EXTERNAL_RESTORE_CUTOVERS
+        if st.get('strict_transition') in (BILLING_CUTOVER, SPLIT_BILLS_CUTOVER):
+            inventory, verify = self.sql_cutover_checks(st)
+        elif st.get('strict_transition') == RESERVATION_CUTOVER:
+            reservation_cutover_manifests(st['previous']['manifest'], target['manifest'])
+            inventory = self.reservation_cutover_inventory
+            verify = lambda: self.verify_reservation_cutover(st)
+        elif st.get('strict_transition') == OPERATIONAL_VISIT_CUTOVER:
+            operational_visit_cutover_manifests(st['previous']['manifest'], target['manifest'])
+            inventory = self.operational_visit_inventory
+            verify = lambda: self.verify_operational_visit_cutover(st)
         else:
             require('strict_transition' not in st and participation_identity(target) == PARTICIPATION_TARGET
                     and participation_identity(st['previous']) == PARTICIPATION_SOURCE, 'CUTOVER_BINDING_CHANGED')
@@ -1021,6 +1200,18 @@ class Staging(PdfWorkerAdmission):
         require(action in ('participation-cutover', 'participation-open') and
                 st['phase'] in ('FENCE', 'PREPARE', 'START', 'ACCEPTANCE', 'OPENING'), 'CUTOVER_PHASE_INVALID')
         require(action != 'participation-open' or st['phase'] in ('ACCEPTANCE', 'OPENING'), 'CUTOVER_NOT_ACCEPTED')
+        if requires_restore and st['phase'] in ('START', 'ACCEPTANCE', 'OPENING'):
+            require(st.get('restored_backup_sha256') == st['backup']['sha256'],
+                    'CUTOVER_EXTERNAL_RESTORE_REQUIRED')
+        if st.get('strict_transition') == SPLIT_BILLS_CUTOVER and st['phase'] == 'ACCEPTANCE':
+            # A resumed acceptance must still describe the closed, untouched V156.
+            self.verify_participation_backup(st)
+            require(self.cutover_backend(target, st['smoke_user'], smoke_port)['Id'] == st['smoke_container'],
+                    'CUTOVER_START_ID_CHANGED')
+            if action == 'participation-cutover':
+                self.ready(target, smoke_port=smoke_port)
+                self.observe(target, binding, smoke_user=st['smoke_user'], smoke_port=smoke_port)
+            verify()
 
         def checkpoint(phase):
             st['phase'] = phase
@@ -1035,7 +1226,7 @@ class Staging(PdfWorkerAdmission):
                 self.run(['docker', 'stop', '--time', '30', app['Id']])
                 self.run(['docker', 'rm', app['Id']])
             self.quiet_database(st)
-            st['historical_rows'] = self.billing_cutover_inventory(files) if files else self.participation_history()
+            st['historical_rows'] = inventory()
             st['backup'] = self.backup(binding)
             st['compose_hash'] = digest(fenced)
             checkpoint('PREPARE')
@@ -1046,8 +1237,13 @@ class Staging(PdfWorkerAdmission):
             self.require_free_smoke_port(smoke_port)
             self.quiet_database(st)
             self.verify_participation_backup(st)
-            if files:
-                require(self.billing_cutover_inventory(files) == st['historical_rows'],
+            if requires_restore:
+                proof = restored_backup_sha256 or st.get('restored_backup_sha256')
+                require(proof == st['backup']['sha256'], 'CUTOVER_EXTERNAL_RESTORE_REQUIRED')
+                st['restored_backup_sha256'] = proof
+                self.save(st)
+            if verify:
+                require(inventory() == st['historical_rows'],
                         'CUTOVER_HISTORICAL_ROWS_CHANGED')
             atomic(self.compose_file, smoke)
             self.compose('up', '-d', '--no-deps', '--pull', 'never', '--wait', 'pdf-worker')
@@ -1063,8 +1259,8 @@ class Staging(PdfWorkerAdmission):
             if app['State']['Status'] == 'created':
                 self.verify_participation_backup(st)
                 self.quiet_database(st)
-                if files:
-                    require(self.billing_cutover_inventory(files) == st['historical_rows'],
+                if verify:
+                    require(inventory() == st['historical_rows'],
                             'CUTOVER_HISTORICAL_ROWS_CHANGED')
                 self.require_free_smoke_port(smoke_port)
                 self.run(['docker', 'start', app['Id']])
@@ -1072,8 +1268,8 @@ class Staging(PdfWorkerAdmission):
                 require(app['State']['Running'], 'CUTOVER_START_OUTCOME_UNKNOWN')
             self.ready(target, smoke_port=smoke_port)
             self.observe(target, binding, smoke_user=st['smoke_user'], smoke_port=smoke_port)
-            if files:
-                self.verify_billing_cutover(st, files)
+            if verify:
+                verify()
             else:
                 require(self.participation_history() == st['historical_rows'], 'CUTOVER_HISTORICAL_ROWS_CHANGED')
             checkpoint('ACCEPTANCE')
@@ -1085,8 +1281,8 @@ class Staging(PdfWorkerAdmission):
         if st['phase'] == 'OPENING':
             require(action == 'participation-open', 'CUTOVER_OPEN_CONFIRMATION_REQUIRED')
             require(self.history() == history_for(target['manifest']), 'CUTOVER_HISTORY_CHANGED')
-            if files:
-                self.open_billing_product(st, target, product, files)
+            if verify:
+                self.open_strict_product(st, target, product, verify)
             else:
                 atomic(self.compose_file, product)
                 apps = self.participation_backends()
@@ -1127,7 +1323,8 @@ def main():
     parser.add_argument('--smoke-user')
     parser.add_argument('--smoke-port', type=int, help='loopback port for a new participation cutover')
     parser.add_argument('--operation')
-    parser.add_argument('--strict-transition', choices=[BILLING_CUTOVER])
+    parser.add_argument('--strict-transition', choices=STRICT_CUTOVERS)
+    parser.add_argument('--restored-backup-sha256', help='SHA-256 of the cold dump verified by off-host restore')
     parser.add_argument('--attempt', type=int)
     parser.add_argument('--candidate', type=Path)
     parser.add_argument('--compatibility-review', type=Path)
@@ -1141,6 +1338,9 @@ def main():
     args = parser.parse_args()
     try:
         require(args.smoke_port is None or args.action == 'participation-cutover', 'CUTOVER_OPTIONS_INVALID')
+        require(args.restored_backup_sha256 is None or
+                (args.action == 'participation-cutover' and args.operation and args.strict_transition is None),
+                'CUTOVER_RESTORE_OPTIONS_INVALID')
         require((args.strict_transition is None and args.attempt is None) or
                 (args.action == 'participation-cutover' and args.strict_transition and args.attempt and args.attempt > 0),
                 'CUTOVER_OPTIONS_INVALID')
@@ -1175,6 +1375,8 @@ def main():
                     require(not args.apply_config and review is None, 'CUTOVER_OPTIONS_INVALID')
                     options = (dict(strict=args.strict_transition, attempt=args.attempt)
                                if args.strict_transition else {})
+                    if args.restored_backup_sha256 is not None:
+                        options['restored_backup_sha256'] = args.restored_backup_sha256
                     result = runtime.participation(args.action, record, args.smoke_user, args.operation,
                                                    smoke_port=args.smoke_port, **options)
                 elif args.action == 'inspect':
