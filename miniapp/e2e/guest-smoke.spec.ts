@@ -29831,7 +29831,7 @@ test('home keeps multi-venue selection and revalidates revoked roles on switchin
   expect(roles.reads()).toBeGreaterThanOrEqual(3)
 })
 
-test('home enters Guest when a visit appears after Venue opened and keeps work modes blocked', async ({ page }) => {
+test('home switches verified work modes without ending a visit that appeared after Venue opened', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   const api = await mockGuestApi(page, { activeOrder: null })
   await mockVenueShiftExtensionApi(page, { role: 'MANAGER' })
@@ -29854,7 +29854,9 @@ test('home enters Guest when a visit appears after Venue opened and keeps work m
   expect(roles.reads()).toBeGreaterThan(roleReadsBeforeSwitch)
   for (const label of ['Заведение', 'Платформа']) {
     await modes.getByRole('button', { name: label, exact: true }).click()
-    await expect(page.getByText('Сначала завершите текущее посещение в гостевом режиме.')).toBeVisible()
+    await expect(page.locator(label === 'Заведение' ? '.venue-shell' : '.platform-shell')).toBeVisible()
+    await expect(modes.getByRole('button', { name: label, exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await modes.getByRole('button', { name: 'Гость', exact: true }).click()
     await expect(page).toHaveURL(/entry=guest/)
     await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
   }
@@ -29865,6 +29867,87 @@ test('home enters Guest when a visit appears after Venue opened and keeps work m
     const parsed = new URL(url)
     return parsed.searchParams.get('tableToken') === tableToken && parsed.searchParams.get('tableSessionId') === '77'
   })).toBe(true)
+})
+
+for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
+  test(`home active visit round trip preserves shared bill cart order and revocation for ${role}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await installQrScanner(page)
+    const personal = { id: 121, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
+    const api = await mockGuestApi(page, { restoreContext: buildRestoreContext({ tabId: 121 }),
+      tabs: [personal, { ...personal, id: 88, type: 'SHARED', ownerUserId: 555 }] })
+    await mockVenueShiftExtensionApi(page, { role })
+    const roles = await mockHomeRoles(page, { role })
+    page.on('dialog', dialog => dialog.accept())
+    const changes: string[] = []
+    page.on('request', req => {
+      const url = new URL(req.url())
+      if (url.searchParams.get('resolveMode') === 'create' ||
+          (req.method() !== 'GET' && url.pathname !== '/api/guest/order/preview' && /^\/api\/(guest\/(table|tabs|order)|venue\/.*(accounting|payment))/.test(url.pathname))) {
+        changes.push(url.pathname)
+      }
+    })
+    await page.goto(role === 'STAFF' ? '?mode=guest' : '?mode=home')
+    const modes = page.getByRole('navigation', { name: 'Режим приложения' })
+    const work = modes.getByRole('button', { name: 'Заведение', exact: true })
+    await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
+    await page.getByRole('button', { name: /Кальянное меню/ }).click()
+    await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
+    const cart = page.getByRole('button', { name: 'Корзина (1)' })
+    await cart.click()
+    await openGuestCartAccounts(page)
+    await page.getByRole('combobox', { name: 'Выберите счёт' }).selectOption('88')
+    await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(88)
+    const before = api.getPreviewRequests().length
+    await work.click()
+    await expect(page.locator('.venue-shell')).toBeVisible()
+    await expect(page).toHaveURL(/entry=venue/)
+    expect(page.url()).not.toMatch(/tableToken|table_token|tableSessionId|tabId/)
+    await modes.getByRole('button', { name: 'Гость', exact: true }).click()
+    await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
+    await cart.click()
+    await expect(page.locator('.cart-accounts summary')).toContainText('Общий счёт')
+    await expect.poll(() => api.getPreviewRequests().length).toBeGreaterThan(before)
+    expect(api.getPreviewRequests().slice(before).every(p => p.tabId === 88 && p.tableSessionId === 77)).toBe(true)
+    await expectNoHorizontalOverflow(page)
+    if (role === 'OWNER') await page.screenshot({ path: testInfo.outputPath('mode-return-cart.png') })
+    const read = page.waitForRequest(r => r.url().includes('/api/guest/order/active?') && new URL(r.url()).searchParams.get('tabId') === '88')
+    await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+    await read
+    await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
+    roles.revoke()
+    await work.click()
+    await expect(page.getByText(/Выбранный режим больше недоступен/)).toBeVisible()
+    await expect(cart).toBeVisible()
+    await expect(page.locator('.venue-shell')).toHaveCount(0)
+    expect(changes).toEqual([])
+    expect(api.getAddBatchRequests()).toEqual([])
+    expect(api.getTableSessionEndRequests()).toEqual([])
+  })
+}
+
+test('home active visit cannot discard an unsaved cart on mode change', async ({ page }) => {
+  await installQrScanner(page)
+  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext() })
+  await mockHomeRoles(page, { role: 'OWNER' })
+  page.on('dialog', dialog => dialog.accept())
+  await page.goto('?mode=home')
+  await page.getByRole('button', { name: /Кальянное меню/ }).click()
+  await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
+  await expect(page.getByRole('button', { name: 'Корзина (1)' })).toBeVisible()
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (v, k) {
+      if (String(k).startsWith('hookah_guest_cart_draft:')) throw new DOMException('Quota', 'QuotaExceededError')
+      return put.call(this, v, k!)
+    }
+  })
+  await page.getByRole('button', { name: '+', exact: true }).first().click()
+  await expect(page.getByRole('button', { name: 'Повторить сохранение корзины' })).toBeVisible()
+  await page.getByRole('navigation', { name: 'Режим приложения' }).getByRole('button', { name: 'Заведение' }).click()
+  await expect(page.getByText(/Корзина не сохранена. Сначала сохраните/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Корзина (2)' })).toBeVisible()
+  expect(api.getTableSessionEndRequests()).toEqual([])
 })
 
 test('home preserves confirmed platform guest visit until explicit exit', async ({ page }) => {
@@ -29878,7 +29961,9 @@ test('home preserves confirmed platform guest visit until explicit exit', async 
   await expect(modes.getByRole('button', { name: 'Гость', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('button', { name: /Завершить визит/ }).first()).toBeVisible()
   await modes.getByRole('button', { name: 'Платформа', exact: true }).click()
-  await expect(page.getByText('Сначала завершите текущее посещение в гостевом режиме.')).toBeVisible()
+  await expect(page.locator('.platform-shell')).toBeVisible()
+  await modes.getByRole('button', { name: 'Гость', exact: true }).click()
+  await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
   await page.getByRole('button', { name: /Завершить визит/ }).first().click()
   await expect(page.getByRole('searchbox', { name: 'Поиск по названию, городу или адресу' })).toBeVisible()
   await modes.getByRole('button', { name: 'Платформа', exact: true }).click()
@@ -34314,8 +34399,8 @@ test('guest venue application distinguishes decisions, linked cabinet and fresh 
   await page.route('**/api/guest/table/restore?scope=active-visits', route =>
     route.fulfill(jsonResponse({ context: stillVisiting ? { tableSessionActive: true } : null })))
   await access.click()
-  await expect(page.getByText(/сначала завершите текущее посещение/)).toBeVisible()
-  await expect(enter).toBeHidden()
+  await expect(page.getByText(/Переход в кабинет не завершит посещение/)).toBeVisible()
+  await expect(enter).toBeEnabled()
   stillVisiting = false
   await access.click()
   await expect(enter).toBeVisible()
@@ -34399,8 +34484,8 @@ test('guest venue application opens Venue after ending a sticky SDK QR visit wit
   await page.getByRole('button', { name: 'Профиль', exact: true }).click()
   await page.getByRole('button', { name: 'Для заведений' }).click()
   await page.getByRole('button', { name: 'Обновить доступ' }).click()
-  await expect(page.getByText(/сначала завершите текущее посещение/)).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Перейти в кабинет заведения' })).toBeHidden()
+  await expect(page.getByText(/Переход в кабинет не завершит посещение/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Перейти в кабинет заведения' })).toBeEnabled()
   await clickTelegramBackButton(page)
   await page.getByRole('button', { name: /К столу/ }).click()
   page.on('dialog', dialog => dialog.accept())
@@ -34636,7 +34721,7 @@ test('review06 a new participation defaults to personal instead of a previously 
   expect(api.getAddBatchRequests()).toEqual([])
 })
 
-test('guest context continuity blocks cabinet while physical session remains active after order closure', async ({ page }) => {
+test('guest context continuity allows active visits after order closure but blocks unknown visit state', async ({ page }) => {
   await installQrScanner(page)
   await mockGuestApi(page, { restoreContext: null })
   await mockLinkedCabinet(page)
@@ -34646,13 +34731,12 @@ test('guest context continuity blocks cabinet while physical session remains act
   await page.goto('?mode=home&screen=menu&table_token=' + tableToken + '&tableSessionId=77')
   await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
   await openGuestBusinessFromProfile(page)
-  await expect(page.getByText(/Чтобы перейти в кабинет, сначала завершите/)).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Перейти в кабинет заведения' })).toBeHidden()
+  await expect(page.getByText(/Переход в кабинет не завершит посещение/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Перейти в кабинет заведения' })).toBeEnabled()
   await page.reload()
-  await expect(page.getByText(/Чтобы перейти в кабинет, сначала завершите/)).toBeVisible()
+  await expect(page.getByText(/Переход в кабинет не завершит посещение/)).toBeVisible()
   const mode = page.getByRole('navigation', { name: 'Режим приложения' }).getByRole('button', { name: 'Заведение' })
-  await mode.click()
-  await expect(page.getByText('Сначала завершите текущее посещение в гостевом режиме.')).toBeVisible()
+  await expect(mode).toBeEnabled()
   checkStatus = 503
   await page.getByRole('button', { name: 'Обновить доступ' }).click()
   await expect(page.getByText(/Не удалось проверить доступ и посещение/)).toBeVisible()
@@ -34863,7 +34947,7 @@ test('guest reconciliation checks all visits without adopting another table', as
   await expect(page.getByText(/Не удалось восстановить выбранный стол/)).toBeVisible()
   await expect(page.locator('.venue-shell')).toHaveCount(0)
   await openGuestBusinessFromProfile(page)
-  await expect(page.getByText(/Чтобы перейти в кабинет, сначала завершите/)).toBeVisible()
+  await expect(page.getByText(/Переход в кабинет не завершит посещение/)).toBeVisible()
   await expect(page.getByRole('button', { name: /К столу/ })).toBeHidden()
 })
 
@@ -34876,7 +34960,7 @@ for (const initial of ['active', 'error'] as const) {
     await page.route('**/api/guest/table/restore*', route => route.fulfill(jsonResponse(
       { context: !available && initial === 'active' ? buildRestoreContext() : null }, !available && initial === 'error' ? 503 : 200)))
     await page.goto('?mode=guest#/account/venue-application')
-    await expect(page.getByText(initial === 'active' ? /Чтобы перейти в кабинет, сначала завершите/ : /Не удалось проверить доступ и посещение/)).toBeVisible()
+    await expect(page.getByText(initial === 'active' ? /Переход в кабинет не завершит посещение/ : /Не удалось проверить доступ и посещение/)).toBeVisible()
     available = true
     await page.getByRole('button', { name: 'Обновить доступ' }).click()
     await expect(page.getByRole('button', { name: 'Перейти в кабинет заведения' })).toBeVisible()
@@ -35289,21 +35373,20 @@ test(`bot exit closure renews legacy ${source} auth before B2B and keeps the con
 
 }
 
-test('bot exit closure gives a Bot exit action without selecting another table', async ({ page }) => {
+test('bot exit closure allows the linked cabinet before the first bill without selecting another table', async ({ page }) => {
   await installQrScanner(page)
   await mockGuestApi(page)
   await mockLinkedCabinet(page)
-  let exited = false
   const requests: string[] = []
   await page.route('**/api/guest/table/restore*', route => {
     const scope = new URL(route.request().url()).searchParams.get('scope')
     requests.push(scope ?? '')
-    return route.fulfill(jsonResponse({ context: !exited && scope === 'active-visits' ? {...buildRestoreContext(), tabId: null} : null }))
+    return route.fulfill(jsonResponse({ context: scope === 'active-visits' ? {...buildRestoreContext(), tabId: null} : null }))
   })
   await page.goto('?mode=guest#/account/venue-application')
-  await expect(page.getByText(/откройте чат с ботом и нажмите «🚪 Завершить визит»/)).toBeVisible()
+  await expect(page.getByText(/Переход в кабинет не завершит посещение/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Перейти в кабинет заведения' })).toBeEnabled()
   await expect(page.getByRole('button', { name: /К столу/ })).toBeHidden()
-  exited = true
   await page.getByRole('button', { name: 'Обновить доступ' }).click()
   await page.getByRole('button', { name: 'Перейти в кабинет заведения' }).click()
   await expect(page.locator('.venue-select')).toHaveValue('21')

@@ -89,6 +89,33 @@ async function checkBotLinkRetry(browser) {
   }
 }
 
+async function checkModeSwitch(engine) {
+  const browser = await engine.launch()
+  try {
+    const context = await newWebView(browser)
+    const page = await context.newPage()
+    page.on('dialog', dialog => dialog.accept())
+    const modes = page.getByRole('navigation', { name: 'Режим приложения' })
+    const table = page.getByText('Вы за столом №1 · Venue', { exact: true })
+    await page.goto(new URL('/miniapp/?mode=home', origin).href)
+    await expect(table).toBeVisible()
+    const work = page.waitForResponse(r => new URL(r.url()).pathname === '/api/venue/102/dashboard' && r.ok())
+    await modes.getByRole('button', { name: 'Заведение', exact: true }).click()
+    await work
+    await expect(page.locator('.venue-shell')).toBeVisible()
+    const restore = page.waitForResponse(r => {
+      const url = new URL(r.url())
+      return url.pathname === '/api/guest/table/restore' && url.searchParams.get('tableSessionId') === '301' && r.ok()
+    })
+    await modes.getByRole('button', { name: 'Гость', exact: true }).click()
+    await restore
+    await expect(table).toBeVisible()
+    await context.close()
+  } finally {
+    await browser.close()
+  }
+}
+
 async function checkLaunch(engine) {
   const browser = await engine.launch()
   try {
@@ -362,6 +389,11 @@ async function checkExtension(engine, staffToken) {
 }
 
 ;(async () => {
+  if (process.argv[3] === 'switch') {
+    await checkModeSwitch(chromium)
+    await checkModeSwitch(webkit)
+    return
+  }
   if (process.argv[3] === 'extension') return checkExtension(process.argv[4] === 'webkit' ? webkit : chromium, process.argv[5])
   if (process.argv[3] === 'checkout') return checkCheckout(process.argv[4] === 'webkit' ? webkit : chromium)
   if (process.argv[4]) {

@@ -292,6 +292,11 @@
 
 ## GUEST-VISIT-COLD-RESTART-MANUAL-001
 
+**HT-MODE-S-SWITCH-001 · открыто.** На iPhone войти по QR в A, выбрать общий счёт,
+оставить корзину и проверить свой заказ. Открыть рабочий кабинет B, вернуться кнопкой
+«Гость» и сверить стол, счёт, заказ и корзину. Не должно быть выхода, дозаказа или
+изменения расчёта. Повторить с отозванным доступом B и закрытым выбранным счётом.
+
 - **Feature / priority:** Guest visit recovery, `HT-GUEST-VISIT-RESTORE-FIX-01`, P1.
 - **Status:** `BLOCKED_BY_ENVIRONMENT`. The local candidate awaits independent review and a
   separately authorized release. Real iPhone acceptance is pending.

@@ -705,8 +705,6 @@ export function retryTableLoad(): void {
 }
 
 // Both work-mode entry points consult the same authenticated view of the visit.
-export const botVisitExitHint = 'Если кнопки завершения здесь нет, откройте чат с ботом и нажмите «🚪 Завершить визит».'
-
 export async function checkGuestVisit(backendUrl: string, signal: AbortSignal): Promise<'active' | 'absent' | 'unknown'> {
   if (inFlight) await inFlight
   const version = requestCounter

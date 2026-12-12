@@ -1,5 +1,15 @@
+import { getCartSnapshot } from './state/cartStore'
 import { clearVenueBrowse } from './state/venueBrowseContext'
 import { tableTokenQueryParamKeys } from './validation/tableToken'
+
+export function guestModeExitIssue(): string | null {
+  const { draftStorage } = getCartSnapshot()
+  if (draftStorage === 'saving') return 'Дождитесь сохранения корзины и повторите переход.'
+  if (draftStorage === 'unsaved' || draftStorage === 'conflict' || draftStorage === 'capacity') {
+    return 'Корзина не сохранена. Сначала сохраните изменения или разрешите конфликт в корзине.'
+  }
+  return null
+}
 
 export function openHomeMode(mode: 'guest' | 'venue' | 'platform', ownerVenueId?: number) {
   const url = new URL(window.location.href)
