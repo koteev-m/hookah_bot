@@ -5429,6 +5429,22 @@ Rules:
 - If `scripts/dev/` becomes intentional project tooling later, create a separate task/commit and document ownership, purpose and validation.
 - Until then, stage explicit files only and verify `git status --short` before final response/commit.
 
+## Mini App functional block verification
+
+After each completed Mini App functional block, start the app and use the existing Playwright
+suite to exercise the changed user paths in Chromium. Include WebKit when the change affects
+iPhone, Telegram WebView, or browser-specific behavior. Check mobile layout, navigation,
+controls, scrolling, failures, state restoration and nearby regressions where relevant.
+Capture screenshots of changed screens, open and inspect them, then fix findings and rerun
+the affected checks.
+
+For changes to orders, financial operations or authorization, use the applicable tests with
+the real backend and PostgreSQL. Record the environment and which responses were mocked.
+Keep only enough evidence to tie the scenarios and results to the checked build, including
+screenshot links. Exclude secrets and personal data. Reuse sufficient results per
+[AGENTS.md](../AGENTS.md#validation), run focused checks after a small change and preserve
+the required gates.
+
 ## Deferred Environment-Dependent Manual Smoke
 
 [`docs/DEFERRED_MANUAL_SMOKE_BACKLOG.md`](DEFERRED_MANUAL_SMOKE_BACKLOG.md) is the
@@ -5440,6 +5456,10 @@ Rules:
 - keep exact prerequisites, steps, expected behavior, cleanup and result placeholders in that
   backlog instead of duplicating them across strategy/audit/roadmap docs;
 - never translate automated evidence into `PASSED` for an environment-dependent manual check;
+- when the owner explicitly approves equivalent automated evidence for a release, record the
+  candidate, covered behavior, authorization, real dependencies and result next to the existing
+  backlog item. Verify the same safety property, including denied and no-write paths when
+  applicable. Record the release decision separately and leave the unperformed manual result open;
 - a deferred check keeps its feature-specific production-readiness gate open but does not block
   unrelated bounded implementation work;
 - move a check to `READY_TO_RUN` only after all prerequisites are confirmed;

@@ -527,14 +527,20 @@ class ReleaseBackupTest(Fixture):
         u.atomic(marker, dict(version=bp.producer(recipient), point=name, pin=fresh["pin"]))
         plan = self.state / "plan"
         plan.write_text(json.dumps({"services": {"postgres": {"image": fresh["postgres"]}}, "x-hookah-schema": 143}))
-        monitor = self.replace(bp, "status")
+        due = point(spool, (self.now - timedelta(hours=6)).strftime(bp.STAMP))
+        scheduled = {"point": due.name, "pin": bp.verified(due)}
+        monitor = self.replace(bp, "status", return_value=[due.name])
         self.replace(p, "verified_database", return_value="synthetic-db")
         self.replace(p, "pg_query", return_value=fresh["source"])
         self.replace(u.time, "time", return_value=self.now.timestamp())
         answer = self.replace(u, "ask", return_value={"fresh": fresh, "tested": name})
         u.verify_backup(plan, config, on_demand_point=name)
         monitor.assert_called_once()
-        answer.assert_called_once_with("backup", tools=bp.producer(recipient)["tools"], point=name)
+        answer.assert_called_once_with("backup", tools=bp.producer(recipient)["tools"], point=name, scheduled=scheduled)
+        monitor.return_value = [due.name, name]
+        with self.assertRaisesRegex(u.Refused, "one complete point"):
+            u.verify_backup(plan, config, on_demand_point=name)
+        monitor.return_value = [due.name]
         answer.return_value["tested"] = self.old
         with self.assertRaisesRegex(u.Refused, "own restore PASS"):
             u.verify_backup(plan, config, on_demand_point=name)
@@ -554,23 +560,91 @@ class ReleaseBackupTest(Fixture):
 
 
 class BoundariesTest(Fixture):
-    def test_scheduled_restore_pending_and_agent_error_also_block_on_demand_admission(self):
+    def test_scheduled_admission_still_requires_a_successful_launch_agent(self):
         state = self.root / "receipts"
-        spool = self.root / "Hookah-Production-On-Demand"
+        spool = self.root / "Hookah-Production-Scheduled"
         state.mkdir(mode=0o700)
         spool.mkdir(mode=0o700)
         with patch.object(bp, "VOLUME", self.root), patch.object(bp, "external_disk"), \
                 patch.object(bp, "release_backup") as backup, patch.object(u, "output") as launch:
-            config = {"receipts": str(state), "toshiba_uuid": "fixture"}
-            name = "full-20261203T191200Z"
             launch.return_value = "last exit code = 1"
             with self.assertRaisesRegex(u.Refused, "transfer is unverified"):
-                u.mac_backup(config, "tools", name=name)
-            launch.return_value = "last exit code = 0"
-            (state / "restore-pending").touch()
-            with self.assertRaisesRegex(u.Refused, "unresolved scheduled"):
-                u.mac_backup(config, "tools", name=name)
+                u.mac_backup({"receipts": str(state), "toshiba_uuid": "fixture"}, "tools")
             backup.assert_not_called()
+
+    def test_on_demand_admission_uses_its_own_receipt_and_restore_instead_of_agent_exit(self):
+        state = self.root / "receipts"
+        receipts = state / bp.ON_DEMAND
+        spool = self.root / "Hookah-Production-On-Demand"
+        planned = self.root / "Hookah-Production-Scheduled"
+        for directory in (state, receipts, spool, planned):
+            directory.mkdir(mode=0o700)
+        now = datetime.now(timezone.utc)
+        planned_name = (now - timedelta(hours=6)).strftime(bp.STAMP)
+        planned_point = point(planned, planned_name)
+        scheduled = {"point": planned_name, "pin": bp.verified(planned_point)}
+        bp.record(state, planned_name, scheduled["pin"])
+        name = (now - timedelta(hours=1)).strftime(bp.STAMP)
+        archive = point(spool, name)
+        bp.record(receipts, name, bp.verified(archive))
+        evidence = bp.external_point(spool, receipts, name)
+        proof = receipts / "release-restore.json"
+        result = dict(evidence, result="PASS", tools="tools", completed=now.timestamp())
+        u.atomic(proof, result)
+        device = self.root / "device"
+        st = os.stat
+
+        def disk_stat(path, *args, **kwargs):
+            if path in (device, str(device)):
+                return SimpleNamespace(st_rdev=st(spool).st_dev)
+            return st(path, *args, **kwargs)
+
+        config = {"receipts": str(state), "toshiba_uuid": "fixture"}
+        with patch.object(bp, "VOLUME", self.root), \
+                patch.object(bp, "external_disk", return_value={"DeviceNode": str(device)}), \
+                patch.object(u.os, "stat", side_effect=disk_stat), \
+                patch.object(u, "output", return_value="last exit code = 1") as launch:
+            def check():
+                return u.mac_backup(config, "tools", name=name, scheduled=scheduled)
+
+            self.assertEqual(check(), {"fresh": evidence, "tested": name})
+            launch.assert_not_called()
+            receipt = state / (planned_name + ".sha256")
+            receipt.unlink()
+            with self.assertRaises(FileNotFoundError):
+                check()
+            bp.record(state, planned_name, scheduled["pin"])
+            with self.assertRaisesRegex(u.Refused, "scheduled external point differs"):
+                u.mac_backup(config, "tools", name=name, scheduled=dict(scheduled, pin="0" * 64))
+
+            old, pin_a, pin_b = [point(planned, (now - timedelta(days=days)).strftime(bp.STAMP)) for days in (10, 9, 8)]
+            qualified = state / "qualified.sha256"
+            qualified.write_text("".join(bp.verified(p) + "  " + p.name + "\n" for p in (pin_a, pin_b)))
+            qualified.chmod(0o600)
+            with self.assertRaisesRegex(u.Refused, "scheduled external rotation is overdue"):
+                check()
+            self.assertTrue(old.exists())
+            bp.expire(planned, qualified, now)
+            self.assertFalse(old.exists())
+            near = point(planned, (now - timedelta(days=7, minutes=10)).strftime(bp.STAMP))
+            point(planned, (now - timedelta(hours=3)).strftime(bp.STAMP))
+            self.assertEqual(check(), {"fresh": evidence, "tested": name})
+            self.assertTrue(near.exists())
+            for directory in (state, receipts):
+                for marker in ("restore-pending", "release-hold"):
+                    with self.subTest(directory=directory.name, marker=marker):
+                        blocked = directory / marker
+                        blocked.touch()
+                        with self.assertRaisesRegex(u.Refused, "unresolved"):
+                            check()
+                        blocked.unlink()
+            u.atomic(proof, dict(result, tools="old-tools"))
+            with self.assertRaisesRegex(u.Refused, "compatible isolated rehearsal"):
+                check()
+            u.atomic(proof, result)
+            (archive / "media.tar.age").write_bytes(b"corrupt")
+            with self.assertRaisesRegex(u.Refused, "integrity mismatch"):
+                check()
 
     def test_legacy_v149_plan_can_transition_forward_on_v149_but_not_to_unknown_sql(self):
         def plan(release, version):
