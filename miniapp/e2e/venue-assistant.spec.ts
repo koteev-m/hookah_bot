@@ -1,24 +1,32 @@
 import { expect, test, type Page } from '@playwright/test'
 
+import dashboard from './fixtures/venue-dashboard-http.json' with { type: 'json' }
+
 const summary = `🧾 Сводка по заказам
 
 Главное:
 • Сегодня: 2026-12-12, до 00:45 (Europe/Moscow)
+• Начало смены: 11.12.2026 18:00
+• Открытая смена, предварительно · RUB: начислено 3400.00, оплата подтверждена 2400.00, остаток 1000.00. Продаж: 1.
+• Закрытых смен с отчётом за период: 0
 • Заказов создано: 2
 • Заказов впервые принято: данные неполные
 • Созданные сегодня заказы со статусом «отменён»: 0
 • Текущая очередь заказов (до 50): 1
 • Текущие вызовы персонала (до 20): 0
-• Начало смены: 11.12.2026 18:00
-• Открытая смена, предварительно · RUB: начислено 3400.00, оплата подтверждена 2400.00, остаток 1000.00. Продаж: 2.
-• Закрытых смен с отчётом за период: 0
 
 Требует внимания:
+• История первого приёма не для всех заказов полна. Точный итог неизвестен.
 • Есть заказы в работе.
 
 Как посчитано:
 • Заказы: аналитика заведения. День начинается в 00:00 по указанному часовому поясу.
-• Оплату отмечает сотрудник. Банковская сверка здесь не проверяется.`
+• Учёт: отчёты смен по времени закрытия. Начисление и подтверждённая оплата показываются отдельно по валютам.
+• Оплату отмечает сотрудник. Банковская сверка здесь не проверяется.
+• Продажи включают отдельные записи сотрудников. Дозаказы и части оплаты не добавляют продаж.
+• Создание и первый приём заказа могут попасть в разные дни.
+• Открытая смена учитывается целиком с момента открытия и отдельно от закрытых смен.
+• Очередь и вызовы проверены отдельно на момент запроса.`
 
 async function fixture(page: Page, role = 'OWNER', disabled = false) {
   const dark = test.info().project.name === 'webkit'
@@ -38,7 +46,10 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
       assistantEvent: (event: string) => handlers.get(event)?.forEach(fn => fn())
     })
   }, dark)
-  const state = { empty: false, localDrafts: true, failure: 0, foreign: false, hold: null as Promise<void> | null, revoked: false, requests: [] as string[] }
+  const permissions = role === 'STAFF' ? ['BOOKING_VIEW', 'ORDER_QUEUE_VIEW'] :
+    ['STAFF_CHAT_LINK', 'MENU_VIEW', 'TABLE_VIEW', 'BOOKING_VIEW', 'ORDER_QUEUE_VIEW',
+      ...(role === 'OWNER' ? ['VENUE_SETTINGS'] : [])]
+  const state = { invalidTarget: false, blank: false, empty: false, localDrafts: true, failure: 0, foreign: false, hold: null as Promise<void> | null, revoked: false, requests: [] as string[] }
   await page.route('https://telegram.org/js/telegram-web-app.js', route => route.fulfill({ body: '' }))
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const path = new URL(route.request().url()).pathname
@@ -48,9 +59,11 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
     if (path === '/api/platform/me') return route.fulfill({ status: 403, json: {} })
     if (path === '/api/guest/table/restore') return route.fulfill({ json: { visitProtocol: 1, context: null } })
     if (path === '/api/venue/me') return route.fulfill({ json: { userId: 7, venues: state.revoked ? [] : [{
-      venueId: 1, venueName: 'Микс', role, permissions: role === 'STAFF' ? [] : ['STAFF_CHAT_LINK', 'MENU_VIEW', 'TABLE_VIEW', 'BOOKING_VIEW',
-        ...(role === 'OWNER' ? ['VENUE_SETTINGS'] : [])], venueStatus: 'PUBLISHED'
+      venueId: 1, venueName: 'Микс', role, permissions, venueStatus: 'PUBLISHED'
     }] } })
+    if (path === '/api/venue/1/dashboard') return route.fulfill({ json: {
+      ...dashboard, userId: 7, role, permissions, attention: [], attentionTotalAtLeast: 0, attentionComplete: true
+    } })
     if (path !== '/api/venue/1/assistant') {
       expect(route.request().method(), path).toBe('GET')
       return route.fulfill({ status: 404, json: {} })
@@ -94,7 +107,7 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
     if (action === 'OPERATIONS') return route.fulfill({ json: {
       venueId: 1, action, status: 'OK', text: 'Обзор заведения · 12.12.2026 10:45 UTC. Проверены доступные разделы. Доставка сообщений не проверялась.',
       findings: [
-        { target: 'BOOKINGS', explanation: 'Ожидают решения: 2. Проверьте заявки на бронь.' },
+        { target: state.invalidTarget ? 'https://example.invalid' : 'BOOKINGS', explanation: 'Ожидают решения: 2. Проверьте заявки на бронь.' },
         { target: 'MENU', explanation: 'Недоступных позиций: 3, вариантов: 1. Сверьте стоп-лист с наличием.' },
         { target: 'CHAT', explanation: 'Чат персонала не привязан. Уведомления в общий чат не поступают.' },
         ...(role === 'OWNER' ? [{ target: 'NOTIFICATIONS', explanation: 'Отключены уведомления: заказы. Сверьте настройки.' }] : [])
@@ -102,7 +115,7 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
     } })
     if (state.failure || state.revoked) return route.fulfill({ status: state.failure || 403, json: {} })
     return route.fulfill({ json: {
-      ...base, venueId: state.foreign ? 2 : 1, action, status: disabled ? 'DISABLED' : 'OK', text: action === 'CHECK' ? '' : summary
+      ...base, venueId: state.foreign ? 2 : 1, action, status: disabled ? 'DISABLED' : 'OK', text: action === 'CHECK' || state.blank ? '' : summary
     } })
   })
   await page.goto('?mode=home&entry=venue&venueId=1#/more')
@@ -262,4 +275,37 @@ test('editable local draft survives same-authority resume but is never posted or
   await page.getByText('Черновик текста').click()
   await expect(type).toBeVisible()
   await expect(input).toHaveCount(0)
+})
+
+test('missing data and non-allowlisted actions cannot produce an answer', async ({ page }) => {
+  const state = await fixture(page)
+  state.invalidTarget = true
+  await page.getByText('Что проверить?').click()
+  await expect(page.getByText(/Не удалось проверить данные/)).toBeVisible()
+  await expect(page.locator('.assistant-output a')).toHaveCount(0)
+  state.blank = true
+  await page.getByText('Как идёт смена?').click()
+  await expect(page.getByText('Данные недоступны.')).toBeVisible()
+  await expect(page.locator('.assistant-report')).toHaveCount(0)
+})
+
+test('stale response can never replace the next view even when abort is ignored', async ({ page }) => {
+  await page.addInitScript(() => {
+    const Original = window.AbortController
+    window.AbortController = class extends Original { abort() {} }
+  })
+  const state = await fixture(page)
+  let release!: () => void
+  state.hold = new Promise(resolve => { release = resolve })
+  await page.getByText('Как идёт смена?').click()
+  await expect.poll(() => state.requests).toEqual(['CHECK', 'SHIFT'])
+  await page.evaluate(() => (window as any).assistantEvent('deactivated'))
+  await page.evaluate(() => (window as any).assistantEvent('activated'))
+  await page.getByText('Черновик текста').click()
+  const old = page.waitForResponse(response => response.url().endsWith('/assistant') &&
+    response.request().postDataJSON().action === 'SHIFT')
+  release()
+  await (await old).finished()
+  await expect(page.getByLabel('Для чего нужен текст?')).toBeVisible()
+  await expect(page.getByText(/остаток 1000/)).toHaveCount(0)
 })

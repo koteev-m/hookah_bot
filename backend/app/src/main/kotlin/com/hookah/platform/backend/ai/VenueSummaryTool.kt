@@ -272,12 +272,6 @@ class VenueSummaryTool(
             summaryLines =
                 buildList {
                     add("Сегодня: $date, до $asOf (${zone.id})")
-                    add("Заказов создано: ${snapshot.metrics["orders.created"].display()}")
-                    add("Заказов впервые принято: ${snapshot.metrics["orders.firstAccepted"].display()}")
-                    val cancelled = snapshot.metrics["orders.cancelledSnapshot"].display()
-                    add("Созданные сегодня заказы со статусом «отменён»: $cancelled")
-                    add("Текущая очередь заказов (до 50): ${activeOrders?.size ?: "нет данных"}")
-                    add("Текущие вызовы персонала (до 20): ${staffCalls?.size ?: "нет данных"}")
                     if (open?.value == "0") {
                         add("Открытой смены нет.")
                     } else {
@@ -286,6 +280,12 @@ class VenueSummaryTool(
                     }
                     add("Закрытых смен с отчётом за период: ${closed.display()}")
                     if (closed?.value != "0") addAll(financeLines("Закрытые смены", snapshot.closedShiftFinances))
+                    add("Заказов создано: ${snapshot.metrics["orders.created"].display()}")
+                    add("Заказов впервые принято: ${snapshot.metrics["orders.firstAccepted"].display()}")
+                    val cancelled = snapshot.metrics["orders.cancelledSnapshot"].display()
+                    add("Созданные сегодня заказы со статусом «отменён»: $cancelled")
+                    add("Текущая очередь заказов (до 50): ${activeOrders?.size ?: "нет данных"}")
+                    add("Текущие вызовы персонала (до 20): ${staffCalls?.size ?: "нет данных"}")
                 },
             attentionLines =
                 buildList {
@@ -293,6 +293,9 @@ class VenueSummaryTool(
                         add("Данные открытой смены неполны. Проверьте документы в учёте смены.")
                     }
                     if (closed?.availability != "AVAILABLE") add("Доступны не все отчёты закрытых смен.")
+                    if (snapshot.metrics["orders.firstAccepted"]?.availability == "PARTIAL") {
+                        add("История первого приёма не для всех заказов полна. Точный итог неизвестен.")
+                    }
                     if (!staffCalls.isNullOrEmpty()) add("Есть активные вызовы персонала.")
                     if (!activeOrders.isNullOrEmpty()) add("Есть заказы в работе.")
                     if (activeOrders == null || staffCalls == null) add("Часть оперативных данных недоступна.")
@@ -305,6 +308,8 @@ class VenueSummaryTool(
                             "Начисление и подтверждённая оплата показываются отдельно по валютам.",
                     )
                     add("Оплату отмечает сотрудник. Банковская сверка здесь не проверяется.")
+                    add("Продажи включают отдельные записи сотрудников. Дозаказы и части оплаты не добавляют продаж.")
+                    add("Создание и первый приём заказа могут попасть в разные дни.")
                     add("Открытая смена учитывается целиком с момента открытия и отдельно от закрытых смен.")
                     add("Очередь и вызовы проверены отдельно на момент запроса.")
                     if ("VENUE_TIMEZONE_FALLBACK" in snapshot.limitations) add("Использован резервный часовой пояс.")

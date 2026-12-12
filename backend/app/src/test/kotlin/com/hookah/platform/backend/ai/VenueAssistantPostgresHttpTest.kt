@@ -2,6 +2,9 @@ package com.hookah.platform.backend.ai
 
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingLine
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingPayment
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingSale
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.test.PostgresTestEnv
 import io.ktor.client.request.header
@@ -14,12 +17,48 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.config.MapApplicationConfig
 import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.Json
+import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class VenueAssistantPostgresHttpTest {
+    @Test
+    fun `disabled assistant is closed even on direct calls`() =
+        testApplication {
+            val db = PostgresTestEnv.createDatabase()
+            val config = PostgresTestEnv.buildConfig(db)
+            environment { this.config = config }
+            application { module() }
+            val token = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(7).token
+            PostgresTestEnv.createDataSource(db).use { ds ->
+                ds.connection.use { c ->
+                    c.createStatement().use {
+                        it.executeUpdate("INSERT INTO users(telegram_user_id) VALUES (7)")
+                        it.executeUpdate(
+                            "INSERT INTO venues(id,name,status) OVERRIDING SYSTEM VALUE " +
+                                "VALUES (101,'Fixture','PUBLISHED')",
+                        )
+                        it.executeUpdate("INSERT INTO venue_members(venue_id,user_id,role) VALUES (101,7,'OWNER')")
+                    }
+                }
+                for (action in listOf("CHECK", "SHIFT", "OPERATIONS", "CHOICES")) {
+                    val response =
+                        client.post("/api/venue/101/assistant") {
+                            header(HttpHeaders.Authorization, "Bearer $token")
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"expectedUserId":7,"expectedRole":"OWNER","action":"$action"}""")
+                        }
+                    assertEquals(HttpStatusCode.OK, response.status)
+                    val body = response.bodyAsText()
+                    assertTrue("\"status\":\"DISABLED\"" in body && "\"localDrafts\":false" in body, body)
+                    assertFalse("Fixture" in body || "итог" in body)
+                }
+            }
+        }
+
     @Test
     fun `assistant uses current venue membership and never returns foreign data`() =
         testApplication {
@@ -78,6 +117,39 @@ class VenueAssistantPostgresHttpTest {
                     assertTrue("Открытой смены нет" in body && "Europe/Moscow" in body, body)
                     assertFalse("private name" in body)
                 }
+                sql(
+                    "INSERT INTO venue_accounting_shifts(venue_id,status,open_slot,timezone,opened_at) " +
+                        "VALUES (101,'OPEN',1,'Europe/Moscow',CURRENT_TIMESTAMP - INTERVAL '1 day')",
+                )
+                val now = Instant.now().toString()
+                val sale =
+                    AccountingSale(
+                        id = "manual-fixture",
+                        tableId = null,
+                        tableLabel = "private table label",
+                        source = "MANUAL",
+                        createdAt = now,
+                        lines = listOf(AccountingLine("line", "private position", 2, 170000)),
+                        payments =
+                            listOf(
+                                AccountingPayment("one", "CASH", 100000, now),
+                                AccountingPayment("two", "CARD", 140000, now),
+                            ),
+                    )
+                ds.connection.use { c ->
+                    c.prepareStatement(
+                        "INSERT INTO venue_accounting_sales(id,shift_id,snapshot_json) " +
+                            "SELECT ?,id,? FROM venue_accounting_shifts WHERE venue_id=101 AND status='OPEN'",
+                    ).use {
+                        it.setString(1, sale.id)
+                        it.setString(2, Json.encodeToString(sale))
+                        assertEquals(1, it.executeUpdate())
+                    }
+                }
+                val shift = ask(8, "MANAGER").bodyAsText()
+                val amounts = "начислено 3400.00, оплата подтверждена 2400.00, остаток 1000.00. Продаж: 1."
+                assertTrue(amounts in shift, shift)
+                assertFalse("private" in shift || "manual-fixture" in shift)
                 sql("UPDATE venue_settings SET notify_orders_enabled=FALSE WHERE venue_id=101")
                 val operations = ask(7, action = "OPERATIONS").bodyAsText()
                 assertTrue("NOTIFICATIONS" in operations && "Отключены уведомления: заказы" in operations, operations)

@@ -28,3 +28,9 @@
 }
 .venue-assistant .assistant-report textarea { resize: vertical; }
 .venue-assistant .assistant-controls button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+.venue-assistant .assistant-totals {
+  background: var(--app-soft); padding: .7rem; border-radius: var(--app-control-radius);
+  font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.venue-assistant .assistant-totals small { display: block; font-weight: 400; }

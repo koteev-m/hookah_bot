@@ -245,6 +245,26 @@ class AiAssistantServiceTest {
             assertFalse("Publish" in local.text)
         }
 
+    @Test
+    fun `owner findings are discarded on a mid-request downgrade to manager`() =
+        runBlocking {
+            val access = mockk<VenueAccessRepository>()
+            coEvery { access.findVenueMembership(200, 10) } returnsMany
+                listOf(
+                    VenueAccessRepository.VenueMembership(10, "OWNER"),
+                    VenueAccessRepository.VenueMembership(10, "MANAGER"),
+                )
+            val actor = AiAssistantPrincipal(200, AiAssistantRole.OWNER)
+            val tools = mockk<AiToolRegistry>()
+            coEvery { tools.diagnoseOperations(10, actor) } returns
+                OperationsReport("private facts", listOf(OperationalFinding("NOTIFICATIONS", "hidden")))
+            val client = CapturingAiClient()
+            val result = testService(client, toolRegistry = tools, access = access).diagnoseOperations(actor, 10)
+            assertEquals(AiAnswerStatus.DENIED, result.status)
+            assertFalse("private facts" in result.text)
+            assertTrue(result.findings.isEmpty() && client.requests.isEmpty())
+        }
+
     private fun testService(
         client: AiAssistantClient,
         config: AiAssistantConfig = AiAssistantConfig(enabled = true, systemPromptVersion = "ai-assistant-test"),

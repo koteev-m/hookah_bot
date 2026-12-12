@@ -79,7 +79,15 @@ function report(text: string) {
     const source = heading === 'Как посчитано:'
     const block = source ? el('details') : el('div')
     block.append(el(source ? 'summary' : 'strong', { text: heading.replace(/:$/, '') }))
-    for (const line of lines) block.append(el('p', { text: line.replace(/^• /, '') }))
+    for (const line of lines) {
+      const value = line.replace(/^• /, '')
+      const row = el('p', { text: value })
+      if (/^(Открытая смена, предварительно|Закрытые смены) · /.test(value)) {
+        row.className = 'assistant-totals'
+        row.append(el('small', { text: 'Оплаты по отметкам сотрудников' }))
+      }
+      block.append(row)
+    }
     card.append(block)
   }
   return card
@@ -180,7 +188,8 @@ export function renderVenueAssistant(options: Options) {
   }
 
   function showDraft() {
-    if (disposed || suspended || request || !current()) return
+    if (disposed || suspended || request) return
+    if (!current()) { loseAccess('changed'); return }
     select('DRAFT', false)
     output.replaceChildren(draft ?? draftForm(params => void ask('DRAFT', params)))
   }
@@ -224,7 +233,8 @@ export function renderVenueAssistant(options: Options) {
       if (disposed || suspended || request !== task) return
       if (!current()) { loseAccess('changed'); return }
       if (!result.ok) {
-        if ([401, 403].includes(result.error.status)) { loseAccess('denied'); return }
+        if (result.error.status === 401) { loseAccess('changed'); return }
+        if (result.error.status === 403) { loseAccess('denied'); return }
         fail('Не удалось получить ответ. Проверьте соединение.', retry)
         return
       }

@@ -198,6 +198,7 @@ class AiAssistantService(
             val response = operation()
             usage = response.usage
             val currentRole = currentRole(principal, venueId) ?: throw ForbiddenException()
+            if (currentRole != role) throw ForbiddenException()
             logSafely(
                 event.copy(principal = principal.copy(role = currentRole), success = true, usage = response.usage),
             )
