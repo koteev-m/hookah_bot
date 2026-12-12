@@ -1782,6 +1782,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                 )
                 venuePromotionRoutes(
                     venueAccessRepository = venueAccessRepository,
+                    loyaltyRepository = loyaltyRepository,
                     venuePromotionRepository = venuePromotionRepository,
                     venueSettingsRepository = venueSettingsRepository,
                     venuePromotionRuleRepository = venuePromotionRuleRepository,

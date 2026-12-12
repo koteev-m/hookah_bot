@@ -29,6 +29,15 @@ import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
 
+function loyaltyAmount(amount: number | null, currency?: string | null) {
+  return currency && amount != null && Number.isSafeInteger(amount) ? formatPrice(amount, currency) : 'Сумма требует сверки'
+}
+
+function loyaltyTime(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? 'Время неизвестно' : date.toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })
+}
+
 const REJECT_REASONS = [
   { value: 'NO_STOCK', label: 'Нет в наличии' },
   { value: 'CUSTOMER_REQUEST', label: 'Запрос клиента' },
@@ -121,7 +130,7 @@ function buildOrderDetailDom(root: HTMLDivElement, backLabel: string): OrderDeta
 
   const bill = el('div', { className: 'card venue-order-bill' })
 
-  const loyalty = el('div', { className: 'card' }) as HTMLDivElement
+  const loyalty = el('div', { className: 'card venue-order-loyalty' }) as HTMLDivElement
   loyalty.hidden = true
   bill.after(loyalty)
   const managementNotice = el('div', { className: 'card' })
@@ -814,22 +823,25 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   }
   const renderLoyalty = (order: OrderDetailDto) => {
     refs.loyalty.replaceChildren()
-    refs.loyalty.style.overflowWrap = 'anywhere'
+    const manages = access.role === 'OWNER' || access.role === 'MANAGER'
     const rewards = order.loyaltyRewards ?? []
-    const expenses = access.role === 'STAFF' ? [] : order.loyaltyExpenses ?? []
-    const units = access.role === 'STAFF' ? [] : order.loyaltyUnits ?? []
-    const history = access.role === 'STAFF' ? [] : order.loyaltyHistory ?? []
+    const expenses = !manages ? [] : order.loyaltyExpenses ?? []
+    const units = !manages ? [] : order.loyaltyUnits ?? []
+    const history = !manages ? [] : order.loyaltyHistory ?? []
     hasReservedReward = rewards.some(reward => reward.status === 'RESERVED' && reward.origin === 'PAYMENT_POLICY')
     refs.loyalty.hidden = rewards.length + expenses.length + units.length + history.length === 0
     if (refs.loyalty.hidden) return
-    append(refs.loyalty, el('h3', { text: 'Награды лояльности' }), el('p', { className: 'status', text: 'Доступная награда может быть выбрана в заказе. Резерв сохраняет скидку до выдачи; использованной награда становится после подтверждения фактической выдачи. Бесплатная единица не участвует в новом накоплении.' }))
-    if (access.role === 'STAFF') refs.loyalty.appendChild(el('p', { className: 'status', text: 'Обнаружена ошибка в начислении? Передайте заказ управляющему. Изменить бонус самостоятельно нельзя.' }))
+    refs.loyalty.append(el('h3', { text: 'Награды лояльности' }))
+    const lines = new Map(order.batches.flatMap(batch => batch.items.map(item =>
+      [item.batchItemId, { name: item.name, tab: batch.tabDisplayLabel }] as const)))
     for (const reward of rewards) {
+      const line = lines.get(reward.batchItemId)
+      if (line) refs.loyalty.append(el('p', { text: [line.name, line.tab].filter(Boolean).join(' · ') }))
       const state = reward.origin === 'LEGACY' ? 'Историческое состояние: выдача новой политикой не подтверждалась.'
         : reward.status === 'RESERVED' ? 'Награда зарезервирована. Бесплатный кальян ещё не выдан.'
           : reward.status === 'APPLIED' ? 'Награда использована. Выдача подтверждена.'
             : reward.venueFunded ? 'Награда отменена до выдачи. Повторно использовать её нельзя.' : 'Резерв этой позиции отменён. Доступная награда возвращена гостю для нового заказа.'
-      refs.loyalty.appendChild(el('p', { text: `Позиция ${reward.batchItemId}: ${state}` }))
+      refs.loyalty.appendChild(el('strong', { text: `Позиция ${reward.batchItemId}: ${state}` }))
       if (reward.venueFunded && reward.status !== 'CANCELED') refs.loyalty.appendChild(el('p', { className: 'status', text: 'Бонус предоставляется за счёт заведения. Сумма счёта гостя не меняется.' }))
       if (reward.origin === 'PAYMENT_POLICY' && reward.status === 'RESERVED' && canUpdate) {
         refs.loyalty.appendChild(el('p', { className: 'status', text: 'Подтверждайте только фактическую выдачу. «Доставлено» для заявки подтверждает все её действующие позиции. После выдачи автоматического возврата награды нет.' }))
@@ -907,15 +919,33 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         append(refs.loyalty, input, button, message)
       }
     }
+    if (!manages) refs.loyalty.append(
+      el('p', { className: 'status', text: 'Прогресс начисляется за выданные позиции после полной оплаты их счёта. Бесплатный кальян не участвует в накоплении.' }),
+      el('p', { className: 'status', text: 'Обнаружена ошибка в начислении? Передайте заказ управляющему. Изменить бонус самостоятельно нельзя.' }))
     if (units.length) {
-      append(refs.loyalty, el('h4', { text: 'Корректировка начисления' }), el('p', { className: 'status', text: 'Начисление основано на полной подтверждённой оплате конкретной закрытой цифровой продажи и фактической выдаче подходящей платной единицы. Исправляется только выбранная единица: количество, цены, закрытый счёт и подтверждённые оплаты не меняются. Уже обещанная скидка сохраняется за счёт заведения; расход фиксируется после фактической выдачи, без долга гостя и удержания будущих наград.' }))
+      append(refs.loyalty, el('h4', { text: 'История начислений' }),
+        el('p', { className: 'status', text: 'Начисление основано на полной подтверждённой оплате конкретного счёта и выдаче позиции. Остальные счета могут оставаться открытыми. Цена позиции указана до скидок.' }))
       const eligible = units.filter(unit => unit.canCorrect)
-      for (const unit of units.filter(unit => unit.correctedAt)) {
-        unitDrafts.delete(unit.id)
-        refs.loyalty.appendChild(el('p', { className: 'status', text: `${unit.name} · единица ${unit.unitIndex} из ${unit.qty}: начисление исправлено. ${unit.correctedByLabel || 'Управляющий'} · ${new Date(unit.correctedAt!).toLocaleString()} · Причина: ${unit.correctionReason}. Повторная коррекция не требуется.` }))
+      for (const unit of units) {
+        const row = el('section', { className: 'loyalty-unit-entry' })
+        const tab = lines.get(unit.batchItemId)?.tab
+        append(row,
+          el('strong', { text: `${unit.name} · ${unit.unitIndex} из ${unit.qty}` }),
+          tab ? el('p', { text: tab }) : null,
+          el('p', { text: `Заявка №${unit.batchId} · ${loyaltyAmount(unit.priceMinor, unit.currency)}` }),
+          el('p', { className: 'status', text: unit.earnedAt ? `Начислено ${loyaltyTime(unit.earnedAt)}` : 'Дата начисления неизвестна' }))
+        if (!unit.correctedAt && unit.active === false) row.append(el('strong', { text: 'Больше не учитывается' }))
+        if (unit.correctedAt) {
+          unitDrafts.delete(unit.id)
+          const actor = unit.correctedByLabel || (unit.correctedBy ? `сотрудник №${unit.correctedBy}` : 'Исполнитель не указан')
+          append(row, el('strong', { text: `Исправлено ${loyaltyTime(unit.correctedAt)}` }),
+            el('p', { text: `${actor} · Причина: ${unit.correctionReason || 'не указана'}` }))
+        }
+        refs.loyalty.append(row)
       }
+      if (eligible.length) refs.loyalty.append(el('h4', { text: 'Корректировка начисления' }), el('p', { className: 'status', text: 'Исправляется только выбранная единица. Цены, закрытый счёт и оплаты не меняются. Обещанная скидка сохраняется за счёт заведения. Расход возникает после выдачи, без долга гостя и удержания будущих наград.' }))
       saveUnitDrafts()
-      if (!eligible.length) refs.loyalty.appendChild(el('p', { className: 'status', text: 'Нет единиц для корректировки. Уже исправленные начисления повторно не изменяются. Если данные неполные, передайте заказ управляющему для сверки.' }))
+      if (!eligible.length) refs.loyalty.appendChild(el('p', { className: 'status', text: 'Нет единиц для корректировки. Изменённые начисления повторно не исправляются.' }))
       else {
         const select = el('select', { className: 'venue-input' }) as HTMLSelectElement
         select.setAttribute('aria-label', 'Единица для корректировки')
@@ -936,7 +966,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         const update = (restore = false) => {
           const unit = eligible.find(item => item.id === Number(select.value))
           if (restore) reason.value = unit ? unitDrafts.get(unit.id)?.reason ?? '' : ''
-          basis.textContent = unit ? `Выбрана единица ${unit.unitIndex} из ${unit.qty} · ${formatPrice(unit.priceMinor ?? 0, order.bill.currency)}. Начисление подтверждено ${unit.earnedAt ? new Date(unit.earnedAt).toLocaleString() : 'в истории оплаты'}.` : 'Выберите конкретную единицу. Соседние оплаченные единицы останутся без изменений.'
+          basis.textContent = unit ? `Выбрана единица ${unit.unitIndex} из ${unit.qty} · ${loyaltyAmount(unit.priceMinor, unit.currency)} до скидок.` : 'Выберите конкретную единицу. Соседние оплаченные единицы останутся без изменений.'
           count.textContent = `${Array.from(reason.value).length}/500 символов`
           button.disabled = !unit || isUpdating; reason.disabled = !unit || isUpdating; select.disabled = isUpdating
         }
@@ -977,7 +1007,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         append(record,
           el('p', { text: title }),
           el('p', { text: `${entry.itemName} · одна наградная единица · позиция №${entry.batchItemId} · награда №${entry.redemptionId}` }),
-          el('p', { className: 'status', text: `${new Date(entry.occurredAt).toLocaleString()} · сотрудник №${entry.actorUserId}` }),
+          el('p', { className: 'status', text: `${loyaltyTime(entry.occurredAt)} · сотрудник №${entry.actorUserId}` }),
         )
         if (entry.reason != null) record.appendChild(el('p', { text: `Причина: ${entry.reason}` }))
         record.appendChild(el('p', { className: 'status', text: result }))
@@ -986,8 +1016,17 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       }
     }
     if (expenses.length) {
-      refs.loyalty.appendChild(el('p', { className: 'status', text: 'Расход отражает фактически выданный бонус по исторической цене скидки. Это неденежный факт лояльности: поступления наличными, по карте и переводом не увеличиваются. Отдельной строки этого расхода в кассовом отчёте пока нет.' }))
-      for (const expense of expenses) refs.loyalty.appendChild(el('p', { className: 'status', text: `${expense.resolved ? 'История исправления расхода' : 'Бонус за счёт заведения'} · ${formatPrice(expense.amountMinor, order.bill.currency)} · ${expense.recordedAt ? new Date(expense.recordedAt).toLocaleString() : ''}${expense.actorUserId ? ` · сотрудник №${expense.actorUserId}` : ''} · ${expense.reason}` }))
+      append(refs.loyalty, el('h4', { text: 'Компенсации за счёт заведения' }),
+        el('p', { className: 'status', text: 'Расход по выданному бонусу учитывается отдельно от денежных поступлений. Один расход может быть виден в двух связанных заказах.' }))
+      for (const expense of expenses) {
+        const row = el('section', { className: 'loyalty-expense' })
+        const state = expense.resolved ? 'Снят с учёта' : 'Расход'
+        row.append(el('strong', { text: `${state}${expense.id ? ` №${expense.id}` : ''} · ${loyaltyAmount(expense.amountMinor, expense.currency)}` }))
+        if (expense.issuedAt) row.append(el('p', { text: `Выдано ${loyaltyTime(expense.issuedAt)}` }))
+        if (expense.recordedAt) row.append(el('p', { className: 'status', text: `Учтено ${loyaltyTime(expense.recordedAt)}${expense.actorUserId ? ` · сотрудник №${expense.actorUserId}` : ''}` }))
+        row.append(el('p', { text: expense.reason }))
+        refs.loyalty.append(row)
+      }
     }
   }
 

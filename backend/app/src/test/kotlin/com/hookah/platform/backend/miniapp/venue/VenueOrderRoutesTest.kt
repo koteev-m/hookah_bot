@@ -357,6 +357,18 @@ class VenueOrderRoutesTest {
                 Json.parseToJsonElement(
                     getOrder(data.quote).bodyAsText(),
                 ).jsonObject.getValue("order").jsonObject.getValue("bill")
+
+            suspend fun overview(id: Long) =
+                client.get("/api/venue/$id/loyalty") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                }
+
+            assertEquals(HttpStatusCode.Forbidden, overview(venue + 100).status)
+            val reserved =
+                Json.parseToJsonElement(overview(venue).bodyAsText()).jsonObject
+                    .getValue("programs").jsonArray.single().jsonObject
+            assertEquals("1", reserved.getValue("reserved").jsonPrimitive.content)
+            assertEquals("0", reserved.getValue("issued").jsonPrimitive.content)
             val secret = "СЛУЖЕБНЫЙ СЕКРЕТ только управляющему"
             val correction =
                 client.post(
@@ -388,7 +400,17 @@ class VenueOrderRoutesTest {
                     getOrder(data.quote).bodyAsText(),
                 ).jsonObject.getValue("order").jsonObject
             assertEquals(before, manager.getValue("bill"))
-            assertEquals(1, manager.getValue("loyaltyExpenses").jsonArray.size)
+            val expense = manager.getValue("loyaltyExpenses").jsonArray.single().jsonObject
+            assertEquals("RUB", expense.getValue("currency").jsonPrimitive.content)
+            val body = overview(venue).bodyAsText()
+            assertFalse(body.contains(secret))
+            val program = Json.parseToJsonElement(body).jsonObject.getValue("programs").jsonArray.single().jsonObject
+            assertEquals("0", program.getValue("reserved").jsonPrimitive.content)
+            assertEquals("1", program.getValue("issued").jsonPrimitive.content)
+            assertEquals(
+                expense.getValue("amountMinor"),
+                program.getValue("expenses").jsonArray.single().jsonObject.getValue("amountMinor"),
+            )
             DriverManager.getConnection(jdbc, "sa", "").use { c ->
                 c.le(
                     "UPDATE venue_members SET role='STAFF' WHERE " +
@@ -397,6 +419,7 @@ class VenueOrderRoutesTest {
                     TELEGRAM_USER_ID,
                 )
             }
+            assertEquals(HttpStatusCode.Forbidden, overview(venue).status)
             val staffSource = getOrder(data.source).bodyAsText()
             assertFalse(staffSource.contains(secret))
             val staff =

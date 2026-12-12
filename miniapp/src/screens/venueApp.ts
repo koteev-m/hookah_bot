@@ -26,6 +26,7 @@ import { renderVenueMessagesScreen } from './venueMessages'
 import { renderVenueOrderDetailScreen } from './venueOrderDetail'
 import { renderVenueOrdersScreen } from './venueOrders'
 import { renderVenueOwnershipScreen } from './venueOwnership'
+import { renderVenueLoyalty } from './venueLoyalty'
 import { renderVenuePromotionsScreen } from './venuePromotions'
 import { renderVenueSettingsCatalog, SETTINGS_SECTIONS, type VenueSettingsSection } from './venueSettingsCatalog'
 import { renderVenueNotificationSettings } from './venueNotificationSettings'
@@ -97,6 +98,7 @@ type Route = {
   settingsSection?: VenueSettingsSection
   previewSection?: VenueSettingsSection
   showPlacements?: boolean
+  showLoyalty?: boolean
 }
 
 type NavRouteName = Exclude<RouteName, 'order' | 'more' | 'accounting' | 'hall-settings' | 'seating-rules'>
@@ -205,6 +207,7 @@ function resolveRoute(): Route {
   }
   return {
     name: route,
+    showLoyalty: route === 'promotions' && segments[1] === 'loyalty',
     showPlacements: route === 'promotions' && segments[1] === 'placements',
     settingsSection: route === 'settings' ? segments[1] as VenueSettingsSection : undefined,
     previewSection: SETTINGS_SECTIONS.includes(query.get('section') as VenueSettingsSection) ? query.get('section') as VenueSettingsSection : undefined,
@@ -1252,6 +1255,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       case 'menu':
         return renderVenueMenuScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
       case 'promotions':
+        if (route.showLoyalty) return renderVenueLoyalty(screenRoot, backendUrl, isDebug, venueId)
         return route.showPlacements
           ? renderPlacementsScreen({ root: screenRoot, backendUrl, isDebug, venueId })
           : renderVenuePromotionsScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
@@ -1597,7 +1601,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     updateNav(refs.navButtons, route.name === 'order' ? 'orders' : route.name)
     const owner = currentRole !== null
     const routeChanged = previousRoute.name !== route.name || previousRoute.settingsSection !== route.settingsSection ||
-      previousRoute.showPlacements !== route.showPlacements
+      previousRoute.showPlacements !== route.showPlacements || previousRoute.showLoyalty !== route.showLoyalty
     if (owner && previousRoute.name !== route.name && (['dashboard', 'more', 'settings'].includes(previousRoute.name))) {
       ownerSectionOrigin = previousRoute.name === 'settings' && previousRoute.settingsSection ? `settings/${previousRoute.settingsSection}` : previousRoute.name
     }

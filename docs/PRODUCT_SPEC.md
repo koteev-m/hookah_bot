@@ -31,8 +31,9 @@ Nth Hookah loyalty (`HT-GROWTH-LOYALTY-PRODUCTIZE-001/002/003`, feature
 RESERVED/confirmed-issue lifecycle includes exact paid-unit correction in closed multi-unit bills.
 The original bill/receipts and promised discount stay intact; an underfunded reserved/issued
 promise becomes a venue-funded bonus, without debt, negative balances or consuming other rewards.
-Actual issue creates an idempotent noncash expense fact; its separate cash-report projection is
-not implemented. Existing accounting/checkout remain authoritative. See `GROWTH_RETENTION.md`
+Split bills qualify independently after full payment and fulfillment. Actual compensated issue
+creates one noncash expense fact. The management loyalty overview shows these expenses separately
+from cash receipts. Accounting and checkout remain authoritative. See `GROWTH_RETENTION.md`
 for legacy preservation, permissions, explanations and validation/release limits.
 
 Current implementation/release reconciliation: 2026-11-09, `HT-PRODUCT-DOCS-RECONCILIATION-01`.
