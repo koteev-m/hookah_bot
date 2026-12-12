@@ -51,6 +51,7 @@ data class AiAssistantAnswer(
     val status: AiAnswerStatus = AiAnswerStatus.ERROR,
     val findings: List<OperationalFinding> = emptyList(),
     val choices: List<PromotionChoice> = emptyList(),
+    val shift: AssistantShift? = null,
 )
 
 private data class ToolOutput(
@@ -58,6 +59,7 @@ private data class ToolOutput(
     val usage: AiAssistantUsage? = null,
     val findings: List<OperationalFinding> = emptyList(),
     val choices: List<PromotionChoice> = emptyList(),
+    val shift: AssistantShift? = null,
 )
 
 class AiAssistantService(
@@ -162,7 +164,10 @@ class AiAssistantService(
                     ),
                 )
             check(summary.venueId == command.venueId && summary.type == command.type)
-            ToolOutput(contextAssembler.renderVenueSummary(summary))
+            ToolOutput(
+                contextAssembler.renderVenueSummary(summary),
+                shift = summary.shift?.copy(attention = summary.attentionLines, sources = summary.sourceNotes),
+            )
         }
 
     private suspend fun execute(
@@ -207,6 +212,7 @@ class AiAssistantService(
                 AiAnswerStatus.OK,
                 response.findings,
                 response.choices,
+                response.shift,
             )
         } catch (e: CancellationException) {
             throw e

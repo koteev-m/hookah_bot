@@ -7,7 +7,7 @@ import com.hookah.platform.backend.miniapp.venue.dashboard.VenueDashboardReposit
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import kotlinx.serialization.Serializable
 import java.time.Instant
-import java.time.ZoneOffset
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Serializable
@@ -27,9 +27,10 @@ class OperationsDiagnosticsTool(
         if (state.venueId != venue || state.userId != actor.userId || state.role != actor.role.name) {
             throw ForbiddenException()
         }
+        val zone = settings.resolveZoneId(venue, ZoneId.of(VenueSettingsRepository.DEFAULT_AUTO_TIMEZONE))
         val time =
-            Instant.parse(state.refreshedAt).atOffset(ZoneOffset.UTC)
-                .format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm 'UTC'"))
+            Instant.parse(state.refreshedAt).atZone(zone)
+                .format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm (VV)"))
         val hints = mutableListOf<OperationalFinding>()
 
         fun note(

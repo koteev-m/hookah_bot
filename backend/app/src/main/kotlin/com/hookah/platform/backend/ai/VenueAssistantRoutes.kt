@@ -35,6 +35,7 @@ private data class AssistantResult(
     val findings: List<OperationalFinding>,
     val choices: List<PromotionChoice>,
     val localDrafts: Boolean,
+    val shift: AssistantShift? = null,
 )
 
 private fun invalid(): Nothing = throw InvalidInputException("Unsupported assistant request")
@@ -103,6 +104,7 @@ fun Route.venueAssistantRoutes(
                 answer.findings,
                 answer.choices,
                 assistant.localDraftsEnabled,
+                answer.shift,
             ),
         )
     }

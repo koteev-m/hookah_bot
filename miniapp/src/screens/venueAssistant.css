@@ -30,7 +30,15 @@
 .venue-assistant .assistant-controls button:last-child:nth-child(odd) { grid-column: 1 / -1; }
 
 .venue-assistant .assistant-totals {
-  background: var(--app-soft); padding: .7rem; border-radius: var(--app-control-radius);
-  font-weight: 600; font-variant-numeric: tabular-nums;
+  display: grid; gap: .55rem; margin: 0; background: var(--app-soft); padding: .8rem;
+  border-radius: var(--app-control-radius); font-variant-numeric: tabular-nums;
 }
-.venue-assistant .assistant-totals small { display: block; font-weight: 400; }
+.venue-assistant .assistant-totals div, .venue-assistant .assistant-secondary { display: flex; flex-wrap: wrap; gap: .4rem; }
+.venue-assistant .assistant-secondary button { flex: 1 1 120px; font-size: .85rem; padding: .45rem; }
+.venue-assistant .assistant-totals dd { margin: 0 0 0 auto; font-weight: 650; }
+.venue-assistant .assistant-totals div:last-child { padding-top: .55rem; border-top: 1px solid var(--app-border); }
+.venue-assistant .assistant-report small { margin: 0; }
+.venue-assistant .assistant-report small:empty { display: none; }
+.venue-assistant .assistant-report > details { padding-top: 0; }
+.venue-assistant .assistant-report > details summary { padding-inline: 0; }
+.venue-assistant .assistant-report > details p { margin: 0 0 .4rem; font-size: .87rem; }

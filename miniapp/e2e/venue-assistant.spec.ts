@@ -49,7 +49,15 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
   const permissions = role === 'STAFF' ? ['BOOKING_VIEW', 'ORDER_QUEUE_VIEW'] :
     ['STAFF_CHAT_LINK', 'MENU_VIEW', 'TABLE_VIEW', 'BOOKING_VIEW', 'ORDER_QUEUE_VIEW',
       ...(role === 'OWNER' ? ['VENUE_SETTINGS'] : [])]
-  const state = { invalidTarget: false, blank: false, empty: false, localDrafts: true, failure: 0, foreign: false, hold: null as Promise<void> | null, revoked: false, requests: [] as string[] }
+  const shift = {
+    period: '12.12.2026 · до 00:45 (Europe/Moscow)', opened: '11.12.2026 18:00', closedCount: '0',
+    open: [{ currency: 'RUB', accrued: '340000', paid: '240000', unpaid: '100000', sales: '1' }],
+    closed: [] as Array<{ currency: string; accrued: string; paid: string; unpaid: string; sales: string }>,
+    activity: ['Заказов создано: 2', 'Заказов впервые принято: данные неполные', 'Текущая очередь заказов (до 50): 1'],
+    attention: ['История первого приёма не для всех заказов полна. Точный итог неизвестен.', 'Есть заказы в работе.'],
+    sources: summary.split('Как посчитано:\n')[1].split('\n').map(line => line.replace(/^• /, ''))
+  }
+  const state = { shift, invalidTarget: false, blank: false, empty: false, localDrafts: true, failure: 0, foreign: false, hold: null as Promise<void> | null, revoked: false, requests: [] as string[] }
   await page.route('https://telegram.org/js/telegram-web-app.js', route => route.fulfill({ body: '' }))
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const path = new URL(route.request().url()).pathname
@@ -105,7 +113,7 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
       } })
     }
     if (action === 'OPERATIONS') return route.fulfill({ json: {
-      venueId: 1, action, status: 'OK', text: 'Обзор заведения · 12.12.2026 10:45 UTC. Проверены доступные разделы. Доставка сообщений не проверялась.',
+      venueId: 1, action, status: 'OK', text: 'Обзор заведения · 12.12.2026 13:45 (Europe/Moscow). Проверены доступные разделы. Доставка сообщений не проверялась.',
       findings: [
         { target: state.invalidTarget ? 'https://example.invalid' : 'BOOKINGS', explanation: 'Ожидают решения: 2. Проверьте заявки на бронь.' },
         { target: 'MENU', explanation: 'Недоступных позиций: 3, вариантов: 1. Сверьте стоп-лист с наличием.' },
@@ -115,7 +123,7 @@ async function fixture(page: Page, role = 'OWNER', disabled = false) {
     } })
     if (state.failure || state.revoked) return route.fulfill({ status: state.failure || 403, json: {} })
     return route.fulfill({ json: {
-      ...base, venueId: state.foreign ? 2 : 1, action, status: disabled ? 'DISABLED' : 'OK', text: action === 'CHECK' || state.blank ? '' : summary
+      ...base, shift, venueId: state.foreign ? 2 : 1, action, status: disabled ? 'DISABLED' : 'OK', text: action === 'CHECK' || state.blank ? '' : summary
     } })
   })
   await page.goto('?mode=home&entry=venue&venueId=1#/more')
@@ -133,10 +141,13 @@ async function capture(page: Page, name: string) {
 test('manager can check a night shift, partial sources and underlying documents', async ({ page }) => {
   const state = await fixture(page, 'MANAGER')
   await page.getByText('Как идёт смена?').click()
-  await expect(page.getByText(/остаток 1000/)).toBeVisible()
-  await expect(page.getByText(/данные неполные/)).toBeVisible()
+  await expect(page.locator('.assistant-totals div').filter({ hasText: /Остаток1\s000\s₽/ })).toBeVisible()
   await expect(page.getByText(/11.12.2026 18:00/)).toBeVisible()
+  await expect(page.locator('.assistant-totals dd')).toHaveText(['1', '3 400 ₽', '2 400 ₽', '1 000 ₽'])
   await capture(page, 'shift')
+  await page.getByText('Заказы и вызовы').click()
+  await expect(page.getByText(/данные неполные/)).toBeVisible()
+  await page.getByText('Заказы и вызовы').click()
   await page.getByText('Как посчитано').click()
   await expect(page.getByText(/Банковская сверка/)).toBeVisible()
   const link = page.getByRole('link', { name: 'Учёт смены' })
@@ -178,9 +189,9 @@ test('reject wrong venue, handle network failure, retry and revoke on return', a
   await capture(page, 'error')
   state.failure = 0
   await page.getByText('Попробовать снова').click()
-  await expect(page.getByText(/остаток 1000/)).toBeVisible()
+  await expect(page.locator('.assistant-totals div').filter({ hasText: /Остаток1\s000\s₽/ })).toBeVisible()
   await page.evaluate(() => (window as any).assistantEvent('deactivated'))
-  await expect(page.getByText(/остаток 1000/)).toHaveCount(0)
+  await expect(page.locator('.assistant-totals div').filter({ hasText: /Остаток1\s000\s₽/ })).toHaveCount(0)
   state.revoked = true
   await page.evaluate(() => (window as any).assistantEvent('activated'))
   await expect(page.locator('.venue-assistant')).toHaveCount(0)
@@ -196,7 +207,7 @@ test('actor changes during a pending shift request', async ({ page }) => {
   await page.evaluate(() => { (window as any).Telegram.WebApp.initDataUnsafe.user.id = 9 })
   release()
   await expect(page.locator('.venue-assistant')).toHaveCount(0)
-  await expect(page.getByText(/остаток 1000/)).toHaveCount(0)
+  await expect(page.locator('.assistant-totals div').filter({ hasText: /Остаток1\s000\s₽/ })).toHaveCount(0)
 })
 
 for (const role of ['OWNER', 'MANAGER']) {
@@ -257,7 +268,21 @@ test('editable local draft survives same-authority resume but is never posted or
   const input = page.getByLabel('Текст акции · черновик')
   await expect(input).toHaveValue(/Тема предложения: чай/)
   await capture(page, 'draft')
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async (value: string) => { (window as any).copied = value }
+    } })
+  })
   await input.fill('локальная правка 719')
+  await page.getByText('Скопировать текст').click()
+  await expect(page.getByText('Текст скопирован.')).toBeVisible()
+  expect(await page.evaluate(() => (window as any).copied)).toBe('локальная правка 719')
+  await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: undefined }) })
+  await page.getByText('Скопировать текст').click()
+  await expect(page.getByText(/Автокопирование недоступно/)).toBeVisible()
+  await expect(page.getByText('Текст скопирован.')).toHaveCount(0)
+  expect(await input.evaluate(el => (el as HTMLTextAreaElement).selectionEnd)).toBe('локальная правка 719'.length)
+  await capture(page, 'copy-fallback')
   await page.getByText('Выделить текст').click()
   expect(await input.evaluate(el => (el as HTMLTextAreaElement).selectionEnd)).toBe('локальная правка 719'.length)
   await page.evaluate(() => (window as any).assistantEvent('deactivated'))
@@ -307,5 +332,19 @@ test('stale response can never replace the next view even when abort is ignored'
   release()
   await (await old).finished()
   await expect(page.getByLabel('Для чего нужен текст?')).toBeVisible()
-  await expect(page.getByText(/остаток 1000/)).toHaveCount(0)
+  await expect(page.locator('.assistant-totals div').filter({ hasText: /Остаток1\s000\s₽/ })).toHaveCount(0)
+})
+
+test('closed shifts preserve exact fractions and currency boundaries', async ({ page }) => {
+  const { shift } = await fixture(page)
+  shift.closedCount = '2'
+  shift.closed.push({ currency: 'IQD', sales: '1', accrued: '1234', paid: '0', unpaid: '1234' },
+    { currency: 'RUB', sales: '1', accrued: '900719925474099313', paid: 'данные неполные', unpaid: 'нет данных' })
+  await page.getByText('Как идёт смена?').click()
+  const totals = page.locator('.assistant-totals')
+  await expect(totals).toHaveCount(3)
+  await expect(totals.nth(1).locator('dd')).toHaveText(['1', '1,234 IQD', '0,000 IQD', '1,234 IQD'])
+  await expect(totals.last().locator('dd')).toHaveText(['1', '9 007 199 254 740 993,13 ₽', 'данные неполные', 'нет данных'])
+  await totals.last().scrollIntoViewIfNeeded()
+  await capture(page, 'currencies')
 })

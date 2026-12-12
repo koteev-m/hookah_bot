@@ -18,6 +18,7 @@ import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionRepository
 import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
+import kotlinx.serialization.Serializable
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -61,6 +62,28 @@ data class VenueSummaryResult(
     val summaryLines: List<String>,
     val attentionLines: List<String>,
     val sourceNotes: List<String> = emptyList(),
+    val shift: AssistantShift? = null,
+)
+
+@Serializable
+data class AssistantShift(
+    val period: String,
+    val opened: String?,
+    val closedCount: String,
+    val open: List<ShiftTotals>,
+    val closed: List<ShiftTotals>,
+    val activity: List<String>,
+    val attention: List<String> = emptyList(),
+    val sources: List<String> = emptyList(),
+)
+
+@Serializable
+data class ShiftTotals(
+    val currency: String,
+    val accrued: String,
+    val paid: String,
+    val unpaid: String,
+    val sales: String,
 )
 
 class VenueSummaryTool(
@@ -265,10 +288,40 @@ class VenueSummaryTool(
             } catch (_: DatabaseUnavailableException) {
                 null
             }
+        val activity =
+            buildList {
+                add("Заказов создано: ${snapshot.metrics["orders.created"].display()}")
+                add("Заказов впервые принято: ${snapshot.metrics["orders.firstAccepted"].display()}")
+                val cancelled = snapshot.metrics["orders.cancelledSnapshot"].display()
+                add("Созданные сегодня заказы со статусом «отменён»: $cancelled")
+                add("Текущая очередь заказов (до 50): ${activeOrders?.size ?: "нет данных"}")
+                add("Текущие вызовы персонала (до 20): ${staffCalls?.size ?: "нет данных"}")
+            }
+
+        fun totals(rows: List<FinancialKpis>) =
+            rows.map { row ->
+                ShiftTotals(
+                    row.currency,
+                    row.metrics["accrued"].display(),
+                    row.metrics["operatorConfirmed"].display(),
+                    row.metrics["unpaid"].display(),
+                    row.metrics["sales"].display(),
+                )
+            }
+        val period = date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
         return VenueSummaryResult(
             venueId = request.venueId,
             type = request.type,
             title = request.type.title,
+            shift =
+                AssistantShift(
+                    period = "$period · до $asOf (${zone.id})",
+                    opened = if (open?.value == "0") null else openedAt ?: "нет данных",
+                    closedCount = closed.display(),
+                    open = totals(snapshot.openShiftFinances),
+                    closed = totals(snapshot.closedShiftFinances),
+                    activity = activity,
+                ),
             summaryLines =
                 buildList {
                     add("Сегодня: $date, до $asOf (${zone.id})")
@@ -280,12 +333,7 @@ class VenueSummaryTool(
                     }
                     add("Закрытых смен с отчётом за период: ${closed.display()}")
                     if (closed?.value != "0") addAll(financeLines("Закрытые смены", snapshot.closedShiftFinances))
-                    add("Заказов создано: ${snapshot.metrics["orders.created"].display()}")
-                    add("Заказов впервые принято: ${snapshot.metrics["orders.firstAccepted"].display()}")
-                    val cancelled = snapshot.metrics["orders.cancelledSnapshot"].display()
-                    add("Созданные сегодня заказы со статусом «отменён»: $cancelled")
-                    add("Текущая очередь заказов (до 50): ${activeOrders?.size ?: "нет данных"}")
-                    add("Текущие вызовы персонала (до 20): ${staffCalls?.size ?: "нет данных"}")
+                    addAll(activity)
                 },
             attentionLines =
                 buildList {

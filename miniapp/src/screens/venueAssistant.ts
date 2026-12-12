@@ -4,6 +4,7 @@ import { requestApi } from '../shared/api/request'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { getTelegramContext } from '../shared/telegram'
 import { append, el } from '../shared/ui/dom'
+import { exactMoney } from '../shared/ui/venueStatsFormat'
 
 type Options = {
   root: HTMLDivElement
@@ -18,7 +19,13 @@ type Action = 'CHECK' | 'SHIFT' | 'OPERATIONS' | 'CHOICES' | 'PROMOTION' | 'DRAF
 type Params = { promotionId: number } | { draftType: string; topic: string }
 type Offer = { id: number; title: string; status: string }
 type Finding = { target: string; explanation: string }
+type Totals = { currency: string; accrued: string; paid: string; unpaid: string; sales: string }
+type Shift = {
+  period: string; opened?: string | null; closedCount: string; open: Totals[]; closed: Totals[]
+  activity: string[]; attention: string[]; sources: string[]
+}
 type Result = {
+  shift?: Shift
   venueId: number; action: Action; status: 'OK' | 'DISABLED' | 'ERROR'; text: string
   findings: Finding[]; localDrafts: boolean; choices: Offer[]
 }
@@ -81,15 +88,45 @@ function report(text: string) {
     block.append(el(source ? 'summary' : 'strong', { text: heading.replace(/:$/, '') }))
     for (const line of lines) {
       const value = line.replace(/^• /, '')
-      const row = el('p', { text: value })
-      if (/^(Открытая смена, предварительно|Закрытые смены) · /.test(value)) {
-        row.className = 'assistant-totals'
-        row.append(el('small', { text: 'Оплаты по отметкам сотрудников' }))
-      }
-      block.append(row)
+      block.append(el('p', { text: value }))
     }
     card.append(block)
   }
+  return card
+}
+
+function shiftReport(shift: Shift) {
+  const card = el('section', { className: 'card assistant-report' })
+  const group = (rows: Totals[]) => {
+    if (!rows.length) card.append(el('p', { text: 'Нет данных о суммах.' }))
+    for (const row of rows) {
+      const amount = (minor: string) => {
+        if (!/^-?\d+$/.test(minor)) return minor === 'данные неполные' ? minor : 'нет данных'
+        const value = exactMoney(minor, row.currency)
+        if (value === 'Недостаточно данных') return minor + ' мин. ед. ' + row.currency
+        return value.replace(/,00(?=\s*RUB$)/, '').replace(/RUB$/, '₽')
+      }
+      const list = el('dl', { className: 'assistant-totals' })
+      for (const [label, value] of [['Продаж', row.sales], ['Начислено', amount(row.accrued)],
+        ['Получено', amount(row.paid)], ['Остаток', amount(row.unpaid)]]) {
+        list.append(append(el('div'), el('dt', { text: label }), el('dd', { text: value })))
+      }
+      card.append(list)
+    }
+  }
+  append(card, el('h3', { text: 'Итоги смены' }), el('small', { text: shift.period }))
+  if (shift.opened == null) card.append(el('strong', { text: 'Открытой смены нет' }))
+  else {
+    card.append(el('strong', { text: 'Открытая смена · предварительно' }), el('small', { text: 'Начало смены · ' + shift.opened }))
+    group(shift.open)
+  }
+  card.append(el('strong', { text: 'Закрытые смены за день · ' + shift.closedCount }))
+  if (shift.closedCount !== '0') group(shift.closed)
+  card.append(el('small', { text: 'Получено по отметкам сотрудников. Источник — учёт смены.' }))
+  const details = (title: string, lines: string[]) => append(el('details'), el('summary', { text: title }),
+    ...lines.map(text => el('p', { text })))
+  append(card, ...shift.attention.map(text => el('p', { text })), details('Заказы и вызовы', shift.activity),
+    details('Как посчитано', shift.sources))
   return card
 }
 
@@ -140,12 +177,35 @@ function draftEditor(text: string, kind: string, reset: () => void) {
   input.autocomplete = 'off'
   const label = kind === 'FEEDBACK_REPLY' ? 'Ответ на отзыв' : kind === 'BANNER_TEXT' ? 'Афиша' : 'Текст акции'
   const notice = el('small', { text: 'Проверьте и скопируйте текст до выхода из помощника. Черновик не сохраняется и не отправляется.' })
+  const feedback = el('small')
+  feedback.setAttribute('role', 'status')
+  const selectText = () => {
+    input.focus()
+    input.select()
+    input.setSelectionRange(0, input.value.length)
+  }
+  const copy = button('Скопировать текст', async () => {
+    const value = input.value
+    copy.disabled = true
+    try {
+      await navigator.clipboard.writeText(value)
+      if (input.value === value) feedback.textContent = 'Текст скопирован.'
+    } catch {
+      if (input.isConnected && input.value === value) {
+        selectText()
+        feedback.textContent = 'Автокопирование недоступно. В меню выделенного текста выберите «Скопировать».'
+      }
+    } finally {
+      copy.disabled = !input.value.trim()
+    }
+  })
+  input.oninput = () => { feedback.textContent = ''; copy.disabled = !input.value.trim() }
   const startOver = button('Начать заново', () => {
     if (input.value === text || window.confirm('Удалить изменения в черновике и выбрать новую тему?')) reset()
   })
   return append(el('section', { className: 'card assistant-report' }),
     append(el('label', { text: label + ' · черновик' }), input), notice,
-    button('Выделить текст', () => { input.focus(); input.select() }), startOver)
+    copy, feedback, append(el('div', { className: 'assistant-secondary' }), button('Выделить текст', selectText), startOver))
 }
 
 export function renderVenueAssistant(options: Options) {
@@ -268,7 +328,13 @@ export function renderVenueAssistant(options: Options) {
         if (card) output.replaceChildren(card)
         else fail('Не удалось проверить данные и права доступа.', retry)
       } else {
-        output.replaceChildren(report(data.text), links(shiftLinks))
+        const shift = data.shift
+        if (shift && typeof shift.period === 'string' && typeof shift.closedCount === 'string' &&
+          [shift.activity, shift.attention, shift.sources].every(items => Array.isArray(items) && items.every(item => typeof item === 'string')) &&
+          [shift.open, shift.closed].every(items => Array.isArray(items) && items.every(row => row && typeof row.currency === 'string' &&
+            [row.sales, row.accrued, row.paid, row.unpaid].every(value => typeof value === 'string')))) {
+          output.replaceChildren(shiftReport(shift), links(shiftLinks))
+        } else fail('Данные смены недоступны.', retry)
       }
     } finally {
       window.clearTimeout(timer)
