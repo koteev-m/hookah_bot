@@ -1,5 +1,4 @@
-import { clearSession, getAccessToken } from '../shared/api/auth'
-import { requestApi } from '../shared/api/request'
+import { guestAccountScope } from './guestAccountScope'
 import { append, el } from '../shared/ui/dom'
 
 export type GuestProfileDraft = Partial<Record<'name' | 'birthday', string>>
@@ -13,8 +12,10 @@ export function renderGuestProfile(
   draft: GuestProfileDraft,
   onBack: () => void
 ) {
-  const controller = new AbortController()
-  const deps = { isDebug, getAccessToken, clearSession }
+  const { current, request, dispose } = guestAccountScope(root, backendUrl, isDebug, () => {
+    delete draft.name
+    delete draft.birthday
+  })
   const section = el('section', { className: 'card guest-profile-form' })
   const back = el('button', { text: 'К профилю', className: 'button-secondary button-small' })
   const status = el('p', { className: 'status' })
@@ -48,6 +49,7 @@ export function renderGuestProfile(
       const cancel = el('button', { text: 'Отменить изменения', className: 'button-secondary' })
       cancel.type = 'button'
       const update = () => {
+        if (!current()) return
         const dirty = input.value !== (saved ?? '')
         if (dirty) draft[field] = input.value
         else delete draft[field]
@@ -64,7 +66,7 @@ export function renderGuestProfile(
       cancel.addEventListener('click', () => { input.value = saved ?? ''; update() })
       form.addEventListener('submit', async (event) => {
         event.preventDefault()
-        if (saving || save.disabled) return
+        if (!current() || saving || save.disabled) return
         const value = input.value.trim()
         if (field === 'name' ? !value : !/^\d{2}\.\d{2}$/.test(value)) {
           feedback.textContent = field === 'name' ? 'Введите имя.' : 'Введите дату в формате ДД.ММ.'
@@ -75,11 +77,11 @@ export function renderGuestProfile(
         save.disabled = cancel.disabled = input.disabled = true
         feedback.textContent = 'Сохраняем…'
         const payload = field === 'name' ? { displayName: value } : { birthday: value }
-        const result = await requestApi<Profile>(backendUrl, `/api/guest/profile/${field}`, {
+        const result = await request<Profile>(`/api/guest/profile/${field}`, {
           method: 'PUT', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload), signal: controller.signal
-        }, deps)
-        if (controller.signal.aborted) return
+          body: JSON.stringify(payload)
+        })
+        if (!current()) return
         saving = false
         save.disabled = cancel.disabled = input.disabled = false
         if (!result.ok) {
@@ -104,10 +106,11 @@ export function renderGuestProfile(
   }
 
   const load = async () => {
+    if (!current()) return
     retry.hidden = true
     status.textContent = 'Загружаем личные данные…'
-    const result = await requestApi<Profile>(backendUrl, '/api/guest/profile', { signal: controller.signal }, deps)
-    if (controller.signal.aborted) return
+    const result = await request<Profile>('/api/guest/profile')
+    if (!current()) return
     if (!result.ok) {
       status.textContent = 'Не удалось загрузить личные данные. Попробуйте ещё раз.'
       retry.hidden = false
@@ -118,5 +121,5 @@ export function renderGuestProfile(
   }
   retry.addEventListener('click', () => void load())
   void load()
-  return () => controller.abort()
+  return dispose
 }

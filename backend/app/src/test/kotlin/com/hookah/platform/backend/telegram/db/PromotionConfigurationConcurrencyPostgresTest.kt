@@ -10,6 +10,7 @@ import com.hookah.platform.backend.miniapp.guest.db.BookingReminderSettings
 import com.hookah.platform.backend.miniapp.guest.db.ReminderPreference
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
+import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.miniapp.venue.menu.MENU_CATEGORY_DELETED_AUDIT_ACTION
 import com.hookah.platform.backend.miniapp.venue.menu.MENU_ITEM_DELETED_AUDIT_ACTION
@@ -17,6 +18,9 @@ import com.hookah.platform.backend.miniapp.venue.menu.MenuCategoryDeleteSource
 import com.hookah.platform.backend.miniapp.venue.menu.MenuItemDeleteSource
 import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
 import com.hookah.platform.backend.miniapp.venue.menu.VenueMenuRepository
+import com.hookah.platform.backend.miniapp.venue.orders.OrderActionActor
+import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
+import com.hookah.platform.backend.miniapp.venue.orders.toOrderBillSnapshot
 import com.hookah.platform.backend.promotions.GiftDecisionCommand
 import com.hookah.platform.backend.promotions.GiftDecisionScopeTokenService
 import com.hookah.platform.backend.promotions.PromotionCompatibility
@@ -1429,8 +1433,41 @@ class PromotionConfigurationConcurrencyPostgresTest {
                 assertEquals(9000L, replay.pricing?.finalPayableTotalMinor)
                 assertEquals(combined.promoDiscountTotalMinor, replay.pricing?.promoDiscountTotalMinor)
                 assertEquals(0L, replay.pricing?.loyaltyDiscountTotalMinor)
-                assertEquals(first.batchId, submit("skip-a", skip, skipped).getOrThrow().batchId)
+                val lineId = assertNotNull(first.items.single().lineId)
+                val operator = VenueOrdersRepository(ds, loyaltyRepository = LoyaltyRepository(ds))
+                assertTrue(
+                    operator.excludeBatchItemFromBill(
+                        venue,
+                        first.orderId,
+                        lineId,
+                        "Ошибочная позиция",
+                        OrderActionActor(USER_ID, VenueRole.OWNER),
+                    ),
+                )
+                val bill = assertNotNull(operator.loadOrderDetail(venue, first.orderId)).toOrderBillSnapshot()
+                assertEquals(9000L, bill.finalPayableTotalMinor)
+                assertEquals(setOf(second.batchId), bill.activeItems.map { it.batchId }.toSet())
+                val retried = submit("skip-a", skip, skipped).getOrThrow()
+                assertTrue(retried.idempotencyReplay)
+                assertEquals(first.batchId, retried.batchId)
+                assertEquals(false, retried.recalculated)
+                val original = assertNotNull(first.pricing)
+                val receipt = assertNotNull(retried.pricing)
+                assertEquals(9000L, receipt.finalPayableTotalMinor)
+                assertEquals(original.grossTotalMinor, receipt.grossTotalMinor)
+                assertEquals(original.promoDiscountTotalMinor, receipt.promoDiscountTotalMinor)
+                assertEquals(original.pricingFingerprint, receipt.pricingFingerprint)
+                assertEquals(original.giftOffer.status, receipt.giftOffer.status)
+                assertEquals(original.items, receipt.items)
+                assertEquals(bill, assertNotNull(operator.loadOrderDetail(venue, first.orderId)).toOrderBillSnapshot())
+                ds.connection.use { c ->
+                    c.prepareStatement("SELECT is_excluded FROM order_batch_items WHERE id = ?").use {
+                        it.setLong(1, lineId)
+                        it.executeQuery().use { rows -> assertTrue(rows.next() && rows.getBoolean(1)) }
+                    }
+                }
                 assertEquals(2, countRows(ds, "order_batches"))
+                assertEquals(3, countRows(ds, "order_promotion_applications"))
                 assertEquals(1, countRows(ds, "order_promotion_reward_items"))
             }
         }

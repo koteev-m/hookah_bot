@@ -192,12 +192,11 @@ fun Route.venueBookingRoutes(
         val venue = requireVenueId()
         requireBookingSettingsAccess(venueAccessRepository, actor, venue)
         val change = if (write) receive<ReminderChange>().let { ReminderPreference(it.enabled, it.revision) } else null
-        val preference =
-            guestBookingRepository.reminderSettings.access(venue, actor, change)
+        val (preference, zone, events) =
+            guestBookingRepository.reminderSettingsSnapshot(venue, actor, change)
                 ?: return respond(HttpStatusCode.Conflict)
-        val zone = venueSettingsRepository.resolveZoneId(venue, defaultBookingDisplayZoneId())
         val recent =
-            guestBookingRepository.recentReminderEvents(venue).map { (id, event) ->
+            events.map { (id, event) ->
                 val label = formatBookingDisplayLabel(id, event.displayNumber, event.bookingTime, zone)
                 ReminderEvent(id, event.status, label, event.current)
             }

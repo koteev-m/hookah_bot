@@ -52,7 +52,7 @@ function snapshot(params: URLSearchParams) {
   return { counts, rows: filtered.slice(0, 20), beforeId: filtered.length > 20 ? filtered[19].id : null }
 }
 
-async function start(page: Page, width = 390, dark = true) {
+async function start(page: Page, width = 390, dark = true, expiresAt = 4102444800) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 800 })
   await page.route('https://telegram.org/js/telegram-web-app.js*', route => route.fulfill({ body: '' }))
   await page.addInitScript(dark => {
@@ -70,11 +70,11 @@ async function start(page: Page, width = 390, dark = true) {
   const requests: URL[] = []
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
-  await page.route('**/api/**', async route => {
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const url = new URL(route.request().url())
     const path = url.pathname
     if (path === '/api/auth/telegram') return route.fulfill({ json: {
-      token: 'pipeline-test', user: { telegramUserId: 1001 }, expiresAtEpochSeconds: 4102444800
+      token: 'pipeline-test', user: { telegramUserId: 1001 }, expiresAtEpochSeconds: expiresAt
     } })
     if (route.request().method() !== 'GET') errors.push('Unexpected mutation')
     if (path === '/api/platform/me') return route.fulfill({ json: { ok: true, ownerUserId: 1001 } })
@@ -236,6 +236,111 @@ test('platform pipeline at 320px keeps precise venue links and removes data on a
   await page.evaluate(() => { (window as any).Telegram.WebApp.initDataUnsafe.user.id = 1002 })
   await expect(page.getByText(/Аккаунт или права изменились/)).toBeVisible()
   await expect(page.locator('.gtm-item')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+for (const denied of [false, true]) {
+  test(`platform pipeline revalidates the same owner at token expiry (${denied ? 'revoked' : 'renewed'})`, async ({ page }) => {
+    const now = 1935360000
+    await page.clock.setFixedTime(new Date(now * 1000))
+    const { requests, errors } = await start(page, 360, false, now + 60)
+    await metric(page, 'approved').click()
+    await expect(page.locator('.gtm-item')).toHaveCount(3)
+    const count = requests.length
+    let renewals = 0
+    await page.route('**/api/auth/telegram', route => {
+      renewals++
+      return route.fulfill({ json: {
+        token: 'renewed', user: { telegramUserId: 1001 }, expiresAtEpochSeconds: now + 3600
+      } })
+    })
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const checking = page.waitForRequest('**/api/platform/me')
+    await page.route('**/api/platform/me', async route => {
+      await held
+      await route.fulfill(denied
+        ? { status: 403, json: { error: { code: 'FORBIDDEN' } } }
+        : { json: { ok: true, ownerUserId: 1001 } })
+    })
+    await page.clock.setFixedTime(new Date((now + 42) * 1000))
+    expect((await checking).headers().authorization).toBe('Bearer renewed')
+    await expect(page.locator('.gtm-item')).toHaveCount(0)
+    expect(requests).toHaveLength(count)
+    release()
+    if (denied) {
+      await expect(page.getByText('Нет доступа.', { exact: true })).toBeVisible()
+      await expect(page.locator('.gtm-item')).toHaveCount(0)
+      expect(requests).toHaveLength(count)
+    } else {
+      await expect(metric(page, 'approved')).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.locator('.gtm-item')).toHaveCount(3)
+      expect(requests).toHaveLength(count + 1)
+      await shot(page, 'renewed')
+      await back(page)
+      await expect(page.getByRole('button', { name: 'Подключения', exact: true })).toBeVisible()
+    }
+    expect(renewals).toBe(1)
+    expect(errors).toEqual([])
+  })
+}
+
+test('platform access recheck cannot clear another account on a late 401', async ({ page }) => {
+  const now = 1935360000
+  await page.clock.setFixedTime(new Date(now * 1000))
+  const { requests, errors } = await start(page, 360, false, now + 60)
+  const count = requests.length
+  await page.route('**/api/auth/telegram', route => route.fulfill({ json: {
+    token: 'renewed', user: { telegramUserId: 1001 }, expiresAtEpochSeconds: now + 3600
+  } }))
+  await page.route('**/api/platform/me', async route => {
+    expect(route.request().headers().authorization).toBe('Bearer renewed')
+    await page.evaluate(() => {
+      const app = (window as any).Telegram.WebApp
+      app.initDataUnsafe.user.id = 1002
+      app.initData = new URLSearchParams({ user: JSON.stringify({ id: 1002 }), hash: 'test' }).toString()
+      sessionStorage.setItem('hookah_authenticated_session_actor', '1002')
+      sessionStorage.setItem('hookah_session_token:' + location.host + ':user:1002',
+        JSON.stringify({ userId: 1002, token: 'next-account', expiresAtEpochSeconds: 4102444800 }))
+    })
+    await route.fulfill({ status: 401, json: { error: { code: 'UNAUTHORIZED' } } })
+  })
+  await page.clock.setFixedTime(new Date((now + 42) * 1000))
+  await expect(page.getByText('Нет доступа.', { exact: true })).toBeVisible()
+  await expect(page.locator('.gtm-item')).toHaveCount(0)
+  expect(await page.evaluate(() => sessionStorage.getItem('hookah_authenticated_session_actor'))).toBe('1002')
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem(
+    'hookah_session_token:' + location.host + ':user:1002') ?? '{}').token)).toBe('next-account')
+  expect(requests).toHaveLength(count)
+  expect(errors).toEqual([])
+})
+
+test('platform pipeline rechecks an expired session on entry and again on the next expiry', async ({ page }) => {
+  const now = 1935360000
+  await page.clock.setFixedTime(new Date(now * 1000))
+  const { requests, errors } = await start(page, 360, false, now + 60)
+  await back(page)
+  const enter = page.getByRole('button', { name: 'Подключения', exact: true })
+  await expect(enter).toBeVisible()
+  const count = requests.length
+  const checked: string[] = []
+  let renewals = 0
+  await page.route('**/api/auth/telegram', route => route.fulfill({ json: {
+    token: `renewed-${++renewals}`, user: { telegramUserId: 1001 }, expiresAtEpochSeconds: now + 60 * (renewals + 1)
+  } }))
+  await page.route('**/api/platform/me', route => {
+    checked.push(route.request().headers().authorization)
+    return route.fulfill({ json: { ok: true, ownerUserId: 1001 } })
+  })
+  await page.clock.setFixedTime(new Date((now + 42) * 1000))
+  await enter.click()
+  await expect(page.locator('.gtm-item')).toHaveCount(20)
+  expect(checked).toEqual(['Bearer renewed-1'])
+  await page.clock.setFixedTime(new Date((now + 102) * 1000))
+  await expect.poll(() => requests.length).toBe(count + 2)
+  await expect(page.locator('.gtm-item')).toHaveCount(20)
+  expect(checked).toEqual(['Bearer renewed-1', 'Bearer renewed-2'])
+  expect(renewals).toBe(2)
   expect(errors).toEqual([])
 })
 

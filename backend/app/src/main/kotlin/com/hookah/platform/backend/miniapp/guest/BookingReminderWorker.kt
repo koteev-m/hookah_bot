@@ -3,7 +3,6 @@ package com.hookah.platform.backend.miniapp.guest
 import com.hookah.platform.backend.booking.defaultBookingDisplayZoneId
 import com.hookah.platform.backend.booking.formatBookingDisplayLabel
 import com.hookah.platform.backend.miniapp.guest.db.BOOKING_REMINDER_OUTBOX_PREFIX
-import com.hookah.platform.backend.miniapp.guest.db.BookingReminderDelivery
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.telegram.TelegramKeyboards
 import com.hookah.platform.backend.telegram.TelegramOutboundClaimScope
@@ -72,7 +71,16 @@ class BookingReminderWorker(
                 when (
                     outboxEnqueuer.enqueueSendMessage(
                         chatId = reminder.userId,
-                        text = buildReminderText(reminder, zoneId),
+                        text =
+                            buildReminderText(
+                                reminder.bookingId,
+                                reminder.displayNumber,
+                                reminder.scheduledAt,
+                                zoneId,
+                                reminder.venueName,
+                                reminder.partySize,
+                                reminder.arrivalDeadlineAt,
+                            ),
                         replyMarkup =
                             TelegramKeyboards.inlineBookingReminderActions(
                                 bookingId = reminder.bookingId,
@@ -101,31 +109,26 @@ class BookingReminderWorker(
         }
         return BookingReminderWorkerResult(queuedCount = queued, failedCount = failed)
     }
+}
 
-    private fun buildReminderText(
-        reminder: BookingReminderDelivery,
-        zoneId: ZoneId,
-    ): String {
-        val bookingLabel =
-            formatBookingDisplayLabel(
-                bookingId = reminder.bookingId,
-                displayNumber = reminder.displayNumber,
-                scheduledAt = reminder.scheduledAt,
-                venueZoneId = zoneId,
-            )
-        val deadlineText =
-            reminder.arrivalDeadlineAt
-                ?.let { LocalDateTime.ofInstant(it, zoneId).format(timeFormatter) }
-        return buildString {
-            append("Напоминаем о брони")
-            append("\n\nМесто: ").append(reminder.venueName)
-            append('\n').append(bookingLabel)
-            append("\nГостей: ").append(reminder.partySize ?: "не указано")
-            deadlineText?.let { append("\nДержим стол до ").append(it).append('.') }
+private val reminderTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+internal fun buildReminderText(
+    bookingId: Long,
+    displayNumber: Int?,
+    scheduledAt: Instant,
+    zoneId: ZoneId,
+    venueName: String,
+    partySize: Int?,
+    arrivalDeadlineAt: Instant?,
+): String =
+    buildString {
+        append("Напоминаем о брони")
+        append("\n\nМесто: ").append(venueName)
+        append('\n').append(formatBookingDisplayLabel(bookingId, displayNumber, scheduledAt, zoneId))
+        append("\nГостей: ").append(partySize ?: "не указано")
+        arrivalDeadlineAt?.let {
+            val time = LocalDateTime.ofInstant(it, zoneId).format(reminderTimeFormatter)
+            append("\nДержим стол до ").append(time).append('.')
         }
     }
-
-    private companion object {
-        val timeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
-    }
-}

@@ -1,9 +1,10 @@
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
-import { clearSession, getAccessToken } from '../shared/api/auth'
+import { scopedApiDeps } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { venueAckStaffCall, venueDoneStaffCall, venueGetStaffCallHistory, venueGetStaffCalls } from '../shared/api/venueApi'
 import type { VenueAccessDto, VenueStaffCallDto, VenueStaffCallHistoryItem } from '../shared/api/venueDtos'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
+import { onGuestBookingResume } from '../shared/guestBookingScope'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
@@ -15,6 +16,7 @@ export type VenueCallsOptions = {
   isDebug: boolean
   venueId: number
   access: VenueAccessDto
+  sameAccount: () => boolean
   callId?: number
   onProcessed?: () => void
 }
@@ -31,8 +33,13 @@ type CallsRefs = {
   wrapper: HTMLDivElement
 }
 
-function buildApiDeps(isDebug: boolean) {
-  return { isDebug, getAccessToken, clearSession }
+function handleDenial(error: ApiErrorInfo, deps: ReturnType<typeof scopedApiDeps>) {
+  const code = normalizeErrorCode(error)
+  if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
+    deps.clearSession()
+    return true
+  }
+  return error.status === 401 || error.status === 403 || code === ApiErrorCodes.FORBIDDEN
 }
 
 function renderErrorActions(container: HTMLElement, actions: ApiErrorAction[]) {
@@ -184,7 +191,7 @@ function renderHistoryCard(call: VenueStaffCallHistoryItem) {
   return card
 }
 
-function mountHistory(refs: CallsRefs, options: VenueCallsOptions) {
+function mountHistory(refs: CallsRefs, options: VenueCallsOptions, onDenied: () => void, current: () => boolean) {
   const panel = el('details', { className: 'card venue-call-history' })
   const list = el('div', { className: 'venue-calls-list' })
   const status = el('p', { className: 'status' })
@@ -216,11 +223,21 @@ function mountHistory(refs: CallsRefs, options: VenueCallsOptions) {
     match.node = entry
   }
 
-  const deps = buildApiDeps(options.isDebug)
   let controller: AbortController | null = null
   let before: string | null = null
   let loaded = false
   let disposed = false
+  function invalidate() {
+    controller?.abort()
+    controller = null
+    list.replaceChildren()
+    match = undefined
+    before = null
+    next.hidden = true
+    refresh.disabled = false
+    loaded = false
+    status.textContent = 'Обновите историю после проверки доступа.'
+  }
   const load = async (cursor: string | null) => {
     controller?.abort()
     const request = new AbortController()
@@ -229,20 +246,16 @@ function mountHistory(refs: CallsRefs, options: VenueCallsOptions) {
     const focusOnNext = document.activeElement === next
     next.disabled = true
     refresh.disabled = true
+    const deps = scopedApiDeps(options.isDebug, () => !disposed && !request.signal.aborted && current())
     const result = await venueGetStaffCallHistory(options.backendUrl, options.venueId, cursor, deps, request.signal)
-    if (disposed || controller !== request) return
+    if (disposed || controller !== request || !current()) return
     controller = null
     next.disabled = false
     refresh.disabled = false
     if (!result.ok) {
-      const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.FORBIDDEN || code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        list.replaceChildren()
-        match = undefined
-        before = null
-        next.hidden = true
-        loaded = false
-        if (code !== ApiErrorCodes.FORBIDDEN) clearSession()
+      if (handleDenial(result.error, deps)) {
+        invalidate()
+        onDenied()
         status.textContent = 'Доступ к истории вызовов недоступен. Обновите доступ к заведению.'
       } else {
         status.textContent = list.childElementCount
@@ -275,6 +288,7 @@ function mountHistory(refs: CallsRefs, options: VenueCallsOptions) {
   panel.ontoggle = () => { if (panel.open && !loaded && !controller) void load(null) }
   return {
     syncExact,
+    invalidate,
     refresh: () => {
       loaded = false
       if (panel.open) void load(null)
@@ -288,7 +302,6 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   const { root, backendUrl, isDebug, venueId, access, callId, onProcessed } = options
   if (!root) return () => undefined
   const refs = buildCallsDom(root)
-  const deps = buildApiDeps(isDebug)
 
   let disposed = false
   let loadAbort: AbortController | null = null
@@ -297,7 +310,23 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   let reconcile = false
   const canAct = access.permissions.includes('ORDER_STATUS_UPDATE')
   const canReadHistory = (access.role === 'OWNER' || access.role === 'MANAGER') && access.permissions.includes('ORDER_QUEUE_VIEW')
-  const history = canReadHistory ? mountHistory(refs, options) : undefined
+  const next = el('button', { className: 'button-secondary', text: 'Показать ещё вызовы' })
+  next.hidden = true
+  refs.wrapper.append(next)
+  const pageSize = 50
+  let cursor: string | undefined
+  let calls: VenueStaffCallDto[] = []
+  const history = canReadHistory ? mountHistory(refs, options, clearQueue, current) : undefined
+
+  function current() {
+    if (disposed) return false
+    if (options.sameAccount()) return true
+    dispose()
+    const notice = el('p', { className: 'status', text: 'Аккаунт изменился. Откройте Mini App заново.' })
+    notice.setAttribute('role', 'status')
+    refs.wrapper.replaceChildren(notice)
+    return false
+  }
 
   const setStatus = (text: string) => {
     refs.status.textContent = text
@@ -308,10 +337,6 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   }
 
   const showError = (error: ApiErrorInfo) => {
-    const normalized = normalizeErrorCode(error)
-    if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
-    }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.error.dataset.severity = presentation.severity
     refs.errorTitle.textContent = presentation.title
@@ -328,6 +353,18 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
 
   function lockActions() {
     refs.list.querySelectorAll('button').forEach(button => { button.disabled = true })
+    next.disabled = true
+  }
+
+  function clearQueue() {
+    loadSeq++
+    loadAbort?.abort()
+    loadAbort = null
+    calls = []
+    cursor = undefined
+    refs.list.replaceChildren()
+    next.hidden = true
+    setStatus('Обновите вызовы после проверки доступа.')
   }
 
   function renderCalls(items: VenueStaffCallDto[]) {
@@ -350,29 +387,54 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
     }
   }
 
-  async function loadCalls() {
-    if (actionAbort || disposed) return
+  async function loadCalls(appendPage = false) {
+    if (!current() || actionAbort || (appendPage && (!cursor || loadAbort))) return
     hideError()
     setStatus('Загрузка…')
     loadAbort?.abort()
     const controller = new AbortController()
     loadAbort = controller
     const seq = ++loadSeq
-    const result = await venueGetStaffCalls(backendUrl, { venueId, limit: 50, callId }, deps, controller.signal)
-    if (disposed || loadSeq !== seq) return
-    loadAbort = null
-    if (!result.ok) {
-      if (result.error.code === REQUEST_ABORTED_CODE) return
-      lockActions()
-      if ([401, 403].includes(result.error.status)) {
-        refs.list.replaceChildren()
-        history?.syncExact()
+    next.disabled = true
+    // Refresh only the pages already opened, including after ACK/DONE on a later page.
+    const pages = appendPage ? 1 : Math.max(1, Math.ceil(calls.length / pageSize))
+    const rows = new Map((appendPage ? calls : []).map(call => [call.id, call]))
+    let before = appendPage ? cursor : undefined
+    let firstAdded: number | undefined
+    for (let page = 0; page < pages; page++) {
+      const deps = scopedApiDeps(isDebug, () => loadSeq === seq && current())
+      const result = await venueGetStaffCalls(backendUrl, { venueId, limit: pageSize, callId, before }, deps, controller.signal)
+      if (!current() || loadSeq !== seq) return
+      if (!result.ok) {
+        loadAbort = null
+        if (result.error.code === REQUEST_ABORTED_CODE) return
+        lockActions()
+        if (handleDenial(result.error, deps)) {
+          clearQueue()
+          history?.invalidate()
+        }
+        showError(result.error)
+        setStatus(refs.list.childElementCount ? 'Данные устарели. Обновите вызовы перед действием.' : '')
+        return
       }
-      showError(result.error)
-      setStatus(refs.list.childElementCount ? 'Данные устарели. Обновите вызовы перед действием.' : '')
-      return
+      for (const item of result.data.items) {
+        if (!rows.has(item.id)) firstAdded ??= item.id
+        rows.set(item.id, item)
+      }
+      before = callId ? undefined : result.data.nextCursor ?? undefined
+      if (!before) break
     }
-    renderCalls(result.data.items)
+    loadAbort = null
+    calls = Array.from(rows.values())
+    cursor = before
+    renderCalls(calls)
+    next.disabled = false
+    next.hidden = !cursor
+    if (appendPage) {
+      const added = refs.list.querySelector<HTMLElement>(`[data-call-id="${firstAdded}"]`)
+      added?.focus({ preventScroll: true })
+      added?.scrollIntoView({ block: 'nearest' })
+    }
     if (reconcile) {
       reconcile = false
       onProcessed?.()
@@ -381,25 +443,31 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   }
 
   async function processCall(call: VenueStaffCallDto) {
-    if (disposed || actionAbort || !canAct || (call.status !== 'NEW' && call.status !== 'ACK')) return
+    if (!current() || actionAbort || !canAct || (call.status !== 'NEW' && call.status !== 'ACK')) return
     const accepting = call.status === 'NEW'
     loadAbort?.abort()
-    loadSeq++
+    const seq = ++loadSeq
     hideError()
     lockActions()
     refs.refreshButton.disabled = true
     setStatus(accepting ? 'Принимаем вызов…' : 'Завершаем вызов…')
     const controller = new AbortController()
     actionAbort = controller
+    const deps = scopedApiDeps(isDebug, () => loadSeq === seq && current())
     const command = accepting ? venueAckStaffCall : venueDoneStaffCall
     const result = await command(backendUrl, { venueId, staffCallId: call.id }, deps, controller.signal)
-    if (disposed) return
+    if (!current()) return
     actionAbort = null
     refs.refreshButton.disabled = false
+    // A history denial also invalidates an earlier action response.
+    if (seq !== loadSeq) return
     if (!result.ok) {
-      if ([401, 403].includes(result.error.status)) {
-        refs.list.replaceChildren()
-        history?.syncExact()
+      if (handleDenial(result.error, deps)) {
+        clearQueue()
+        history?.invalidate()
+        showError(result.error)
+        setStatus('')
+        return
       }
       showError(result.error)
       reconcile = true
@@ -413,19 +481,23 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   }
 
   const disposables: Array<() => void> = []
-  const refresh = () => { if (!actionAbort) { void loadCalls(); history?.refresh() } }
+  next.onclick = () => void loadCalls(true)
+  const refresh = () => { if (current() && !actionAbort) { void loadCalls(); history?.refresh() } }
   disposables.push(on(refs.refreshButton, 'click', refresh))
   const resume = () => { if (document.visibilityState === 'visible') refresh() }
   document.addEventListener('visibilitychange', resume)
   disposables.push(() => document.removeEventListener('visibilitychange', resume))
+  disposables.push(onGuestBookingResume(current))
 
   void loadCalls()
 
-  return () => {
+  function dispose() {
+    if (disposed) return
     disposed = true
     loadAbort?.abort()
     actionAbort?.abort()
     history?.dispose()
     disposables.forEach((dispose) => dispose())
   }
+  return dispose
 }

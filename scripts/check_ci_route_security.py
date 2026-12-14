@@ -10,7 +10,7 @@ from xml.etree import ElementTree
 
 
 GROUPS = ("billing", "venue", "guest-telegram")
-MINIMUM_SUITES = 111
+MINIMUM_SUITES = 117
 REPORT_DIR = Path("backend/app/build/test-results/test")
 MARKER_PATH = Path("backend/app/build/analytics-billing-ci-run.json")
 
@@ -19,7 +19,7 @@ def route_group(class_name):
     package = class_name.removeprefix("com.hookah.platform.backend.")
     if package.startswith(("analytics.", "miniapp.venue.accounting.")):
         return "billing"
-    if package.startswith(("miniapp.venue.", "platform.", "venue.")):
+    if package.startswith(("miniapp.venue.", "platform.", "venue.", "ai.VenueAssistant")):
         return "venue"
     return "guest-telegram"
 
@@ -33,6 +33,11 @@ def prepare():
 
 
 expected_classes = [
+    "com.hookah.platform.backend.ai.VenueAssistantPostgresHttpTest",
+    "com.hookah.platform.backend.miniapp.venue.BookingReminderSettingsHttpTest",
+    "com.hookah.platform.backend.miniapp.venue.StaffCallFactsPostgresTest",
+    "com.hookah.platform.backend.platform.PlatformPipelineTest",
+    "com.hookah.platform.backend.promotions.PromotionRuleEngineTest",
     "com.hookah.platform.backend.analytics.VenueProductsCategoryPostgresHttpTest",
     "com.hookah.platform.backend.analytics.PlatformBillingKpiH2Test",
     "com.hookah.platform.backend.analytics.PlatformBillingKpiPostgresTest",
@@ -180,12 +185,22 @@ def verify(group=None):
     strict_classes = billing_classes | {"com.hookah.platform.backend.analytics.VenueProductsCategoryPostgresHttpTest", "com.hookah.platform.backend.analytics.VenueOperationsPostgresHttpTest", "com.hookah.platform.backend.analytics.VenueBookingAttentionPostgresHttpTest"}
     strict_classes |= {"com.hookah.platform.backend.miniapp.venue.accounting.AccountingCreateResultH2Test", "com.hookah.platform.backend.miniapp.venue.accounting.AccountingCreateResultPostgresTest", "com.hookah.platform.backend.miniapp.venue.accounting.AccountingCreateReplayPostgresHttpTest", "com.hookah.platform.backend.miniapp.venue.accounting.AccountingMigrationTest", "com.hookah.platform.backend.miniapp.venue.accounting.AccountingSplitPaymentH2Test", "com.hookah.platform.backend.miniapp.venue.accounting.AccountingSplitPaymentPostgresTest", "com.hookah.platform.backend.miniapp.venue.accounting.AccountingSplitPaymentPostgresHttpTest"}
     strict_classes |= {
+        "com.hookah.platform.backend.ai.VenueAssistantPostgresHttpTest",
+        "com.hookah.platform.backend.miniapp.venue.BookingReminderSettingsHttpTest",
+        "com.hookah.platform.backend.miniapp.venue.StaffCallFactsPostgresTest",
+        "com.hookah.platform.backend.platform.PlatformPipelineTest",
+        "com.hookah.platform.backend.promotions.PromotionRuleEngineTest",
         "com.hookah.platform.backend.miniapp.venue.staff.StaffPhotoStorageTest",
         "com.hookah.platform.backend.miniapp.venue.staff.StaffPhotoRoutesPostgresTest",
         "com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaStorageTest",
         "com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaLifecyclePostgresTest",
     }
     required_minimums = {
+        "com.hookah.platform.backend.ai.VenueAssistantPostgresHttpTest": 2,
+        "com.hookah.platform.backend.miniapp.venue.BookingReminderSettingsHttpTest": 2,
+        "com.hookah.platform.backend.miniapp.venue.StaffCallFactsPostgresTest": 2,
+        "com.hookah.platform.backend.platform.PlatformPipelineTest": 2,
+        "com.hookah.platform.backend.promotions.PromotionRuleEngineTest": 42,
         "com.hookah.platform.backend.analytics.VenueProductsCategoryPostgresHttpTest": 1,
         "com.hookah.platform.backend.analytics.VenueOperationsPostgresHttpTest": 1,
         "com.hookah.platform.backend.analytics.VenueBookingAttentionPostgresHttpTest": 1,
@@ -286,6 +301,23 @@ def verify(group=None):
         "com.hookah.platform.backend.telegram.TelegramKeyboardsTest": 169,
     }
     required_test_names = {
+        "com.hookah.platform.backend.ai.VenueAssistantPostgresHttpTest": {
+            "disabled assistant is closed even on direct calls",
+            "assistant uses current venue membership and never returns foreign data",
+        },
+        "com.hookah.platform.backend.miniapp.venue.BookingReminderSettingsHttpTest": {
+            "venue preferences are owner controlled scoped audited and independent from worker configuration",
+            "manager membership stays locked until the recent reminder read finishes",
+        },
+        "com.hookah.platform.backend.miniapp.venue.StaffCallFactsPostgresTest": {
+            "active and exact reads share actual transitions and never infer an ambiguous actor",
+            "active queue keeps tied calls beyond the first page when an earlier row leaves the queue",
+        },
+        "com.hookah.platform.backend.platform.PlatformPipelineTest": {"h2", "postgres"},
+        "com.hookah.platform.backend.promotions.PromotionRuleEngineTest": {
+            "historical conflict metadata cannot displace a discount on another line under the new policy",
+            "same basket always picks the least costly eligible trigger and skip restores both discounts",
+        },
         "com.hookah.platform.backend.miniapp.venue.media.VenueInfoMediaRoutesPostgresTest": {
             "recovery blocks all media surfaces and requires new authority upload and explicit publication(Path)",
         },

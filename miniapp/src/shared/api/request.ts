@@ -29,13 +29,15 @@ export async function requestApi<T>(
   maxResponseBytes?: number
 ): Promise<ApiResult<T>> {
   try {
+    let token: string | undefined
     if (isAuthenticatedApi(path)) {
       const sessionResult = await deps.getAccessToken()
       if (!sessionResult.ok) {
         return { ok: false, error: sessionResult.error }
       }
       const headers = new Headers(init?.headers ?? {})
-      headers.set('Authorization', `Bearer ${sessionResult.data.token}`)
+      token = sessionResult.data.token
+      headers.set('Authorization', `Bearer ${token}`)
       init = { ...init, headers }
     }
 
@@ -60,8 +62,9 @@ export async function requestApi<T>(
         details: envelope?.error?.details,
         requestId
       }
-      if (isAuthenticatedApi(path) && response.status === 401) {
-        deps.clearSession()
+      // Parallel access/restore checks may finish after the session has been replaced.
+      if (response.status === 401 && token) {
+        deps.clearSession(token)
       }
       return { ok: false, error: errorInfo }
     } catch (error) {
@@ -131,13 +134,15 @@ export async function requestBinary(
   deps: RequestDependencies
 ): Promise<ApiResult<BinaryResponse>> {
   try {
+    let token: string | undefined
     if (isAuthenticatedApi(path)) {
       const sessionResult = await deps.getAccessToken()
       if (!sessionResult.ok) {
         return { ok: false, error: sessionResult.error }
       }
       const headers = new Headers(init?.headers ?? {})
-      headers.set('Authorization', `Bearer ${sessionResult.data.token}`)
+      token = sessionResult.data.token
+      headers.set('Authorization', `Bearer ${token}`)
       init = { ...init, headers }
     }
 
@@ -166,8 +171,8 @@ export async function requestBinary(
         details: envelope?.error?.details,
         requestId
       }
-      if (isAuthenticatedApi(path) && response.status === 401) {
-        deps.clearSession()
+      if (response.status === 401 && token) {
+        deps.clearSession(token)
       }
       return { ok: false, error: errorInfo }
     } catch (error) {

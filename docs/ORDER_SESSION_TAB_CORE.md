@@ -217,6 +217,8 @@ A staff order belongs to a verified operational visit. Guest checkout uses a ver
   Preview and add-batch carry the same expected version. The server checks the active actor
   and version under the physical session lock. Price, signed gift decision and request
   fingerprints are scoped to participation. An exact authorized replay returns the stored batch.
+  It includes the submitted items, their discounts and the original total even after an item
+  was excluded. The current bill still honours the exclusion. Replay creates no new reward.
   Versionless new commands require a client update (HTTP 428). Previously shipped preview
   screens display a generic calculation error until the guest closes and reopens the app.
   Reads retain their access checks. Opening a link or

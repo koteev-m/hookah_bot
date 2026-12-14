@@ -409,6 +409,9 @@ Current vs target:
   captured during the booking change and the same booking, guest, status, time
   and schedule version. An intervening opt-in or disable/re-enable cannot
   schedule an earlier event. An already started send may complete before disable takes effect.
+  At dispatch, rebuild the message from the locked booking, including the current party size.
+  A party-size edit alone does not schedule another send. The settings response reads the venue
+  timezone and five most recent plans while the same membership lock protects the role check.
   Existing traffic restrictions remain in force. Operational activation,
   manual smoke and long-term analytics remain open.
 

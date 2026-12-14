@@ -1,5 +1,5 @@
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
-import { clearSession, getAccessToken } from '../shared/api/auth'
+import { scopedApiDeps } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { platformGetMe } from '../shared/api/platformApi'
 import type { PlatformMeResponse } from '../shared/api/platformDtos'
@@ -10,7 +10,7 @@ import { bindTelegramBackButton } from '../shared/telegramBackButton'
 import { append, el } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
-import { getTelegramContext } from '../shared/telegram'
+import { captureTelegramAccount } from '../shared/telegram'
 import { renderPipeline, type PipelineState } from './platformPipeline'
 import { renderPlatformAnalyticsScreen } from './platformAnalytics'
 import { renderPlacementsScreen } from './placements'
@@ -66,10 +66,6 @@ type PlatformShellRefs = {
   errorMessage: HTMLParagraphElement
   errorActions: HTMLDivElement
   errorDetails: HTMLDivElement
-}
-
-function buildApiDeps(isDebug: boolean) {
-  return { isDebug, getAccessToken, clearSession }
 }
 
 function ensureDefaultHash() {
@@ -173,24 +169,19 @@ export function mountPlatformApp(options: PlatformAppOptions) {
   if (!root) return () => undefined
   ensureDefaultHash()
   const isDebug = isDebugEnabled()
-  const deps = buildApiDeps(isDebug)
   const refs = buildPlatformShell(root)
 
   let disposed = false
   let accessAbort: AbortController | null = null
   let access: PlatformMeResponse | null = null
   let hasAccess = false
-  let accessActor = getTelegramContext().telegramUserId
+  const sameAccount = captureTelegramAccount()
 
   const setAccessState = (text: string) => {
     refs.accessState.textContent = text
   }
 
   const showError = (error: ApiErrorInfo, retry: () => void) => {
-    const normalized = normalizeErrorCode(error)
-    if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
-    }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.errorCard.dataset.severity = presentation.severity
     refs.errorTitle.textContent = presentation.title
@@ -219,17 +210,29 @@ export function mountPlatformApp(options: PlatformAppOptions) {
   }
 
   const loadAccess = async () => {
+    if (!sameAccount()) {
+      hideError()
+      setAccessState('Аккаунт изменился')
+      renderNoAccess()
+      return
+    }
     accessAbort?.abort()
     accessAbort = new AbortController()
     const request = accessAbort
-    const actor = getTelegramContext().telegramUserId
+    const deps = scopedApiDeps(isDebug, () => !disposed && accessAbort === request && sameAccount())
     hideError()
     setAccessState('Проверяем доступ...')
     const result = await platformGetMe(backendUrl, deps, accessAbort.signal)
-    if (disposed || accessAbort !== request || actor !== getTelegramContext().telegramUserId) return
+    if (disposed || accessAbort !== request) return
+    if (!sameAccount() || (result.ok && !deps.hasCurrentToken())) {
+      setAccessState('Аккаунт изменился')
+      renderNoAccess()
+      return
+    }
     if (!result.ok) {
       if (result.error.code === REQUEST_ABORTED_CODE) return
       const normalized = normalizeErrorCode(result.error)
+      if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) deps.clearSession()
       if (normalized === ApiErrorCodes.FORBIDDEN) {
         hasAccess = false
         setAccessState('Нет доступа')
@@ -242,8 +245,9 @@ export function mountPlatformApp(options: PlatformAppOptions) {
     }
     access = result.data
     hasAccess = result.data.ok === true
-    accessActor = actor
-    setAccessState('Управление кальянными')
+    setAccessState(hasAccess ? 'Управление кальянными' : 'Нет доступа')
+    render()
+    notifyRouteChange()
   }
 
   const navigate = (hash: string) => {
@@ -315,7 +319,7 @@ export function mountPlatformApp(options: PlatformAppOptions) {
   const unbindBackButton = bindTelegramBackButton(router)
 
   const renderRouteContent = (route: Route, focusVenueHeading = false) => {
-    if (!hasAccess || accessActor !== getTelegramContext().telegramUserId) {
+    if (!hasAccess || !sameAccount()) {
       renderNoAccess()
       return () => undefined
     }
@@ -324,8 +328,13 @@ export function mountPlatformApp(options: PlatformAppOptions) {
     switch (route.name) {
       case 'pipeline':
         return renderPipeline({
-          root: refs.content, state: pipeline, backendUrl, deps,
+          root: refs.content, state: pipeline, backendUrl, isDebug, sameAccount,
           open: openFromPipeline, back: () => navigate('#/venues'),
+          onSessionExpired: () => {
+            hasAccess = false
+            access = null
+            void loadAccess()
+          },
           onAccessLost: () => { hasAccess = false; access = null; setAccessState('Доступ к подключениям закрыт') }
         })
       case 'venues':
@@ -423,7 +432,7 @@ export function mountPlatformApp(options: PlatformAppOptions) {
     const route = resolveRoute()
     const previousRoute = currentRoute
     currentRoute = route
-    if (hasAccess && accessActor === getTelegramContext().telegramUserId && showVenueSection &&
+    if (hasAccess && sameAccount() && showVenueSection &&
         route.name === 'venue' && previousRoute.name === 'venue' && route.venueId === previousRoute.venueId) {
       if (route.venueSection !== previousRoute.venueSection) showVenueSection(route.venueSection)
       return
@@ -453,12 +462,7 @@ export function mountPlatformApp(options: PlatformAppOptions) {
   }
 
   window.addEventListener('hashchange', onHashChange)
-  void loadAccess().then(() => {
-    if (!disposed) {
-      render()
-      notifyRouteChange()
-    }
-  })
+  void loadAccess()
 
   return () => {
     disposed = true

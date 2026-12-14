@@ -308,7 +308,11 @@ MUST:
   venue's section name, without technical file-format labels or a separate media route.
 - `Личные данные` reads and edits the same profile as the bot. Only the guest's display name and
   day/month birthday are supported. Birthday is write-once, and no Telegram contact or role can be
-  changed through these endpoints.
+  changed through these endpoints. The personal form, its drafts and the loyalty view belong to the
+  guest and launch that opened them. On a detected account change, discard stale fields and replies,
+  including on resume. Reopen the section from the profile. If the prior launch carries a venue
+  or visit, close that view and ask the user to reopen the Mini App from Telegram without replaying
+  the old QR or ending the visit. A late denial cannot clear a newer session.
 - A Main Mini App launch without an explicit mode uses the authenticated role bootstrap. A single
   available work surface opens directly; multiple work surfaces require a choice. Roles and the
   active visit are checked again on a mode change. Explicit venue and table payloads enter Guest.

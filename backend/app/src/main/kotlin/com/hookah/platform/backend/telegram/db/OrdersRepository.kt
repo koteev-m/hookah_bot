@@ -1264,30 +1264,15 @@ class OrdersRepository(
                                 tableId = tableId,
                                 requestFingerprint = requestFingerprint,
                             )
-                            val orderDisplay = loadOrderDisplay(connection, existing.orderId)
-                            val promotionDiscounts = loadPromotionDiscountsForBatch(connection, existing.batchId)
-                            val createdItems = loadCreatedOrderBatchItems(connection, existing.batchId)
-                            val pricing =
-                                buildPersistedBatchPricing(
-                                    pricingScope = pricingScope,
-                                    items = createdItems,
-                                    discounts = promotionDiscounts,
-                                    giftOffer = loadPersistedGiftOffer(connection, existing.batchId),
-                                ).acceptedQuote(connection, existing.batchId, expectedPreviewFingerprint)
+                            val replay =
+                                buildIdempotentCreatedBatch(
+                                    connection,
+                                    existing,
+                                    expectedPreviewFingerprint,
+                                    pricingScope,
+                                )
                             connection.commit()
-                            return@use CreatedOrderBatch(
-                                orderId = existing.orderId,
-                                batchId = existing.batchId,
-                                idempotencyReplay = true,
-                                displayNumber = orderDisplay.displayNumber,
-                                displayDate = orderDisplay.displayDate,
-                                promotionDiscounts = promotionDiscounts,
-                                items = createdItems,
-                                pricing = pricing,
-                                recalculated =
-                                    expectedPreviewFingerprint != null &&
-                                        expectedPreviewFingerprint != pricing.pricingFingerprint,
-                            )
+                            return@use replay
                         }
                         if (!requestActive) {
                             connection.rollback()
@@ -1321,31 +1306,15 @@ class OrdersRepository(
                                 tableId = tableId,
                                 requestFingerprint = requestFingerprint,
                             )
-                            val orderDisplay = loadOrderDisplay(connection, concurrentExisting.orderId)
-                            val promotionDiscounts =
-                                loadPromotionDiscountsForBatch(connection, concurrentExisting.batchId)
-                            val createdItems = loadCreatedOrderBatchItems(connection, concurrentExisting.batchId)
-                            val pricing =
-                                buildPersistedBatchPricing(
-                                    pricingScope = pricingScope,
-                                    items = createdItems,
-                                    discounts = promotionDiscounts,
-                                    giftOffer = loadPersistedGiftOffer(connection, concurrentExisting.batchId),
-                                ).acceptedQuote(connection, concurrentExisting.batchId, expectedPreviewFingerprint)
+                            val replay =
+                                buildIdempotentCreatedBatch(
+                                    connection,
+                                    concurrentExisting,
+                                    expectedPreviewFingerprint,
+                                    pricingScope,
+                                )
                             connection.commit()
-                            return@use CreatedOrderBatch(
-                                orderId = concurrentExisting.orderId,
-                                batchId = concurrentExisting.batchId,
-                                idempotencyReplay = true,
-                                displayNumber = orderDisplay.displayNumber,
-                                displayDate = orderDisplay.displayDate,
-                                promotionDiscounts = promotionDiscounts,
-                                items = createdItems,
-                                pricing = pricing,
-                                recalculated =
-                                    expectedPreviewFingerprint != null &&
-                                        expectedPreviewFingerprint != pricing.pricingFingerprint,
-                            )
+                            return@use replay
                         }
                         checkActiveParticipation(connection, userId, tableSessionId, expectedVisitGeneration)
                         checkGuestWriteTarget(
@@ -1520,29 +1489,12 @@ class OrdersRepository(
                                     tableId = tableId,
                                     requestFingerprint = requestFingerprint,
                                 )
-                                val promotionDiscounts =
-                                    loadPromotionDiscountsForBatch(connection, existing.batchId)
-                                val createdItems = loadCreatedOrderBatchItems(connection, existing.batchId)
-                                val pricing =
-                                    buildPersistedBatchPricing(
-                                        pricingScope = pricingScope,
-                                        items = createdItems,
-                                        discounts = promotionDiscounts,
-                                        giftOffer = loadPersistedGiftOffer(connection, existing.batchId),
-                                    ).acceptedQuote(connection, existing.batchId, expectedPreviewFingerprint)
                                 val replay =
-                                    CreatedOrderBatch(
-                                        orderId = existing.orderId,
-                                        batchId = existing.batchId,
-                                        idempotencyReplay = true,
-                                        displayNumber = existing.displayNumber,
-                                        displayDate = existing.displayDate,
-                                        promotionDiscounts = promotionDiscounts,
-                                        items = createdItems,
-                                        pricing = pricing,
-                                        recalculated =
-                                            expectedPreviewFingerprint != null &&
-                                                expectedPreviewFingerprint != pricing.pricingFingerprint,
+                                    buildIdempotentCreatedBatch(
+                                        connection,
+                                        existing,
+                                        expectedPreviewFingerprint,
+                                        pricingScope,
                                     )
                                 connection.commit()
                                 return@use replay
@@ -3316,12 +3268,19 @@ class OrdersRepository(
         if (expected?.contains(":c1:") != true || connection.metaData.databaseProductName != "PostgreSQL") return this
         val saved =
             connection.rows(
-                "SELECT payload_json::jsonb ->> 'fingerprint' FROM audit_log " +
+                "SELECT payload_json::jsonb ->> 'fingerprint', payload_json::jsonb ->> 'gift' FROM audit_log " +
                     "WHERE action = 'PROMOTION_COMPATIBILITY_APPLIED' " +
                     "AND entity_type = 'ORDER_BATCH' AND entity_id = ?",
                 batchId,
-            ) { it.getString(1) }.singleOrNull()
-        return if (saved == null) this else copy(pricingFingerprint = saved)
+            ) { it.getString(1) to it.getString(2) }.singleOrNull() ?: return this
+        // Skipping a gift intentionally leaves no reward item to reconstruct the decision from.
+        val offer =
+            if (saved.second == PromotionGiftOfferStatus.GIFT_SKIPPED.name) {
+                giftOffer.copy(status = PromotionGiftOfferStatus.GIFT_SKIPPED)
+            } else {
+                giftOffer
+            }
+        return copy(pricingFingerprint = saved.first, giftOffer = offer)
     }
 
     private fun verifyNewQuote(
@@ -3757,6 +3716,7 @@ class OrdersRepository(
         )
     }
 
+    // Replay reads the original submission. Active bill projections apply their own lifecycle filters.
     private fun loadPromotionDiscountsForBatch(
         connection: Connection,
         batchId: Long,
@@ -3787,15 +3747,8 @@ class OrdersRepository(
                 obipa.final_amount_minor
             FROM order_promotion_applications opa
             JOIN order_batch_item_promotion_adjustments obipa ON obipa.application_id = opa.id
-            JOIN order_batch_items obi ON obi.id = obipa.order_batch_item_id
-            JOIN order_batches ob ON ob.id = obi.order_batch_id
+            JOIN order_batch_items obi ON obi.id = obipa.order_batch_item_id AND obi.order_batch_id = opa.batch_id
             WHERE opa.batch_id = ?
-              AND ob.status <> 'REJECTED'
-              AND ob.status <> 'CLOSED'
-              AND ob.rejected_reason_code IS NULL
-              AND ob.rejected_reason_text IS NULL
-              AND obi.is_excluded = FALSE
-              AND COALESCE(obi.item_status, 'ACTIVE') = 'ACTIVE'
             ORDER BY opa.id, obipa.id
             """.trimIndent(),
         ).use { statement ->
@@ -4054,6 +4007,7 @@ class OrdersRepository(
             )
         }
 
+    // A later exclusion changes the current bill, never the receipt returned for the original key.
     private fun loadCreatedOrderBatchItems(
         connection: Connection,
         batchId: Long,
@@ -4097,8 +4051,6 @@ class OrdersRepository(
             ) promo ON promo.order_batch_item_id = obi.id
             LEFT JOIN order_promotion_reward_items opri ON opri.reward_order_batch_item_id = obi.id
             WHERE obi.order_batch_id = ?
-              AND obi.is_excluded = FALSE
-              AND COALESCE(obi.item_status, 'ACTIVE') = 'ACTIVE'
             ORDER BY obi.id
             """.trimIndent(),
         ).use { statement ->

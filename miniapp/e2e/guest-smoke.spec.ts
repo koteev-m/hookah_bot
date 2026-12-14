@@ -31075,6 +31075,239 @@ test('guest experience materials paginate inline and Back keeps the card history
   await expect(page.getByRole('searchbox')).toBeVisible()
 })
 
+test.describe('guest account isolation', () => {
+  const notice = 'Аккаунт изменился. Откройте раздел заново из профиля.'
+  const profile = { displayName: 'Гость А', birthday: '09.02' }
+  const program = { ...usedLoyaltyProgram(), venueName: 'Первое заведение', rewardsAvailable: 7 }
+
+  test.beforeEach(async ({ page, browserName }) => {
+    await page.setViewportSize({ width: browserName === 'webkit' ? 390 : 360, height: 800 })
+    await installTelegramWebApp(page, 123456789)
+    await mockGuestApi(page, { isolateFavoriteUsers: true })
+  })
+
+  const switchAccount = (page: Page) => page.evaluate(initData => {
+    const webApp = (window as any).Telegram.WebApp
+    webApp.initData = initData
+    webApp.initDataUnsafe.user.id = 987654321
+  }, otherMockInitData)
+
+  for (const section of ['profile', 'loyalty']) {
+    test(`discards late ${section} response on account change`, async ({ page }) => {
+      await page.route(`**/api/guest/${section}**`, async route => {
+        expect(route.request().headers().authorization).toBe('Bearer favorite-user-123456789')
+        await switchAccount(page)
+        await route.fulfill(jsonResponse(section === 'profile' ? profile : { items: [program] }))
+      })
+      await page.goto(`?mode=guest#/account/${section}`)
+      await expect(page.getByText(notice)).toBeVisible()
+      await expect(page.locator('.guest-profile-field, .guest-loyalty-program')).toHaveCount(0)
+      await expect(page.getByText(program.venueName)).toHaveCount(0)
+    })
+
+    test(`clears visible ${section} on resume without reloading the WebView`, async ({ page }, testInfo) => {
+      await page.route(`**/api/guest/${section}**`, route =>
+        route.fulfill(jsonResponse(section === 'profile' ? profile : { items: [program] })))
+      await page.goto(`?mode=guest#/account/${section}`)
+      if (section === 'profile') {
+        await expect(page.getByPlaceholder('ДД.ММ')).toHaveValue(profile.birthday)
+      } else {
+        await expect(page.locator('.guest-rewards strong').first()).toHaveText('7')
+      }
+      await page.screenshot({ path: testInfo.outputPath(`${section}-before.png`) })
+      await switchAccount(page)
+      await page.evaluate(() => window.dispatchEvent(new Event('pageshow')))
+      await expect(page.getByText(notice)).toBeVisible()
+      await expect(page.locator('.guest-profile-field, .guest-loyalty-program')).toHaveCount(0)
+      await expectNoHorizontalOverflow(page)
+      if (section === 'profile') await page.screenshot({ path: testInfo.outputPath('account-changed.png') })
+    })
+  }
+
+  for (const timing of ['before submit', 'while resolving token']) {
+    test(`blocks a stale draft when the account changes ${timing}`, async ({ page }) => {
+      const writes: string[] = []
+      await page.route('**/api/guest/profile**', async route => {
+        const request = route.request()
+        if (request.method() === 'PUT') writes.push(request.url())
+        const first = request.headers().authorization === 'Bearer favorite-user-123456789'
+        await route.fulfill(jsonResponse({ displayName: first ? profile.displayName : 'Гость Б', birthday: null }))
+      })
+      await page.goto('?mode=guest#/account/profile')
+      const name = page.getByRole('textbox', { name: 'Имя', exact: true })
+      await expect(name).toHaveValue(profile.displayName)
+      await name.fill('Черновик А')
+      await page.getByPlaceholder('ДД.ММ').fill('29.02')
+      await page.evaluate(({ initData, before }) => {
+        const form = document.querySelector<HTMLInputElement>(before ? 'input[name=name]' : 'input[name=birthday]')!.form!
+        if (!before) form.requestSubmit()
+        const webApp = (window as any).Telegram.WebApp
+        webApp.initData = initData
+        webApp.initDataUnsafe.user.id = 987654321
+        if (before) form.requestSubmit()
+      }, { initData: otherMockInitData, before: timing === 'before submit' })
+      await expect(page.getByText(notice)).toBeVisible()
+      await page.getByRole('button', { name: 'Профиль', exact: true }).click()
+      await page.getByRole('button', { name: 'Личные данные' }).click()
+      await expect(name).toHaveValue('Гость Б')
+      await expect(page.getByPlaceholder('ДД.ММ')).toHaveValue('')
+      expect(writes).toEqual([])
+    })
+  }
+
+  test('refuses to reopen personal sections while Telegram identities disagree', async ({ page }) => {
+    const reads: string[] = []
+    await page.route('**/api/guest/profile', async route => {
+      reads.push(route.request().headers().authorization)
+      await route.fulfill(jsonResponse(profile))
+    })
+    await page.route('**/api/guest/loyalty**', async route => {
+      reads.push(route.request().headers().authorization)
+      await route.fulfill(jsonResponse({ items: [program] }))
+    })
+    await page.goto('?mode=guest#/account/profile')
+    await expect(page.getByPlaceholder('ДД.ММ')).toHaveValue(profile.birthday)
+    await page.evaluate(initData => {
+      (window as any).Telegram.WebApp.initData = initData
+      window.dispatchEvent(new Event('focus'))
+    }, otherMockInitData)
+    await expect(page.getByText(notice)).toBeVisible()
+    for (const name of ['Личные данные', 'Лояльность']) {
+      await page.getByRole('button', { name: 'Профиль', exact: true }).click()
+      await page.getByRole('button', { name, exact: true }).click()
+      await expect(page.getByText(notice)).toBeVisible()
+      await expect(page.locator('.guest-profile-field, .guest-loyalty-program')).toHaveCount(0)
+      expect(reads).toEqual(['Bearer favorite-user-123456789'])
+    }
+  })
+
+  const restoreNextAccount = async (page: Page) => {
+    await switchAccount(page)
+    await page.evaluate(() => {
+      sessionStorage.setItem('hookah_session_token:' + location.host + ':user:987654321',
+        JSON.stringify({ userId: 987654321, token: 'synthetic-next', expiresAtEpochSeconds: 4_102_444_800 }))
+      sessionStorage.setItem('hookah_authenticated_session_actor', '987654321')
+    })
+  }
+
+  for (const status of [401, 200]) {
+    test(`a late Telegram auth ${status} preserves the replacement session on reopen`, async ({ page }) => {
+      let exchanges = 0
+      const reads: string[] = []
+      await page.route('**/api/auth/telegram', async route => {
+        exchanges++
+        await restoreNextAccount(page)
+        await route.fulfill(status === 401
+          ? { status, json: { error: { code: 'UNAUTHORIZED' } } }
+          : jsonResponse({ token: 'previous', user: { telegramUserId: 123456789 }, expiresAtEpochSeconds: 4_102_444_800 }))
+      })
+      await page.route('**/api/guest/profile', route => {
+        reads.push(route.request().headers().authorization)
+        return route.fulfill(jsonResponse({ displayName: 'Гость Б', birthday: null }))
+      })
+      await page.goto('?mode=guest#/account/profile')
+      await expect(page.getByRole('heading', { name: 'Сессия истекла' })).toBeVisible()
+      expect(reads).toEqual([])
+      expect(await page.evaluate(() => sessionStorage.getItem('hookah_authenticated_session_actor'))).toBe('987654321')
+      await page.evaluate(initData => {
+        localStorage.setItem('__e2e_telegram_user_id', '987654321')
+        localStorage.setItem('__e2e_telegram_init_data', initData)
+      }, otherMockInitData)
+      await page.getByRole('button', { name: 'Перезапустить' }).click()
+      await expect(page.getByRole('textbox', { name: 'Имя', exact: true })).toHaveValue('Гость Б')
+      expect(reads).toEqual(['Bearer synthetic-next'])
+      expect(exchanges).toBe(1)
+    })
+  }
+
+  test('a late 401 preserves a refreshed session restored for the same account', async ({ page }) => {
+    const reads: string[] = []
+    await page.route('**/api/guest/profile', async route => {
+      reads.push(route.request().headers().authorization)
+      if (reads.length > 1) return route.fulfill(jsonResponse(profile))
+      await page.evaluate(() => {
+        sessionStorage.setItem('hookah_session_token:' + location.host + ':user:123456789',
+          JSON.stringify({ userId: 123456789, token: 'restored', expiresAtEpochSeconds: 4_102_444_800 }))
+      })
+      await route.fulfill({ status: 401, json: { error: { code: 'UNAUTHORIZED' } } })
+    })
+    await page.goto('?mode=guest#/account/profile')
+    await expect(page.getByText(/Не удалось загрузить личные данные/)).toBeVisible()
+    expect(await page.evaluate(() => sessionStorage.getItem('hookah_authenticated_session_actor'))).toBe('123456789')
+    await page.getByRole('button', { name: 'Повторить', exact: true }).click()
+    await expect(page.getByPlaceholder('ДД.ММ')).toHaveValue(profile.birthday)
+    expect(reads).toEqual(['Bearer favorite-user-123456789', 'Bearer restored'])
+  })
+
+  test('a replacement account without a previous visit can open its own loyalty venue and return', async ({ page }) => {
+    await page.route('**/api/guest/profile', route => route.fulfill(jsonResponse(profile)))
+    const reads: string[] = []
+    await page.route('**/api/guest/loyalty**', route => {
+      reads.push(route.request().headers().authorization)
+      return route.fulfill(jsonResponse({ items: [usedLoyaltyProgram()] }))
+    })
+    await page.goto('?mode=guest#/account/profile')
+    await expect(page.getByPlaceholder('ДД.ММ')).toHaveValue(profile.birthday)
+    await restoreNextAccount(page)
+    await page.evaluate(() => window.dispatchEvent(new Event('pageshow')))
+    await expect(page.getByText(notice)).toBeVisible()
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click()
+    await page.getByRole('button', { name: 'Лояльность', exact: true }).click()
+    await page.getByRole('button', { name: 'Открыть заведение' }).click()
+    await expect(page).toHaveURL(/#\/venue\/1$/)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.getByRole('button', { name: 'Профиль', exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Профиль', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Личные данные' })).toBeVisible()
+    expect(reads).toEqual(['Bearer synthetic-next'])
+  })
+
+  test('an active visit cannot follow another account into loyalty on pageshow', async ({ page }, info) => {
+    await page.route('**/api/guest/table/restore*', route =>
+      route.fulfill(jsonResponse({ visitProtocol: 1, context: buildRestoreContext() })))
+    await page.route('**/api/guest/profile', route => route.fulfill(jsonResponse(profile)))
+    const calls: string[] = []
+    await page.goto('?mode=guest#/account/profile')
+    await expect(page.getByRole('button', { name: 'К столу · Микс' })).toBeVisible()
+    await expect(page.getByPlaceholder('ДД.ММ')).toHaveValue(profile.birthday)
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (path.startsWith('/api/guest/') && (request.method() !== 'GET' ||
+        path.includes('loyalty') || request.headers().authorization === 'Bearer synthetic-next')) calls.push(path)
+    })
+    await restoreNextAccount(page)
+    await page.evaluate(() => window.dispatchEvent(new Event('pageshow')))
+    await expect(page.locator('.guest-return-visit')).toHaveCount(0)
+    await expect(page.getByText(/Аккаунт изменился/)).toBeVisible()
+    await expect(page.locator('.guest-shell, .home-mode-bar')).toHaveCount(0)
+    await page.evaluate(() => { location.hash = '#/account/loyalty' })
+    await expect(page).toHaveURL(/#\/account\/loyalty$/)
+    await expect(page.locator('.guest-profile-field, .guest-loyalty-program')).toHaveCount(0)
+    await expect(page.getByText(/Микс/)).toHaveCount(0)
+    expect(calls).toEqual([])
+    await page.screenshot({ path: info.outputPath('visit-changed.png'), scale: 'css' })
+  })
+
+  test('late unauthorized save cannot revoke the next session', async ({ page }) => {
+    await page.route('**/api/guest/profile', route => route.fulfill(jsonResponse(profile)))
+    await page.route('**/api/guest/profile/name', async route => {
+      expect(route.request().headers().authorization).toBe('Bearer favorite-user-123456789')
+      await restoreNextAccount(page)
+      await route.fulfill({ status: 401, json: { error: { code: 'UNAUTHORIZED' } } })
+    })
+    await page.goto('?mode=guest#/account/profile')
+    await page.getByRole('textbox', { name: 'Имя', exact: true }).fill('Черновик А')
+    await page.getByRole('button', { name: 'Сохранить имя' }).click()
+    await expect(page.getByText(notice)).toBeVisible()
+    expect(await page.evaluate(() => sessionStorage.getItem('hookah_authenticated_session_actor'))).toBe('987654321')
+    expect(await page.evaluate(() => {
+      const stored = sessionStorage.getItem('hookah_session_token:' + location.host + ':user:987654321')
+      return stored && JSON.parse(stored).token === 'synthetic-next'
+    })).toBe(true)
+    await expect(page.getByText('Имя сохранено.')).toHaveCount(0)
+  })
+})
+
 test('guest experience profile keeps an unsaved draft and submits only supported fields', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 820 })
   await installTelegramWebApp(page, 123456789)
@@ -35721,6 +35954,27 @@ async function mockReleaseGuestSession(page: Page) {
       botUsername: tableQrFixture.botUsername }))
   })
 }
+
+test('release findings hash launch keeps the same active visit when navigation removes the launch hash', async ({ page }) => {
+  await mockGuestApi(page, { restoreContext: buildRestoreContext() })
+  await mockReleaseGuestSession(page)
+  await page.route('https://telegram.org/js/telegram-web-app.js', route =>
+    route.fulfill({ contentType: 'application/javascript', body: 'window.Telegram = { WebApp: { initData: "", initDataUnsafe: {} } }' }))
+  const reads: string[] = []
+  await page.route('**/api/guest/loyalty**', route => {
+    reads.push(route.request().headers().authorization)
+    return route.fulfill(jsonResponse({ items: [usedLoyaltyProgram()] }))
+  })
+  await page.goto('?mode=guest#' + new URLSearchParams({ tgWebAppData: mockInitData }))
+  await expect(page.getByRole('button', { name: 'Профиль', exact: true })).toBeVisible()
+  await expect(page.locator('[data-active-visit=true]')).toContainText('Микс')
+  await page.getByRole('button', { name: 'Профиль', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'К столу · Микс' })).toBeVisible()
+  await page.getByRole('button', { name: 'Лояльность', exact: true }).click()
+  await expect(page.locator('.guest-loyalty-program').first()).toBeVisible()
+  await expect(page).not.toHaveURL(/tgWebAppData/)
+  expect(reads).toEqual(['Bearer session-123456789', 'Bearer session-123456789'])
+})
 
 test('release findings hash launch resumes only the confirmed unexpired session', async ({ page }) => {
   await mockGuestApi(page)

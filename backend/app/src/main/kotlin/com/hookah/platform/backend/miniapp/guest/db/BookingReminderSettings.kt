@@ -46,7 +46,15 @@ internal class BookingReminderSettings(private val dataSource: DataSource?) {
         venueId: Long,
         actor: Long,
         change: ReminderPreference? = null,
-    ): ReminderPreference? =
+    ): ReminderPreference? = withAccess(venueId, actor, change) { _, preference -> preference }
+
+    // Read the response under the same venue and membership locks, including on a no-op PUT.
+    suspend fun <T> withAccess(
+        venueId: Long,
+        actor: Long,
+        change: ReminderPreference?,
+        read: (Connection, ReminderPreference) -> T,
+    ): T? =
         withContext(Dispatchers.IO) {
             val ds = dataSource ?: throw DatabaseUnavailableException()
             try {
@@ -76,7 +84,7 @@ internal class BookingReminderSettings(private val dataSource: DataSource?) {
                         if (role != VenueRole.OWNER && !(role == VenueRole.MANAGER && change == null)) {
                             throw ForbiddenException()
                         }
-                        if (change == null || change.enabled == previous.enabled) return@withContext previous
+                        if (change == null || change.enabled == previous.enabled) return@withContext read(c, previous)
                         if (change.revision != previous.revision) return@withContext null
                         val saved = ReminderPreference(change.enabled, UUID.randomUUID().toString())
                         c.write(
@@ -112,8 +120,9 @@ internal class BookingReminderSettings(private val dataSource: DataSource?) {
                                 put("enabled", saved.enabled)
                             },
                         )
+                        val result = read(c, saved)
                         c.commit()
-                        saved
+                        result
                     } finally {
                         c.rollback()
                     }

@@ -176,7 +176,7 @@ function parsePositiveNumber(value: string | null | undefined): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null
 }
 
-function parseTelegramUserIdFromInitData(initData: string | null): number | null {
+export function parseTelegramUserIdFromInitData(initData: string | null): number | null {
   if (!initData) {
     return null
   }
@@ -191,6 +191,21 @@ function parseTelegramUserIdFromInitData(initData: string | null): number | null
     return userId !== null && Number.isSafeInteger(userId) && userId > 0 ? userId : null
   } catch {
     return null
+  }
+}
+
+// A launch can change before the WebView updates initDataUnsafe.user.
+// This only guards stale UI work. Access is decided by the server.
+export function captureTelegramAccount() {
+  const { telegramUserId, initData, webApp } = getTelegramContext()
+  const launchId = parseTelegramUserIdFromInitData(initData)
+  const hashOnly = !!initData && !webApp?.initData && launchId !== null
+  return () => {
+    const current = getTelegramContext()
+    if (launchId !== null && launchId !== telegramUserId) return false
+    if (current.telegramUserId !== telegramUserId) return false
+    // Navigation consumes #tgWebAppData once. Only a still-bound session can replace it.
+    return current.initData === initData || (hashOnly && !current.initData && boundSessionActor() === launchId)
   }
 }
 

@@ -1,14 +1,14 @@
 import { returnToGuestApplication } from '../shared/homeMode'
 import { renderOwnStaffPhotoScreen, type StaffPhotoNavigation } from './staffPhoto'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
-import { clearSession, getAccessToken } from '../shared/api/auth'
+import { scopedApiDeps } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { venueGetConversationUnreadCount, venueGetMe } from '../shared/api/venueApi'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import { isDebugEnabled } from '../shared/debug'
 import { parsePositiveInt } from '../shared/parse'
-import { getTelegramContext } from '../shared/telegram'
+import { captureTelegramAccount, getTelegramContext } from '../shared/telegram'
 import { mountVenueEventMonitor, type VenueMonitor } from '../shared/venueEventMonitor'
 import { bindTelegramBackButton } from '../shared/telegramBackButton'
 import { append, el, on } from '../shared/ui/dom'
@@ -128,10 +128,6 @@ type VenueShellRefs = {
   errorMessage: HTMLParagraphElement
   errorActions: HTMLDivElement
   errorDetails: HTMLDivElement
-}
-
-function buildApiDeps(isDebug: boolean) {
-  return { isDebug, getAccessToken, clearSession }
 }
 
 function ensureDefaultHash() {
@@ -479,7 +475,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   if (!root) return () => undefined
   ensureDefaultHash()
   const isDebug = isDebugEnabled()
-  const deps = buildApiDeps(isDebug)
+  let sameAccount = captureTelegramAccount()
   const refs = buildVenueShell(root, options.modeControls)
 
   let disposed = false
@@ -707,10 +703,6 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
 
   const showAccessError = (error: ApiErrorInfo) => {
-    const normalized = normalizeErrorCode(error)
-    if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
-    }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.errorCard.hidden = false
     refs.errorCard.dataset.severity = presentation.severity
@@ -761,6 +753,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     const controller = new AbortController()
     const epoch = contextEpoch
     const requestActor = getTelegramContext().telegramUserId
+    const account = captureTelegramAccount()
+    const deps = scopedApiDeps(isDebug, () => !disposed && !controller.signal.aborted && contextEpoch === epoch && account())
     accessAbort = controller
     clearAccessError()
     if (currentRole === null) refs.content.replaceChildren()
@@ -769,8 +763,17 @@ export function mountVenueApp(options: VenueAppOptions) {
     refs.venueSelect.disabled = true
     refs.venueSelect.replaceChildren()
     const result = await venueGetMe(backendUrl, deps, controller.signal)
-    if (disposed || accessAbort !== controller || contextEpoch !== epoch || getTelegramContext().telegramUserId !== requestActor) return
+    if (disposed || accessAbort !== controller || contextEpoch !== epoch) return
     accessAbort = null
+    if (!account() || (result.ok && (!deps.hasCurrentToken() || (requestActor != null && result.data.userId !== requestActor)))) {
+      if (result.ok && result.data.userId !== requestActor) deps.clearSession()
+      invalidateVenueContext(false)
+      refs.accessState.textContent = 'Аккаунт изменился. Обновите доступ или откройте Mini App заново.'
+      const retry = el('button', { text: 'Обновить доступ' })
+      retry.onclick = () => void loadAccess()
+      refs.content.append(retry)
+      return
+    }
     const params = new URLSearchParams(window.location.search)
     const ownerHandoff = params.get('from') === 'venue-application'
     if (!result.ok) {
@@ -781,19 +784,14 @@ export function mountVenueApp(options: VenueAppOptions) {
       if (result.error.code === REQUEST_ABORTED_CODE) {
         return
       }
+      const normalized = normalizeErrorCode(result.error)
+      if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) deps.clearSession()
       invalidateVenueContext(currentRole !== null || eventRoot.hasChildNodes())
       showAccessError(result.error)
       return
     }
     clearAccessError()
-    if (requestActor != null && result.data.userId !== requestActor) {
-      invalidateVenueContext(false); clearSession()
-      refs.accessState.textContent = 'Аккаунт изменился. Обновите доступ или откройте Mini App заново.'
-      const retry = el('button', { text: 'Обновить доступ' })
-      retry.onclick = () => void loadAccess()
-      refs.content.append(retry)
-      return
-    }
+    sameAccount = account
     accessList = result.data.venues.filter(access => !revokedContexts.has(accessContextKey(result.data.userId, access)))
     currentUserId = result.data.userId
     for (const [key, draft] of drafts) {
@@ -889,12 +887,14 @@ export function mountVenueApp(options: VenueAppOptions) {
     conversationUnreadAbort?.abort()
     const controller = new AbortController()
     conversationUnreadAbort = controller
+    const account = sameAccount
+    const deps = scopedApiDeps(isDebug, () => !disposed && conversationUnreadAbort === controller && account())
     const result = await venueGetConversationUnreadCount(backendUrl, { venueId }, deps, controller.signal)
     if (
       disposed ||
       conversationUnreadAbort !== controller ||
       selectedVenueId !== venueId ||
-      currentUserId !== userId
+      currentUserId !== userId || !account()
     ) {
       return
     }
@@ -1207,7 +1207,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         })
       case 'calls':
         return renderVenueCallsScreen({
-          root: screenRoot, backendUrl, isDebug, venueId, access,
+          root: screenRoot, backendUrl, isDebug, venueId, access, sameAccount,
           callId: (route.callVenue ?? route.homeVenue ?? venueId) === venueId ? route.callId : undefined,
           onProcessed: () => eventMonitor?.refreshAfterChange()
         })

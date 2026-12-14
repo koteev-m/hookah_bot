@@ -7,7 +7,7 @@ import {
   type ApiResult
 } from './types'
 import { getBackendBaseUrl } from './backend'
-import { bindSessionActor, sessionStorageKey } from './sessionBinding'
+import { bindSessionActor, boundSessionActor, sessionStorageKey } from './sessionBinding'
 import { isDebugEnabled } from '../debug'
 import { normalizeBotUsername } from '../validation/tableToken'
 import { getTelegramContext } from '../telegram'
@@ -128,12 +128,45 @@ export function storeSession(session: SessionToken): void {
   persistSession(session)
 }
 
-export function clearSession(): void {
-  const key = sessionStorageKey(getCurrentTelegramUserId())
+export function clearSession(expectedToken?: string): void {
+  const actor = getCurrentTelegramUserId()
+  if (expectedToken !== undefined) {
+    if (getStoredSession()?.token !== expectedToken) return
+    // A restored document can still hold an older in-memory token.
+    const stored = loadStoredSession()
+    const bound = boundSessionActor()
+    if ((bound !== null && bound !== actor) || (stored && stored.token !== expectedToken)) {
+      inMemorySession = null
+      inMemorySessionUserId = null
+      return
+    }
+  }
+  const key = sessionStorageKey(actor)
   inMemorySession = null
   inMemorySessionUserId = null
   safeRemoveItem(key)
   bindSessionActor(null)
+}
+
+// One instance per request. The HTTP client can process a 401 before the
+// caller sees the result, including after a different session has started.
+export function scopedApiDeps(isDebug: boolean, current: () => boolean) {
+  let token: string | undefined
+  const hasCurrentToken = () => token !== undefined && getStoredSession()?.token === token
+  return {
+    isDebug,
+    hasCurrentToken,
+    getAccessToken: async () => {
+      if (!current()) throw new DOMException('Context changed', 'AbortError')
+      const result = await getAccessToken()
+      if (!current()) throw new DOMException('Context changed', 'AbortError')
+      token = result.ok ? result.data.token : undefined
+      return result
+    },
+    clearSession: (expectedToken = token) => {
+      if (current() && token && expectedToken === token) clearSession(token)
+    }
+  }
 }
 
 export function getSessionBotUsername(): string | null {
@@ -202,7 +235,7 @@ export async function getAccessToken(): Promise<ApiResult<{ token: string }>> {
   const launch = getTelegramContext()
   const storedSession = loadStoredSession()
   const rebindLegacy = Boolean(launch.initData) && !!storedSession && (!storedSession.userId || storedSession.userId !== launch.telegramUserId)
-  if (!rebindLegacy && inMemorySession && isInMemorySessionForCurrentUser() && isSessionValid(inMemorySession)) {
+  if (!rebindLegacy && !storedSession && inMemorySession && isInMemorySessionForCurrentUser() && isSessionValid(inMemorySession)) {
     return { ok: true, data: { token: inMemorySession.token } }
   }
 

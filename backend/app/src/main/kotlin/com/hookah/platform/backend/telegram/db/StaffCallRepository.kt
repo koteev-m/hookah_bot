@@ -95,6 +95,7 @@ class StaffCallRepository(
         limit: Int,
         callId: Long? = null,
         viewerId: Long? = null,
+        before: StaffCallHistoryCursor? = null,
     ): List<StaffCallQueueItem> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         val activeSince = Instant.now().minus(ACTIVE_STAFF_CALL_WINDOW)
@@ -127,6 +128,7 @@ class StaffCallRepository(
                         WHERE sc.venue_id = ?
                           AND ((? IS NULL AND sc.status IN ('NEW', 'ACK') AND sc.created_at >= ?)
                             OR sc.id = ?)
+                          ${if (before == null) "" else "AND (sc.created_at < ? OR (sc.created_at = ? AND sc.id < ?))"}
                         ORDER BY sc.created_at DESC, sc.id DESC
                         LIMIT ?
                         """.trimIndent(),
@@ -135,7 +137,12 @@ class StaffCallRepository(
                         statement.setObject(2, callId, java.sql.Types.BIGINT)
                         statement.setTimestamp(3, Timestamp.from(activeSince))
                         statement.setObject(4, callId, java.sql.Types.BIGINT)
-                        statement.setInt(5, limit)
+                        if (before != null) {
+                            statement.setTimestamp(5, Timestamp.from(before.time))
+                            statement.setTimestamp(6, Timestamp.from(before.time))
+                            statement.setLong(7, before.id)
+                        }
+                        statement.setInt(if (before == null) 5 else 8, limit)
                         val calls = mutableListOf<StaffCallQueueItem>()
                         val rows = mutableListOf<HistoryRow>()
                         statement.executeQuery().use { rs ->

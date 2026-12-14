@@ -1,6 +1,5 @@
 import './guestLoyalty.css'
-import { clearSession, getAccessToken } from '../shared/api/auth'
-import { requestApi } from '../shared/api/request'
+import { guestAccountScope } from './guestAccountScope'
 import type { TableContextSnapshot } from '../shared/state/tableContext'
 import { append, el } from '../shared/ui/dom'
 
@@ -35,8 +34,7 @@ export function renderGuestLoyalty(
   root: HTMLElement, backendUrl: string, isDebug: boolean, venueId: number | null, table: TableContextSnapshot,
   onBack: () => void, onOpenVenue: (venueId: number) => void, navigate: (hash: string) => void
 ) {
-  const controller = new AbortController()
-  const deps = { isDebug, getAccessToken, clearSession }
+  const { current, request, dispose } = guestAccountScope(root, backendUrl, isDebug)
   const wrapper = el('div', { className: 'venue-settings' })
   const header = el('section', { className: 'card' })
   const back = el('button', { text: 'К профилю', className: 'button-secondary button-small' })
@@ -99,6 +97,7 @@ export function renderGuestLoyalty(
     }
     const open = el('button', { className: 'button-secondary', text: activeHere ? 'К меню' : 'Открыть заведение' })
     open.addEventListener('click', () => {
+      if (!current()) return
       if (activeHere) navigate(`#/venue/${program.venueId}?browseMenu=1`)
       else onOpenVenue(program.venueId)
     })
@@ -111,15 +110,16 @@ export function renderGuestLoyalty(
   }
 
   const load = async () => {
+    if (!current()) return
     retry.disabled = true
     list.replaceChildren()
     retry.hidden = true
     status.hidden = false
     status.textContent = 'Загружаем лояльность…'
     const fetchPrograms = (suffix: string) =>
-      requestApi<{ items: LoyaltyProgram[] }>(backendUrl, `/api/guest/loyalty${suffix}${table.tableSessionId ? `${suffix ? '&' : '?'}tableSessionId=${table.tableSessionId}` : ''}`, { signal: controller.signal }, deps)
+      request<{ items: LoyaltyProgram[] }>(`/api/guest/loyalty${suffix}${table.tableSessionId ? `${suffix ? '&' : '?'}tableSessionId=${table.tableSessionId}` : ''}`)
     const [all, selected] = await Promise.all([fetchPrograms(''), venueId ? fetchPrograms(`?venueId=${venueId}`) : null])
-    if (controller.signal.aborted) return
+    if (!current()) return
     if (!all.ok || (selected && !selected.ok && selected.error.status !== 404)) {
       status.textContent = 'Не удалось загрузить программы лояльности.'
       retry.textContent = 'Повторить'
@@ -139,5 +139,5 @@ export function renderGuestLoyalty(
   }
   retry.addEventListener('click', () => void load())
   void load()
-  return () => controller.abort()
+  return dispose
 }

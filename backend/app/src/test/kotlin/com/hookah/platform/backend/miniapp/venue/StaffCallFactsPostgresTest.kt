@@ -7,6 +7,7 @@ import com.hookah.platform.backend.miniapp.venue.seating.OWNER
 import com.hookah.platform.backend.miniapp.venue.seating.STAFF
 import com.hookah.platform.backend.miniapp.venue.seating.seedSeating
 import com.hookah.platform.backend.miniapp.venue.seating.write
+import com.hookah.platform.backend.miniapp.venue.tables.VenueTableRepository
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
@@ -18,6 +19,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
+import java.net.URLEncoder
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -25,6 +27,59 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StaffCallFactsPostgresTest {
+    @Test
+    fun `active queue keeps tied calls beyond the first page when an earlier row leaves the queue`() =
+        testApplication {
+            val database = PostgresTestEnv.createDatabase()
+            val config = PostgresTestEnv.buildConfig(database)
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+            val tokens = SessionTokenService(SessionTokenConfig.from(config, "test"))
+            PostgresTestEnv.createDataSource(database).use { ds ->
+                val (venue, tables) = seedSeating(ds)
+                val (other, foreign) = seedSeating(ds)
+                val more = VenueTableRepository(ds).batchCreateTables(venue, (100..149).toList())
+                val ids =
+                    ds.connection.use { c ->
+                        c.dashboardCall(other, foreign.first())
+                        val tableIds = listOf(tables.first()) + more.map { it.tableId }
+                        val calls = tableIds.map { c.dashboardCall(venue, it) }
+                        c.write("UPDATE staff_calls SET created_at=CURRENT_TIMESTAMP WHERE venue_id=?", venue)
+                        calls.sortedDescending()
+                    }
+                val path = "/api/venue/$venue/staff-calls"
+                val token = tokens.issueToken(STAFF).token
+
+                suspend fun page(query: String): VenueStaffCallsResponse {
+                    val response = client.get(path + query) { bearerAuth(token) }
+                    assertEquals(HttpStatusCode.OK, response.status)
+                    assertEquals("private, no-store", response.headers[HttpHeaders.CacheControl])
+                    return Json.decodeFromString(response.bodyAsText())
+                }
+
+                val first = page("?limit=50")
+                assertEquals(ids.take(50), first.items.map { it.id })
+                val cursor = URLEncoder.encode(assertNotNull(first.nextCursor), Charsets.UTF_8)
+                val exact = page("?callId=${ids.last()}")
+                assertNull(exact.nextCursor)
+                assertEquals(ids.last(), exact.items.single().id)
+                for (action in listOf("ack", "done")) {
+                    val result = client.post("$path/${ids.first()}/$action") { bearerAuth(token) }
+                    assertTrue(Json.decodeFromString<VenueStaffCallActionResponse>(result.bodyAsText()).applied)
+                }
+                val last = page("?limit=50&before=$cursor")
+                assertNull(last.nextCursor)
+                assertEquals(ids, (first.items + last.items).map { it.id })
+                assertEquals(ids.drop(1), page("?limit=50").items.map { it.id })
+                for (query in listOf("?before=invalid", "?before=$cursor&callId=1", "?before=$cursor&before=$cursor")) {
+                    assertEquals(HttpStatusCode.BadRequest, client.get(path + query) { bearerAuth(token) }.status)
+                }
+                ds.connection.use { it.write("DELETE FROM venue_members WHERE venue_id=? AND user_id=?", venue, STAFF) }
+                assertEquals(HttpStatusCode.Forbidden, client.get("$path?before=$cursor") { bearerAuth(token) }.status)
+            }
+        }
+
     @Test
     fun `active and exact reads share actual transitions and never infer an ambiguous actor`() =
         testApplication {

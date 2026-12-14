@@ -1,6 +1,6 @@
-import { clearSession, getAccessToken } from './api/auth'
+import { getAccessToken } from './api/auth'
 import { boundSessionActor } from './api/sessionBinding'
-import { ApiErrorCodes, type ApiErrorInfo } from './api/types'
+import type { ApiErrorInfo } from './api/types'
 import { isDebugEnabled } from './debug'
 import { getTelegramContext } from './telegram'
 import { append, el } from './ui/dom'
@@ -96,9 +96,7 @@ export function mountAuthGate(options: AuthGateOptions) {
     const result = await getAccessToken()
     if (disposed) return
     if (!result.ok) {
-      if (result.error.code === ApiErrorCodes.UNAUTHORIZED) {
-        clearSession()
-      }
+      // getAccessToken already cleared the previous session before starting the exchange.
       renderError(result.error)
       return
     }

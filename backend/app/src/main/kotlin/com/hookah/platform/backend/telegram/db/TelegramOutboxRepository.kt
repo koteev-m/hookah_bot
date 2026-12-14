@@ -3,10 +3,12 @@ package com.hookah.platform.backend.telegram.db
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.booking.resolveBookingDisplayZoneId
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
+import com.hookah.platform.backend.miniapp.guest.buildReminderText
 import com.hookah.platform.backend.miniapp.guest.db.BOOKING_REMINDER_OUTBOX_PREFIX
 import com.hookah.platform.backend.miniapp.guest.db.REMINDER_QUIET_WINDOW_END
 import com.hookah.platform.backend.miniapp.guest.db.REMINDER_QUIET_WINDOW_START
 import com.hookah.platform.backend.miniapp.guest.db.lockReminderPermission
+import com.hookah.platform.backend.miniapp.guest.db.reminderDeadline
 import com.hookah.platform.backend.miniapp.guest.db.reminderMatchesAnchor
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.write
@@ -685,14 +687,14 @@ class TelegramOutboxRepository(
             }
         }
 
-    private data class ReminderTarget(val bookingId: Long, val visit: Instant, val zone: ZoneId)
+    private data class ReminderTarget(val bookingId: Long, val visit: Instant, val zone: ZoneId, val text: String)
 
     // Booking writers take the parent lock before changing reminder state. Keep that fence
     // through the bounded Telegram call and persist acknowledged success before releasing it.
     internal suspend fun dispatchClaimedBookingReminder(
         message: TelegramOutboxMessage,
         now: () -> Instant,
-        send: suspend (bookingId: Long) -> TelegramCallResult,
+        send: suspend (bookingId: Long, text: String) -> TelegramCallResult,
     ): TelegramCallResult? =
         withContext(Dispatchers.IO) {
             val ds = dataSource ?: throw DatabaseUnavailableException()
@@ -713,7 +715,10 @@ class TelegramOutboxRepository(
                             connection.rows(
                                 """
                                 SELECT br.booking_id, br.dedupe_key, COALESCE(b.last_rescheduled_at, b.venue_confirmed_at) AS anchor_at,
-                                       b.scheduled_at, (SELECT timezone FROM venue_settings WHERE venue_id = b.venue_id) AS timezone
+                                       b.scheduled_at, b.display_number, b.party_size, b.arrival_deadline_at,
+                                       (SELECT name FROM venues WHERE id = b.venue_id) AS venue_name,
+                                       (SELECT hold_minutes FROM venue_booking_settings WHERE venue_id = b.venue_id) AS hold_minutes,
+                                       (SELECT timezone FROM venue_settings WHERE venue_id = b.venue_id) AS timezone
                                 FROM booking_reminders br JOIN bookings b ON b.id = br.booking_id
                                 WHERE br.id = ? AND br.booking_id = ? AND br.policy_version = 'M7C'
                                   AND br.status IN ('PENDING', 'QUEUED') AND br.scheduled_for <= ?
@@ -727,11 +732,20 @@ class TelegramOutboxRepository(
                             ) { rows ->
                                 val anchor = rows.getTimestamp("anchor_at")?.toInstant()
                                 if (reminderMatchesAnchor(rows.getString("dedupe_key"), anchor)) {
-                                    ReminderTarget(
-                                        rows.getLong("booking_id"),
-                                        rows.getTimestamp("scheduled_at").toInstant(),
-                                        resolveBookingDisplayZoneId(rows.getString("timezone")),
-                                    )
+                                    val id = rows.getLong("booking_id")
+                                    val visit = rows.getTimestamp("scheduled_at").toInstant()
+                                    val zone = resolveBookingDisplayZoneId(rows.getString("timezone"))
+                                    val text =
+                                        buildReminderText(
+                                            id,
+                                            rows.getInt("display_number").takeUnless { rows.wasNull() },
+                                            visit,
+                                            zone,
+                                            rows.getString("venue_name"),
+                                            rows.getInt("party_size").takeUnless { rows.wasNull() },
+                                            rows.reminderDeadline(visit),
+                                        )
+                                    ReminderTarget(id, visit, zone, text)
                                 } else {
                                     null
                                 }
@@ -739,8 +753,7 @@ class TelegramOutboxRepository(
                         } else {
                             null
                         }
-                    val bookingId = target?.bookingId
-                    if (bookingId != null && !markBookingReminderDispatchStarted(ds, message, now())) return@use null
+                    if (target != null && !markBookingReminderDispatchStarted(ds, message, now())) return@use null
                     val active =
                         connection.prepareStatement(
                             "SELECT id FROM telegram_outbox WHERE id = ? AND chat_id = ? " +
@@ -759,7 +772,7 @@ class TelegramOutboxRepository(
                     val quiet =
                         !stale && localTime != null &&
                             localTime !in REMINDER_QUIET_WINDOW_START..REMINDER_QUIET_WINDOW_END
-                    val result = if (!stale && !quiet && bookingId != null) send(bookingId) else null
+                    val result = if (!stale && !quiet) send(target.bookingId, target.text) else null
                     if (result == null || result is TelegramCallResult.Success) {
                         val accepted = result is TelegramCallResult.Success
                         val processed = Timestamp.from(now())

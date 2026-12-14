@@ -1,8 +1,6 @@
 import './platformPipeline.css'
-import { getStoredSession } from '../shared/api/auth'
+import { getStoredSession, scopedApiDeps } from '../shared/api/auth'
 import { platformPipeline, type PipelinePage, type PipelineRow, type PipelineSection, type PipelineVenue } from '../shared/api/platformPipeline'
-import type { RequestDependencies } from '../shared/api/request'
-import { getTelegramContext } from '../shared/telegram'
 import { formatBillingDate } from '../shared/ui/billingDates'
 import { subscriptionStatusLabel } from '../shared/ui/billingStatus'
 import { append, el } from '../shared/ui/dom'
@@ -20,10 +18,12 @@ type Options = {
   root: HTMLDivElement
   state: PipelineState
   backendUrl: string
-  deps: RequestDependencies
+  isDebug: boolean
+  sameAccount: () => boolean
   open: (hash: string) => void
   back: () => void
   onAccessLost: () => void
+  onSessionExpired: () => void
 }
 
 const filters: Record<PipelineSection, Record<string, string>> = {
@@ -152,8 +152,7 @@ function resultCard(row: PipelineRow, options: Options) {
 }
 
 export function renderPipeline(options: Options) {
-  const { root, state, deps, backendUrl } = options
-  const actor = getTelegramContext().telegramUserId
+  const { root, state, backendUrl, sameAccount } = options
   const shell = el('div', { className: 'platform-pipeline' })
   const heading = el('h2', { text: 'Подключения' })
   heading.tabIndex = -1
@@ -185,7 +184,7 @@ export function renderPipeline(options: Options) {
   let current: AbortController | undefined
   let closed = false
   let frame = 0
-  let token = getStoredSession()?.token
+  const token = getStoredSession()?.token
   const loseAccess = () => {
     if (closed) return
     closed = true
@@ -196,10 +195,23 @@ export function renderPipeline(options: Options) {
     root.replaceChildren(el('p', { text: 'Аккаунт или права изменились. Откройте приложение заново.' }))
     options.onAccessLost()
   }
+  function currentSession() {
+    if (closed) return false
+    if (!sameAccount()) {
+      loseAccess()
+      return false
+    }
+    if (!token || getStoredSession()?.token !== token) {
+      closed = true
+      current?.abort()
+      root.replaceChildren()
+      options.onSessionExpired()
+      return false
+    }
+    return true
+  }
   function watchIdentity() {
-    if (closed) return
-    if (actor !== getTelegramContext().telegramUserId || (token && getStoredSession()?.token !== token)) return loseAccess()
-    frame = requestAnimationFrame(watchIdentity)
+    if (currentSession()) frame = requestAnimationFrame(watchIdentity)
   }
 
   const select = (filter: string) => {
@@ -277,7 +289,7 @@ export function renderPipeline(options: Options) {
     }
   }
   async function load() {
-    if (closed) return
+    if (!currentSession()) return
     current?.abort()
     const request = new AbortController()
     current = request
@@ -286,17 +298,13 @@ export function renderPipeline(options: Options) {
     updateMetrics()
     status.textContent = 'Загружаем данные…'
     try {
-      const result = await platformPipeline(backendUrl, { ...state, beforeId: state.cursors.at(-1) }, {
-        ...deps,
-        getAccessToken: async () => {
-          const auth = await deps.getAccessToken()
-          if (auth.ok && request === current) token = auth.data.token
-          return auth
-        }
-      }, request.signal)
+      const deps = scopedApiDeps(options.isDebug, () =>
+        !closed && current === request && sameAccount() && getStoredSession()?.token === token)
+      const result = await platformPipeline(backendUrl, { ...state, beforeId: state.cursors.at(-1) }, deps, request.signal)
       if (closed || current !== request) return
-      if (actor !== getTelegramContext().telegramUserId) return loseAccess()
+      if (!sameAccount()) return loseAccess()
       if (!result.ok && (result.error.status === 401 || result.error.status === 403)) return loseAccess()
+      if (!currentSession()) return
       if (result.ok && validPage(result.data, state)) return show(result.data)
     } catch {
       if (closed || current !== request) return

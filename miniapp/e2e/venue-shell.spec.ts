@@ -224,7 +224,7 @@ for (const dark of [true, false]) {
       await expect(page.getByRole('heading', { name: 'Ожидают действия · 3' })).toBeVisible()
       const table = page.locator(`[data-home-table="${activeTable.id}"]`)
       await expect(table).toContainText('Занят')
-      await expect(table).toContainText(`Гостей: ${activeVisit.partySize}`)
+      await expect(table.getByText(`${activeVisit.partySize} гостя · с 18:00`, { exact: true })).toBeVisible()
       await expect(table.getByRole('link', { name: 'Открыть стол · Стол №100' })).toBeVisible()
       for (const id of [1, 2]) {
         await expect(page.locator(`[data-work-event="batch:${id}"]`)).toHaveAttribute(
@@ -284,6 +284,205 @@ for (const dark of [true, false]) {
     expect(await page.evaluate(() => (window as unknown as { venueShellActivatedListeners: () => number }).venueShellActivatedListeners())).toBe(1)
     // No immediate extra dashboard request on tab changes. The 15-second poll stays active.
     expect(fixture.polls()).toBe(initialPolls)
+  })
+}
+
+const callTime = '2026-11-09T15:10:43Z'
+const activeCall = (id: number) => ({
+  id, tableNumber: id + 100, reason: 'COME', reasonLabel: 'Консультация', createdAt: callTime,
+  status: 'NEW', statusLabel: 'Новый'
+})
+
+async function openCalls(page: Page) {
+  await open(page)
+  await tab(page, 'Ещё').click()
+  await page.locator('.venue-owner-more').getByRole('link', { name: 'Вызовы персонала', exact: true }).click()
+}
+
+for (const deniedAt of ['ack', 'refresh']) {
+  test(`venue calls clear loaded and pending history on denied ${deniedAt}`, async ({ page, browserName }, info) => {
+    await page.setViewportSize({ width: browserName === 'webkit' ? 390 : 360, height: 844 })
+    await installFixture(page, { role: 'MANAGER', dark: browserName === 'webkit' })
+    let denied = false
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    let reads = 0
+    await page.route('**/api/venue/1/staff-calls**', async route => {
+      const path = new URL(route.request().url()).pathname
+      if (path.endsWith('/history')) {
+        reads++
+        if (reads === 1) return route.fulfill({ json: { items: [{
+          ...activeCall(2), status: 'DONE', statusLabel: 'Выполнен', completedAt: callTime,
+          completedBy: 'Тестовый исполнитель', finishKind: 'OPERATOR'
+        }], nextCursor: `${callTime}|2` } })
+        await pending
+        return route.fulfill({ json: { items: [{
+          ...activeCall(1), status: 'DONE', statusLabel: 'Выполнен', completedAt: callTime,
+          completedBy: 'Поздний ответ', finishKind: 'OPERATOR'
+        }] } }).catch(() => {})
+      }
+      if (denied) {
+        expect(route.request().method()).toBe(deniedAt === 'ack' ? 'POST' : 'GET')
+        return route.fulfill(deniedAt === 'ack'
+          ? { status: 403, json: { error: { code: 'FORBIDDEN' } } }
+          : { status: 401, json: { error: { code: 'UNAUTHORIZED' } } })
+      }
+      return route.fulfill({ json: { items: [activeCall(3)] } })
+    })
+    await openCalls(page)
+    const history = page.locator('.venue-call-history')
+    await history.locator('summary').click()
+    await expect(history).toContainText('Тестовый исполнитель')
+    const more = history.getByRole('button', { name: 'Показать ещё', exact: true })
+    await more.click()
+    await expect.poll(() => reads).toBe(2)
+    denied = true
+    const name = deniedAt === 'ack' ? 'Принять' : 'Обновить'
+    await page.locator('.venue-calls').getByRole('button', { name, exact: true }).click()
+    await expect(history).toContainText('после проверки доступа')
+    release()
+    await expect(page.locator('.venue-call-card')).toHaveCount(0)
+    await expect(history).not.toContainText(/Тестовый исполнитель|Поздний ответ/)
+    await expect(page.getByText(/Результат не подтверждён/)).toHaveCount(0)
+    await expect(more).toBeHidden()
+    await expect(history.getByRole('button', { name: 'Обновить историю' })).toBeEnabled()
+    if (deniedAt === 'ack') await page.screenshot({ path: info.outputPath('calls-denied.png'), scale: 'css' })
+  })
+}
+
+test('venue calls cannot accept a previous account call with the replacement session', async ({ page }) => {
+  await installFixture(page, { role: 'MANAGER' })
+  const writes: string[] = []
+  await page.route('**/api/venue/1/staff-calls**', route => {
+    if (route.request().method() === 'POST') {
+      writes.push(route.request().headers().authorization)
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
+    }
+    return route.fulfill({ json: { items: [activeCall(3)] } })
+  })
+  await openCalls(page)
+  await page.getByRole('button', { name: 'Принять', exact: true }).evaluate(button => {
+    const app = (window as any).Telegram.WebApp
+    const userId = app.initDataUnsafe.user.id + 1
+    app.initDataUnsafe.user = { id: userId }
+    app.initData = new URLSearchParams({ user: JSON.stringify({ id: userId }), hash: 'test' }).toString()
+    sessionStorage.setItem('hookah_session_token:' + location.host + ':user:' + userId,
+      JSON.stringify({ userId, token: 'replacement', expiresAtEpochSeconds: 4102444800 }))
+    sessionStorage.setItem('hookah_authenticated_session_actor', String(userId))
+    ;(button as HTMLButtonElement).click()
+  })
+  await expect(page.locator('[data-call-id]')).toHaveCount(0)
+  expect(writes).toEqual([])
+  await expect(page.getByText(/Аккаунт изменился/)).toBeVisible()
+})
+
+test('venue calls ignore a late ACK denial after a history reauthentication', async ({ page }) => {
+  await installFixture(page, { role: 'MANAGER' })
+  const ack = barrier()
+  let reads = 0
+  const denied = { status: 401, json: { error: { code: 'UNAUTHORIZED' } } }
+  await page.route('**/api/venue/1/staff-calls**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/ack')) {
+      await ack.wait
+      return route.fulfill(denied)
+    }
+    if (path.endsWith('/history')) {
+      if (++reads === 1) return route.fulfill(denied)
+      return route.fulfill({ json: { items: [] } })
+    }
+    return route.fulfill({ json: { items: [activeCall(3)] } })
+  })
+  await openCalls(page)
+  const refresh = page.locator('.venue-call-toolbar').getByRole('button', { name: 'Обновить' })
+  const started = page.waitForRequest('**/staff-calls/3/ack')
+  await page.getByRole('button', { name: 'Принять', exact: true }).click()
+  await started
+  let authorizations = 0
+  await page.route('**/api/auth/telegram', route => route.fulfill({ json: {
+    token: `fresh-${++authorizations}`, user: { telegramUserId: dashboard.userId }, expiresAtEpochSeconds: 4102444800
+  } }))
+  const history = page.locator('.venue-call-history')
+  await history.locator('summary').click()
+  await expect(history).toContainText('Обновите доступ')
+  await expect(page.locator('[data-call-id]')).toHaveCount(0)
+  await history.getByRole('button', { name: 'Обновить историю' }).click()
+  await expect(history).toContainText('за 7 дней нет')
+  expect(authorizations).toBe(1)
+  ack.release()
+  await expect(refresh).toBeEnabled()
+  const next = page.waitForRequest('**/staff-calls?limit=50')
+  await refresh.click()
+  expect((await next).headers().authorization).toBe('Bearer fresh-1')
+  expect(authorizations).toBe(1)
+})
+
+test('venue calls continue beyond 50 and keep the later page when accepting a call', async ({ page, browserName }, info) => {
+  await page.setViewportSize({ width: browserName === 'webkit' ? 390 : 360, height: 844 })
+  await installFixture(page, { role: 'MANAGER', dark: browserName === 'webkit' })
+  const items = Array.from({ length: 51 }, (_, index) => activeCall(51 - index))
+  const cursor = `${callTime}|2`
+  let accepted = false
+  await page.route('**/api/venue/1/staff-calls**', route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'POST') {
+      expect(url.pathname).toBe('/api/venue/1/staff-calls/1/ack')
+      expect(accepted).toBe(false)
+      accepted = true
+      items[50] = { ...items[50], status: 'ACK', statusLabel: 'В работе' }
+      return route.fulfill({ json: { applied: true, call: items[50] } })
+    }
+    expect(url.searchParams.get('limit')).toBe('50')
+    if (url.searchParams.has('before')) {
+      expect(url.searchParams.get('before')).toBe(cursor)
+      return route.fulfill({ json: { items: items.slice(50), nextCursor: null } })
+    }
+    return route.fulfill({ json: { items: items.slice(0, 50), nextCursor: cursor } })
+  })
+  await openCalls(page)
+  const rows = page.locator('[data-call-id]')
+  const next = page.getByRole('button', { name: 'Показать ещё вызовы', exact: true })
+  await expect(rows).toHaveCount(50)
+  await next.scrollIntoViewIfNeeded()
+  await expect(next).toBeInViewport()
+  await page.screenshot({ path: info.outputPath('calls-more.png'), scale: 'css' })
+  await next.click()
+  await expect(rows).toHaveCount(51)
+  await expect(next).toBeHidden()
+  const last = page.locator('[data-call-id="1"]')
+  await expect(last).toBeFocused()
+  await last.getByRole('button', { name: 'Принять' }).click()
+  await expect(last.getByRole('button', { name: 'Завершить вызов' })).toBeVisible()
+  await expect(rows).toHaveCount(51)
+  expect(await rows.evaluateAll(nodes => nodes.map(node => Number(node.getAttribute('data-call-id'))))).toEqual(items.map(item => item.id))
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+for (const stage of ['entry', 'venue'] as const) {
+  test(`venue launch ignores a late 401 from the previous account during ${stage}`, async ({ page }) => {
+    const userId = dashboard.userId + 1
+    await installFixture(page)
+    let checks = 0
+    await page.route('**/api/venue/me', async route => {
+      if (++checks === 1 && stage === 'venue') return route.fallback()
+      await page.evaluate(userId => {
+        const app = (window as any).Telegram.WebApp
+        app.initDataUnsafe.user = { id: userId }
+        app.initData = new URLSearchParams({ user: JSON.stringify({ id: userId }), hash: 'test' }).toString()
+        sessionStorage.setItem('hookah_session_token:' + location.host + ':user:' + userId,
+          JSON.stringify({ userId, token: 'replacement', expiresAtEpochSeconds: 4102444800 }))
+        sessionStorage.setItem('hookah_authenticated_session_actor', String(userId))
+      }, userId)
+      await route.fulfill({ status: 401, json: { error: { code: 'UNAUTHORIZED' } } })
+    })
+    await open(page)
+    await expect(page.getByText(stage === 'entry' ? /Не удалось проверить доступ или посещение/ : /Аккаунт изменился/)).toBeVisible()
+    await expect(page.getByRole('heading', { name: venueName, exact: true })).toHaveCount(0)
+    expect(await page.evaluate(() => sessionStorage.getItem('hookah_authenticated_session_actor'))).toBe(String(userId))
+    expect(await page.evaluate(id => JSON.parse(sessionStorage.getItem(
+      'hookah_session_token:' + location.host + ':user:' + id) ?? '{}').token, userId)).toBe('replacement')
+    expect(checks).toBe(stage === 'entry' ? 1 : 2)
   })
 }
 

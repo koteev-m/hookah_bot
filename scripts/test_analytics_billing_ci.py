@@ -192,6 +192,26 @@ class AnalyticsBillingCiTest(unittest.TestCase):
         self.assertIn('assertEquals(10010,', source)
         self.assertIn('PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase())', source)
 
+    def test_cumulative_route_suites_require_complete_passing_results(self):
+        for suffix, group, minimum in [
+            ('ai.VenueAssistantPostgresHttpTest', 'venue', 2),
+            ('miniapp.venue.BookingReminderSettingsHttpTest', 'venue', 2),
+            ('miniapp.venue.StaffCallFactsPostgresTest', 'venue', 2),
+            ('platform.PlatformPipelineTest', 'venue', 2),
+            ('promotions.PromotionRuleEngineTest', 'guest-telegram', 42),
+        ]:
+            with self.subTest(suite=suffix):
+                full = 'com.hookah.platform.backend.' + suffix
+                self.assertEqual(routes.route_group(full), group)
+                self.assertEqual(self.inventory['expected_classes'].count(full), 1)
+                self.assertEqual(self.inventory['required_minimums'][full], minimum)
+                if suffix.endswith('StaffCallFactsPostgresTest'):
+                    self.assertIn('active queue keeps tied calls beyond the first page when an earlier row leaves the queue',
+                                  self.inventory['required_test_names'][full])
+                self.scenario(lambda reports, marker, env: (reports / f'TEST-{full}.xml').unlink(), group=group)
+                self.scenario(self.edit(full, lambda suite: ET.SubElement(suite.find('testcase'), 'skipped')), group=group)
+                self.scenario(self.edit(full, lambda suite: suite.remove(suite.find('testcase'))), group=group)
+
     def test_split_payment_inventory_and_direct_browser_proof_are_required(self):
         prefix = 'com.hookah.platform.backend.miniapp.venue.accounting.'
         names = ['AccountingSplitPaymentH2Test', 'AccountingSplitPaymentPostgresTest',

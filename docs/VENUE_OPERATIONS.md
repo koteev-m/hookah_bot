@@ -822,6 +822,12 @@ Current vs target:
 - Staff-call lifecycle is CLOSED / staging smoke passed for `NEW` -> `ACK` -> `DONE` plus guest-visible terminal `CANCELLED`.
 - Guest staff-call status includes `NEW`, `ACK`, `DONE` and `CANCELLED` only for the current guest and current `tableSessionId`; `CANCELLED` uses copy `Вызов отменён`.
 - Venue active queue remains active-only `NEW` / `ACK`; `DONE` and `CANCELLED` are terminal history/status, not active work.
+- The active queue keeps the existing 24-hour window. «Показать ещё вызовы» passes the server's
+  `nextCursor` as `before` for the same venue, ordered by creation time and ID, newest first.
+  An exact `callId` opens independently of pagination. An access denial on the queue, history
+  or a command clears both lists and operator names. Late responses cannot repopulate them.
+  A change of Telegram account invalidates the open queue and history. An action from an
+  old card cannot use the replacement account's session.
 - `Вызовы персонала → История за 7 дней` reads `GET /api/venue/{venueId}/staff-calls/history`.
   The server checks current Owner/Manager membership and `ORDER_QUEUE_VIEW` for the selected venue.
   Staff retains the active queue and existing exact-call access. History responses are `private, no-store`

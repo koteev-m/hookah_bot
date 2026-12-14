@@ -19,10 +19,13 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.sql.SQLException
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.test.Test
@@ -31,6 +34,74 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class BookingReminderSettingsHttpTest {
+    @Test
+    fun `manager membership stays locked until the recent reminder read finishes`() =
+        testApplication {
+            val db = PostgresTestEnv.createDatabase()
+            val config = PostgresTestEnv.buildConfig(db)
+            environment { this.config = config }
+            application { module() }
+            val token = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(8).token
+
+            suspend fun read() =
+                client.get("/api/venue/101/booking-settings/reminders") {
+                    header(HttpHeaders.Authorization, "Bearer $token")
+                }
+
+            PostgresTestEnv.createDataSource(db).use { ds ->
+                val revoke = "DELETE FROM venue_members WHERE venue_id = 101 AND user_id = 8"
+                ds.connection.use { blocker ->
+                    blocker.createStatement().use { sql ->
+                        sql.executeUpdate("INSERT INTO users(telegram_user_id) VALUES (8)")
+                        sql.executeUpdate(
+                            "INSERT INTO venues(id,name,status,features) OVERRIDING SYSTEM VALUE " +
+                                "VALUES (101,'First','PUBLISHED','{}')",
+                        )
+                        sql.executeUpdate("INSERT INTO venue_members(venue_id,user_id,role) VALUES (101,8,'MANAGER')")
+                        assertEquals(HttpStatusCode.OK, read().status)
+                        blocker.autoCommit = false
+                        sql.execute("LOCK TABLE booking_reminders IN ACCESS EXCLUSIVE MODE")
+                        coroutineScope {
+                            val pending = async { read() }
+                            val revoked =
+                                try {
+                                    // Wait for this HTTP request to reach the history SELECT, not for a fixed delay.
+                                    withTimeout(10_000) {
+                                        val waiting =
+                                            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted " +
+                                                "AND relation = 'booking_reminders'::regclass " +
+                                                "AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+                                        while (!sql.executeQuery(waiting).use { it.next() && it.getBoolean(1) }) {
+                                            delay(10)
+                                        }
+                                    }
+                                    ds.connection.use { writer ->
+                                        writer.createStatement().use { update ->
+                                            update.execute("SET lock_timeout = '300ms'")
+                                            try {
+                                                update.executeUpdate(revoke) == 1
+                                            } catch (e: SQLException) {
+                                                assertEquals("55P03", e.sqlState)
+                                                false
+                                            } finally {
+                                                update.execute("RESET lock_timeout")
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    blocker.rollback()
+                                }
+                            assertEquals(HttpStatusCode.OK, pending.await().status)
+                            assertFalse(revoked, "Role was revoked before history was read")
+                        }
+                        blocker.autoCommit = true
+                        assertEquals(1, sql.executeUpdate(revoke))
+                        assertEquals(HttpStatusCode.Forbidden, read().status)
+                    }
+                }
+            }
+        }
+
     @Test
     fun `venue preferences are owner controlled scoped audited and independent from worker configuration`() =
         testApplication {

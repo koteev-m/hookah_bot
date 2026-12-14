@@ -334,6 +334,18 @@ class BookingReminderWorkerTest {
                 suspend fun states(id: Long) =
                     bookings.listReminderHistory(fixture.venueId, listOf(id)).getValue(id).map { it.status }
 
+                fun editPartySize(id: Long) {
+                    ds.connection.use { connection ->
+                        connection.prepareStatement(
+                            "UPDATE bookings SET party_size = 4, seating_revision = seating_revision + 1 " +
+                                "WHERE id = ? AND party_size = 2",
+                        ).use {
+                            it.setLong(1, id)
+                            assertEquals(1, it.executeUpdate())
+                        }
+                    }
+                }
+
                 val off = bookings.create(fixture.venueId, fixture.userId, start, 2, null, zone)
                 val missed = checkNotNull(bookings.updateByVenue(off.id, fixture.venueId, BookingStatus.CONFIRMED))
                 val initial = bookings.scheduleRemindersForBooking(off.id, start.minus(Duration.ofDays(2)), zone)
@@ -369,6 +381,7 @@ class BookingReminderWorkerTest {
                 ).processOnce()
                 assertEquals(listOf("CANCELED"), states(globallyOff))
                 val canceled = createQueued()
+                editPartySize(canceled)
                 assertEquals(listOf("QUEUED"), states(canceled))
                 bookings.cancelByGuest(canceled, fixture.venueId, fixture.userId)
                 sender.processOnce()
@@ -426,6 +439,7 @@ class BookingReminderWorkerTest {
                 }
                 assertEquals(0, bookings.scheduleRemindersForBooking(bookingId, now, zone).pendingCount)
                 assertEquals(listOf("QUEUED", "CANCELED"), states(bookingId))
+                editPartySize(bookingId)
                 coEvery { client.dispatchOutbox(fixture.userId, "sendMessage", any()) } returns
                     TelegramCallResult.Success(null)
                 sender.processOnce()
@@ -472,7 +486,9 @@ class BookingReminderWorkerTest {
                         fixture.userId,
                         "sendMessage",
                         match {
-                            it.toString().contains("br_cancel:$bookingId:$currentReminder")
+                            val text = it.jsonObject.getValue("text").jsonPrimitive.content
+                            "br_cancel:$bookingId:$currentReminder" in it.toString() &&
+                                "Гостей: 4" in text && "Гостей: 2" !in text
                         },
                     )
                 }

@@ -637,6 +637,7 @@ export type VenueStaffCallDto = CallTransitions & {
 
 export type VenueStaffCallsResponse = {
   items: VenueStaffCallDto[]
+  nextCursor?: string | null
 }
 
 export type VenueStaffCallHistoryItem = CallTransitions & {

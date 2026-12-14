@@ -44,6 +44,15 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
     root.replaceChildren(frame)
   }
 
+  const onVisitAccountChanged = () => {
+    dispose()
+    const card = el('section', { className: 'card' })
+    card.setAttribute('role', 'status')
+    append(card, el('h1', { text: 'Аккаунт изменился' }),
+      el('p', { text: 'Чтобы открыть свой профиль и проверить посещение, закройте и откройте Mini App заново в Telegram.' }))
+    root.replaceChildren(append(el('main', { className: 'container' }), card))
+  }
+
   const fail = (message: string, retryAccess = false) => {
     status.hidden = false
     status.setAttribute('role', 'status')
@@ -177,7 +186,7 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
       content.replaceChildren(choice)
       choice.appendChild(actions)
     } else if (selected === 'guest') {
-      disposeApp = mountGuestApp({ root: content })
+      disposeApp = mountGuestApp({ root: content, onVisitAccountChanged })
     } else if (selected === 'venue') {
       disposeApp = mountVenueApp({
         root: content, backendUrl,
@@ -190,7 +199,8 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
   }
   if (directGuest) {
     // Legacy Guest links open without waiting for optional work access checks.
-    disposeApp = mountGuestApp({ root })
+    disposeApp = mountGuestApp({ root, onVisitAccountChanged })
+    if (disposed) return dispose
     let checked = false
     unsubscribe = subscribe(snapshot => {
       if (!checked && snapshot.tableSessionActive) {
@@ -201,10 +211,12 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
   } else {
     void start()
   }
-  return () => {
+  function dispose() {
+    if (disposed) return
     disposed = true
     controller.abort()
     unsubscribe?.()
     disposeApp?.()
   }
+  return dispose
 }
