@@ -6264,6 +6264,16 @@ class GuestOrderRoutesTest {
             val activePath =
                 "/api/guest/order/active?tableToken=$tableToken&tableSessionId=$tableSessionId&tabId=$sharedTabId"
             val beforeDenied = persistenceSnapshot(jdbcUrl)
+
+            suspend fun extensionOptions() =
+                client.get(
+                    "/api/guest/table/extension-options?tableToken=$tableToken" +
+                        "&tableSessionId=$tableSessionId&tabId=$sharedTabId",
+                ) {
+                    headers { append(HttpHeaders.Authorization, "Bearer $guestAToken") }
+                }
+
+            assertEquals(HttpStatusCode.Forbidden, extensionOptions().status)
             val denied =
                 client.get(activePath) {
                     headers { append(HttpHeaders.Authorization, "Bearer $guestAToken") }
@@ -6351,6 +6361,7 @@ class GuestOrderRoutesTest {
                     headers { append(HttpHeaders.Authorization, "Bearer $guestAToken") }
                 }
             assertEquals(HttpStatusCode.OK, afterReentry.status)
+            assertEquals(HttpStatusCode.OK, extensionOptions().status)
             val order = json.decodeFromString(ActiveOrderResponse.serializer(), afterReentry.bodyAsText()).order
             assertEquals(itemId, assertNotNull(order).batches.single().items.single().itemId)
             assertEquals(listOf("Later charge"), order.serviceCharges.map { it.label })

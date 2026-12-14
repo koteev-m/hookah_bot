@@ -23,6 +23,7 @@ import com.hookah.platform.backend.api.ServiceSuspendedException
 import com.hookah.platform.backend.api.SubscriptionBlockedException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
+import com.hookah.platform.backend.miniapp.guest.db.GUEST_TAB_VISIBILITY
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionRepository
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
@@ -623,7 +624,7 @@ class OrdersRepository(
                           FROM tab_member tm JOIN tab t ON t.id=tm.tab_id
                           WHERE tm.tab_id = ob.tab_id
                             AND tm.user_id = ?
-                            AND t.type IN ('PERSONAL','SHARED')
+                            AND t.status = 'ACTIVE' AND $GUEST_TAB_VISIBILITY
                       )
                   )
                 LIMIT 1
@@ -2037,9 +2038,9 @@ class OrdersRepository(
              AND t.venue_id = ts.venue_id
              AND t.table_session_id = ts.id
              AND t.status = 'ACTIVE'
-             AND t.type IN ('PERSONAL','SHARED')
             JOIN tab_member tm
               ON tm.tab_id = t.id
+             AND $GUEST_TAB_VISIBILITY
              AND tm.user_id = ?
              AND tm.role IN ('OWNER', 'MEMBER')
             WHERE ts.id = ?

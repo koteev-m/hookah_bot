@@ -69,7 +69,9 @@ placements remain outside these tasks.
   Existing create/delete audits remain intact.
 - Bot Guest menu shows the same manual selection with ordinary `bot_menu_item:categoryId:itemId`
   callbacks. Guest Mini App item handlers are rebound once by menu rendering, including category
-  and picker Back, refresh and venue changes. Category pages show short descriptions; item selection shows full text. No parse mode
+  and picker Back, refresh and venue changes. Tapping the card or photo opens full details.
+  «Добавить» adds an ordinary item directly even when it has a description. «Выбрать» opens
+  the required option picker. No parse mode
   is used; menu messages are capped below Telegram's 4096 UTF-16-unit budget without splitting
   surrogate pairs. No new Telegram authoring dialog or ordering state is introduced.
 - Prices/options/stop-list validation, cart idempotency/stale confirmation, promotions/gifts/repeat,

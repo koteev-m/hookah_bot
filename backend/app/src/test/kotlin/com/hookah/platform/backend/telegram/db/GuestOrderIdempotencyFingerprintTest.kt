@@ -96,7 +96,7 @@ class GuestOrderIdempotencyFingerprintTest {
 
     @Test
     fun `business payload and authoritative actor or tab changes fail closed`() {
-        val fixture = fixture()
+        val fixture = fixture(sharedPrimary = true)
         val key = "fingerprint-mismatch"
         val originalItems = fixture.orderItems()
         fixture.submit(key, originalItems, comment = "serve now")
@@ -153,7 +153,7 @@ class GuestOrderIdempotencyFingerprintTest {
 
     @Test
     fun `multiple legacy actor rows for one session key are unverifiable without writes`() {
-        val fixture = fixture()
+        val fixture = fixture(sharedPrimary = true)
         val key = "fingerprint-legacy-logical-duplicate"
         val temporarySecondKey = "fingerprint-legacy-logical-duplicate-second"
         val items = fixture.orderItems()
@@ -334,7 +334,10 @@ class GuestOrderIdempotencyFingerprintTest {
         assertEquals(committedCounts, fixture.businessCounts())
     }
 
-    private fun fixture(withGiftDecisionService: Boolean = false): Fixture {
+    private fun fixture(
+        withGiftDecisionService: Boolean = false,
+        sharedPrimary: Boolean = false,
+    ): Fixture {
         val jdbcUrl = migratedJdbcUrl()
         val dataSource = dataSource(jdbcUrl)
         val repository =
@@ -348,6 +351,7 @@ class GuestOrderIdempotencyFingerprintTest {
                     },
             )
         return seedFixture(
+            sharedPrimary = sharedPrimary,
             dataSource = dataSource,
             repository = repository,
         )
@@ -373,6 +377,7 @@ class GuestOrderIdempotencyFingerprintTest {
         }
 
     private fun seedFixture(
+        sharedPrimary: Boolean,
         dataSource: JdbcDataSource,
         repository: OrdersRepository,
     ): Fixture =
@@ -400,11 +405,13 @@ class GuestOrderIdempotencyFingerprintTest {
                     )
                 val primaryTableId = connection.seedTable(venueId, 1)
                 val primarySessionId = connection.seedSession(venueId, primaryTableId)
-                val primaryTabId = connection.seedTab(venueId, primarySessionId, "PERSONAL", ACTOR_ONE)
-                connection.seedTabMember(primaryTabId, ACTOR_ONE, "OWNER")
-                connection.seedTabMember(primaryTabId, ACTOR_TWO, "MEMBER")
-                val alternateTabId = connection.seedTab(venueId, primarySessionId, "SHARED", ACTOR_ONE)
-                connection.seedTabMember(alternateTabId, ACTOR_ONE, "OWNER")
+                val personalTabId = connection.seedTab(venueId, primarySessionId, "PERSONAL", ACTOR_ONE)
+                connection.seedTabMember(personalTabId, ACTOR_ONE, "OWNER")
+                val sharedTabId = connection.seedTab(venueId, primarySessionId, "SHARED", ACTOR_ONE)
+                connection.seedTabMember(sharedTabId, ACTOR_ONE, "OWNER")
+                connection.seedTabMember(sharedTabId, ACTOR_TWO, "MEMBER")
+                val primaryTabId = if (sharedPrimary) sharedTabId else personalTabId
+                val alternateTabId = if (sharedPrimary) personalTabId else sharedTabId
 
                 val secondaryTableId = connection.seedTable(venueId, 2)
                 val secondarySessionId = connection.seedSession(venueId, secondaryTableId)

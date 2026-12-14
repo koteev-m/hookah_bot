@@ -379,7 +379,11 @@ export async function refresh(options?: {
     tableTokenStatus === 'missing' &&
     currentSnapshot.status === 'resolved' &&
     Boolean(currentSnapshot.tableToken)
-  const nextToken = options?.scannedToken ?? (tableTokenStatus === 'valid' && tableToken ? tableToken : hasResolvedSnapshotToken ? currentSnapshot.tableToken : null)
+  // Resume verifies the visit currently on screen, even after scanning a different QR.
+  const verifying = options?.verifyOnly && !entry && !forceResolveSession &&
+    currentSnapshot.status === 'resolved' && currentSnapshot.orderAllowed && currentSnapshot.tableSessionId &&
+    currentSnapshot.tableToken && validGeneration(currentSnapshot.visitGeneration) ? currentSnapshot : null
+  const nextToken = verifying?.tableToken ?? options?.scannedToken ?? (tableTokenStatus === 'valid' && tableToken ? tableToken : hasResolvedSnapshotToken ? currentSnapshot.tableToken : null)
   const contextTableSessionId =
     tableTokenStatus === 'valid' && tableToken ? tableSessionId : hasResolvedSnapshotToken ? currentSnapshot.tableSessionId : null
   if (!nextToken) {
@@ -405,7 +409,7 @@ export async function refresh(options?: {
   }
   const controller = new AbortController()
   activeController = controller
-  if (!isScan) {
+  if (!isScan && !verifying) {
     updateSnapshot(buildEmptySnapshot('resolving', nextToken))
   } else if (currentSnapshot.status === 'resolving') {
     updateSnapshot(stableSnapshot)
@@ -415,7 +419,7 @@ export async function refresh(options?: {
 
   const backendUrl = getBackendBaseUrl()
   const deps = buildApiDeps()
-  const sessionId = forceResolveSession ? null : contextTableSessionId ?? currentSessionId ?? storedSessionId
+  const sessionId = forceResolveSession ? null : verifying?.tableSessionId ?? contextTableSessionId ?? currentSessionId ?? storedSessionId
   const retrySession = isScan ? options?.retrySessionId : undefined
   const selection = options?.selection ?? (entry ? continuedSelection(entry.intent) : isScan ? startTableSelection() : null)
   const live = () => !controller.signal.aborted && requestId === requestCounter && actor === getTelegramContext().telegramUserId
@@ -541,7 +545,10 @@ export async function refresh(options?: {
     }
     if (entry) clearPendingLaunch()
     if (result.data.tableSessionActive && result.data.available) {
-      const needsChoice = await cartRequiresTabChoice(nextToken, result.data.tableSessionId, result.data.visitGeneration ?? undefined)
+      // A new draft in this WebView is not an orphaned draft restored without its bill.
+      const sameVisit = verifying?.tableSessionId === result.data.tableSessionId &&
+        verifying?.visitGeneration === result.data.visitGeneration
+      const needsChoice = !sameVisit && await cartRequiresTabChoice(nextToken, result.data.tableSessionId, result.data.visitGeneration ?? undefined)
       if (!live() || knownEnded(resolveTableSessionStorageKey(), visitPointer(nextToken, result.data.tableSessionId, result.data.visitGeneration))) return selectionFailure('superseded')
       bindGuestTabParticipation(result.data.tableSessionId, result.data.visitGeneration!)
       if (needsChoice) {

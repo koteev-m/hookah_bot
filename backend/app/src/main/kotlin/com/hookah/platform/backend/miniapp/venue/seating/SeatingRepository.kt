@@ -4,6 +4,7 @@ import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
+import com.hookah.platform.backend.miniapp.guest.db.pendingQrWork
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +95,7 @@ class SeatingRepository(
                         },
                     reason =
                         if (reconciliation) {
-                            "Требует сверки: найден прежний сеанс или активный заказ."
+                            "Требует сверки. Проверьте посещение, заказы и вызовы стола."
                         } else if (overdue) {
                             "Согласованное время прошло. Подтвердите освобождение или продлите визит."
                         } else if (seat == null && preparing != null) {
@@ -1263,7 +1264,7 @@ class SeatingRepository(
                 allowOpenEnd = true,
                 preserveOpenEnd = end == null,
             )
-        availabilityReason(c, venue, target, interval, seat.bookingId, seat.id)?.let(::conflict)
+        availabilityReason(c, venue, target, interval, seat.bookingId)?.let(::conflict)
         // Locks follow table -> session -> tab -> order; closed financial snapshots are never rewritten.
         lockSeatingContext(c, seat.tableSessionId)
         c.rows(
@@ -1589,10 +1590,12 @@ class SeatingRepository(
     ): Boolean =
         c.rows(
             """
-            SELECT COUNT(*) FROM table_sessions s WHERE s.table_id = ? AND NOT EXISTS (SELECT 1 FROM
-            table_seatings x WHERE x.table_session_id = s.id) AND ((s.status = 'ACTIVE' AND s.ended_at IS NULL
-            AND s.expires_at > ?) OR EXISTS (SELECT 1 FROM orders o WHERE o.table_session_id = s.id AND o.status
-            = 'ACTIVE'))
+            SELECT COUNT(*) FROM table_sessions s WHERE s.table_id = ?
+            AND NOT EXISTS (SELECT 1 FROM table_seatings x WHERE x.table_session_id = s.id)
+            AND (
+                (s.status = 'ACTIVE' AND s.ended_at IS NULL AND (s.expires_at > ? OR ($pendingQrWork)))
+                OR EXISTS (SELECT 1 FROM orders o WHERE o.table_session_id = s.id AND o.status = 'ACTIVE')
+            )
             """.trimIndent(),
             table, clock.instant(),
         ) {

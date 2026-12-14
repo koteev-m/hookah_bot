@@ -211,6 +211,13 @@ A staff order belongs to a verified operational visit. Guest checkout uses a ver
   rejoin advances it to the consumed exit event ID. Bot and Mini App take the same session lock
   and commit consumption and generation together. Resolve and restore return this value only
   for an authorized active participation. Reads leave the generation and expiry unchanged.
+- Ordinary QR expiry uses the shared session deadline (default two hours, cleanup every
+  minute unless configured otherwise). Activity by another participant can move that deadline.
+  A still-valid personal membership, explicit shared membership or actor-bound Bot visit
+  can restore an empty visit. Expiry blocks guest access even before the cleanup tick.
+  Cleanup skips live seating, active orders, NEW/ACK calls and unpaid split settlements.
+  It neither pays bills nor closes shifts. A session retained for reconciliation does not
+  grant guest access beyond its expiry.
 - A Mini App exit sends `expectedVisitGeneration`. The server checks it under the session lock
   before changing the visit or its bills. A stale exit returns HTTP 409
   (`VISIT_GENERATION_CHANGED`). A repeated end for the same generation keeps its first exit event.
@@ -301,6 +308,10 @@ Incomplete writes from an older Mini App return HTTP 428 before mutation. Read a
   A prepared checkout retains its original bill, contents and key until the server resolves it.
   The account disclosure gives access to switching, shared bill creation and joining. The cart
   shows the server preview with options and discounts and waits for a valid total before sending.
+  On resume an unchanged visit keeps the open form and draft while rechecking membership.
+  «Текущий заказ» starts on the selected bill. Switching the view shows only its accepted
+  lines and total and addresses payment requests to that bill. It leaves the cart destination
+  and unsent items unchanged. The Bot fallback is under checkout help.
   The Mini App clears the visit only after the server confirms the exit. On refusal, the guest checks the current table in the Bot menu before ending a visit there.
   After a lost SDK rejoin response, the guest can explicitly retry. The Mini App first verifies
   the original physical session read-only, including after a reload in the same WebView. That response can supply a fresh challenge for the
@@ -625,6 +636,27 @@ HTTP-операций указывается отдельно от соглас�
 новый preview с тем же контекстом и поколением участия.
 
 HTTP-стык для HT2:
+
+- При явном QR-входе обычного гостя `GET /api/guest/table/resolve?tableToken=…&resolveMode=create`
+  создаёт или находит личный счёт в той же транзакции. При восстановлении и опросе
+  используйте `/table/restore` и точный `/table/resolve` с `tableSessionId` и
+  `verifyOnly=true`. Повторный `create` означает новый явный вход и продлевает TTL.
+  Для подтверждённого входа из Bot без личного счёта предусмотрен
+  `POST /api/guest/tabs/personal` с `tableSessionId` и `expectedVisitGeneration`.
+  Не создавайте счёт при фоновом чтении.
+- Источник выбора — `GET /api/guest/tabs?table_session_id=…`. Для новой корзины
+  без явного выбора берите свой `ACTIVE PERSONAL` текущей сессии с
+  `canAddItems != false` (отсутствующее поле означает `true`). Не используйте
+  первый элемент списка или `restore.context.tabId` как согласие на общий счёт.
+  Если ранее выбранный счёт недоступен или цель старого черновика неоднозначна,
+  оставьте позиции и запросите явный выбор. Оба запроса `POST /api/guest/order/preview`
+  и `/api/guest/order/add-batch` требуют точных `tableToken, tableSessionId, tabId,
+  expectedVisitGeneration`. Смена цели отменяет прежний preview.
+- `GET /api/guest/order/active?tableToken=…&tableSessionId=…&tabId=…` возвращает
+  состав и суммы только запрошенного счёта. Разные счета могут вернуть один
+  `orderId`. Сопоставляйте ответ и заголовок по сессии и `tabId`, подпись берите
+  из доступных счетов. Сбрасывайте старую проекцию при смене аккаунта, поколения
+  или счёта. Не складывайте суммы отправок из рабочей очереди.
 
 - `GET /api/venue/visits/{visitId}/tabs?venueId=…` возвращает `{tabs}`.
   `POST` на тот же путь принимает `{requestId, label?}`, создаёт

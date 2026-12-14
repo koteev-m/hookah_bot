@@ -2,7 +2,7 @@ import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { guestGetActiveOrder, guestGetTabs, guestRequestBill } from '../shared/api/guestApi'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
-import type { ActiveOrderDto, BillPaymentMethod, OrderBatchDto } from '../shared/api/guestDtos'
+import type { ActiveOrderDto, BillPaymentMethod, GuestTabDto, OrderBatchDto } from '../shared/api/guestDtos'
 import { getItemMeta } from '../shared/state/itemCache'
 import { chooseGuestTab } from '../shared/state/guestTabSelection'
 import { getTableContext, subscribe as subscribeTable } from '../shared/state/tableContext'
@@ -148,7 +148,7 @@ function formatRefreshTime(date: Date): string {
 
 function buildOrderDom(root: HTMLDivElement): OrderRefs {
   const wrapper = el('div', { className: 'order-screen' })
-  const header = el('div', { className: 'card' }) as HTMLDivElement
+  const header = el('div', { className: 'card order-summary' }) as HTMLDivElement
   header.hidden = true
   const title = el('h3', { text: 'Мой заказ' })
   const statusValue = el('p', { className: 'order-status', text: '' })
@@ -183,7 +183,7 @@ function buildOrderDom(root: HTMLDivElement): OrderRefs {
 
   const content = el('div', { className: 'order-content' })
 
-  append(wrapper, header, refreshPanel, message, error, content)
+  append(wrapper, header, message, error, content, refreshPanel)
   root.replaceChildren(wrapper)
 
   return {
@@ -239,7 +239,7 @@ function renderDiscountBreakdown(container: HTMLElement, order: ActiveOrderDto) 
 
 function renderOrderBill(container: HTMLElement, order: ActiveOrderDto) {
   const bill = el('div', { className: 'card venue-order-bill' })
-  bill.appendChild(el('h3', { text: 'Итого по заказу' }))
+  bill.appendChild(el('h3', { text: 'Итого по счёту' }))
   const serviceCharges = order.serviceCharges ?? []
   const hasDiscounts =
     order.manualDiscountTotalMinor > 0 ||
@@ -351,7 +351,9 @@ function renderBillRequestChooser(
   isSubmitting: boolean,
   onChoose: (method: BillPaymentMethod) => void
 ) {
+  if (container.firstElementChild?.getAttribute('aria-busy') === String(isSubmitting)) return
   const panel = el('div', { className: 'order-bill-request' })
+  panel.setAttribute('aria-busy', String(isSubmitting))
   panel.appendChild(el('h4', { text: 'Как будете оплачивать?' }))
   const actions = el('div', { className: 'button-row order-actions' })
   const methods: BillPaymentMethod[] = ['CARD', 'CASH', 'UNKNOWN']
@@ -368,7 +370,7 @@ function renderBillRequestChooser(
   if (isSubmitting) {
     panel.appendChild(el('p', { className: 'order-empty', text: 'Отправляем запрос…' }))
   }
-  container.appendChild(panel)
+  container.replaceChildren(panel)
 }
 
 export function renderOrderScreen(options: OrderScreenOptions) {
@@ -376,6 +378,17 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   if (!root) return () => undefined
 
   const refs = buildOrderDom(root)
+  // Viewing another account must never retarget a draft or a subsequent send.
+  const picker = el('label', { className: 'card order-accounts' })
+  const select = document.createElement('select')
+  select.className = 'staff-select'
+  select.setAttribute('aria-label', 'Счёт для просмотра')
+  append(picker, el('strong', { text: 'Счёт для просмотра' }), select,
+    el('span', { className: 'order-status', text: 'Выбор здесь не меняет счёт в корзине.' }))
+  picker.hidden = true
+  refs.header.before(picker)
+  let viewTabId: number | null = null
+  let pickerSignature = ''
   let disposed = false
   let tableSnapshot = getTableContext()
   let orderAbort: AbortController | null = null
@@ -453,7 +466,11 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     refs.hint.hidden = !hintText
     const tableScope = getTableScope()
     const blocked = Boolean(hintText) || !tableScope
-    refs.refreshButton.disabled = blocked || inFlight
+    select.disabled = billRequestInFlight
+    refs.billChoiceSlot.querySelectorAll('button').forEach(button => {
+      button.disabled = inFlight || billRequestInFlight
+    })
+    refs.refreshButton.disabled = blocked || inFlight || billRequestInFlight
     refs.addButton.disabled = blocked
     refs.billButton.disabled =
       blocked || inFlight || billRequestInFlight || !currentOrder || isClosedOrderStatus(currentOrder.status)
@@ -463,11 +480,11 @@ export function renderOrderScreen(options: OrderScreenOptions) {
 
   const renderState = () => {
     refs.content.replaceChildren()
-    refs.billChoiceSlot.replaceChildren()
+    if (!billChoiceVisible || !currentOrder) refs.billChoiceSlot.replaceChildren()
     updateHint()
     hideError()
     refs.header.hidden = !currentOrder
-    if (inFlight) {
+    if (inFlight && !lastSuccessfulRefreshAt) {
       refs.content.appendChild(el('p', { className: 'order-empty', text: 'Загрузка заказа…' }))
       return
     }
@@ -492,8 +509,9 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     refs.billButton.hidden = false
     refs.title.textContent = currentOrder.displayNumber ? `Заказ №${currentOrder.displayNumber}` : 'Мой заказ'
     refs.statusValue.textContent = `Статус: ${orderStatusLabel(resolveGuestOrderStatus(currentOrder))}`
+    refs.accountValue.hidden = !picker.hidden
     refs.accountValue.textContent = currentAccountLabel ? `Счёт: ${currentAccountLabel}` : ''
-    refs.scopeValue.textContent = currentAccountType?.toUpperCase() === 'SHARED' ? 'Показан только этот счёт.' : ''
+    refs.scopeValue.textContent = picker.hidden && currentAccountType === 'SHARED' ? 'Показан только этот счёт.' : ''
     if (billChoiceVisible && !isClosedOrderStatus(currentOrder.status)) {
       renderBillRequestChooser(refs.billChoiceSlot, billRequestInFlight, (method) => void requestBill(method))
     }
@@ -510,7 +528,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   }
 
   const requestBill = async (paymentMethod: BillPaymentMethod) => {
-    if (billRequestInFlight) {
+    if (billRequestInFlight || inFlight) {
       return
     }
     const tableScope = getTableScope()
@@ -546,6 +564,10 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     billAbort = null
     billRequestInFlight = false
     if (!result.ok) {
+      if ([401, 403, 404].includes(result.error.status)) {
+        clearOrder()
+        syncPicker([], null)
+      }
       renderState()
       showError(result.error)
       return
@@ -555,164 +577,127 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     renderState()
   }
 
-  const loadOrder = async () => {
-    if (inFlight) {
-      return
-    }
-    const tableScope = getTableScope()
-    if (!tableScope) {
-      if (orderAbort) {
-        orderAbort.abort()
-        orderAbort = null
+  const syncPicker = (tabs: GuestTabDto[], selected: GuestTabDto | null) => {
+    const labels = tabs.map(tab => [String(tab.id), formatGuestTabLabel(tab, tabs)])
+    const signature = JSON.stringify([labels, !selected])
+    if (signature !== pickerSignature) {
+      pickerSignature = signature
+      select.replaceChildren(...labels.map(([id, name]) => new Option(name, id)))
+      if (!selected) {
+        const placeholder = new Option('Выберите счёт', '')
+        placeholder.disabled = true
+        select.prepend(placeholder)
       }
-      currentOrder = null
-      currentAccountLabel = null
-      currentAccountType = null
-      lastError = null
-      inFlight = false
-      emptyStateReason = 'none'
-      lastSuccessfulRefreshAt = null
-      refs.statusValue.textContent = 'Статус: —'
-      refs.title.textContent = 'Мой заказ'
-      renderState()
-      return
     }
-    if (orderAbort) {
-      orderAbort.abort()
-    }
+    picker.hidden = !tabs.length || (tabs.length === 1 && Boolean(selected))
+    const value = selected ? String(selected.id) : ''
+    if (select.value !== value) select.value = value
+  }
+
+  const cancelRead = () => {
+    orderAbort?.abort()
+    orderAbort = null
+    inFlight = false
+  }
+
+  const clearOrder = () => {
+    // A late 200 must not restore the bill after its payment request was denied.
+    cancelRead()
+    billAbort?.abort()
+    billAbort = null
+    billRequestInFlight = false
+    currentOrder = null
+    currentAccountLabel = null
+    currentAccountType = null
+    billChoiceVisible = false
+    hadLoadedOrder = false
+    lastError = null
+    emptyStateReason = 'none'
+    lastSuccessfulRefreshAt = null
+    refs.statusValue.textContent = 'Статус: —'
+    refs.title.textContent = 'Мой заказ'
+    refs.accountValue.textContent = ''
+    refs.scopeValue.textContent = ''
+    setMessage(null)
+  }
+
+  const loadOrder = async () => {
+    const tableScope = getTableScope()
+    if (!tableScope || inFlight || disposed) return
     const controller = new AbortController()
     orderAbort = controller
     inFlight = true
-    lastError = null
-    setMessage(null)
-    renderState()
+    const refreshing = lastSuccessfulRefreshAt !== null
+    if (refreshing) updateHint()
+    else renderState()
 
+    // A scope change cancels both requests synchronously in updateTableSnapshot.
+    const stale = () => disposed || orderAbort !== controller || controller.signal.aborted
+    const finish = () => {
+      inFlight = false
+      orderAbort = null
+    }
+    const failed = (error: ApiErrorInfo) => {
+      finish()
+      clearOrder()
+      syncPicker([], null)
+      lastError = error
+      renderState()
+    }
     const deps = buildApiDeps(isDebug)
     const tabsResult = await guestGetTabs(backendUrl, tableScope.tableSessionId, deps, controller.signal)
-    if (disposed || orderAbort !== controller) {
-      return
-    }
-    if (controller.signal.aborted) {
-      inFlight = false
-      orderAbort = null
-      renderState()
-      return
-    }
-    const currentScope = getTableScope()
-    if (
-      !currentScope ||
-      currentScope.expectedVisitGeneration !== tableScope.expectedVisitGeneration ||
-      currentScope.tableToken !== tableScope.tableToken ||
-      currentScope.tableSessionId !== tableScope.tableSessionId
-    ) {
-      inFlight = false
-      orderAbort = null
-      currentOrder = null
-      currentAccountLabel = null
-      currentAccountType = null
-      lastError = null
-      emptyStateReason = 'none'
-      refs.statusValue.textContent = 'Статус: —'
-      refs.title.textContent = 'Мой заказ'
-      renderState()
-      return
-    }
-    if (!tabsResult.ok) {
-      lastError = tabsResult.error
-      currentOrder = null
-      currentAccountLabel = null
-      currentAccountType = null
-      inFlight = false
-      orderAbort = null
-      emptyStateReason = 'none'
-      refs.statusValue.textContent = 'Статус: —'
-      refs.title.textContent = 'Мой заказ'
-      renderState()
-      return
-    }
-    const selectedTab = chooseGuestTab(tabsResult.data.tabs, tableScope.tableSessionId)
-    if (!selectedTab) {
-      inFlight = false
-      orderAbort = null
-      currentOrder = null
-      currentAccountLabel = null
-      currentAccountType = null
-      lastError = null
-      emptyStateReason = 'none'
-      refs.statusValue.textContent = 'Статус: —'
-      refs.title.textContent = 'Мой заказ'
-      setMessage('Не удалось определить счёт для заказа. Откройте корзину и выберите счёт.')
-      renderState()
-      return
-    }
-    currentAccountLabel = formatGuestTabLabel(selectedTab, tabsResult.data.tabs)
-    currentAccountType = selectedTab.type
+    if (stale()) return
+    if (!tabsResult.ok) return failed(tabsResult.error)
 
+    const tabs = tabsResult.data.tabs.filter(tab =>
+      tab.status === 'ACTIVE' && tab.tableSessionId === tableScope.tableSessionId &&
+      Number.isSafeInteger(tab.id) && tab.id > 0 && (tab.type === 'PERSONAL' || tab.type === 'SHARED'))
+    const selectedTab = viewTabId === null ? chooseGuestTab(tabs, tableScope.tableSessionId)
+      : tabs.find(tab => tab.id === viewTabId) ?? null
+    const wasHidden = picker.hidden
+    syncPicker(tabs, selectedTab)
+    if (!selectedTab) {
+      finish()
+      clearOrder()
+      setMessage(tabs.length ? 'Выберите доступный счёт для просмотра.' : 'Нет доступных счетов для просмотра.', 'info')
+      renderState()
+      return
+    }
+    viewTabId = selectedTab.id
     const result = await guestGetActiveOrder(
-      backendUrl,
-      tableScope.tableToken,
-      tableScope.tableSessionId,
-      selectedTab.id,
-      deps,
-      controller.signal
+      backendUrl, tableScope.tableToken, tableScope.tableSessionId, selectedTab.id, deps, controller.signal
     )
-    if (disposed || orderAbort !== controller) {
-      return
-    }
-    if (controller.signal.aborted) {
-      inFlight = false
-      orderAbort = null
-      renderState()
-      return
-    }
-    const afterLoadScope = getTableScope()
-    if (
-      !afterLoadScope ||
-      afterLoadScope.expectedVisitGeneration !== tableScope.expectedVisitGeneration ||
-      afterLoadScope.tableToken !== tableScope.tableToken ||
-      afterLoadScope.tableSessionId !== tableScope.tableSessionId
-    ) {
-      inFlight = false
-      orderAbort = null
-      currentOrder = null
-      currentAccountLabel = null
-      currentAccountType = null
-      lastError = null
-      emptyStateReason = 'none'
-      refs.statusValue.textContent = 'Статус: —'
-      refs.title.textContent = 'Мой заказ'
-      renderState()
-      return
-    }
-    inFlight = false
-    orderAbort = null
-    if (!result.ok) {
-      lastError = result.error
-      currentOrder = null
-      currentAccountLabel = null
-      currentAccountType = null
-      emptyStateReason = 'none'
-      refs.statusValue.textContent = 'Статус: —'
-      renderState()
-      return
-    }
+    if (stale()) return
+    if (!result.ok) return failed(result.error)
+    finish()
 
     const activeOrder = result.data.order
-    if (
-      activeOrder &&
-      (activeOrder.tableSessionId !== tableScope.tableSessionId || activeOrder.tabId !== selectedTab.id)
-    ) {
-      currentOrder = null
-      currentAccountLabel = null
-      currentAccountType = null
-      lastError = null
-      emptyStateReason = 'none'
-      refs.statusValue.textContent = 'Статус: —'
+    if (activeOrder && (activeOrder.tableSessionId !== tableScope.tableSessionId ||
+        activeOrder.tabId !== selectedTab.id || activeOrder.tableId !== tableSnapshot.tableId ||
+        activeOrder.venueId !== tableSnapshot.venueId)) {
+      clearOrder()
       setMessage('Заказ относится к другому счёту. Обновите Mini App и попробуйте снова.')
       renderState()
       return
     }
 
+    const label = formatGuestTabLabel(selectedTab, tabs)
+    lastSuccessfulRefreshAt = new Date()
+    lastError = null
+    if (refreshing && wasHidden === picker.hidden && currentAccountLabel === label &&
+        currentAccountType === selectedTab.type && JSON.stringify(currentOrder) === JSON.stringify(activeOrder)) {
+      updateHint()
+      return
+    }
+    if (currentOrder?.orderId !== activeOrder?.orderId || !activeOrder || isClosedOrderStatus(activeOrder.status)) {
+      billAbort?.abort()
+      billAbort = null
+      billRequestInFlight = false
+      billChoiceVisible = false
+      setMessage(null)
+    }
+    currentAccountLabel = label
+    currentAccountType = selectedTab.type
     currentOrder = activeOrder
     if (activeOrder) {
       hadLoadedOrder = true
@@ -720,11 +705,6 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     } else {
       emptyStateReason = hadLoadedOrder ? 'closed' : 'none'
     }
-    lastSuccessfulRefreshAt = new Date()
-    lastError = null
-    refs.statusValue.textContent = currentOrder
-      ? `Статус: ${orderStatusLabel(resolveGuestOrderStatus(currentOrder))}`
-      : 'Статус: —'
     renderState()
   }
 
@@ -736,7 +716,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       return
     }
     pollTimer = window.setInterval(() => {
-      if (!getTableScope() || inFlight || orderAbort) {
+      if (!getTableScope() || inFlight || billRequestInFlight || orderAbort) {
         return
       }
       void loadOrder()
@@ -759,47 +739,33 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   }
 
   const updateTableSnapshot = (snapshot: typeof tableSnapshot) => {
-    const prevScope = getTableScope()
+    const previous = getTableScope()
+    const changed = snapshot !== tableSnapshot
     tableSnapshot = snapshot
-    updateHint()
-    const nextScope = getTableScope()
-    if (
-      nextScope &&
-      (!prevScope ||
-        nextScope.expectedVisitGeneration !== prevScope.expectedVisitGeneration ||
-      nextScope.tableToken !== prevScope.tableToken ||
-        nextScope.tableSessionId !== prevScope.tableSessionId)
-    ) {
-      if (prevScope?.expectedVisitGeneration !== nextScope.expectedVisitGeneration || prevScope?.tableSessionId !== nextScope.tableSessionId) {
-        currentOrder = null
-        billChoiceVisible = false
-        renderState()
-      }
-      void loadOrder()
-    }
-    if (!nextScope) {
-      stopPolling()
-      if (orderAbort) {
-        orderAbort.abort()
-        orderAbort = null
-      }
-      inFlight = false
-      currentOrder = null
-      currentAccountLabel = null
-      currentAccountType = null
-      lastError = null
-      emptyStateReason = 'none'
-      lastSuccessfulRefreshAt = null
-      refs.statusValue.textContent = 'Статус: —'
-      refs.title.textContent = 'Мой заказ'
+    const next = getTableScope()
+    syncPolling()
+    if (!next || previous?.expectedVisitGeneration !== next.expectedVisitGeneration ||
+        previous.tableToken !== next.tableToken || previous.tableSessionId !== next.tableSessionId) {
+      viewTabId = null
+      clearOrder()
+      syncPicker([], null)
       renderState()
-    } else {
-      syncPolling()
+    }
+    if (next && changed) {
+      // A read started before returning to the app may predate a membership change.
+      cancelRead()
+      void loadOrder()
     }
   }
 
   const disposables: Array<() => void> = []
   disposables.push(
+    on(select, 'change', () => {
+      if (!select.value || billRequestInFlight) return
+      viewTabId = Number(select.value)
+      clearOrder()
+      void loadOrder()
+    }),
     on(refs.refreshButton, 'click', () => {
       void loadOrder()
     }),

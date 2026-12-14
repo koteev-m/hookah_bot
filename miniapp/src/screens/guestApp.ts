@@ -688,7 +688,8 @@ function mountGuestScreens(options: GuestAppOptions) {
       const previous = lastResolvedTable
       lastResolvedTable = snapshot
       const changed = previous && (previous.tableToken !== snapshot.tableToken ||
-        previous.tableSessionId !== snapshot.tableSessionId || previous.tableSessionActive !== snapshot.tableSessionActive)
+        previous.tableSessionId !== snapshot.tableSessionId || previous.tableSessionActive !== snapshot.tableSessionActive ||
+        (snapshot.tableSessionActive && previous.visitGeneration !== snapshot.visitGeneration))
       const firstEndedSession = !previous && nextMode === 'ended-table' && (snapshot.tableSessionId ?? 0) > 0
       const exitedWhileApplying = snapshot.tableSessionInactiveReason === 'TABLE_SESSION_EXITED' && guestRouteHash() === applicationHash
       if (!resolvingQr && !exitedWhileApplying && (changed || firstEndedSession)) {
@@ -1080,9 +1081,15 @@ function mountGuestScreens(options: GuestAppOptions) {
   disposables.push(onGuestBookingResume(checkVisitOwner))
   refs.app.addEventListener('hookah:guest-account-changed', checkVisitOwner)
   disposables.push(() => refs.app.removeEventListener('hookah:guest-account-changed', checkVisitOwner))
+  let verifyingVisit: typeof tableSnapshot | null = null
   const refreshResolvedTableContext = () => {
     if (checkVisitOwner() && !resolvingQr && !visitExitPending && tableSnapshot.status === 'resolved' && tableSnapshot.tableSessionActive) {
-      void refreshTableContext()
+      const visit = tableSnapshot
+      if (verifyingVisit === visit) return
+      verifyingVisit = visit
+      void refreshTableContext({ verifyOnly: true }).finally(() => {
+        if (verifyingVisit === visit) verifyingVisit = null
+      })
     }
   }
   const handleVisibilityChange = () => {

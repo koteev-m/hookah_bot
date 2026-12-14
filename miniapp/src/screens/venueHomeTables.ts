@@ -417,6 +417,11 @@ export function buildVenueHomeTables(options: Options) {
         looseEvents.push(event)
       }
     }
+    // Events identify work at a table, but only a seating record confirms arrival.
+    const needsAttention = new Set(state?.tables.filter(table =>
+      table.state === 'RECONCILE' || byTable.get(table.id)?.some(event =>
+        activityTypeByEvent[event.kind] === 'orders' || activityTypeByEvent[event.kind] === 'calls')
+    ).map(table => table.id))
     if (state) {
       const named = state.halls.filter(item => item.active || state.tables.some(table => table.hallId === item.id))
       const namedIds = new Set(named.map(item => item.id))
@@ -439,6 +444,7 @@ export function buildVenueHomeTables(options: Options) {
         if (selector.options[index].textContent !== label) selector.options[index].textContent = label
       }
       const occupiedHall = state.tables.find(table => table.seating != null)
+        ?? state.tables.find(table => needsAttention.has(table.id))
       if (!choices.some(([key]) => key === position.hall)) {
         position.hall = occupiedHall ? (withoutHall(occupiedHall) ? 'none' : String(occupiedHall.hallId))
           : (choices.find(([key]) => activityByHall.get(key)) ?? choices[0])?.[0]
@@ -449,14 +455,14 @@ export function buildVenueHomeTables(options: Options) {
       const compactLabel = selectedCount || sampled ? `${selectedName} · ${hallActions(selectedCount, partial, stale, true)}` : selectedName
       if (compactLabel !== hallLabel.textContent) hallLabel.textContent = compactLabel
       const selected = named.find(item => String(item.id) === position.hall)
-      if (!position.tableFilter) position.tableFilter = occupiedHall ? 'occupied' : 'all'
+      if (!position.tableFilter) position.tableFilter = occupiedHall?.seating ? 'occupied' : 'all'
       for (const { mode, control } of tableModeButtons) control.setAttribute('aria-pressed', String(mode === position.tableFilter))
       const hallTables = state.tables.filter(table => selected ? table.hallId === selected.id : withoutHall(table))
-        .map(table => table.state === 'FREE' && (availabilityStale || !table.active || table.seating !== null)
+        .map(table => table.state === 'FREE' && (availabilityStale || !table.active || table.seating !== null || needsAttention.has(table.id))
           ? { ...table, state: 'RECONCILE' } : table)
       switch (position.tableFilter) {
         case 'occupied':
-          displayed = hallTables.filter(table => table.seating != null)
+          displayed = hallTables.filter(table => table.seating != null || needsAttention.has(table.id))
           emptyText.textContent = 'В этом зале нет занятых столов.'
           break
         case 'free':
@@ -532,7 +538,7 @@ export function buildVenueHomeTables(options: Options) {
       const booking = nearest.get(table.id)
       return {
         key: String(table.id),
-        signature: JSON.stringify([table.number, table.state, orderStatus, table.seating, table.capacity, table.reason, hasPlan && !table.layout, partial, stale, timezone, today, rows, booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
+        signature: JSON.stringify([table.number, table.state, needsAttention.has(table.id), orderStatus, table.seating, table.capacity, table.reason, hasPlan && !table.layout, partial, stale, timezone, today, rows, booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
         build() {
           const card = el('article', { className: 'card venue-home-table' })
           card.dataset.homeTable = String(table.id)
@@ -559,6 +565,8 @@ export function buildVenueHomeTables(options: Options) {
               ? localTime.format(start) : venueDate(table.seating.startedAt, timezone)
             card.append(el('p', { text: `${guestCount(table.seating.partySize)} · с ${seatedAt}` }))
             if (orderStatus) card.append(el('p', { className: 'venue-home-table-order', text: orderStatus }))
+          } else if (needsAttention.has(table.id)) {
+            card.append(el('p', { className: 'venue-order-sub', text: 'Посадка не подтверждена' }))
           } else if (table.capacity != null) card.append(el('p', { text: `Мест: ${table.capacity}` }))
           card.append(action)
           if (table.reason) card.append(el('p', { className: 'venue-order-sub', text: table.reason }))

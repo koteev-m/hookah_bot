@@ -1024,6 +1024,42 @@ for (const width of [320, 360, 390, 430]) for (const theme of ['light', 'dark'] 
   })
 }
 
+test('V156 hall shows work without seating and never advertises a conflicting free table', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const hall: HallState = { ...homeHall, bookings: [], unresolvedBookings: 0, tables: [
+    homeHall.tables[0], homeTable(12, 1, 100, 'RECONCILE'), homeTable(13, 1, 101),
+    homeTable(14, 1, 102), homeTable(15, 1, 103, 'RECONCILE')
+  ] }
+  const snapshot = { ...freeTableOverview, permissions: [...freeTableOverview.permissions, 'SEATING_OPERATE'],
+    attention: [
+      { ...homeSnapshot.attention[0], tableNumber: 100, createdAt: '2030-08-10T15:58:00Z' },
+      { ...homeSnapshot.attention[2], tableId: 13, tableNumber: 101, createdAt: '2030-08-10T15:59:00Z' }
+    ] }
+  const api = await fixture(page, snapshot, hall, 0, true)
+  await assertTableIds(page, 11, 12, 13, 15)
+  const table = page.locator('[data-home-table="12"]')
+  for (const id of [12, 13, 15]) {
+    const row = page.locator(`[data-home-table="${id}"]`)
+    await expect(row).toHaveAttribute('data-table-state', 'RECONCILE')
+    await expect(row).toContainText('Посадка не подтверждена')
+    await expect(row.locator('a[href*="workVisitId"]')).toHaveCount(0)
+  }
+  await expandTableActivity(table)
+  await expect(table.locator('[data-home-event]')).toHaveAttribute('href', /batchId=21/)
+  if (process.env.HT_UX_IMAGES && browserName === 'webkit') {
+    await page.locator('.venue-home-overview h2').first().evaluate(el =>
+      window.scrollTo({ top: el.getBoundingClientRect().top + scrollY - 16, behavior: 'instant' }))
+    await page.screenshot({ path: process.env.HT_UX_IMAGES + '/hall.png' })
+  }
+  await tableFilter(page, 'Свободные').click()
+  await assertTableIds(page, 14)
+  api.set({ ...snapshot, attention: [] })
+  await refresh(page)
+  await assertTableIds(page, 13, 14)
+  await tableFilter(page, 'Занятые').click()
+  await assertTableIds(page, 11, 12, 15)
+})
+
 test('venue home free tables exclude non-free and preserve plan, booking and navigation scope', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -1089,7 +1125,9 @@ test('venue home free tables exclude non-free and preserve plan, booking and nav
   })) })
   await refresh.click()
   await expect(page.getByText('Список событий неполный.', { exact: false })).toBeVisible()
-  await assertTableIds(page, 14, 15)
+  await assertTableIds(page, 15)
+  await expect(plan.locator('.hall-marker')).toHaveCount(0)
+  api.set(freeTableOverview)
   api.setHall({ ...hall, tables: hall.tables.map(table => [14, 15].includes(table.id) ? { ...table, state: 'PREPARING' } : table) })
   await refresh.click()
   await expect(unavailable).toBeVisible()
@@ -1568,8 +1606,9 @@ test('venue home shows separate table facts and returns to the same overview aft
   await expect(page.getByRole('button', { name: 'Занятые', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await halls.selectOption('2')
   await expect(halls.locator('option:checked')).toHaveText('Терраса · 4 действия ждут')
-  await expect(page.getByText('В этом зале нет занятых столов.')).toBeVisible()
-  await page.getByRole('button', { name: 'Показать все столы' }).click()
+  await assertTableIds(page, 12)
+  await expect(table).toContainText('Посадка не подтверждена')
+  await tableFilter(page, 'Все столы').click()
   await expect(page.getByRole('button', { name: 'Все столы', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.venue-alerts > .venue-alert-status')).toBeHidden()
   await expect(page.locator('.venue-alerts > .venue-alert-sound')).toBeHidden()
@@ -1589,7 +1628,7 @@ test('venue home shows separate table facts and returns to the same overview aft
   await expect(page.locator('[data-home-table="11"]')).toContainText('Занят')
   await expect(page.locator('[data-home-table="11"] [data-home-event]')).toHaveCount(0)
   await halls.selectOption('2')
-  await expect(table).toContainText('Свободен сейчас')
+  await expect(table).toContainText('Требует сверки')
   await expect(table.getByRole('link', { name: 'Бронь №3 · 10.08.2030, 21:00 · подтверждена', exact: true })).toBeVisible()
   await expect(table.locator('[data-home-event]')).toHaveCount(4)
   await expect(tableActivity(table)).not.toHaveAttribute('open')
@@ -1615,7 +1654,7 @@ test('venue home shows separate table facts and returns to the same overview aft
   await expect(rows).toHaveCount(5)
   await expect(halls).toHaveValue('2')
   await page.getByRole('button', { name: 'Схема', exact: true }).click()
-  const marker = page.getByRole('button', { name: 'Стол №3, Свободен сейчас, Отправки заказов: 2, Вызовы: 1, Запросы счёта: 1' })
+  const marker = page.getByRole('button', { name: 'Стол №3, Требует сверки, Отправки заказов: 2, Вызовы: 1, Запросы счёта: 1' })
   await expect(marker).toBeVisible()
   await expect(marker.locator('.hall-marker-activity > span')).toHaveText(['З2', 'В1', 'С1'])
   await expect(page.locator('[data-home-table="13"]')).toContainText('Стол не размещён на схеме')
@@ -1694,7 +1733,7 @@ test('venue home shows separate table facts and returns to the same overview aft
     bookings: [homeHall.bookings[0], { ...homeHall.bookings[1], tableId: 12 }]
   })
   await refreshOverview.click()
-  const small = page.getByRole('button', { name: /Стол №3, Свободен сейчас, Отправки заказов: 2, Вызовы: 1, Запросы счёта: 1, Брони ждут решения: 1, Переписка по броням: 1/ })
+  const small = page.getByRole('button', { name: /Стол №3, Требует сверки, Отправки заказов: 2, Вызовы: 1, Запросы счёта: 1, Брони ждут решения: 1, Переписка по броням: 1/ })
   await expect(small.locator('.hall-marker-activity > span')).toHaveCount(5)
   await expect(small.locator('.hall-marker-count').first()).toBeHidden()
   const smallMarker = (await small.boundingBox())!
