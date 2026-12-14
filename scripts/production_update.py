@@ -109,13 +109,12 @@ PRODUCTION_CONTROLLER_PATHS = {
 }
 
 
-# This compiled asset input and the two CI helpers changed in the V151 to V155 release.
-# Keep them byte-for-byte bound to the enrolled operator checkout for this pair only.
-V155_RELEASE_PATHS = {
-    "miniapp/vite.config.ts",
+# Both strict releases change the CI helpers. Only V151 to V155 changes the Vite input.
+COMPOSE_CI_POSTGRES_PATHS = {
     "scripts/install-compose-ci-postgres.py",
     "scripts/test_install_compose_ci_postgres.py",
 }
+V155_RELEASE_PATHS = COMPOSE_CI_POSTGRES_PATHS | {"miniapp/vite.config.ts"}
 
 
 def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair=None):
@@ -130,6 +129,8 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
     permitted_tooling = RELEASE_TOOLING_PATHS
     if migrating and strict_pair == profile.OPERATIONAL_ORDERS_TRANSITION:
         permitted_tooling = permitted_tooling | V155_RELEASE_PATHS
+    elif migrating and strict_pair == profile.SPLIT_BILLS_TRANSITION:
+        permitted_tooling = permitted_tooling | COMPOSE_CI_POSTGRES_PATHS
     for path in paths:
         if path.startswith(allowed) or path in ("", "PROJECT_STATUS.md"):
             continue

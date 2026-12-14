@@ -145,6 +145,8 @@ class InstallerTests(unittest.TestCase):
                 output = ""
                 if args == ("dpkg", "--print-architecture"):
                     output = ARCH
+                elif args == ("curl", "--disable", "--version"):
+                    output = "curl 8.18.0"
                 elif args[0] == "dpkg-query":
                     output = f"libpq5\t{ARCH}\tinstalled\t{TARGET}\n"
                 elif args[:4] != ("sudo", "-n", "install", "-d"):
@@ -180,10 +182,17 @@ class InstallerTests(unittest.TestCase):
                     with self.assertRaises(subprocess.CalledProcessError) as error:
                         installer.install_tools(with_age=False)
                     self.assertEqual(error.exception.returncode, 100)
-                    self.assertEqual(len(installs), fail_at - 1)
+                    self.assertEqual(len(installs), 2 * (fail_at - 1))
                 else:
                     installer.install_tools(with_age=False)
-                    self.assertEqual(len(installs), 3)  # bootstrap, simulation, installation
+                    self.assertEqual(len(installs), 4)
+                    for simulate, apply in (installs[:2], installs[2:]):
+                        self.assertIn("-s", simulate)
+                        self.assertIn("APT::Get::Assume-Yes=false", simulate)
+                        self.assertIn("-y", apply)
+                        self.assertNotIn("--allow-downgrades", apply)
+                        self.assertEqual(simulate[simulate.index("install"):], apply[apply.index("install"):])
+                    self.assertEqual(installs[1][-3:], ("postgresql-common", "ca-certificates", "curl"))
                     self.assertNotIn("age", installs[-1])
                 self.assertEqual(len(updates), fail_at or 2)
 
@@ -232,7 +241,72 @@ libpq5 | {TARGET} | {PGDG} resolute-pgdg/18 {ARCH} Packages
             with self.assertRaisesRegex(ValueError, "removes a package"):
                 installer.checked_downgrades("Remv libpq-dev", ARCH, targets)
 
+    def test_runner_reuses_installed_packages_even_when_curl_candidate_is_older(self):
+        listing = (
+            "ca-certificates\tall\tinstalled\t20260101\n"
+            f"curl\t{ARCH}\tinstalled\t8.18.0-1ubuntu2.8\n"
+            f"openssh-server\t{ARCH}\tinstalled\t10.2\n"
+            f"libpq5\t{ARCH}\tinstalled\t{TARGET}\n"
+            "libpq-dev\tarm64\tinstalled\t19.0\n"
+            f"postgresql-17\t{ARCH}\tinstalled\t17.12\n"
+            f"postgresql-client-17\t{ARCH}\tinstalled\t17.12\n"
+            f"postgresql-client-18\t{ARCH}\tinstalled\t18.7\n"
+        )
+        for common_status, age_status, expected in (
+            ("installed", "installed", []),
+            ("unpacked", "installed", [("postgresql-common",)] * 2),
+            ("installed", "unpacked", [("age", f"libpq5={TARGET}")] * 2),
+        ):
+            installs = []
+
+            def run(*args, capture=False):
+                if args[0] == "dpkg":
+                    return ARCH
+                if args[0] == "dpkg-query":
+                    common = f"postgresql-common\tall\t{common_status}\t297.pgdg26.04+1\n"
+                    return listing + common + f"age\t{ARCH}\t{age_status}\t1.2\n"
+                if args == ("curl", "--disable", "--version"):
+                    return "curl 8.18.0"
+                self.assertIn("install", args)
+                installs.append(args)
+                return ""
+
+            with self.subTest(common=common_status, age=age_status), patch.dict(os.environ, HOSTED), patch.object(
+                installer.sys, "platform", "linux"
+            ), patch.object(
+                installer.Path, "read_text", return_value="ID=ubuntu\nVERSION_CODENAME=resolute\n"
+            ), patch.object(
+                installer, "apt_candidate", side_effect=lambda p: "8.18.0-1ubuntu2" if p == "curl" else "available"
+            ), patch.object(installer, "configure_apt"), patch.object(
+                installer, "missing_universe_packages", return_value=[]
+            ), patch.object(installer, "libpq18_version", return_value=TARGET), patch.object(
+                installer, "run", side_effect=run
+            ) as invoked:
+                installer.install_tools(with_age=True)
+            invoked.assert_any_call("curl", "--disable", "--version", capture=True)
+            self.assertEqual([args[args.index("install") + 1:] for args in installs], expected)
+
+    def test_bootstrap_and_final_plans_reject_removals_and_unrelated_downgrades_before_install(self):
+        libpq_line = f"Inst libpq5 [{NEWER}] ({TARGET} PGDG [{ARCH}])"
+        curl_line = f"Inst curl [8.18.0-1ubuntu2.8] (8.18.0-1ubuntu2 Ubuntu [{ARCH}])"
+        for targets in ({}, {"libpq5": TARGET}):
+            for bad in (curl_line, "Remv curl", "Purg curl", "Inst malformed"):
+                plan = f"{libpq_line}\n{bad}" if targets else bad
+                with self.subTest(targets=targets, bad=bad), patch.object(
+                    installer, "run", return_value=plan
+                ) as run, patch.object(installer, "newer", return_value=True), self.assertRaises(ValueError):
+                    installer.install_checked(ARCH, ["postgresql-common"], libpq=targets)
+                run.assert_called_once()
+                self.assertIn("-s", run.call_args.args)
+                self.assertNotIn("--allow-downgrades", run.call_args.args)
+        with patch.object(installer, "run", return_value=libpq_line) as run, patch.object(
+            installer, "newer", return_value=True
+        ), self.assertRaisesRegex(ValueError, "downgrades an unrelated"):
+            installer.install_checked(ARCH, ["postgresql-common"])
+        run.assert_called_once()
+
     def test_install_flag_depends_on_the_checked_plan(self):
+        bootstrap = dict.fromkeys(installer.BOOTSTRAP_PACKAGES, "installed-version")
         for installed_version in (TARGET, NEWER):
             is_downgrade = installed_version == NEWER
             initial = {"libpq5": installed_version, "libpq-dev": installed_version}
@@ -242,7 +316,7 @@ libpq5 | {TARGET} | {PGDG} resolute-pgdg/18 {ARCH} Packages
                 installer.sys, "platform", "linux"
             ), patch.object(installer.Path, "read_text", return_value="ID=ubuntu\nVERSION_CODENAME=resolute\n"), patch.object(
                 installer, "libpq18_version", return_value=TARGET
-            ), patch.object(installer, "installed_libpq", side_effect=[initial, expected]), patch.object(
+            ), patch.object(installer, "installed_packages", side_effect=[bootstrap, initial, expected]), patch.object(
                 installer, "newer", return_value=is_downgrade
             ), patch.object(installer, "prepare_ubuntu_packages"), patch.object(installer, "configure_apt"), patch.object(
                 installer, "missing_universe_packages", return_value=[]

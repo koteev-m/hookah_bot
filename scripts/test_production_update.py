@@ -953,6 +953,40 @@ class BoundariesTest(Fixture):
             with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
                 u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(151, 155))
 
+    def test_split_cutover_checks_both_compose_helpers_even_with_descendant_controller(self):
+        helpers = ["scripts/install-compose-ci-postgres.py", "scripts/test_install_compose_ci_postgres.py"]
+        operator = "c" * 40
+        paths = ["scripts/production_update.py", *helpers]
+        with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as changes:
+            changes.return_value = ("\0".join(paths) + "\0").encode()
+            runner.return_value.returncode = 0
+            u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(155, 156))
+            self.assertEqual(runner.call_args_list[1].args[0][-3:], ["--is-ancestor", NEW, operator])
+            self.assertEqual(runner.call_args.args[0][-6:],
+                             ["--quiet", operator, NEW, "--", *[":(literal)" + path for path in helpers]])
+            for helper in helpers:
+                with self.subTest(helper=helper):
+                    changes.return_value = (helper + "\0").encode()
+                    runner.return_value.returncode = 1
+                    with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
+                        u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(155, 156))
+
+    def test_split_compose_exception_requires_exact_paths_pair_and_operator(self):
+        operator = "c" * 40
+        with patch.object(subprocess, "run"), patch.object(subprocess, "check_output") as changes:
+            for path in ("scripts/install-compose-ci-postgres.py", "scripts/test_install_compose_ci_postgres.py"):
+                changes.return_value = (path + "\0").encode()
+                for sha, migrating, pair in ((operator, False, None), (operator, False, (155, 156)),
+                                             (operator, True, None), (operator, True, (150, 151)),
+                                             (None, True, (155, 156))):
+                    with self.subTest(path=path, sha=sha, migrating=migrating, pair=pair):
+                        with self.assertRaisesRegex(u.Refused, "changes outside"):
+                            u.compatible_diff(OLD, NEW, sha, migrating=migrating, strict_pair=pair)
+            for path in ("miniapp/vite.config.ts", "scripts/install-compose-ci-postgres.py.bak"):
+                changes.return_value = (path + "\0").encode()
+                with self.subTest(path=path), self.assertRaisesRegex(u.Refused, "changes outside"):
+                    u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(155, 156))
+
     def test_only_exact_running_staging_release(self):
         release = {"revision": NEW, "image": "backend@sha256:"+"b"*64, "ci_run": 3}
         self.replace(u, "private_json", return_value={"status":"SUCCESS", "target":release})
