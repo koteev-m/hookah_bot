@@ -1089,7 +1089,7 @@ jobs:
           echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
           mkdir -m 0700 "$RUNNER_TEMP/v126-caddy-package"
           cd "$RUNNER_TEMP/v126-caddy-package"
-          apt-get download caddy
+          apt-get -c /run/hookah-compose-ci/apt.conf download caddy
           dpkg-deb -x ./caddy_*.deb runtime
           echo "$RUNNER_TEMP/v126-caddy-package/runtime/usr/bin" >> "$GITHUB_PATH"
       - name: Validate test endpoint confinement
@@ -1295,7 +1295,7 @@ jobs:
           echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
           mkdir -m 0700 "$RUNNER_TEMP/v126-caddy-package"
           cd "$RUNNER_TEMP/v126-caddy-package"
-          apt-get download caddy
+          apt-get -c /run/hookah-compose-ci/apt.conf download caddy
           dpkg-deb -x ./caddy_*.deb runtime
           echo "$RUNNER_TEMP/v126-caddy-package/runtime/usr/bin" >> "$GITHUB_PATH"
       - name: Validate test endpoint confinement
@@ -1385,7 +1385,7 @@ jobs:
           echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
           mkdir -m 0700 "$RUNNER_TEMP/v126-caddy-package"
           cd "$RUNNER_TEMP/v126-caddy-package"
-          apt-get download caddy
+          apt-get -c /run/hookah-compose-ci/apt.conf download caddy
           dpkg-deb -x ./caddy_*.deb runtime
           echo "$RUNNER_TEMP/v126-caddy-package/runtime/usr/bin" >> "$GITHUB_PATH"
       - name: Validate test endpoint confinement

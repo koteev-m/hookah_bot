@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -17,39 +18,35 @@ ARCH = "amd64"
 TARGET = "18.7-1.pgdg26.04+5"
 NEWER = "19.0-2.pgdg26.04+1"
 PGDG = "https://apt.postgresql.org/pub/repos/apt"
+HOSTED = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux"}
 
 
 class InstallerTests(unittest.TestCase):
-    def test_prepared_runner_keeps_existing_ubuntu_sources(self):
-        with patch.object(installer, "run") as run, patch.object(
+    def test_prepared_runner_still_uses_private_ubuntu_indexes(self):
+        with patch.object(installer, "configure_apt") as configure, patch.object(
             installer, "apt_candidate", return_value="available"
         ), patch.object(installer, "ubuntu_universe_indexes", return_value={"index"}), patch.object(
             installer, "ubuntu_universe_candidate", return_value=True
-        ) as available, patch.object(
-            installer, "add_ubuntu_archive"
-        ) as add:
+        ) as available:
             installer.prepare_ubuntu_packages("resolute", ARCH, ("caddy",))
-        run.assert_called_once_with(*installer.APT_UPDATE)
+        configure.assert_called_once_with("resolute", ARCH)
         available.assert_called_once_with("caddy", {"index"})
-        add.assert_not_called()
 
-    def test_missing_ubuntu_candidates_trigger_one_strict_refresh(self):
-        with patch.object(installer, "run") as run, patch.object(
+    def test_missing_ubuntu_candidates_cannot_fall_back_to_runner_sources(self):
+        with patch.object(installer, "configure_apt") as configure, patch.object(
             installer, "apt_candidate", return_value="available"
-        ), patch.object(installer, "ubuntu_universe_indexes", side_effect=[set(), {"index"}]), patch.object(
-            installer, "ubuntu_universe_candidate", side_effect=lambda _, indexes: bool(indexes)
-        ) as available, patch.object(installer, "add_ubuntu_archive") as add:
+        ), patch.object(installer, "ubuntu_universe_indexes", return_value=set()), self.assertRaisesRegex(
+            ValueError, "resolute amd64: age, caddy"
+        ):
             installer.prepare_ubuntu_packages("resolute", ARCH, ("age", "caddy"))
-        add.assert_called_once_with("resolute", ARCH)
-        self.assertEqual([call.args for call in run.call_args_list], [installer.APT_UPDATE] * 2)
-        self.assertEqual([call.args[0] for call in available.call_args_list], ["age", "caddy"] * 2)
+        configure.assert_called_once_with("resolute", ARCH)
 
     def test_missing_caddy_after_refresh_fails_before_install(self):
-        with patch.object(installer, "run"), patch.object(
+        with patch.object(installer, "configure_apt"), patch.object(
             installer, "apt_candidate", return_value="available"
         ), patch.object(installer, "ubuntu_universe_indexes", return_value={"index"}), patch.object(
             installer, "ubuntu_universe_candidate", side_effect=lambda package, *_: package != "caddy"
-        ), patch.object(installer, "add_ubuntu_archive"), self.assertRaisesRegex(ValueError, "resolute amd64: caddy"):
+        ), self.assertRaisesRegex(ValueError, "resolute amd64: caddy"):
             installer.prepare_ubuntu_packages("resolute", ARCH, ("age", "caddy"))
 
     def test_apt_policy_without_candidate_does_not_satisfy_preflight(self):
@@ -72,7 +69,7 @@ class InstallerTests(unittest.TestCase):
         with patch.object(installer, "run", return_value=targets) as run:
             self.assertEqual(installer.ubuntu_universe_indexes("resolute", ARCH), {mirror, security})
             run.assert_called_once_with(
-                "apt-get", "indextargets", "--format", "$(RELEASE)|$(ARCHITECTURE)|$(DESCRIPTION)",
+                "apt-get", *installer.APT_FLAGS, "indextargets", "--format", "$(RELEASE)|$(ARCHITECTURE)|$(DESCRIPTION)",
                 "Identifier: Packages", "Origin: Ubuntu", "Trusted: yes", "Codename: resolute", "Component: universe",
                 capture=True,
             )
@@ -90,26 +87,110 @@ class InstallerTests(unittest.TestCase):
             ), patch.object(installer, "run", return_value=f"age | {version} | {source}\n"):
                 self.assertEqual(installer.ubuntu_universe_candidate("age", {mirror}), expected)
 
-    def test_ubuntu_archive_uses_native_signed_deb822_source(self):
+    def test_only_native_signed_ubuntu_then_ubuntu_and_pgdg_are_visible(self):
         for arch, host in (("amd64", "archive.ubuntu.com/ubuntu"), ("arm64", "ports.ubuntu.com/ubuntu-ports")):
             with self.subTest(arch=arch), patch.object(installer.Path, "is_file", return_value=True):
-                def install(*args):
-                    prefix = ("sudo", "-n", "install", "-m", "0644")
-                    self.assertEqual(args[:5], prefix)
-                    self.assertEqual(args[6], installer.UBUNTU_SOURCE)
-                    self.assertEqual(Path(args[5]).read_text(),
-                                     f"Types: deb\nURIs: https://{host}/\n"
-                                     "Suites: resolute resolute-updates resolute-security\n"
-                                     f"Components: main universe\nArchitectures: {arch}\n"
-                                     "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n")
+                ubuntu = (
+                    f"Types: deb\nURIs: https://{host}/\n"
+                    "Suites: resolute resolute-updates resolute-security\n"
+                    f"Components: main universe\nArchitectures: {arch}\n"
+                    "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
+                )
+                pgdg = (
+                    f"Types: deb\nURIs: {PGDG}\nSuites: resolute-pgdg\n"
+                    f"Components: main 18\nArchitectures: {arch}\n"
+                    "Signed-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg\n"
+                )
+                files = {}
+                refreshed = []
 
-                with patch.object(installer, "run", side_effect=install) as run:
-                    installer.add_ubuntu_archive("resolute", arch)
-                run.assert_called_once()
-        with patch.object(installer.Path, "is_file", return_value=False), patch.object(installer, "run") as run:
-            with self.assertRaisesRegex(ValueError, "signing keyring"):
-                installer.add_ubuntu_archive("resolute", ARCH)
+                def run(*args):
+                    if args == installer.APT_UPDATE:
+                        refreshed.append(files[installer.APT_SOURCES])
+                    elif args[:4] == ("sudo", "-n", "install", "-d"):
+                        self.assertEqual(args[4:], ("-m", "0755", "/run/hookah-compose-ci/lists"))
+                    else:
+                        self.assertEqual(args[:5], ("sudo", "-n", "install", "-m", "0644"))
+                        files[args[6]] = Path(args[5]).read_text()
+
+                with patch.object(installer, "run", side_effect=run):
+                    installer.configure_apt("resolute", arch)
+                    installer.configure_apt("resolute", arch, with_pgdg=True)
+                self.assertEqual(refreshed, [ubuntu, ubuntu + "\n" + pgdg])
+                self.assertEqual(set(files), {installer.APT_CONFIG, installer.APT_SOURCES})
+                self.assertEqual(files[installer.APT_CONFIG].splitlines(), [
+                    'Dir::Etc::sourcelist "/run/hookah-compose-ci/compose.sources";',
+                    'Dir::Etc::sourceparts "-";',
+                    'Dir::State::lists "/run/hookah-compose-ci/lists";',
+                    'Dir::Cache::pkgcache "";',
+                    'Dir::Cache::srcpkgcache "";',
+                ])
+
+    def test_missing_keyring_aborts_before_refresh(self):
+        for pgdg in (False, True):
+            with self.subTest(pgdg=pgdg), patch.object(
+                installer.Path, "is_file", side_effect=[True, False] if pgdg else [False]
+            ), patch.object(installer, "run") as run, self.assertRaisesRegex(ValueError, "signing keyring"):
+                installer.configure_apt("resolute", ARCH, with_pgdg=pgdg)
             run.assert_not_called()
+
+    def test_scoped_apt_through_install_and_strict_failure_of_either_update(self):
+        index = f"https://archive.ubuntu.com/ubuntu resolute/universe {ARCH} Packages"
+        for fail_at in (1, 2, None):
+            updates = []
+            installs = []
+
+            def execute(args, *, check, **kwargs):
+                self.assertTrue(check)
+                output = ""
+                if args == ("dpkg", "--print-architecture"):
+                    output = ARCH
+                elif args[0] == "dpkg-query":
+                    output = f"libpq5\t{ARCH}\tinstalled\t{TARGET}\n"
+                elif args[:4] != ("sudo", "-n", "install", "-d"):
+                    tool = "apt-cache" if args[0] == "apt-cache" else "apt-get"
+                    self.assertIn(tool, args)
+                    options = args[args.index(tool) + 1:]
+                    self.assertEqual(options[:2], ("-c", "/run/hookah-compose-ci/apt.conf"))
+                    if options[-1] == "update":
+                        self.assertEqual(options[2:], ("-o", "APT::Update::Error-Mode=any", "update"))
+                        updates.append(args)
+                        if len(updates) == fail_at:
+                            raise subprocess.CalledProcessError(100, args, stderr="403 Forbidden")
+                    elif "install" in options:
+                        self.assertIn("--no-remove", options)
+                        installs.append(args)
+                    elif options[2] == "policy":
+                        output = "  Candidate: 1.0\n"
+                    elif options[2] == "indextargets":
+                        output = f"resolute|{ARCH}|{index}\n"
+                    elif options[2:] == ("madison", "libpq5"):
+                        output = f"libpq5 | {TARGET} | {PGDG} resolute-pgdg/18 {ARCH} Packages\n"
+                    else:
+                        self.assertEqual(options[2:], ("madison", "caddy"))
+                        output = f"caddy | 1.0 | {index}\n"
+                return subprocess.CompletedProcess(args, 0, stdout=output)
+
+            with self.subTest(fail_at=fail_at), patch.dict(os.environ, HOSTED), patch.object(
+                installer.sys, "platform", "linux"
+            ), patch.object(installer.Path, "read_text", return_value="ID=ubuntu\nVERSION_CODENAME=resolute\n"), patch.object(
+                installer.Path, "is_file", return_value=True
+            ), patch.object(installer, "install_apt_file"), patch.object(subprocess, "run", side_effect=execute):
+                if fail_at:
+                    with self.assertRaises(subprocess.CalledProcessError) as error:
+                        installer.install_tools(with_age=False)
+                    self.assertEqual(error.exception.returncode, 100)
+                    self.assertEqual(len(installs), fail_at - 1)
+                else:
+                    installer.install_tools(with_age=False)
+                    self.assertEqual(len(installs), 3)  # bootstrap, simulation, installation
+                    self.assertNotIn("age", installs[-1])
+                self.assertEqual(len(updates), fail_at or 2)
+
+    def test_compose_jobs_download_caddy_with_the_same_private_indexes(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
+        downloads = [line.strip() for line in workflow.read_text().splitlines() if "download caddy" in line]
+        self.assertEqual(downloads, [f"apt-get -c {installer.APT_CONFIG} download caddy"] * 3)
 
     def test_runner_guard_precedes_any_apt_command(self):
         with patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "self-hosted"}), patch.object(installer, "run") as run:
@@ -152,23 +233,22 @@ libpq5 | {TARGET} | {PGDG} resolute-pgdg/18 {ARCH} Packages
                 installer.checked_downgrades("Remv libpq-dev", ARCH, targets)
 
     def test_install_flag_depends_on_the_checked_plan(self):
-        env = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux"}
         for installed_version in (TARGET, NEWER):
             is_downgrade = installed_version == NEWER
             initial = {"libpq5": installed_version, "libpq-dev": installed_version}
             expected = {"libpq5": TARGET, "libpq-dev": TARGET}
             plan = "\n".join(f"Inst {p} [{NEWER}] ({TARGET} PGDG [{ARCH}])" for p in expected) if is_downgrade else ""
-            with self.subTest(installed=installed_version), patch.dict(os.environ, env), patch.object(
+            with self.subTest(installed=installed_version), patch.dict(os.environ, HOSTED), patch.object(
                 installer.sys, "platform", "linux"
             ), patch.object(installer.Path, "read_text", return_value="ID=ubuntu\nVERSION_CODENAME=resolute\n"), patch.object(
                 installer, "libpq18_version", return_value=TARGET
             ), patch.object(installer, "installed_libpq", side_effect=[initial, expected]), patch.object(
                 installer, "newer", return_value=is_downgrade
-            ), patch.object(installer, "prepare_ubuntu_packages"), patch.object(
+            ), patch.object(installer, "prepare_ubuntu_packages"), patch.object(installer, "configure_apt"), patch.object(
                 installer, "missing_universe_packages", return_value=[]
             ), patch.object(
                 installer, "apt_candidate", return_value="available"
-            ), patch.object(installer, "run", side_effect=[ARCH, None, None, plan, None]) as run:
+            ), patch.object(installer, "run", side_effect=[ARCH, None, plan, None]) as run:
                 installer.install_tools(with_age=True)
             simulate, install = (args.args for args in run.call_args_list[-2:])
             self.assertIn("-s", simulate)
