@@ -1607,7 +1607,10 @@ test('venue home shows separate table facts and returns to the same overview aft
   await halls.selectOption('2')
   await expect(halls.locator('option:checked')).toHaveText('Терраса · 4 действия ждут')
   await assertTableIds(page, 12)
+  await expect(table).toHaveAttribute('data-table-state', 'RECONCILE')
   await expect(table).toContainText('Посадка не подтверждена')
+  await tableFilter(page, 'Свободные').click()
+  await assertTableIds(page, 13)
   await tableFilter(page, 'Все столы').click()
   await expect(page.getByRole('button', { name: 'Все столы', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.venue-alerts > .venue-alert-status')).toBeHidden()
@@ -2084,14 +2087,19 @@ for (const startsWithBooking of [false, true]) test(
     booked.guestName = 'Анна'
   }
   const ids = ['batch:22', 'call:8', 'batch:21', 'booking:54', 'call:7']
-  const api = await fixture(page, { ...homeSnapshot,
+  // Both halls have a table №3. The pending batches and calls belong to the seated party.
+  const occupied = hall.tables[0]
+  const workspace: DashboardSnapshot = {
+    ...homeSnapshot, activeOrders: 1,
     permissions: [...homeSnapshot.permissions, 'SEATING_OPERATE', 'BOOKING_MANUAL_CREATE', 'BOOKING_ARRIVAL_UPDATE', 'VENUE_SETTINGS', 'SHIFT_EXTENSION_SETTINGS',
       'FEEDBACK_VIEW', 'STAFF_MODULE_SETTINGS_MANAGE'],
     attention: ids.map((id, index) => ({
       ...homeSnapshot.attention.find(event => event.id === id)!,
+      ...(id === 'booking:54' ? { scheduledAt: booked.scheduledAt } : { tableId: occupied.id, tableNumber: occupied.number }),
       createdAt: `2030-08-10T15:${String(40 - index).padStart(2, '0')}:00Z`
     }))
-  }, hall)
+  }
+  const api = await fixture(page, workspace, hall)
   const snapshot = async (name: string) => {
     if (browserName === 'webkit') await page.screenshot({
       path: process.env.WORKSPACE_SCREENSHOTS ? `${process.env.WORKSPACE_SCREENSHOTS}/${name}.png` : info.outputPath(`${name}.png`),
@@ -2124,10 +2132,7 @@ for (const startsWithBooking of [false, true]) test(
       expect(booked.status).toBe('PENDING')
       booked.status = 'CONFIRMED'
       booked.revision++
-      api.set({ ...homeSnapshot,
-        permissions: [...homeSnapshot.permissions, 'SEATING_OPERATE', 'BOOKING_MANUAL_CREATE', 'BOOKING_ARRIVAL_UPDATE', 'VENUE_SETTINGS',
-          'SHIFT_EXTENSION_SETTINGS', 'FEEDBACK_VIEW', 'STAFF_MODULE_SETTINGS_MANAGE'],
-        bookingsPending: 0, attention: homeSnapshot.attention.filter(event => event.id !== 'booking:54') })
+      api.set({ ...workspace, bookingsPending: 0, attention: workspace.attention.filter(event => event.id !== 'booking:54') })
       return route.fulfill({ json: { bookingId: 54, status: 'confirmed' } })
     })
     await page.route('**/api/venue/1/hall/booking-availability/54', route => route.fulfill({ json: {
@@ -2245,10 +2250,12 @@ for (const startsWithBooking of [false, true]) test(
   await expect(queue.locator('[data-work-event]')).toHaveCount(2)
   await queue.getByRole('combobox', { name: 'Тип события' }).selectOption('all')
   await expect(page.locator('.venue-home-upcoming')).toContainText('Бронь №3')
+  await expect(page.locator('[data-home-table="11"] [data-home-event]')).toHaveCount(4)
   await snapshot('01-Главная')
   await page.getByRole('combobox', { name: 'Зал для обзора' }).selectOption('2')
   await tableFilter(page, 'Свободные').click()
   await expect(page.locator('[data-home-table="12"]')).toBeVisible()
+  await expect(page.locator('[data-home-table="12"]')).toHaveAttribute('data-table-state', 'FREE')
   const table = page.locator('[data-work-table="12"]')
   if (startsWithBooking) {
     const booking = page.locator('.venue-booking-queue-row[data-booking-id="54"]')
@@ -2262,6 +2269,7 @@ for (const startsWithBooking of [false, true]) test(
     await expect(booking).toContainText('Стол №3')
     await page.getByRole('button', { name: 'Telegram Back', exact: true }).click()
     await expect(page.locator('.venue-home-upcoming')).toContainText('Анна · 3 гостя')
+    await expect(page.locator('[data-home-table="12"]')).toHaveAttribute('data-table-state', 'FREE')
     await page.locator('.venue-home-upcoming').getByRole('link', { name: /Бронь №4/ }).click()
     await booking.getByRole('button', { name: 'Гости пришли' }).click()
     await expect(page.getByLabel('Стол для гостей')).toHaveValue('12')
