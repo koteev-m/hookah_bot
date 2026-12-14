@@ -581,6 +581,7 @@ input[type="number"] {
 }
 
 .menu-item {
+  position: relative;
   display: grid;
   gap: 0.35rem;
   padding: 0.75rem;
@@ -597,7 +598,6 @@ input[type="number"] {
 }
 
 .menu-item-summary {
-  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
@@ -663,6 +663,10 @@ input[type="number"] {
   border-radius: 999px;
   background: var(--app-soft);
   color: var(--app-warning);
+}
+
+.menu-item-controls button {
+  position: relative;
 }
 
 .menu-item-controls {
@@ -742,6 +746,14 @@ input[type="number"] {
 .cart-items {
   display: grid;
   gap: 0.75rem;
+}
+
+.cart-fallback > summary {
+  min-height: 44px;
+  padding-block: 0.75rem;
+  font-size: 0.9rem;
+  color: var(--app-muted);
+  cursor: pointer;
 }
 
 .cart-accounts > summary {
@@ -1167,9 +1179,51 @@ input[type="number"] {
   color: var(--app-danger);
 }
 
+.order-accounts:not([hidden]) {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.order-accounts select {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 1rem;
+}
+
 .order-screen {
   display: grid;
-  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.6rem;
+}
+
+.order-screen > .card,
+.order-content > .venue-order-bill {
+  margin-top: 0;
+  padding: 0.8rem;
+}
+
+.order-summary h3,
+.order-content > .venue-order-bill h3 {
+  margin: 0 0 0.4rem;
+}
+
+.order-summary .order-actions {
+  margin: 0.6rem 0 0;
+}
+
+.order-screen > .order-refresh-panel {
+  margin: 0 0 0.6rem;
+}
+
+.order-summary :is(.order-status, .order-bill-request-slot):empty {
+  display: none;
+}
+
+.order-accounts .order-status {
+  margin: 0;
+  font-size: 0.9rem;
 }
 
 .order-actions {

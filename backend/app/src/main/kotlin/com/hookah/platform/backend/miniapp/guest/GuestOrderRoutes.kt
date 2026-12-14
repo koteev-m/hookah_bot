@@ -185,6 +185,17 @@ fun Route.guestOrderRoutes(
                                 tableSessionId = activeSessionId,
                                 userId = userId,
                             ) ?: return@execute null
+                    if (!guestTabsRepository.isTabMember(
+                            connection,
+                            personalTab.id,
+                            table.venueId,
+                            activeSessionId,
+                            userId,
+                            forUpdate = true,
+                        )
+                    ) {
+                        return@execute null
+                    }
                     val activeOrderDetails =
                         ordersRepository.findActiveOrderDetailsForTab(
                             connection,

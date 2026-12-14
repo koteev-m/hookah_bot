@@ -377,8 +377,22 @@ class GuestTableContextActivationPostgresTest {
                         fallback = MiniAppFallbackVisit(a),
                     )
 
-                // Existing membership admits the old fallback only for an absent chat.
-                assertIs<GuestTableActivationResult.Applied>(fallback(f.chatId + 100))
+                // The fixture's unrelated tab is personal. Even a stale MEMBER row must not admit its visitor.
+                val absentChat = f.chatId + 100
+                val beforeDenied = ds.connection.use(::loadTestActivationAuthoritativeSnapshot)
+                assertIs<GuestTableActivationResult.Denied>(fallback(absentChat))
+                assertEquals(beforeDenied, ds.connection.use(::loadTestActivationAuthoritativeSnapshot))
+                val owner = number("SELECT owner_user_id FROM tab WHERE table_session_id=$a AND type='PERSONAL'")
+                val shared = GuestTabsRepository(ds).createSharedTab(f.venueId, a, owner)
+                ds.connection.use { c ->
+                    c.prepareStatement("INSERT INTO tab_member(tab_id,user_id,role) VALUES (?,?,'MEMBER')").use {
+                        it.setLong(1, shared.id)
+                        it.setLong(2, actor)
+                        it.executeUpdate()
+                    }
+                }
+                // Valid shared membership admits the old fallback only for an absent chat.
+                assertIs<GuestTableActivationResult.Applied>(fallback(absentChat))
                 assertIs<GuestTableActivationResult.Denied>(fallback(f.chatId))
                 assertEquals(visit.tableSession.id, chats.get(f.chatId)?.tableSessionId)
                 val exit = async(Dispatchers.IO) { repository.teardownByChat(actor, f.chatId, ordinaryBotVisit = true) }

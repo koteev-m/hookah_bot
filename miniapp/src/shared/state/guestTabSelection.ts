@@ -154,9 +154,16 @@ export function rememberGuestSharedCreation(sessionId: number, requestId: string
   }
 }
 
-export function guestWritableTabs(tabs: GuestTabDto[], tableSessionId: number | null): GuestTabDto[] {
+export function guestReadableTabs(tabs: GuestTabDto[], tableSessionId: number | null): GuestTabDto[] {
+  if (!tableSessionId) return []
+  const actor = getTelegramContext().telegramUserId
   return tabs.filter(tab => tab.status === 'ACTIVE' && tab.tableSessionId === tableSessionId &&
-    tab.canAddItems !== false && (tab.type === 'PERSONAL' || tab.type === 'SHARED'))
+    Number.isSafeInteger(tab.id) && tab.id > 0 &&
+    (tab.type === 'SHARED' || (tab.type === 'PERSONAL' && (tab.ownerUserId == null || tab.ownerUserId === actor))))
+}
+
+export function guestWritableTabs(tabs: GuestTabDto[], tableSessionId: number | null): GuestTabDto[] {
+  return guestReadableTabs(tabs, tableSessionId).filter(tab => tab.canAddItems !== false)
 }
 
 export function chooseGuestTab(
@@ -165,7 +172,7 @@ export function chooseGuestTab(
   purpose: 'read' | 'checkout' = 'read'
 ): GuestTabDto | null {
   const active = purpose === 'checkout' ? guestWritableTabs(tabs, tableSessionId)
-    : tabs.filter(tab => tab.status === 'ACTIVE' && tab.tableSessionId === tableSessionId)
+    : guestReadableTabs(tabs, tableSessionId)
   const selected = tableSessionId ? readSelection(tableSessionId) : undefined
   if (selected === 'choose') return null
   if (selected !== undefined) return active.find(tab => tab.id === selected) ?? null

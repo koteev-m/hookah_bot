@@ -33,7 +33,7 @@ import {
   type CartLine
 } from '../shared/state/cartStore'
 import {
-  chooseGuestTab, getSelectedGuestTabId, guestWritableTabs, readGuestSharedCreation, rememberGuestSharedCreation,
+  chooseGuestTab, getSelectedGuestTabId, guestReadableTabs, guestWritableTabs, readGuestSharedCreation, rememberGuestSharedCreation,
   setSelectedGuestTabId
 } from '../shared/state/guestTabSelection'
 import { getItemMeta } from '../shared/state/itemCache'
@@ -221,7 +221,10 @@ function buildCartDom(root: HTMLDivElement): CartRefs {
   const chatMessage = el('p', { className: 'cart-chat-message', text: '' })
   chatMessage.hidden = true
   const chatButton = el('button', { className: 'button-secondary', text: 'Оформить в чате' }) as HTMLButtonElement
-  append(actionCard, message, submitError, checkoutAccount, sendButton, disabledReason, chatMessage, chatButton)
+  const fallback = el('details', { className: 'cart-fallback' })
+  append(fallback, el('summary', { text: 'Не получается отправить заказ?' }),
+    el('p', { text: 'В чате с ботом нужно выбрать позиции заново. Корзина останется здесь.' }), chatMessage, chatButton)
+  append(actionCard, message, submitError, checkoutAccount, sendButton, disabledReason, fallback)
   append(wrapper, header, items, tabCard, previewCard, commentCard, actionCard)
   root.replaceChildren(wrapper)
 
@@ -798,13 +801,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     inviteRestoreAbort = null
     inviteRestoreTabId = null
-    if (!result.ok) {
-      const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
-      return
-    }
+    if (!result.ok) return
     setSharedInvite({
       tabId: selectedTab.id,
       token: result.data.token,
@@ -815,30 +812,36 @@ export function renderCartScreen(options: CartScreenOptions) {
 
   let loadedTabsSession: number | null = null
   const updateTabsUi = () => {
+    const readableTabs = guestReadableTabs(tabState.tabs, tableSnapshot.tableSessionId)
     const activeTabs = getActiveTabs()
     const selectedTab = getSelectedTab()
     const isCurrentSharedOwner = isOwnerSharedTab(selectedTab)
     const needsChoice = !selectedTab && activeTabs.length > 0
-    refs.tabSelector.replaceChildren()
-    if (needsChoice) refs.tabSelector.appendChild(new Option('Выберите счёт', ''))
-    activeTabs.forEach(tab => refs.tabSelector.add(new Option(formatGuestTabLabel(tab, activeTabs), String(tab.id))))
-    refs.tabSelector.value = selectedTab ? String(selectedTab.id) : ''
+    const choices = activeTabs.map(tab => [String(tab.id), formatGuestTabLabel(tab, readableTabs)])
+    if (needsChoice) choices.unshift(['', 'Выберите счёт'])
+    const existing = refs.tabSelector.options
+    if (existing.length !== choices.length || choices.some(([id, label], i) =>
+      existing[i].value !== id || existing[i].text !== label)) {
+      refs.tabSelector.replaceChildren(...choices.map(([id, label]) => new Option(label, id)))
+    }
+    const value = selectedTab ? String(selectedTab.id) : ''
+    if (refs.tabSelector.value !== value) refs.tabSelector.value = value
     refs.tabSummary.textContent = selectedTab
-      ? formatGuestTabLabel(selectedTab, activeTabs)
+      ? formatGuestTabLabel(selectedTab, readableTabs)
       : tabState.loading ? 'Загрузка…' : 'Счёт не выбран'
-    refs.checkoutAccount.textContent = selectedTab ? `Счёт: ${formatGuestTabLabel(selectedTab, activeTabs)}` : ''
+    refs.checkoutAccount.textContent = selectedTab ? `Счёт: ${formatGuestTabLabel(selectedTab, readableTabs)}` : ''
     refs.checkoutAccount.hidden = !selectedTab || !cartSnapshot.items.size
     refs.tabSelector.hidden = !needsChoice && activeTabs.length <= 1
     refs.tabSelector.disabled = tabState.loading || tabState.creatingTab || tabState.joining || !activeTabs.length
-    refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || tabState.tabs.some(tab => tab.type === 'PERSONAL' && tab.status === 'ACTIVE' && tab.tableSessionId === tableSnapshot.tableSessionId)
-    refs.personalButton.disabled = tabState.loading || tabState.creatingTab || tabState.joining
-    refs.createSharedButton.disabled = tabState.loading || tabState.creatingTab || tabState.joining || !isTableReady()
+    refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || readableTabs.some(tab => tab.type === 'PERSONAL')
+    const changingTabs = !!tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining
+    refs.personalButton.disabled = changingTabs
+    refs.createSharedButton.disabled = changingTabs || !isTableReady()
     refs.joinTokenInput.hidden = !isJoinMode
     refs.joinTokenInput.disabled =
       tabState.loading || tabState.creatingTab || tabState.joining || !isTableReady()
     refs.joinButton.textContent = joinTarget ? 'Вступить' : isJoinMode ? 'Проверить код' : 'Присоединиться к общему счёту'
-    refs.joinButton.disabled =
-      tabState.loading || tabState.creatingTab || tabState.joining || !isTableReady()
+    refs.joinButton.disabled = changingTabs || !isTableReady()
     if (isJoinMode && !refs.joinTokenInput.value.trim()) {
       refs.joinButton.disabled = true
     }
@@ -858,9 +861,9 @@ export function renderCartScreen(options: CartScreenOptions) {
     if (!selected && getActiveTabs().length) refs.tabDisclosure.open = true
   }
 
-  const reloadTabs = async (failedPreview?: { tabId: number; fingerprint: string; message: string }) => {
-    loadedTabsSession = null
-    if (tableSnapshot.status !== 'resolved' || !tableSnapshot.tableSessionId) {
+  const reloadTabs = async (failedPreview?: { tabId: number; fingerprint: string; message: string }, background = false) => {
+    if (!background) loadedTabsSession = null
+    if (tableSnapshot.status !== 'resolved' || !tableSnapshot.tableSessionId || tableSnapshot.billVerificationPending) {
       tabState.tabs = []
       tabState.selectedTabId = null
       updateSubmitState()
@@ -868,11 +871,18 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     const tableSessionId = tableSnapshot.tableSessionId
     const visitGeneration = tableSnapshot.visitGeneration
-    tabState.loading = true
-    updateSubmitState()
+    if (!background) {
+      tabState.loading = true
+      updateSubmitState()
+    }
     tabsAbort?.abort()
     const controller = new AbortController()
     tabsAbort = controller
+    if (background) {
+      refs.sendButton.disabled = true
+      refs.chatButton.disabled = true
+      updateTabsUi()
+    }
     const deps = buildApiDeps(isDebug)
     const result = await guestGetTabs(backendUrl, tableSessionId, deps, controller.signal)
     if (disposed || controller.signal.aborted || tabsAbort !== controller) {
@@ -881,10 +891,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     tabsAbort = null
     tabState.loading = false
     if (!result.ok) {
-      const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
+      loadedTabsSession = null
       tabState.tabs = []
       tabState.selectedTabId = null
       setTabMessage('Не удалось загрузить счета. Попробуйте снова.', 'error')
@@ -896,6 +903,10 @@ export function renderCartScreen(options: CartScreenOptions) {
       return
     }
     loadedTabsSession = tableSessionId
+    if (background && JSON.stringify(tabState.tabs) === JSON.stringify(result.data.tabs)) {
+      updateSubmitState(true)
+      return
+    }
     tabState.tabs = result.data.tabs
     syncDefaultTabSelection()
     if (failedPreview && tabState.selectedTabId === failedPreview.tabId) {
@@ -1334,9 +1345,6 @@ export function renderCartScreen(options: CartScreenOptions) {
     previewLoading = false
     if (!result.ok) {
       const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         renderCartPreview()
         return
@@ -1403,13 +1411,15 @@ export function renderCartScreen(options: CartScreenOptions) {
     finishItemMenuRecovery(fingerprint)
   }
 
-  const scheduleCartPreview = () => {
-    if (disposed) return
-    const hadActiveGiftDecision = cartSnapshot.giftDecision != null
-    if (clearExpiredCartGiftDecision() && hadActiveGiftDecision) {
-      setMessage(GIFT_DECISION_STALE_MESSAGE)
-      return
-    }
+  const expireGift = () => {
+    const active = cartSnapshot.giftDecision != null
+    if (!clearExpiredCartGiftDecision() || !active) return false
+    setMessage(GIFT_DECISION_STALE_MESSAGE)
+    return true
+  }
+
+  const scheduleCartPreview = (keepPreview: boolean) => {
+    if (disposed || expireGift()) return
     if (!cartSnapshot.items.size) {
       resetCartPreview()
       return
@@ -1435,7 +1445,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       fingerprint === previewFingerprint &&
       (previewLoading || previewTimer !== null || previewData != null || previewFailed)
     ) {
-      renderCartPreview()
+      if (!keepPreview) renderCartPreview()
       return
     }
     previewFingerprint = fingerprint
@@ -1452,13 +1462,13 @@ export function renderCartScreen(options: CartScreenOptions) {
     renderCartPreview()
   }
 
-  const updateSubmitState = () => {
+  const updateSubmitState = (keepPreview = false) => {
     const hasItems = cartSnapshot.items.size > 0
     const hasUnresolvedMenuSelections =
       cartSnapshot.menuSelectionIssues.size > 0 || cartSnapshot.pendingValidationLineRefs.size > 0
     const tableReady = isTableReady()
     const selectedTab = getSelectedTab()
-    scheduleCartPreview()
+    scheduleCartPreview(keepPreview)
     const tableHint = tableReady ? null : resolveTableHint(tableSnapshot)
     refs.tableHint.textContent = tableHint ?? ''
     refs.tableHint.hidden = !tableHint
@@ -1488,7 +1498,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       checkoutHint.textContent = `Ожидается результат отправки в счёт №${pending.payload.tabId}. Количество — ${qty}. Повтор отправит исходный состав с тем же ключом. Новые правки останутся в корзине.`
     }
     refs.sendButton.disabled =
-      !!pending ||      !!storageHint ||
+      !!pending || !!tabsAbort || !!storageHint ||
       isSubmitting ||
       isChatSending ||
       !hasItems ||
@@ -1499,7 +1509,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       previewTimer !== null ||
       hasUnresolvedMenuSelections ||
       giftDecisionRequired(previewData)
-    refs.chatButton.disabled = !!pending || !!storageHint || isSubmitting || isChatSending || !hasItems || !tableReady || hasUnresolvedMenuSelections || !selectedTab
+    refs.chatButton.disabled = !!pending || !!tabsAbort || !!storageHint || isSubmitting || isChatSending || !hasItems || !tableReady || hasUnresolvedMenuSelections || !selectedTab
     updateTabsUi()
   }
 
@@ -1787,7 +1797,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
   const handleSubmit = async (retry = cartSnapshot.checkout) => {
-    if (isSubmitting || !isTableReady()) return
+    if (isSubmitting || !isTableReady() || (!retry && (tabsAbort || expireGift()))) return
     setMessage('')
     setChatMessage('')
     hideSubmitError()
@@ -1889,9 +1899,6 @@ export function renderCartScreen(options: CartScreenOptions) {
         return
       }
       const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         updateSubmitState()
         return
@@ -1969,7 +1976,7 @@ export function renderCartScreen(options: CartScreenOptions) {
   }
 
   const handleChatOrder = () => {
-    if (isSubmitting || isChatSending) return
+    if (isSubmitting || isChatSending || tabsAbort) return
     setMessage('')
     setChatMessage('')
     hideSubmitError()
@@ -2010,7 +2017,7 @@ export function renderCartScreen(options: CartScreenOptions) {
   }
 
   const handleCreateTab = async (personal = false) => {
-    if (tabState.loading || tabState.creatingTab || tabState.joining) return
+    if (tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining) return
     if (!tableSnapshot.tableSessionId) {
       setTabMessage('Сначала дождитесь загрузки стола.', 'error')
       return
@@ -2062,9 +2069,6 @@ export function renderCartScreen(options: CartScreenOptions) {
       tabState.creatingTab = false
       tabActionAbort = null
       const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         updateSubmitState()
         return
@@ -2130,9 +2134,6 @@ export function renderCartScreen(options: CartScreenOptions) {
     tabActionAbort = null
     if (!inviteResult.ok) {
       const code = normalizeErrorCode(inviteResult.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         updateSubmitState()
         return
@@ -2154,7 +2155,7 @@ export function renderCartScreen(options: CartScreenOptions) {
   }
 
   const handleJoinTab = async (tokenOverride?: string) => {
-    if (tabState.loading || tabState.creatingTab || tabState.joining) return
+    if (tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining) return
     if (!tableSnapshot.tableSessionId) {
       setTabMessage('Сначала дождитесь загрузки стола.', 'error')
       return
@@ -2225,9 +2226,6 @@ export function renderCartScreen(options: CartScreenOptions) {
     tabActionAbort = null
     if (!result.ok) {
       const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         updateSubmitState()
         return
@@ -2316,6 +2314,9 @@ export function renderCartScreen(options: CartScreenOptions) {
   })
 
   const tableSubscription = subscribeTable((snapshot) => {
+    const rechecked = snapshot !== tableSnapshot && snapshot.status === 'resolved' && snapshot.orderAllowed &&
+      (tableSnapshot.orderAllowed || tableSnapshot.billVerificationPending) && snapshot.tableToken === tableSnapshot.tableToken &&
+      snapshot.tableSessionId === tableSnapshot.tableSessionId && snapshot.visitGeneration === tableSnapshot.visitGeneration
     const previousStatus = tableSnapshot.status
     const generationChanged = snapshot.visitGeneration !== tableSnapshot.visitGeneration
     const previousTableSessionId = tableSnapshot.tableSessionId
@@ -2329,6 +2330,10 @@ export function renderCartScreen(options: CartScreenOptions) {
       pendingItemMenuRecovery = null
     }
     tableSnapshot = snapshot
+    if (rechecked) {
+      if (!tabState.creatingTab && !tabState.joining && !isSubmitting) void reloadTabs(undefined, !tabState.loading)
+      return
+    }
     if (
       (previousTableSessionId != null && snapshot.tableSessionId !== previousTableSessionId) ||
       (previousVenueId != null && snapshot.venueId !== previousVenueId)

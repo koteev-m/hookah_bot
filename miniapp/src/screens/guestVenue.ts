@@ -462,7 +462,7 @@ function renderMenuCategory(
       plusButton,
       qtyControls,
       isAvailable: item.isAvailable,
-      hasOptions: itemOptions.length > 0 || Boolean(item.description)
+      hasOptions: itemOptions.length > 0
     })
 
     append(row, summary, controls)

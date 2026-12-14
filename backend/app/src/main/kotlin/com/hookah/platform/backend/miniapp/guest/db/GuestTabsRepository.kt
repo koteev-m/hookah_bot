@@ -17,6 +17,10 @@ import java.sql.Timestamp
 import java.time.Instant
 import javax.sql.DataSource
 
+// Used with tab t and tab_member tm, after joining the authenticated actor to the same tab.
+internal const val GUEST_TAB_VISIBILITY =
+    "(t.type = 'SHARED' OR (t.type = 'PERSONAL' AND t.owner_user_id = tm.user_id))"
+
 data class TableSessionContext(
     val id: Long,
     val venueId: Long,
@@ -166,14 +170,14 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
                             vt.table_number
                         FROM tab t
                         JOIN tab_member tm ON tm.tab_id = t.id
-                        JOIN table_sessions ts ON ts.id = t.table_session_id
-                        JOIN venue_tables vt ON vt.id = ts.table_id
+                        JOIN table_sessions ts ON ts.id = t.table_session_id AND ts.venue_id = t.venue_id
+                        JOIN venue_tables vt ON vt.id = ts.table_id AND vt.venue_id = ts.venue_id
                         JOIN venues v ON v.id = ts.venue_id
                         JOIN table_tokens tt ON tt.table_id = vt.id
                         LEFT JOIN guest_visit_generations g ON g.user_id = tm.user_id AND g.table_session_id = ts.id
                         WHERE tm.user_id = ?
                           AND t.status = 'ACTIVE'
-                          AND (t.type = 'SHARED' OR (t.type = 'PERSONAL' AND t.owner_user_id = tm.user_id))
+                          AND $GUEST_TAB_VISIBILITY
                           AND ts.status = 'ACTIVE'
                           AND ts.ended_at IS NULL
                           AND ts.expires_at > now()
@@ -473,7 +477,7 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
               AND t.table_session_id = ?
               AND tm.user_id = ?
               AND t.status = 'ACTIVE'
-              AND (t.type = 'SHARED' OR (t.type = 'PERSONAL' AND t.owner_user_id = tm.user_id))
+              AND $GUEST_TAB_VISIBILITY
             ORDER BY t.id
             """.trimIndent(),
         ).use { statement ->
@@ -747,7 +751,7 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
               AND t.venue_id = ?
               AND t.table_session_id = ?
               AND t.status = 'ACTIVE'
-              AND (t.type = 'SHARED' OR (t.type = 'PERSONAL' AND t.owner_user_id = tm.user_id))
+              AND $GUEST_TAB_VISIBILITY
               AND tm.user_id = ?
               ${if (forUpdate) "FOR UPDATE" else ""}
             """.trimIndent(),

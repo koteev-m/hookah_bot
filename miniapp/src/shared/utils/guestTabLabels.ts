@@ -4,8 +4,11 @@ export function formatGuestTabLabel(tab: GuestTabDto, tabs: GuestTabDto[] = []):
   if (tab.type === 'PERSONAL') {
     return 'Личный счёт'
   }
-  if (tab.label?.trim()) return tab.label.trim()
-  const sharedTabs = tabs.filter((candidate) => candidate.type === 'SHARED' && candidate.status === 'ACTIVE')
+  const label = tab.label?.trim()
+  if (label) return tab.type === 'SHARED' && !/^общий счёт/i.test(label) ? `Общий · ${label}` : label
+  // A frozen bill keeps its number even when checkout no longer offers it.
+  const sharedTabs = tabs.filter(candidate => candidate.type === 'SHARED' && candidate.status === 'ACTIVE' &&
+    candidate.tableSessionId === tab.tableSessionId).sort((a, b) => a.id - b.id)
   if (sharedTabs.length <= 1) {
     return 'Общий счёт'
   }

@@ -5,6 +5,8 @@ import com.hookah.platform.backend.analytics.AnalyticsEventRepository
 import com.hookah.platform.backend.analytics.analyticsCorrelationPayload
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
+import com.hookah.platform.backend.miniapp.venue.seating.rows
+import com.hookah.platform.backend.miniapp.venue.seating.write
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
@@ -14,6 +16,30 @@ import java.sql.Timestamp
 import java.time.Duration
 import java.time.Instant
 import javax.sql.DataSource
+
+// Shared with the hall projection. The outer table_sessions alias is s.
+internal val pendingQrWork =
+    """
+    EXISTS (
+        SELECT 1 FROM staff_calls sc WHERE sc.table_session_id = s.id AND sc.status IN ('NEW', 'ACK')
+    )
+    OR EXISTS (
+        SELECT 1 FROM orders o WHERE o.table_session_id = s.id AND (
+            o.status = 'ACTIVE' OR EXISTS (
+                SELECT 1 FROM order_tab_settlement_locks l WHERE l.order_id = o.id AND l.fully_paid = FALSE
+            )
+        )
+    )
+    """.trimIndent()
+
+private val expiredWithoutObligations =
+    """
+    s.status = 'ACTIVE' AND s.ended_at IS NULL AND s.expires_at <= ?
+    AND NOT EXISTS (
+        SELECT 1 FROM table_seatings x WHERE x.table_session_id = s.id AND x.released_at IS NULL
+    )
+    AND NOT ($pendingQrWork)
+    """.trimIndent()
 
 enum class TableSessionStatus {
     ACTIVE,
@@ -239,20 +265,34 @@ class TableSessionRepository(
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use { connection ->
-                    connection.prepareStatement(
-                        """
-                        UPDATE table_sessions
-                        SET status = 'ENDED',
-                            ended_at = ?
-                        WHERE status = 'ACTIVE'
-                          AND ended_at IS NULL
-                          AND expires_at <= ?
-                          AND NOT EXISTS (SELECT 1 FROM table_seatings x WHERE x.table_session_id = table_sessions.id AND x.released_at IS NULL)
-                        """.trimIndent(),
-                    ).use { statement ->
-                        statement.setTimestamp(1, Timestamp.from(now))
-                        statement.setTimestamp(2, Timestamp.from(now))
-                        statement.executeUpdate()
+                    connection.autoCommit = false
+                    try {
+                        val skip = if (connection.metaData.databaseProductName == "PostgreSQL") " SKIP LOCKED" else ""
+                        val ids =
+                            connection.rows(
+                                "SELECT s.id FROM table_sessions s WHERE $expiredWithoutObligations " +
+                                    "ORDER BY s.id LIMIT 256 FOR UPDATE$skip",
+                                now,
+                            ) { it.getLong(1) }
+                        // A writer may have committed after the SELECT snapshot but before our session lock.
+                        // Recheck obligations in a fresh READ COMMITTED statement while still holding that lock.
+                        val closed =
+                            if (ids.isEmpty()) {
+                                0
+                            } else {
+                                connection.write(
+                                    "UPDATE table_sessions s SET status = 'ENDED', ended_at = ? " +
+                                        "WHERE $expiredWithoutObligations AND s.id IN (${ids.joinToString { "?" }})",
+                                    now,
+                                    now,
+                                    *ids.toTypedArray(),
+                                )
+                            }
+                        connection.commit()
+                        closed
+                    } catch (e: Exception) {
+                        connection.rollback()
+                        throw e
                     }
                 }
             } catch (e: SQLException) {
@@ -563,7 +603,7 @@ class TableSessionRepository(
                   WHERE t.venue_id = ts.venue_id
                     AND t.table_session_id = ts.id
                     AND t.status = 'ACTIVE'
-                    AND t.type IN ('PERSONAL', 'SHARED')
+                    AND $GUEST_TAB_VISIBILITY
                     AND tm.user_id = ?
               )
             LIMIT 1
@@ -594,11 +634,12 @@ class TableSessionRepository(
             LEFT JOIN tab t
               ON t.id = ob.tab_id
              AND t.table_session_id = o.table_session_id
+             AND t.venue_id = o.venue_id
              AND t.status = 'ACTIVE'
-             AND t.type IN ('PERSONAL', 'SHARED')
             LEFT JOIN tab_member tm
               ON tm.tab_id = t.id
              AND tm.user_id = ?
+             AND $GUEST_TAB_VISIBILITY
             WHERE o.venue_id = ?
               AND o.table_id = ?
               AND o.table_session_id = ?
@@ -793,7 +834,7 @@ class TableSessionRepository(
             WHERE t.venue_id = ?
               AND t.table_session_id = ?
               AND t.status = 'ACTIVE'
-              AND t.type IN ('PERSONAL', 'SHARED')
+              AND $GUEST_TAB_VISIBILITY
               AND tm.user_id = ?
               ${if (tabId != null) "AND t.id = ?" else ""}
             LIMIT 1
@@ -869,7 +910,7 @@ class TableSessionRepository(
                   WHERE t.venue_id = ts.venue_id
                     AND t.table_session_id = ts.id
                     AND t.status = 'ACTIVE'
-                    AND t.type IN ('PERSONAL', 'SHARED')
+                    AND $GUEST_TAB_VISIBILITY
                     AND tm.user_id = ?
               )
             ORDER BY ts.started_at DESC, ts.id DESC

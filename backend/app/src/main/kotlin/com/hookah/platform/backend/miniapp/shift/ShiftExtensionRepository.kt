@@ -7,6 +7,7 @@ import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.api.ShiftExtensionTermsChangedException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
+import com.hookah.platform.backend.miniapp.guest.db.GUEST_TAB_VISIBILITY
 import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBill
 import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingVenue
 import kotlinx.coroutines.Dispatchers
@@ -132,7 +133,11 @@ class ShiftExtensionRepository(
                         EXISTS (
                             SELECT 1 FROM tab t JOIN tab_member tm ON tm.tab_id = t.id
                             WHERE t.id = ? AND t.table_session_id = ts.id AND t.venue_id = ts.venue_id
-                              AND t.status = 'ACTIVE' AND tm.user_id = ?
+                              AND t.status = 'ACTIVE' AND tm.user_id = ? AND $GUEST_TAB_VISIBILITY
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM guest_table_session_exits e
+                                  WHERE e.table_session_id = ts.id AND e.user_id = tm.user_id
+                              )
                         ) AS is_member,
                         (SELECT MAX(o.id) FROM orders o
                          WHERE o.table_session_id = ts.id AND o.venue_id = ts.venue_id AND o.table_id = ts.table_id
@@ -465,7 +470,7 @@ class ShiftExtensionRepository(
                   AND t.venue_id = ?
                   AND t.table_session_id = ?
                   AND t.status = 'ACTIVE'
-                  AND tm.user_id = ?
+                  AND tm.user_id = ? AND $GUEST_TAB_VISIBILITY
                 FOR UPDATE
                 """.trimIndent(),
             ).use { statement ->

@@ -489,9 +489,21 @@ Role behavior:
 будущая бронь показана отдельно. Столы доступны списком по залам, даже если
 план отсутствует, не загрузился или стол не размещён на схеме. По умолчанию
 показаны занятые столы, если есть фактические посадки, иначе — все столы.
+В фильтре «Занятые» также видны столы со статусом «Требует сверки» или
+с ожидающими действия заказами и вызовами, привязанными по ID стола.
+Для активного стола с QR-сеансом или активным QR-заказом без посадки
+`GET /api/venue/{venueId}/hall` возвращает `RECONCILE` с `seating=null`.
+События `dashboard?monitoringVersion=3` сопоставляются по заведению и ID стола.
+Если посадки нет, карточка указывает «Посадка не подтверждена». Событие
+не создаёт посещение и не увеличивает число фактических посадок.
+После истечения QR-срока незакрытые вызовы NEW/ACK и незавершённый раздельный
+расчёт удерживают стол такого сеанса в «Требует сверки». Персонал обрабатывает
+вызовы в рабочей очереди и заказ по его ID. Для раздельного расчёта по QR-заказу
+сначала нужна явная сверка фактической посадки. Пересадка на стол с незавершёнными
+обязательствами блокируется до сверки. Просмотр не продлевает QR-доступ.
 Ручной выбор «Занятые», «Свободные» или «Все» сохраняется при обновлении,
 смене зала и возврате. «Свободные» показывает активные столы со статусом
-`FREE` и подтверждённым отсутствием посадки в свежих данных зала. Ближайшая
+`FREE` без посадки в свежих данных зала и без таких заказов и вызовов. Ближайшая
 будущая бронь остаётся видимой и не меняет состояние стола сейчас. Карточка
 показывает местное время, номер, полную дату и текущий статус, с переходом
 к точной брони. «Брони без стола» показывают время, гостя, номер, дату и статус.
@@ -822,7 +834,10 @@ Current vs target:
 - Staff-call lifecycle is CLOSED / staging smoke passed for `NEW` -> `ACK` -> `DONE` plus guest-visible terminal `CANCELLED`.
 - Guest staff-call status includes `NEW`, `ACK`, `DONE` and `CANCELLED` only for the current guest and current `tableSessionId`; `CANCELLED` uses copy `Вызов отменён`.
 - Venue active queue remains active-only `NEW` / `ACK`; `DONE` and `CANCELLED` are terminal history/status, not active work.
-- The active queue keeps the existing 24-hour window. «Показать ещё вызовы» passes the server's
+- The active queue keeps its 24-hour window except for unresolved NEW/ACK calls blocking
+  an expired, still active QR session without a seating. Staff can find and finish these
+  calls in the same venue queue. Guest, bot and assistant windows are unchanged.
+  «Показать ещё вызовы» passes the server's
   `nextCursor` as `before` for the same venue, ordered by creation time and ID, newest first.
   An exact `callId` opens independently of pagination. An access denial on the queue, history
   or a command clears both lists and operator names. Late responses cannot repopulate them.

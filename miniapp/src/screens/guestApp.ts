@@ -22,6 +22,7 @@ import {
   retryTableLoad,
   subscribe as subscribeTable
 } from '../shared/state/tableContext'
+import { guestReadableTabs } from '../shared/state/guestTabSelection'
 import { finishExit } from '../shared/state/visitSelection'
 import { getCartSnapshot, resolveCartConflict, retryCartStorage, setCartTableToken, subscribeCart } from '../shared/state/cartStore'
 import { parsePositiveInt } from '../shared/parse'
@@ -368,7 +369,8 @@ function renderRouteContent(
 }
 
 function canOpenActiveOrder(snapshot: ReturnType<typeof getTableContext>): boolean {
-  return snapshot.status === 'resolved' && Boolean(snapshot.tableToken) && snapshot.orderAllowed
+  return snapshot.status === 'resolved' && Boolean(snapshot.tableToken) &&
+    (snapshot.orderAllowed || snapshot.billVerificationPending === true)
 }
 
 function isOpenGuestOrderStatus(status: string | null | undefined): boolean {
@@ -391,7 +393,7 @@ function resolveTableMode(snapshot: ReturnType<typeof getTableContext>): GuestTa
   if (hasResolvedTable && !snapshot.tableSessionActive) {
     return 'ended-table'
   }
-  if (hasResolvedTable && snapshot.tableSessionActive && snapshot.orderAllowed) {
+  if (hasResolvedTable && snapshot.tableSessionActive && canOpenActiveOrder(snapshot)) {
     return 'active-table'
   }
   return 'no-table'
@@ -593,6 +595,7 @@ function mountGuestScreens(options: GuestAppOptions) {
   const getExitCheckScope = () => {
     if (
       resolveTableMode(tableSnapshot) !== 'active-table' ||
+      !tableSnapshot.orderAllowed ||
       tableSnapshot.status !== 'resolved' ||
       !tableSnapshot.tableToken ||
       !tableSnapshot.tableSessionId
@@ -638,6 +641,11 @@ function mountGuestScreens(options: GuestAppOptions) {
       const activeTabs = tabsResult.data.tabs.filter(
         (tab) => tab.status === 'ACTIVE' && tab.tableSessionId === scope.tableSessionId
       )
+      // An unexpected active bill must neither be queried nor treated as proof that leaving is safe.
+      if (guestReadableTabs(activeTabs, scope.tableSessionId).length !== activeTabs.length) {
+        exitCheckAbort = null
+        return
+      }
       for (const tab of activeTabs) {
         const orderResult = await guestGetActiveOrder(
           backendUrl,
@@ -688,7 +696,8 @@ function mountGuestScreens(options: GuestAppOptions) {
       const previous = lastResolvedTable
       lastResolvedTable = snapshot
       const changed = previous && (previous.tableToken !== snapshot.tableToken ||
-        previous.tableSessionId !== snapshot.tableSessionId || previous.tableSessionActive !== snapshot.tableSessionActive)
+        previous.tableSessionId !== snapshot.tableSessionId || previous.tableSessionActive !== snapshot.tableSessionActive ||
+        (snapshot.tableSessionActive && previous.visitGeneration !== snapshot.visitGeneration))
       const firstEndedSession = !previous && nextMode === 'ended-table' && (snapshot.tableSessionId ?? 0) > 0
       const exitedWhileApplying = snapshot.tableSessionInactiveReason === 'TABLE_SESSION_EXITED' && guestRouteHash() === applicationHash
       if (!resolvingQr && !exitedWhileApplying && (changed || firstEndedSession)) {
@@ -1080,9 +1089,15 @@ function mountGuestScreens(options: GuestAppOptions) {
   disposables.push(onGuestBookingResume(checkVisitOwner))
   refs.app.addEventListener('hookah:guest-account-changed', checkVisitOwner)
   disposables.push(() => refs.app.removeEventListener('hookah:guest-account-changed', checkVisitOwner))
+  let verifyingVisit: typeof tableSnapshot | null = null
   const refreshResolvedTableContext = () => {
     if (checkVisitOwner() && !resolvingQr && !visitExitPending && tableSnapshot.status === 'resolved' && tableSnapshot.tableSessionActive) {
-      void refreshTableContext()
+      const visit = tableSnapshot
+      if (verifyingVisit === visit || visit.billVerificationPending) return
+      verifyingVisit = visit
+      void refreshTableContext({ verifyOnly: true }).finally(() => {
+        if (verifyingVisit === visit) verifyingVisit = null
+      })
     }
   }
   const handleVisibilityChange = () => {

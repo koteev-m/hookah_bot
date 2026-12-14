@@ -30,6 +30,17 @@ import javax.sql.DataSource
 
 private val ACTIVE_STAFF_CALL_WINDOW: Duration = Duration.ofHours(24)
 
+// Only the authorized venue queue must retain the way to finish an expired QR obligation.
+private val blockingQrCall =
+    """
+    OR EXISTS (
+        SELECT 1 FROM table_sessions s
+        WHERE s.id = sc.table_session_id AND s.venue_id = sc.venue_id AND s.table_id = sc.table_id
+          AND s.status = 'ACTIVE' AND s.ended_at IS NULL AND s.expires_at <= CURRENT_TIMESTAMP
+          AND NOT EXISTS (SELECT 1 FROM table_seatings x WHERE x.table_session_id = s.id)
+    )
+    """.trimIndent()
+
 class StaffCallRepository(
     private val dataSource: DataSource?,
     private val checkpoint: (String, Connection) -> Unit = { _, _ -> },
@@ -126,7 +137,8 @@ class StaffCallRepository(
                         LEFT JOIN tab t ON t.id = sc.tab_id
                         LEFT JOIN users u ON u.telegram_user_id = sc.created_by_user_id
                         WHERE sc.venue_id = ?
-                          AND ((? IS NULL AND sc.status IN ('NEW', 'ACK') AND sc.created_at >= ?)
+                          AND ((? IS NULL AND sc.status IN ('NEW', 'ACK')
+                            AND (sc.created_at >= ? ${if (viewer == null) "" else blockingQrCall}))
                             OR sc.id = ?)
                           ${if (before == null) "" else "AND (sc.created_at < ? OR (sc.created_at = ? AND sc.id < ?))"}
                         ORDER BY sc.created_at DESC, sc.id DESC

@@ -1283,6 +1283,21 @@ smoke is still needed before release; no backend/API/DB changes are part of this
 
 Quality gates must match the blast radius of the change. Do not claim a feature is release-ready from local-only checks when it changes backend runtime, Mini App behavior, Telegram bot, staff-chat, billing/security or migrations. Do not run staging deploy for docs-only changes.
 
+### Required test and fixture impact check
+
+- Before implementation, trace the affected contracts to existing tests, shared fixtures and
+  dependent scenarios, including consumers in files outside the planned diff.
+- When behavior changes, update dependent data and expectations in the same change against
+  the canonical requirements. Reuse established fixture factories and named scenarios where
+  applicable. Preserve deliberate inconsistencies that exercise rejection or recovery.
+- When combining parallel changes, recheck shared contracts and fixtures on the integrated
+  candidate. Before publication, run the affected existing suites alongside new regressions.
+  Keep checks proportional to the impact. Small edits do not require a full project run
+  unless an existing gate requires one. All mandatory CI gates still apply.
+- During independent review, check coverage of affected paths and the reason for each test
+  change against the contract. In the report, name the dependent suites checked and any
+  significant scenarios left unverified.
+
 ### HT-12S Gradle archive and full-image reproducibility quality gate
 
 The Docker backend build consumes `:backend:app:installDist`. Its current task graph has exactly one
