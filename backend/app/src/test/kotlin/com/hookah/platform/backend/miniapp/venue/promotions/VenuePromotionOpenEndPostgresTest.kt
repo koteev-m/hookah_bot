@@ -142,7 +142,15 @@ class VenuePromotionOpenEndPostgresTest {
                     http.callback("gp_o:$futureId:g", GUEST, "Акция уже недоступна.")
                     val guestFinite = http.callback("gp_o:$finiteId:g", GUEST, "Срочная акция")
                     assertFalse(guestFinite.text().contains("без окончания"))
+                    val policyPath = "$PROMOTIONS/compatibility"
+                    val stale = """{"mode":"EXCLUSIVE","revision":"0"}"""
+                    http.expectStatus(409, policyPath, OWNER, "PUT", stale)
+                    val policy = http.expectStatus(200, policyPath, MANAGER)
+                    assertEquals("COMBINED", Json.parseToJsonElement(policy).jsonObject["mode"]?.jsonPrimitive?.content)
+                    http.expectStatus(403, policyPath, MANAGER, "PUT", stale)
                     for (actor in listOf(STAFF, OTHER_OWNER, GUEST)) {
+                        http.expectStatus(403, policyPath, actor)
+                        http.expectStatus(403, policyPath, actor, "PUT", stale)
                         http.expectStatus(403, PROMOTIONS, actor = actor)
                         http.expectStatus(403, "$PROMOTIONS/$miniId", actor, "PUT", openPeriodBody())
                         http.expectStatus(403, "$PROMOTIONS/$miniId/status", actor, "POST", """{"status":"PAUSED"}""")
@@ -211,9 +219,9 @@ class VenuePromotionOpenEndPostgresTest {
                     INSERT INTO venues(id,name,city,address,status) OVERRIDING SYSTEM VALUE VALUES
                     (101,'Promotion fixture','City','Fixture A','PUBLISHED'),
                     (102,'Other fixture','City','Fixture B','PUBLISHED');
-                    INSERT INTO users(telegram_user_id) VALUES ($OWNER),($GUEST),($STAFF),($OTHER_OWNER);
+                    INSERT INTO users(telegram_user_id) VALUES ($OWNER),($GUEST),($STAFF),($OTHER_OWNER),($MANAGER);
                     INSERT INTO venue_members(venue_id,user_id,role) VALUES
-                    (101,$OWNER,'OWNER'),(101,$STAFF,'STAFF'),(102,$OTHER_OWNER,'OWNER');
+                    (101,$OWNER,'OWNER'),(101,$MANAGER,'MANAGER'),(101,$STAFF,'STAFF'),(102,$OTHER_OWNER,'OWNER');
                     INSERT INTO venue_subscriptions(venue_id,status) VALUES (101,'ACTIVE'),(102,'ACTIVE');
                     INSERT INTO venue_promotions
                         (venue_id,title,description,starts_at,ends_at,status,created_by_user_id)
@@ -360,6 +368,7 @@ class VenuePromotionOpenEndPostgresTest {
         const val GUEST = 8102L
         const val STAFF = 8103L
         const val OTHER_OWNER = 8104L
+        const val MANAGER = 8105L
         const val PROMOTIONS = "/api/venue/101/promotions"
         val BOT_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm")
 

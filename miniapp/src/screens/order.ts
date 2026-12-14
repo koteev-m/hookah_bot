@@ -10,6 +10,7 @@ import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { formatPrice } from '../shared/ui/price'
+import { isLoyaltyDiscount } from '../shared/utils/guestCartPricing'
 import { formatGuestTabLabel } from '../shared/utils/guestTabLabels'
 
 const POLL_INTERVAL_MS = 12000
@@ -120,10 +121,6 @@ function formatMoney(amountMinor: number, currency: string | null | undefined): 
 
 function formatDiscount(amountMinor: number, currency: string | null | undefined): string {
   return `−${formatMoney(amountMinor, currency)}`
-}
-
-function isLoyaltyDiscount(ruleType: string | null | undefined, label: string): boolean {
-  return ruleType?.toUpperCase() === 'LOYALTY_NTH_HOOKAH' || label.toLowerCase().includes('лояльность')
 }
 
 function appendBillRow(container: HTMLElement, label: string, value: string, isTotal = false) {

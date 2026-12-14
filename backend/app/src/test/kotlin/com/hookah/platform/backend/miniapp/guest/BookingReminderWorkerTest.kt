@@ -3,6 +3,7 @@ package com.hookah.platform.backend.miniapp.guest
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
 import com.hookah.platform.backend.miniapp.guest.db.GuestAttendanceConfirmationStatus
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
+import com.hookah.platform.backend.miniapp.guest.db.ReminderPreference
 import com.hookah.platform.backend.telegram.InlineKeyboardMarkup
 import com.hookah.platform.backend.telegram.TelegramApiClient
 import com.hookah.platform.backend.telegram.TelegramCallResult
@@ -41,6 +42,7 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class BookingReminderWorkerTest {
     private val unrestrictedScope = TelegramTrafficPolicy.unrestricted().outboundClaimScope
@@ -276,7 +278,21 @@ class BookingReminderWorkerTest {
                 val fixture = ds.connection.use(::seedVenueAndUser)
                 val bookings = GuestBookingRepository(ds)
                 val policy = TelegramTrafficPolicy.unrestricted()
-                val outbox = TelegramOutboxRepository(ds, policy)
+                val outbox = TelegramOutboxRepository(ds, policy, bookingRemindersEnabled = true)
+                ds.connection.use { c ->
+                    c.createStatement().use {
+                        it.executeUpdate("INSERT INTO users (telegram_user_id) VALUES (777)")
+                        val membership = "INSERT INTO venue_members (venue_id, user_id, role) VALUES "
+                        it.executeUpdate(membership + "(${fixture.venueId}, 777, 'OWNER')")
+                    }
+                }
+
+                suspend fun toggle(enabled: Boolean) {
+                    val current = checkNotNull(bookings.reminderSettings.access(fixture.venueId, 777))
+                    val change = ReminderPreference(enabled, current.revision)
+                    assertEquals(enabled, bookings.reminderSettings.access(fixture.venueId, 777, change)?.enabled)
+                }
+
                 val json = Json { ignoreUnknownKeys = true }
                 val enqueuer = TelegramOutboxEnqueuer(outbox, json, policy)
                 val client = mockk<TelegramApiClient>()
@@ -308,8 +324,9 @@ class BookingReminderWorkerTest {
 
                 suspend fun createQueued(): Long {
                     val booking = bookings.create(fixture.venueId, fixture.userId, start, 2, null, zone)
-                    bookings.updateByVenue(booking.id, fixture.venueId, BookingStatus.CONFIRMED)
-                    bookings.scheduleRemindersForBooking(booking.id, start.minus(Duration.ofDays(2)), zone)
+                    val event =
+                        checkNotNull(bookings.updateByVenue(booking.id, fixture.venueId, BookingStatus.CONFIRMED))
+                    bookings.scheduleRemindersForBooking(booking.id, start.minus(Duration.ofDays(2)), zone, event)
                     assertEquals(1, scheduler.runOnce().queuedCount)
                     return booking.id
                 }
@@ -317,7 +334,54 @@ class BookingReminderWorkerTest {
                 suspend fun states(id: Long) =
                     bookings.listReminderHistory(fixture.venueId, listOf(id)).getValue(id).map { it.status }
 
+                fun editPartySize(id: Long) {
+                    ds.connection.use { connection ->
+                        connection.prepareStatement(
+                            "UPDATE bookings SET party_size = 4, seating_revision = seating_revision + 1 " +
+                                "WHERE id = ? AND party_size = 2",
+                        ).use {
+                            it.setLong(1, id)
+                            assertEquals(1, it.executeUpdate())
+                        }
+                    }
+                }
+
+                val off = bookings.create(fixture.venueId, fixture.userId, start, 2, null, zone)
+                val missed = checkNotNull(bookings.updateByVenue(off.id, fixture.venueId, BookingStatus.CONFIRMED))
+                val initial = bookings.scheduleRemindersForBooking(off.id, start.minus(Duration.ofDays(2)), zone)
+                assertEquals(0, initial.pendingCount)
+                toggle(true)
+                // The scheduling callback for this confirmation arrives only after opt-in.
+                val anchor = start.minus(Duration.ofDays(2))
+                val latePlan = bookings.scheduleRemindersForBooking(off.id, anchor, zone, missed)
+                assertEquals(0, latePlan.pendingCount)
+                val moved =
+                    checkNotNull(
+                        bookings.updateByVenue(off.id, fixture.venueId, BookingStatus.CHANGED, start.plusSeconds(3600)),
+                    )
+                toggle(false)
+                toggle(true)
+                assertEquals(0, bookings.scheduleRemindersForBooking(off.id, anchor, zone, moved).pendingCount)
+                assertTrue(bookings.listReminderHistory(fixture.venueId, listOf(off.id)).isEmpty())
+                assertEquals(0, scheduler.runOnce().queuedCount)
+                val disabled = createQueued()
+                toggle(false)
+                toggle(true)
+                sender.processOnce()
+                assertEquals(listOf("CANCELED"), states(disabled))
+                val globallyOff = createQueued()
+                TelegramOutboxWorker(
+                    TelegramOutboxRepository(ds, policy),
+                    { client },
+                    json,
+                    TelegramRateLimiter { },
+                    TelegramOutboxConfig(),
+                    scope,
+                    { now },
+                ).processOnce()
+                assertEquals(listOf("CANCELED"), states(globallyOff))
                 val canceled = createQueued()
+                editPartySize(canceled)
                 assertEquals(listOf("QUEUED"), states(canceled))
                 bookings.cancelByGuest(canceled, fixture.venueId, fixture.userId)
                 sender.processOnce()
@@ -375,6 +439,7 @@ class BookingReminderWorkerTest {
                 }
                 assertEquals(0, bookings.scheduleRemindersForBooking(bookingId, now, zone).pendingCount)
                 assertEquals(listOf("QUEUED", "CANCELED"), states(bookingId))
+                editPartySize(bookingId)
                 coEvery { client.dispatchOutbox(fixture.userId, "sendMessage", any()) } returns
                     TelegramCallResult.Success(null)
                 sender.processOnce()
@@ -421,7 +486,9 @@ class BookingReminderWorkerTest {
                         fixture.userId,
                         "sendMessage",
                         match {
-                            it.toString().contains("br_cancel:$bookingId:$currentReminder")
+                            val text = it.jsonObject.getValue("text").jsonPrimitive.content
+                            "br_cancel:$bookingId:$currentReminder" in it.toString() &&
+                                "Гостей: 4" in text && "Гостей: 2" !in text
                         },
                     )
                 }
@@ -429,6 +496,50 @@ class BookingReminderWorkerTest {
                 assertEquals(listOf("UNKNOWN"), states(interrupted))
                 bookings.updateByVenue(interrupted, fixture.venueId, BookingStatus.CHANGED, scheduledAt = changed)
                 assertEquals(0, bookings.scheduleRemindersForBooking(interrupted, now, zone).pendingCount)
+
+                val bounced = createQueued()
+                coEvery { client.dispatchOutbox(fixture.userId, "sendMessage", any()) } returns
+                    TelegramCallResult.Failure(403, "Forbidden", null)
+                sender.processOnce()
+                assertEquals(listOf("DELIVERY_FAILED"), states(bounced))
+
+                val delayed = createQueued()
+                val limited = createQueued()
+                coEvery { client.dispatchOutbox(fixture.userId, "sendMessage", any()) } returns
+                    TelegramCallResult.Failure(429, "Too many requests", 10)
+                sender.processOnce()
+                assertEquals(listOf("RETRYING"), states(delayed))
+                assertEquals(listOf("RETRYING"), states(limited))
+                val fresh = createQueued()
+                ds.connection.use { c ->
+                    c.createStatement().use {
+                        it.executeUpdate(
+                            "INSERT INTO venue_settings (venue_id, timezone) " +
+                                "VALUES (${fixture.venueId}, 'Asia/Tokyo') " +
+                                "ON CONFLICT (venue_id) DO UPDATE SET timezone = 'Asia/Tokyo'",
+                        )
+                    }
+                }
+                now = now.plusSeconds(120)
+                sender.processOnce()
+                sender.processOnce()
+                assertEquals(listOf("SKIPPED"), states(delayed))
+                assertEquals(listOf("SKIPPED"), states(limited))
+                assertEquals(listOf("SKIPPED"), states(fresh))
+                coVerify(exactly = 4) { client.dispatchOutbox(any(), any(), any()) }
+                ds.connection.use { c ->
+                    c.createStatement().use {
+                        val reset = "UPDATE venue_settings SET timezone = 'Europe/Moscow' WHERE venue_id = "
+                        it.executeUpdate(reset + fixture.venueId)
+                    }
+                }
+
+                val expired = createQueued()
+                now = start
+                sender.processOnce()
+                assertEquals(listOf("CANCELED"), states(expired))
+                coVerify(exactly = 4) { client.dispatchOutbox(any(), any(), any()) }
+                now = start.minus(Duration.ofHours(3))
 
                 val retry = createQueued()
                 coEvery { client.dispatchOutbox(fixture.userId, "sendMessage", any()) } returns

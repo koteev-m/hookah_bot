@@ -1,14 +1,14 @@
 import { returnToGuestApplication } from '../shared/homeMode'
 import { renderOwnStaffPhotoScreen, type StaffPhotoNavigation } from './staffPhoto'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
-import { clearSession, getAccessToken } from '../shared/api/auth'
+import { scopedApiDeps } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { venueGetConversationUnreadCount, venueGetMe } from '../shared/api/venueApi'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import { isDebugEnabled } from '../shared/debug'
 import { parsePositiveInt } from '../shared/parse'
-import { getTelegramContext } from '../shared/telegram'
+import { captureTelegramAccount, getTelegramContext } from '../shared/telegram'
 import { mountVenueEventMonitor, type VenueMonitor } from '../shared/venueEventMonitor'
 import { bindTelegramBackButton } from '../shared/telegramBackButton'
 import { append, el, on } from '../shared/ui/dom'
@@ -26,6 +26,7 @@ import { renderVenueMessagesScreen } from './venueMessages'
 import { renderVenueOrderDetailScreen } from './venueOrderDetail'
 import { renderVenueOrdersScreen } from './venueOrders'
 import { renderVenueOwnershipScreen } from './venueOwnership'
+import { renderVenueLoyalty } from './venueLoyalty'
 import { renderVenuePromotionsScreen } from './venuePromotions'
 import { renderVenueSettingsCatalog, SETTINGS_SECTIONS, type VenueSettingsSection } from './venueSettingsCatalog'
 import { renderVenueNotificationSettings } from './venueNotificationSettings'
@@ -34,6 +35,7 @@ import { renderVenueShiftExtensionsScreen } from './venueShiftExtensions'
 import { renderVenueStaffScreen } from './venueStaff'
 import { renderVenueStaffScheduleScreen, type ScheduleNavigation } from './venueStaffSchedule'
 import { renderVenueAccountingScreen } from './venueAccounting'
+import { renderVenueAssistant } from './venueAssistant'
 import { renderVenueStatsScreen } from './venueStats'
 import { renderVenueSubscriptionScreen } from './venueSubscription'
 import { hallOrderContextKeys, hallWorkspaceBack, hallWorkspaceHref } from './venueHallWorkspace'
@@ -67,6 +69,7 @@ type RouteName =
   | 'my-profile'
   | 'shifts'
   | 'accounting'
+  | 'assistant'
   | 'stats'
   | 'feedback'
   | 'settings'
@@ -97,9 +100,10 @@ type Route = {
   settingsSection?: VenueSettingsSection
   previewSection?: VenueSettingsSection
   showPlacements?: boolean
+  showLoyalty?: boolean
 }
 
-type NavRouteName = Exclude<RouteName, 'order' | 'more' | 'accounting' | 'hall-settings' | 'seating-rules'>
+type NavRouteName = Exclude<RouteName, 'assistant' | 'order' | 'more' | 'accounting' | 'hall-settings' | 'seating-rules'>
 
 type VenueShellRefs = {
   app: HTMLDivElement
@@ -124,10 +128,6 @@ type VenueShellRefs = {
   errorMessage: HTMLParagraphElement
   errorActions: HTMLDivElement
   errorDetails: HTMLDivElement
-}
-
-function buildApiDeps(isDebug: boolean) {
-  return { isDebug, getAccessToken, clearSession }
 }
 
 function ensureDefaultHash() {
@@ -168,6 +168,7 @@ function resolveRoute(): Route {
       'my-profile',
       'shifts',
       'accounting',
+      'assistant',
       'stats',
       'feedback',
       'settings',
@@ -205,6 +206,7 @@ function resolveRoute(): Route {
   }
   return {
     name: route,
+    showLoyalty: route === 'promotions' && segments[1] === 'loyalty',
     showPlacements: route === 'promotions' && segments[1] === 'placements',
     settingsSection: route === 'settings' ? segments[1] as VenueSettingsSection : undefined,
     previewSection: SETTINGS_SECTIONS.includes(query.get('section') as VenueSettingsSection) ? query.get('section') as VenueSettingsSection : undefined,
@@ -473,7 +475,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   if (!root) return () => undefined
   ensureDefaultHash()
   const isDebug = isDebugEnabled()
-  const deps = buildApiDeps(isDebug)
+  let sameAccount = captureTelegramAccount()
   const refs = buildVenueShell(root, options.modeControls)
 
   let disposed = false
@@ -701,10 +703,6 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
 
   const showAccessError = (error: ApiErrorInfo) => {
-    const normalized = normalizeErrorCode(error)
-    if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
-    }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.errorCard.hidden = false
     refs.errorCard.dataset.severity = presentation.severity
@@ -755,6 +753,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     const controller = new AbortController()
     const epoch = contextEpoch
     const requestActor = getTelegramContext().telegramUserId
+    const account = captureTelegramAccount()
+    const deps = scopedApiDeps(isDebug, () => !disposed && !controller.signal.aborted && contextEpoch === epoch && account())
     accessAbort = controller
     clearAccessError()
     if (currentRole === null) refs.content.replaceChildren()
@@ -763,8 +763,17 @@ export function mountVenueApp(options: VenueAppOptions) {
     refs.venueSelect.disabled = true
     refs.venueSelect.replaceChildren()
     const result = await venueGetMe(backendUrl, deps, controller.signal)
-    if (disposed || accessAbort !== controller || contextEpoch !== epoch || getTelegramContext().telegramUserId !== requestActor) return
+    if (disposed || accessAbort !== controller || contextEpoch !== epoch) return
     accessAbort = null
+    if (!account() || (result.ok && (!deps.hasCurrentToken() || (requestActor != null && result.data.userId !== requestActor)))) {
+      if (result.ok && result.data.userId !== requestActor) deps.clearSession()
+      invalidateVenueContext(false)
+      refs.accessState.textContent = 'Аккаунт изменился. Обновите доступ или откройте Mini App заново.'
+      const retry = el('button', { text: 'Обновить доступ' })
+      retry.onclick = () => void loadAccess()
+      refs.content.append(retry)
+      return
+    }
     const params = new URLSearchParams(window.location.search)
     const ownerHandoff = params.get('from') === 'venue-application'
     if (!result.ok) {
@@ -775,19 +784,14 @@ export function mountVenueApp(options: VenueAppOptions) {
       if (result.error.code === REQUEST_ABORTED_CODE) {
         return
       }
+      const normalized = normalizeErrorCode(result.error)
+      if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) deps.clearSession()
       invalidateVenueContext(currentRole !== null || eventRoot.hasChildNodes())
       showAccessError(result.error)
       return
     }
     clearAccessError()
-    if (requestActor != null && result.data.userId !== requestActor) {
-      invalidateVenueContext(false); clearSession()
-      refs.accessState.textContent = 'Аккаунт изменился. Обновите доступ или откройте Mini App заново.'
-      const retry = el('button', { text: 'Обновить доступ' })
-      retry.onclick = () => void loadAccess()
-      refs.content.append(retry)
-      return
-    }
+    sameAccount = account
     accessList = result.data.venues.filter(access => !revokedContexts.has(accessContextKey(result.data.userId, access)))
     currentUserId = result.data.userId
     for (const [key, draft] of drafts) {
@@ -883,12 +887,14 @@ export function mountVenueApp(options: VenueAppOptions) {
     conversationUnreadAbort?.abort()
     const controller = new AbortController()
     conversationUnreadAbort = controller
+    const account = sameAccount
+    const deps = scopedApiDeps(isDebug, () => !disposed && conversationUnreadAbort === controller && account())
     const result = await venueGetConversationUnreadCount(backendUrl, { venueId }, deps, controller.signal)
     if (
       disposed ||
       conversationUnreadAbort !== controller ||
       selectedVenueId !== venueId ||
-      currentUserId !== userId
+      currentUserId !== userId || !account()
     ) {
       return
     }
@@ -989,6 +995,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         )
       case 'accounting':
         return currentRole === 'OWNER' || currentRole === 'MANAGER' || currentRole === 'STAFF'
+      case 'assistant':
       case 'stats':
         return currentRole === 'OWNER' || currentRole === 'MANAGER'
       case 'feedback':
@@ -1153,7 +1160,7 @@ export function mountVenueApp(options: VenueAppOptions) {
             ['shifts', currentRole === 'STAFF' ? 'Мои смены' : 'График смен']
           ]],
           ['Настройки', [['settings', 'Настройки заведения']]],
-          ['Результаты', [['stats', 'Статистика'], ['feedback', 'Отзывы']]],
+          ['Результаты', [['assistant', 'Помощник'], ['stats', 'Статистика'], ['feedback', 'Отзывы']]],
           ['Сервис', [
             ['subscription', 'Подписка'], ['support', 'Поддержка'], ['my-profile', 'Мой профиль'],
             ['guest-preview', 'Предпросмотр гостя'], ['tables', 'Столы и QR'], ['staff', 'Команда'], ['chat', 'Чат персонала']
@@ -1200,7 +1207,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         })
       case 'calls':
         return renderVenueCallsScreen({
-          root: screenRoot, backendUrl, isDebug, venueId, access,
+          root: screenRoot, backendUrl, isDebug, venueId, access, sameAccount,
           callId: (route.callVenue ?? route.homeVenue ?? venueId) === venueId ? route.callId : undefined,
           onProcessed: () => eventMonitor?.refreshAfterChange()
         })
@@ -1252,6 +1259,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       case 'menu':
         return renderVenueMenuScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
       case 'promotions':
+        if (route.showLoyalty) return renderVenueLoyalty(screenRoot, backendUrl, isDebug, venueId, currentUserId)
         return route.showPlacements
           ? renderPlacementsScreen({ root: screenRoot, backendUrl, isDebug, venueId })
           : renderVenuePromotionsScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
@@ -1347,14 +1355,19 @@ export function mountVenueApp(options: VenueAppOptions) {
       }
       case 'accounting':
         return renderVenueAccountingScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, userId: currentUserId })
-      case 'stats':
-        return renderVenueStatsScreen({ root: screenRoot, backendUrl, isDebug, venueId, access,
-          onAccessLost: reason => {
+      case 'assistant':
+      case 'stats': {
+        const options = { root: screenRoot, backendUrl, isDebug, venueId, access,
+          onAccessLost: (reason: 'denied' | 'changed') => {
             if (reason === 'denied' && currentUserId) revokedContexts.add(accessContextKey(currentUserId, access))
             invalidateVenueContext()
             void loadAccess()
           }
-        })
+        }
+        return route.name === 'assistant'
+          ? renderVenueAssistant({ ...options, userId: currentUserId })
+          : renderVenueStatsScreen(options)
+      }
       case 'feedback':
         return renderVenueFeedbackScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
       case 'settings':
@@ -1489,7 +1502,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   let currentDispose: (() => void) | null = null
   let currentRoute = resolveRoute()
   let ownProfileOrigin: 'staff' | 'more' = 'more'
-  let ownerSectionOrigin = ['ownership', 'stats', 'feedback', 'subscription', 'support'].includes(currentRoute.name) ? 'more'
+  let ownerSectionOrigin = ['ownership', 'assistant', 'stats', 'feedback', 'subscription', 'support'].includes(currentRoute.name) ? 'more'
     : ['staff', 'chat'].includes(currentRoute.name) ? 'settings/team'
       : ['menu', 'tables', 'promotions'].includes(currentRoute.name) ? 'settings' : 'dashboard'
 
@@ -1597,7 +1610,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     updateNav(refs.navButtons, route.name === 'order' ? 'orders' : route.name)
     const owner = currentRole !== null
     const routeChanged = previousRoute.name !== route.name || previousRoute.settingsSection !== route.settingsSection ||
-      previousRoute.showPlacements !== route.showPlacements
+      previousRoute.showPlacements !== route.showPlacements || previousRoute.showLoyalty !== route.showLoyalty
     if (owner && previousRoute.name !== route.name && (['dashboard', 'more', 'settings'].includes(previousRoute.name))) {
       ownerSectionOrigin = previousRoute.name === 'settings' && previousRoute.settingsSection ? `settings/${previousRoute.settingsSection}` : previousRoute.name
     }
@@ -1612,7 +1625,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       refs.navButtons.dashboard.setAttribute('aria-current', 'page')
       refs.navButtons.dashboard.dataset.active = 'true'
     }
-    const moreActive = settingsActive || workFromMore || ['more', 'my-profile', 'ownership', 'accounting', 'stats', 'feedback', 'subscription', 'support'].includes(route.name) || (currentRole === 'STAFF' && ['my-profile', 'tables', 'settings', 'chat'].includes(route.name))
+    const moreActive = settingsActive || workFromMore || ['more', 'my-profile', 'ownership', 'accounting', 'assistant', 'stats', 'feedback', 'subscription', 'support'].includes(route.name) || (currentRole === 'STAFF' && ['my-profile', 'tables', 'settings', 'chat'].includes(route.name))
     refs.moreButton.dataset.active = String(moreActive)
     if (moreActive) refs.moreButton.setAttribute('aria-current', 'page')
     else refs.moreButton.removeAttribute('aria-current')

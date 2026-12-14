@@ -210,6 +210,7 @@ data class GiftOfferDto(
     val selectableRewardItems: List<GiftRewardItemDto> = emptyList(),
     val selectedRewardItem: GiftRewardItemDto? = null,
     val unavailableReason: String? = null,
+    val discountRestoredOnSkipMinor: Long? = null,
 )
 
 @Serializable

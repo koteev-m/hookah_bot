@@ -7,9 +7,11 @@ import com.hookah.platform.backend.ai.AiAssistantService
 import com.hookah.platform.backend.ai.AiContextAssembler
 import com.hookah.platform.backend.ai.AiToolRegistry
 import com.hookah.platform.backend.ai.AuditLogAiAuditLogger
+import com.hookah.platform.backend.ai.OperationsDiagnosticsTool
 import com.hookah.platform.backend.ai.PromotionDiagnosticsTool
 import com.hookah.platform.backend.ai.VenueSummaryTool
 import com.hookah.platform.backend.ai.createAiAssistantClient
+import com.hookah.platform.backend.ai.venueAssistantRoutes
 import com.hookah.platform.backend.analytics.AnalyticsEventRepository
 import com.hookah.platform.backend.analytics.KpiRepository
 import com.hookah.platform.backend.analytics.kpiRoutes
@@ -583,7 +585,12 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             auditLogWriter = auditLogRepository,
         )
     val telegramOutboxRepository =
-        TelegramOutboxRepository(dataSource, telegramTrafficPolicy, stagingMaintenancePolicy)
+        TelegramOutboxRepository(
+            dataSource,
+            telegramTrafficPolicy,
+            stagingMaintenancePolicy,
+            bookingRemindersEnabled = bookingReminderWorkerConfig.enabled,
+        )
     val telegramOutboxEnqueuer =
         TelegramOutboxEnqueuer(
             telegramOutboxRepository,
@@ -642,12 +649,14 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
         )
     val kpiRepository = KpiRepository(dataSource)
     val venueAccessRepository = VenueAccessRepository(dataSource)
+    val dashboard = VenueDashboardRepository(dataSource, stagingMaintenancePolicy.active)
     val aiAssistantService =
         AiAssistantService(
             config = aiAssistantConfig,
             client = createAiAssistantClient(aiAssistantConfig, httpClient, json),
             toolRegistry =
                 AiToolRegistry(
+                    operationsTool = OperationsDiagnosticsTool(dashboard, venueSettingsRepository),
                     promotionDiagnosticsTool =
                         PromotionDiagnosticsTool(
                             promotionRepository = venuePromotionRepository,
@@ -1748,7 +1757,8 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     staffCallRepository = staffCallRepository,
                     auditLogRepository = auditLogRepository,
                 )
-                venueDashboardRoutes(VenueDashboardRepository(dataSource, stagingMaintenancePolicy.active))
+                venueAssistantRoutes(venueAccessRepository, aiAssistantService)
+                venueDashboardRoutes(dashboard)
                 seatingRoutes(
                     seatingRepository,
                     hallPlanService,
@@ -1782,6 +1792,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                 )
                 venuePromotionRoutes(
                     venueAccessRepository = venueAccessRepository,
+                    loyaltyRepository = loyaltyRepository,
                     venuePromotionRepository = venuePromotionRepository,
                     venueSettingsRepository = venueSettingsRepository,
                     venuePromotionRuleRepository = venuePromotionRuleRepository,
@@ -1832,6 +1843,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     venueSettingsRepository = venueSettingsRepository,
                 )
                 platformRoutes(
+                    maintenanceActive = stagingMaintenancePolicy.active,
                     platformConfig = platformConfig,
                     platformVenueRepository = platformVenueRepository,
                     platformUserRepository = platformUserRepository,

@@ -856,7 +856,10 @@ authorization evidence. Cover home Guest/STAFF/MANAGER/OWNER/Platform selection,
 switching (including blocked Venue saves/uploads), multi-venue selection, revoked membership,
 denied auth, failed access/context reads,
 active Guest/confirmed Platform visit priority, explicit exit, QR confirmation denial, old modes
-and Telegram BackButton/return/reopen. Re-run the complete Playwright suite when main routing
+and Telegram BackButton/return/reopen. With an active visit in A, explicitly enter a permitted
+cabinet B and return to the same order, writable shared bill and cart. Check a failed rights
+read, revoked membership, blocked cart save and a frozen bill. Compare persisted guest and
+accounting data across a real Ktor/PostgreSQL mode change. Re-run the complete Playwright suite when main routing
 changes, plus TypeScript/Vite build, relevant backend Telegram/auth/Guest/RBAC tests and Kotlin
 compile/ktlint. No weakened assertions, retries or skipped failures count as acceptance.
 
@@ -5432,18 +5435,31 @@ Rules:
 ## Mini App functional block verification
 
 After each completed Mini App functional block, start the app and use the existing Playwright
-suite to exercise the changed user paths in Chromium. Include WebKit when the change affects
-iPhone, Telegram WebView, or browser-specific behavior. Check mobile layout, navigation,
-controls, scrolling, failures, state restoration and nearby regressions where relevant.
-Capture screenshots of changed screens, open and inspect them, then fix findings and rerun
-the affected checks.
+suite to check every required state of the changed user paths in both Chromium and WebKit.
+Cover mobile layout, navigation, controls, scrolling, failures, state restoration and nearby
+regressions where relevant. Capture intermediate screenshots in a temporary directory dedicated
+to the current task. Personally open and inspect the screenshots for each required state in
+both browsers, fix visual defects and rerun the affected checks.
 
 For changes to orders, financial operations or authorization, use the applicable tests with
 the real backend and PostgreSQL. Record the environment and which responses were mocked.
-Keep only enough evidence to tie the scenarios and results to the checked build, including
-screenshot links. Exclude secrets and personal data. Reuse sufficient results per
+Keep the required evidence linking scenarios and results to the checked build, including
+links to retained screenshots. Exclude secrets and personal data. Reuse sufficient results per
 [AGENTS.md](../AGENTS.md#validation), run focused checks after a small change and preserve
 the required gates.
+
+For the owner, retain only 4–8 representative final screenshots and 1–2 readable overview
+collages. Avoid unnecessary duplicates. Create a ZIP of the full set only on explicit request.
+These limits apply only to the owner handoff and do not reduce test coverage or required evidence.
+Where the Codex client supports it, show the final images inline in the chat so the owner
+can view, save or copy them on an iPhone. Always describe the results in the report. If
+mobile rendering is unavailable, give enough detail to assess the screens without opening
+local paths and continue the work. Do not set up cloud storage or a file server.
+
+After the checks pass and the required evidence and owner handoff are saved, remove only
+temporary files you created for this task. Preserve pre-existing files, user data, required
+evidence and backups. Use existing tools without adding cleanup systems, background services
+or new utilities.
 
 ## Deferred Environment-Dependent Manual Smoke
 

@@ -1,0 +1,44 @@
+.venue-assistant, .venue-assistant :is(.assistant-controls, .assistant-output, .assistant-report) {
+  display: grid;
+  min-width: 0;
+  gap: .75rem;
+  overflow-wrap: anywhere;
+}
+.venue-assistant :is(h2, h3, p) { margin: 0; }
+.venue-assistant small, .venue-assistant .assistant-output > p { color: var(--app-muted); margin-top: .25rem; }
+.venue-assistant .assistant-report > :is(div, details) { border-top: 1px solid var(--app-border); padding-top: .75rem; }
+.venue-assistant .assistant-report p { margin-top: .4rem; line-height: 1.4; font-size: .94rem; }
+.venue-assistant .assistant-links { display: flex; gap: .4rem; flex-wrap: wrap; }
+.venue-assistant .assistant-links a, .venue-assistant summary {
+  color: var(--app-accent); font-weight: 600; min-height: 44px; padding: .7rem .5rem;
+}
+.venue-assistant .assistant-links a { background: var(--app-soft); border-radius: var(--app-control-radius); }
+.venue-assistant button { min-height: 44px; }
+
+.venue-assistant .assistant-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+.venue-assistant .assistant-controls button { padding: .6rem .45rem; line-height: 1.25; }
+.venue-assistant .assistant-controls [aria-pressed=true] { color: var(--app-on-accent); background: var(--app-accent); }
+.venue-assistant .assistant-report a { display: inline-flex; align-items: center; min-height: 44px; color: var(--app-accent); font-weight: 600; }
+.venue-assistant .assistant-report > div:has(a) { padding-top: .35rem; }
+.venue-assistant .assistant-report > div:has(a) + div { margin-top: -.5rem; }
+
+.venue-assistant .assistant-report label { display: grid; gap: .5rem; min-width: 0; font-weight: 600; }
+.venue-assistant .assistant-report :is(textarea, select) {
+  width: 100%; padding: .55rem; font-weight: 400; line-height: 1.35; border: 1px solid var(--app-control-border);
+}
+.venue-assistant .assistant-report textarea { resize: vertical; }
+.venue-assistant .assistant-controls button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+.venue-assistant .assistant-totals {
+  display: grid; gap: .55rem; margin: 0; background: var(--app-soft); padding: .8rem;
+  border-radius: var(--app-control-radius); font-variant-numeric: tabular-nums;
+}
+.venue-assistant .assistant-totals div, .venue-assistant .assistant-secondary { display: flex; flex-wrap: wrap; gap: .4rem; }
+.venue-assistant .assistant-secondary button { flex: 1 1 120px; font-size: .85rem; padding: .45rem; }
+.venue-assistant .assistant-totals dd { margin: 0 0 0 auto; font-weight: 650; }
+.venue-assistant .assistant-totals div:last-child { padding-top: .55rem; border-top: 1px solid var(--app-border); }
+.venue-assistant .assistant-report small { margin: 0; }
+.venue-assistant .assistant-report small:empty { display: none; }
+.venue-assistant .assistant-report > details { padding-top: 0; }
+.venue-assistant .assistant-report > details summary { padding-inline: 0; }
+.venue-assistant .assistant-report > details p { margin: 0 0 .4rem; font-size: .87rem; }

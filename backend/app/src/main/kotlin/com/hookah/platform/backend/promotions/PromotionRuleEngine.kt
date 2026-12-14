@@ -12,6 +12,19 @@ import com.hookah.platform.backend.telegram.db.VenuePromotionStatus
 import java.time.Instant
 import java.time.ZoneId
 
+enum class PromotionCompatibility { LEGACY, EXCLUSIVE, COMBINED }
+
+// Only untyped historical records need the old label fallback. Titles are venue-controlled.
+internal fun isLoyaltyDiscount(
+    ruleType: String?,
+    label: String,
+): Boolean =
+    if (ruleType.isNullOrBlank()) {
+        label.contains("Лояльность", ignoreCase = true)
+    } else {
+        ruleType.equals("LOYALTY_NTH_HOOKAH", ignoreCase = true)
+    }
+
 data class PromotionRuleCartItem(
     val lineId: Long? = null,
     val menuItemId: Long,
@@ -23,6 +36,7 @@ data class PromotionRuleCartItem(
     val menuCategoryId: Long? = null,
     val requiredOptionsSatisfied: Boolean = true,
     val hasIncompatibleManualDiscount: Boolean = false,
+    val canonicalRank: Int = 0,
 )
 
 data class PromotionRulePreviewAdjustment(
@@ -107,6 +121,7 @@ data class PromotionGiftOffer(
     val selectableRewardItems: List<PromotionGiftRewardItem> = emptyList(),
     val selectedRewardItem: PromotionGiftRewardItem? = null,
     val unavailableReason: PromotionGiftUnavailableReason? = null,
+    val discountRestoredOnSkipMinor: Long? = null,
 )
 
 data class PromotionRulePreviewResult(
@@ -130,7 +145,9 @@ object PromotionRuleEngine {
         selectedGiftChoices: Map<Long, Long> = emptyMap(),
         skippedGiftRuleIds: Set<Long> = emptySet(),
         giftDecision: PromotionGiftDecision? = null,
+        compatibility: PromotionCompatibility = PromotionCompatibility.LEGACY,
     ): PromotionRulePreviewResult {
+        val legacy = compatibility == PromotionCompatibility.LEGACY
         val eligibleRules =
             activeRules
                 .asSequence()
@@ -139,6 +156,8 @@ object PromotionRuleEngine {
                 .filter { it.matchesPromotionLifecycle(now) }
                 .filter { it.hasValidExecutableConfiguration() }
                 .filter { isScheduleActive(it, now, venueZoneId) }
+                // A/B compares the gift only with its own trigger, even for older grouped rules.
+                .map { if (legacy || it.conflictGroup == null) it else it.copy(conflictGroup = null) }
                 .toList()
         if (eligibleRules.isEmpty() || cartItems.isEmpty()) {
             return PromotionRulePreviewResult(
@@ -150,6 +169,7 @@ object PromotionRuleEngine {
         val percentCandidates =
             cartItems
                 .filter { it.qty > 0 && it.priceMinor > 0 }
+                .filter { legacy || !it.hasIncompatibleManualDiscount }
                 .mapNotNull { item ->
                     eligibleRules
                         .asSequence()
@@ -158,14 +178,25 @@ object PromotionRuleEngine {
                         .mapNotNull { rule -> rule.percentCandidate(item) }
                         .maxWithOrNull(::compareCandidateBenefit)
                 }
-        val giftCandidates =
-            eligibleRules
-                .asSequence()
-                .filter { it.ruleType == PromotionRuleType.GIFT_WITH_ITEM }
-                .mapNotNull { rule -> rule.giftCandidate(cartItems) }
-                .toList()
-        val selectedCandidates = resolveCandidates(percentCandidates + giftCandidates)
-        val winningGiftCandidate = selectedCandidates.singleOrNull { it.giftCandidate != null }
+        val giftRules = eligibleRules.filter { it.ruleType == PromotionRuleType.GIFT_WITH_ITEM }
+        val selectedCandidates =
+            if (legacy) {
+                resolveCandidates(percentCandidates + giftRules.mapNotNull { it.giftCandidate(cartItems) })
+            } else {
+                percentCandidates
+            }
+        val winningGiftCandidate =
+            if (legacy) {
+                selectedCandidates.singleOrNull { it.giftCandidate != null }
+            } else {
+                bestGift(giftRules, cartItems, percentCandidates, compatibility)
+            }
+        val displaced =
+            if (compatibility == PromotionCompatibility.EXCLUSIVE && winningGiftCandidate != null) {
+                percentCandidates.singleOrNull { it.conflictKey == winningGiftCandidate.conflictKey }
+            } else {
+                null
+            }
         val effectiveGiftDecision =
             giftDecision
                 ?: winningGiftCandidate?.let { candidate ->
@@ -197,8 +228,9 @@ object PromotionRuleEngine {
                 emptyList()
             }
         val giftOffer =
-            giftResolution?.offer
-                ?: PromotionGiftOffer(PromotionGiftOfferStatus.NO_GIFT)
+            giftResolution?.offer?.let { offer ->
+                if (legacy) offer else offer.copy(discountRestoredOnSkipMinor = displaced?.monetaryBenefit ?: 0L)
+            } ?: PromotionGiftOffer(PromotionGiftOfferStatus.NO_GIFT)
         val decisionResolved =
             when (giftOffer.status) {
                 PromotionGiftOfferStatus.GIFT_SELECTED,
@@ -211,7 +243,10 @@ object PromotionRuleEngine {
                 -> false
             }
         return PromotionRulePreviewResult(
-            adjustments = selectedCandidates.mapNotNull { it.adjustment },
+            adjustments =
+                selectedCandidates.filterNot {
+                    it === displaced && giftOffer.status != PromotionGiftOfferStatus.GIFT_SKIPPED
+                }.mapNotNull { it.adjustment },
             gifts = legacyVisibleGifts,
             giftChoices = giftChoices,
             appliedGifts = appliedGifts,
@@ -297,6 +332,70 @@ object PromotionRuleEngine {
             giftCandidate = giftCandidate,
         )
     }
+
+    // Compare the gain over the no-gift basket. An offer displaces at most one percentage.
+    private fun bestGift(
+        rules: List<VenuePromotionRule>,
+        items: List<PromotionRuleCartItem>,
+        percentages: List<PromotionRuleCandidate>,
+        mode: PromotionCompatibility,
+    ): PromotionRuleCandidate? {
+        val discounts = percentages.associateBy { it.conflictKey }
+        val triggers =
+            items.sortedWith(
+                compareBy<PromotionRuleCartItem> { it.menuItemId }.thenBy { it.canonicalRank },
+            )
+        var best: PromotionRuleCandidate? = null
+        for (rule in rules) {
+            for (item in triggers) {
+                if (item.priceMinor <= 0 || item.qty <= 0) continue
+                val candidate = rule.giftCandidate(listOf(item)) ?: continue
+                val gift = requireNotNull(candidate.giftCandidate)
+                val reward = gift.reward ?: continue
+                val discount = discounts[candidate.conflictKey]
+                if (mode == PromotionCompatibility.COMBINED &&
+                    discount != null && discount.monetaryBenefit >= item.priceMinor * item.qty
+                ) {
+                    continue
+                }
+                val displaced = discount.takeIf { mode == PromotionCompatibility.EXCLUSIVE }
+
+                fun qualifies(
+                    amount: Long,
+                    currency: String,
+                ): Boolean =
+                    amount > 0 && currency == item.currency &&
+                        (displaced == null || beatsDiscount(candidate, amount, displaced))
+
+                val eligible =
+                    when (reward.rewardMode) {
+                        PromotionRewardMode.FIXED_ITEM -> {
+                            if (!qualifies(candidate.monetaryBenefit, reward.currency)) continue
+                            gift
+                        }
+                        PromotionRewardMode.CHOICE_ITEMS -> {
+                            val choices =
+                                reward.options.filter { it.isEligibleReward() && qualifies(it.priceMinor, it.currency) }
+                            if (choices.isEmpty()) continue
+                            gift.copy(reward = reward.copy(options = choices))
+                        }
+                    }
+                val offer =
+                    candidate.copy(
+                        giftCandidate = eligible,
+                        monetaryBenefit = eligible.monetaryBenefit() - (displaced?.monetaryBenefit ?: 0),
+                    )
+                if (best == null || compareCandidateBenefit(offer, best) > 0) best = offer
+            }
+        }
+        return best
+    }
+
+    private fun beatsDiscount(
+        gift: PromotionRuleCandidate,
+        amount: Long,
+        discount: PromotionRuleCandidate,
+    ): Boolean = compareCandidateBenefit(gift.copy(monetaryBenefit = amount), discount) > 0
 
     private fun resolveCandidates(candidates: List<PromotionRuleCandidate>): List<PromotionRuleCandidate> {
         val candidatesByConflict = candidates.groupBy { it.conflictKey }

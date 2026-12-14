@@ -1,5 +1,7 @@
 package com.hookah.platform.backend.miniapp.venue.orders
 
+import com.hookah.platform.backend.promotions.isLoyaltyDiscount
+
 private const val DEFAULT_BILL_CURRENCY = "RUB"
 
 data class OrderBillSnapshot(
@@ -85,14 +87,8 @@ fun OrderDetail.toOrderBillSnapshot(defaultCurrency: String = DEFAULT_BILL_CURRE
                     .filter { item -> item.isActiveBillItem() }
                     .map { item -> item.toActiveItemSnapshot(batch.batchId, label) }
             }
-    val promoDiscounts =
-        promotionDiscounts
-            .filterNot { discount -> discount.isLoyaltyDiscount() }
-            .map { discount -> discount.toBillDiscountSnapshot() }
-    val loyaltyDiscounts =
-        promotionDiscounts
-            .filter { discount -> discount.isLoyaltyDiscount() }
-            .map { discount -> discount.toBillDiscountSnapshot() }
+    val (loyaltyDiscounts, promoDiscounts) =
+        promotionDiscounts.map { it.toBillDiscountSnapshot() }.partition { isLoyaltyDiscount(it.ruleType, it.label) }
     val serviceCharges = serviceCharges.map { charge -> charge.toBillServiceChargeSnapshot() }
     val excludedItems = buildExcludedItemSnapshots(labeledBatches, defaultCurrency)
     return OrderBillSnapshot(
@@ -229,9 +225,5 @@ private fun OrderBatchDetail.isCanceledForBill(): Boolean =
     status == OrderWorkflowStatus.CLOSED ||
         !rejectedReasonCode.isNullOrBlank() ||
         !rejectedReasonText.isNullOrBlank()
-
-private fun OrderPromotionDiscount.isLoyaltyDiscount(): Boolean =
-    ruleType.equals("LOYALTY_NTH_HOOKAH", ignoreCase = true) ||
-        label.contains("Лояльность", ignoreCase = true)
 
 private fun billBatchLabel(index: Int): String = if (index == 0) "Основной заказ" else "Дозаказ $index"

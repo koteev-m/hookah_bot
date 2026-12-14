@@ -22,7 +22,8 @@ export function renderVenueSettingsCatalog(root: HTMLElement, access: VenueAcces
       ['Продление времени', 'settings/extension', can('SHIFT_EXTENSION_SETTINGS')]
     ]],
     ['Меню и предложения', [
-      ['Меню', 'menu', can('MENU_VIEW')], ['Акции', 'promotions', managesCard]
+      ['Меню', 'menu', can('MENU_VIEW')], ['Акции', 'promotions', managesCard],
+      ['Лояльность', 'promotions/loyalty', managesCard]
     ]],
     ['Команда и связь', [
       ['Команда и доступы', 'settings/team', managesCard || can('STAFF_MODULE_SETTINGS_MANAGE')],

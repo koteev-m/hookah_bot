@@ -229,6 +229,9 @@ class VenueBookingAttentionPostgresHttpTest {
                 get("$prefix/${foreignMessage.thread.id}?threadTypes=BOOKING_THREAD", 7, 404)
                 get("$prefix/$unrelated?threadTypes=BOOKING_THREAD", 7, 404)
                 get("$prefix/99999999?threadTypes=BOOKING_THREAD", 7, 404)
+                val expectedBooking = "bookingId=${ids.getValue("CONFIRMED")}"
+                get("$prefix/${threads["SEATED"]}?threadTypes=BOOKING_THREAD&$expectedBooking", 7, 404)
+                assertEquals(null, marker(threads.getValue("SEATED"), 7))
                 val inventory = get("$prefix?threadTypes=BOOKING_THREAD").getValue("items").jsonArray
                 assertEquals(100, inventory.size)
                 assertTrue(
@@ -237,7 +240,7 @@ class VenueBookingAttentionPostgresHttpTest {
                     },
                 )
                 assertEquals(before, fingerprint())
-                val detail = get("$prefix/${threads["CONFIRMED"]}?threadTypes=BOOKING_THREAD", 9)
+                val detail = get("$prefix/${threads["CONFIRMED"]}?threadTypes=BOOKING_THREAD&$expectedBooking", 9)
                 assertEquals(
                     threads["CONFIRMED"],
                     detail.getValue("thread").jsonObject.getValue("threadId").jsonPrimitive.long,

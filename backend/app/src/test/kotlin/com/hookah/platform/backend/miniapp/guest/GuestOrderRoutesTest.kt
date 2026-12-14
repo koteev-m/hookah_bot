@@ -4163,7 +4163,7 @@ class GuestOrderRoutesTest {
         }
 
     @Test
-    fun `idempotent replay aggregates promotion snapshots only from active batch lines`() =
+    fun `exact replay keeps submitted promotions while the active bill omits excluded and canceled lines`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("guest-order-promo-filtered-replay")
             val config = buildConfig(jdbcUrl)
@@ -4247,23 +4247,48 @@ class GuestOrderRoutesTest {
             assertEquals(HttpStatusCode.OK, firstResponse.status)
             val first = json.decodeFromString(AddBatchResponse.serializer(), firstResponse.bodyAsText())
             val lineIds = fetchBatchItemIdsByMenuItem(jdbcUrl, first.batchId)
+            assertFalse(first.recalculated)
+            assertEquals(preview.pricingFingerprint, first.pricing.pricingFingerprint)
+            assertEquals(items.map { it.itemId }, first.pricing.items.map { it.itemId })
+            assertEquals(7_000L, first.pricing.grossTotalMinor)
+            assertEquals(3_500L, first.pricing.promoDiscountTotalMinor)
+            assertEquals(3_500L, first.pricing.finalPayableTotalMinor)
+            val discount = first.pricing.discounts.single()
+            assertEquals(7_000L, discount.originalAmountMinor)
+            assertEquals(3_500L, discount.discountMinor)
+            assertEquals(3_500L, discount.finalAmountMinor)
+            assertEquals(lineIds.values.sorted(), discount.eligibleLineIds.sorted())
+
             excludeBatchItem(jdbcUrl, lineIds.getValue(excludedItemId))
             cancelBatchItem(jdbcUrl, lineIds.getValue(canceledItemId))
 
+            suspend fun activeOrder() =
+                client.get(
+                    "/api/guest/order/active?tableToken=${request.tableToken}" +
+                        "&tableSessionId=$tableSessionId&tabId=$personalTabId",
+                ) {
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                }.let { response ->
+                    assertEquals(HttpStatusCode.OK, response.status)
+                    assertNotNull(json.decodeFromString(ActiveOrderResponse.serializer(), response.bodyAsText()).order)
+                }
+
+            val current = activeOrder()
+            assertEquals(first.orderId, current.orderId)
+            assertEquals(first.batchId, current.batches.single().batchId)
+            assertEquals(activeItemId, current.batches.single().items.single().itemId)
+            assertEquals(4_000L, current.grossTotalMinor)
+            assertEquals(2_000L, current.promoDiscountTotalMinor)
+            assertEquals(2_000L, current.discounts.single().discountMinor)
+            assertEquals(2_000L, current.finalPayableTotalMinor)
+
+            val beforeReplay = persistenceSnapshot(jdbcUrl)
             val replayResponse = submit()
             assertEquals(HttpStatusCode.OK, replayResponse.status)
             val replay = json.decodeFromString(AddBatchResponse.serializer(), replayResponse.bodyAsText())
-            assertTrue(replay.recalculated)
-            assertEquals(first.batchId, replay.batchId)
-            assertEquals(listOf(activeItemId), replay.pricing.items.map { it.itemId })
-            assertEquals(4_000L, replay.pricing.grossTotalMinor)
-            assertEquals(2_000L, replay.pricing.promoDiscountTotalMinor)
-            assertEquals(2_000L, replay.pricing.finalPayableTotalMinor)
-            val replayDiscount = replay.pricing.discounts.single()
-            assertEquals(4_000L, replayDiscount.originalAmountMinor)
-            assertEquals(2_000L, replayDiscount.discountMinor)
-            assertEquals(2_000L, replayDiscount.finalAmountMinor)
-            assertEquals(listOf(lineIds.getValue(activeItemId)), replayDiscount.eligibleLineIds)
+            assertEquals(first, replay)
+            assertEquals(beforeReplay, persistenceSnapshot(jdbcUrl))
+            assertEquals(current, activeOrder())
             assertEquals(1, countPromotionApplications(jdbcUrl))
             assertEquals(3, countPromotionAdjustments(jdbcUrl))
         }

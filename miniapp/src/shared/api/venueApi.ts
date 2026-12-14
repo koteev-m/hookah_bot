@@ -1446,12 +1446,13 @@ export async function venueGetStaffChatStatus(
 
 export async function venueGetStaffCalls(
   backendUrl: string,
-  params: { venueId: number; limit?: number; callId?: number },
+  params: { venueId: number; limit?: number; callId?: number; before?: string },
   deps: RequestDependencies,
   signal?: AbortSignal
 ) {
   const search = new URLSearchParams()
   if (params.callId) search.set('callId', String(params.callId))
+  if (params.before) search.set('before', params.before)
   if (params.limit) {
     search.set('limit', String(params.limit))
   }

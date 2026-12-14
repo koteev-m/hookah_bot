@@ -117,6 +117,7 @@ data class LoyaltyCartItem(
     val qty: Int,
     val priceMinor: Long,
     val currency: String,
+    val canonicalRank: Int? = null,
 )
 
 data class LoyaltyRedemptionPreview(
@@ -135,6 +136,7 @@ data class LoyaltyCheckoutItem(
     val priceMinor: Long,
     val currency: String,
     val effectiveType: MenuSemanticType?,
+    val canonicalRank: Int? = null,
 )
 
 data class LoyaltyRedemptionResult(
@@ -284,6 +286,29 @@ class LoyaltyRepository(
                 }
             } catch (e: IllegalArgumentException) {
                 throw e
+            } catch (e: SQLException) {
+                throw DatabaseUnavailableException()
+            }
+        }
+    }
+
+    internal suspend fun managementOverview(
+        venueId: Long,
+        actor: Long,
+    ): VenueLoyaltyOverview {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return withContext(Dispatchers.IO) {
+            try {
+                ds.connection.use { connection ->
+                    connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
+                    connection.isReadOnly = true
+                    connection.autoCommit = false
+                    try {
+                        connection.loyaltyOverview(venueId, actor)
+                    } finally {
+                        connection.rollback()
+                    }
+                }
             } catch (e: SQLException) {
                 throw DatabaseUnavailableException()
             }
@@ -722,7 +747,10 @@ class LoyaltyRepository(
                                 ) != null
                             }
                         }
-                        .minWithOrNull(compareBy<LoyaltyCartItem> { it.priceMinor }.thenBy { it.menuItemId })
+                        .minWithOrNull(
+                            compareBy<LoyaltyCartItem> { it.priceMinor }
+                                .thenBy { it.canonicalRank?.toLong() ?: it.menuItemId },
+                        )
                         ?.let { selected ->
                             LoyaltyRedemptionPreview(
                                 lineId = selected.lineId,
@@ -883,7 +911,10 @@ class LoyaltyRepository(
                         item ->
                     paid.reward(connection, program.id, userId, item.menuItemId, item.effectiveType?.dbValue) != null
                 }
-                .minWithOrNull(compareBy<LoyaltyCheckoutItem> { it.priceMinor }.thenBy { it.orderBatchItemId })
+                .minWithOrNull(
+                    compareBy<LoyaltyCheckoutItem> { it.priceMinor }
+                        .thenBy { it.canonicalRank?.toLong() ?: it.orderBatchItemId },
+                )
                 ?: return null
         if (promotionAdjustmentExists(connection, selected.orderBatchItemId)) return null
         val dedupeKey = "loyalty:reserve:batch:$batchId:user:$userId"

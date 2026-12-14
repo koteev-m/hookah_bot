@@ -27,7 +27,6 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -77,6 +76,8 @@ data class BookingRecord(
     val tableId: Long? = null,
     val agreedEndAt: Instant? = null,
     val source: String = "GUEST",
+    // Only a venue mutation can carry this opt-in across the commit boundary.
+    internal val reminderRevision: String? = null,
 )
 
 data class UserBookingSummaryRecord(
@@ -134,6 +135,8 @@ data class BookingReminderHistory(
     val scheduledFor: Instant,
     val processedAt: Instant?,
     val current: Boolean,
+    val bookingTime: Instant,
+    val displayNumber: Int?,
 )
 
 enum class GuestAttendanceConfirmationStatus {
@@ -163,6 +166,12 @@ data class BookingReminderScheduleResult(
     val canceledCount: Int,
 )
 
+internal fun ResultSet.reminderDeadline(visit: Instant): Instant {
+    getTimestamp("arrival_deadline_at")?.let { return it.toInstant() }
+    val hold = getInt("hold_minutes").takeUnless { wasNull() } ?: GuestBookingRepository.DEFAULT_HOLD_MINUTES
+    return visit.plus(Duration.ofMinutes(hold.toLong()))
+}
+
 data class BookingReminderDelivery(
     val reminderId: Long,
     val bookingId: Long,
@@ -184,6 +193,27 @@ class GuestBookingRepository(
     private val visitRepository: VisitRepository? = null,
     private val checkpoint: (String, java.sql.Connection) -> Unit = { _, _ -> },
 ) {
+    internal val reminderSettings = BookingReminderSettings(dataSource)
+
+    internal data class ReminderSettingsSnapshot(
+        val preference: ReminderPreference,
+        val zone: ZoneId,
+        val recent: List<Pair<Long, BookingReminderHistory>>,
+    )
+
+    internal suspend fun reminderSettingsSnapshot(
+        venueId: Long,
+        actor: Long,
+        change: ReminderPreference?,
+    ): ReminderSettingsSnapshot? =
+        reminderSettings.withAccess(venueId, actor, change) { connection, preference ->
+            ReminderSettingsSnapshot(
+                preference,
+                seatingZone(connection, venueId),
+                reminderEvents(connection, venueId, null),
+            )
+        }
+
     suspend fun listReminderHistory(
         venueId: Long,
         bookingIds: List<Long>,
@@ -192,70 +222,81 @@ class GuestBookingRepository(
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
             return withContext(Dispatchers.IO) {
-                ds.connection.use { connection ->
-                    val placeholders = bookingIds.joinToString(",") { "?" }
-                    connection.prepareStatement(
-                        """
-                        SELECT br.booking_id, br.dedupe_key, br.scheduled_for, br.sent_at, br.updated_at,
-                               br.status AS reminder_status, o.status AS outbox_status, o.processed_at,
-                               o.last_error AS outbox_error,
-                               COALESCE(b.last_rescheduled_at, b.venue_confirmed_at) AS anchor_at
-                        FROM booking_reminders br
-                        JOIN bookings b ON b.id = br.booking_id
-                        LEFT JOIN telegram_outbox o ON o.dedupe_key = CONCAT('$BOOKING_REMINDER_OUTBOX_PREFIX', br.id)
-                        WHERE b.venue_id = ? AND br.policy_version = '$REMINDER_POLICY_M7C'
-                          AND br.booking_id IN ($placeholders)
-                        ORDER BY br.id DESC
-                        """.trimIndent(),
-                    ).use { statement ->
-                        statement.setLong(1, venueId)
-                        bookingIds.forEachIndexed { index, bookingId -> statement.setLong(index + 2, bookingId) }
-                        statement.executeQuery().use { rs ->
-                            buildList {
-                                while (rs.next()) {
-                                    val status = rs.getString("reminder_status")
-                                    val outbox = rs.getString("outbox_status")
-                                    val error = rs.getString("outbox_error")
-                                    val started = rs.getTimestamp("processed_at")
-                                    val pendingOutbox = outbox == "NEW" || outbox == "SENDING"
-                                    val state =
-                                        when {
-                                            status == "SENT" || outbox == "SENT" -> "ACCEPTED"
-                                            error == "BOOKING_REMINDER_STALE" -> "CANCELED"
-                                            error == "BOOKING_REMINDER_DELIVERY_UNKNOWN" -> "UNKNOWN"
-                                            pendingOutbox && started != null -> "UNKNOWN"
-                                            status == "CANCELED" -> "CANCELED"
-                                            outbox == "FAILED" -> "DELIVERY_FAILED"
-                                            outbox == "NEW" && error != null -> "RETRYING"
-                                            pendingOutbox -> "QUEUED"
-                                            status == "QUEUED" -> "UNKNOWN"
-                                            status == "FAILED" -> "ENQUEUE_FAILED"
-                                            else -> status
-                                        }
-                                    val processed =
-                                        rs.getTimestamp("sent_at") ?: started
-                                            ?: rs.getTimestamp("updated_at").takeIf { state != "PENDING" }
-                                    add(
-                                        rs.getLong("booking_id") to
-                                            BookingReminderHistory(
-                                                status = state,
-                                                scheduledFor = rs.getTimestamp("scheduled_for").toInstant(),
-                                                processedAt = processed?.toInstant(),
-                                                current =
-                                                    reminderMatchesAnchor(
-                                                        rs.getString("dedupe_key"),
-                                                        rs.getTimestamp("anchor_at")?.toInstant(),
-                                                    ) && status != "CANCELED" && state != "CANCELED",
-                                            ),
-                                    )
-                                }
-                            }.groupBy({ it.first }, { it.second })
-                        }
-                    }
-                }
+                ds.connection.use { reminderEvents(it, venueId, bookingIds) }.groupBy({ it.first }, { it.second })
             }
         } catch (_: SQLException) {
             throw DatabaseUnavailableException()
+        }
+    }
+
+    private fun reminderEvents(
+        connection: java.sql.Connection,
+        venueId: Long,
+        bookingIds: List<Long>?,
+    ): List<Pair<Long, BookingReminderHistory>> {
+        val filter = bookingIds?.let { ids -> "AND br.booking_id IN (${ids.joinToString(",") { "?" }})" }
+        val limit = if (bookingIds == null) "LIMIT 5" else ""
+        return connection.prepareStatement(
+            """
+            SELECT br.booking_id, b.scheduled_at, b.display_number,
+                   br.dedupe_key, br.scheduled_for, br.sent_at, br.updated_at,
+                   br.status AS reminder_status, o.status AS outbox_status, o.processed_at,
+                   o.last_error AS outbox_error,
+                   COALESCE(b.last_rescheduled_at, b.venue_confirmed_at) AS anchor_at
+            FROM booking_reminders br
+            JOIN bookings b ON b.id = br.booking_id
+            LEFT JOIN telegram_outbox o ON o.dedupe_key = CONCAT('$BOOKING_REMINDER_OUTBOX_PREFIX', br.id)
+            WHERE b.venue_id = ? AND br.policy_version = '$REMINDER_POLICY_M7C'
+              ${filter.orEmpty()}
+            ORDER BY br.id DESC $limit
+            """.trimIndent(),
+        ).use { statement ->
+            statement.setLong(1, venueId)
+            bookingIds?.forEachIndexed { index, bookingId -> statement.setLong(index + 2, bookingId) }
+            statement.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) {
+                        val status = rs.getString("reminder_status")
+                        val outbox = rs.getString("outbox_status")
+                        val error = rs.getString("outbox_error")
+                        val started = rs.getTimestamp("processed_at")
+                        val pendingOutbox = outbox == "NEW" || outbox == "SENDING"
+                        val state =
+                            when {
+                                status == "SENT" || outbox == "SENT" -> "ACCEPTED"
+                                error == "BOOKING_REMINDER_STALE" -> "CANCELED"
+                                error == "BOOKING_REMINDER_QUIET_HOURS" -> "SKIPPED"
+                                error == "BOOKING_REMINDER_DELIVERY_UNKNOWN" -> "UNKNOWN"
+                                pendingOutbox && started != null -> "UNKNOWN"
+                                status == "CANCELED" -> "CANCELED"
+                                outbox == "FAILED" -> "DELIVERY_FAILED"
+                                outbox == "NEW" && error != null -> "RETRYING"
+                                pendingOutbox -> "QUEUED"
+                                status == "QUEUED" -> "UNKNOWN"
+                                status == "FAILED" -> "ENQUEUE_FAILED"
+                                else -> status
+                            }
+                        val processed =
+                            rs.getTimestamp("sent_at") ?: started
+                                ?: rs.getTimestamp("updated_at").takeIf { state != "PENDING" }
+                        add(
+                            rs.getLong("booking_id") to
+                                BookingReminderHistory(
+                                    status = state,
+                                    scheduledFor = rs.getTimestamp("scheduled_for").toInstant(),
+                                    processedAt = processed?.toInstant(),
+                                    bookingTime = rs.getTimestamp("scheduled_at").toInstant(),
+                                    displayNumber = rs.getInt("display_number").takeUnless { rs.wasNull() },
+                                    current =
+                                        reminderMatchesAnchor(
+                                            rs.getString("dedupe_key"),
+                                            rs.getTimestamp("anchor_at")?.toInstant(),
+                                        ) && status != "CANCELED" && state != "CANCELED",
+                                ),
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -795,7 +836,12 @@ class GuestBookingRepository(
                     if (effectiveStatus !in ACTIVE_STATUSES || changedTime) {
                         cancelPendingReminders(connection, bookingId)
                     }
-                    loadById(connection, bookingId)
+                    val saved = loadById(connection, bookingId) ?: return@bookingTransaction null
+                    if (saved.userId != null && saved.status in REMINDER_ELIGIBLE_STATUSES) {
+                        saved.copy(reminderRevision = connection.lockEnabledReminderRevision(bookingId))
+                    } else {
+                        saved
+                    }
                 }
             }
         } catch (_: SQLException) {
@@ -937,6 +983,7 @@ class GuestBookingRepository(
         bookingId: Long,
         now: Instant = Instant.now(),
         venueZoneId: ZoneId = defaultBookingDisplayZoneId(),
+        trigger: BookingRecord? = null,
     ): BookingReminderScheduleResult {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
@@ -945,7 +992,7 @@ class GuestBookingRepository(
                     val initialAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
-                        val result = scheduleRemindersForBooking(connection, bookingId, now, venueZoneId)
+                        val result = scheduleRemindersForBooking(connection, bookingId, now, venueZoneId, trigger)
                         connection.commit()
                         result
                     } catch (e: Exception) {
@@ -966,7 +1013,13 @@ class GuestBookingRepository(
         bookingId: Long,
         now: Instant,
         venueZoneId: ZoneId,
+        trigger: BookingRecord? = null,
     ): BookingReminderScheduleResult {
+        val ignored = BookingReminderScheduleResult(0, 0, 0)
+        if (connection.metaData.databaseProductName != "H2") {
+            val revision = connection.lockEnabledReminderRevision(bookingId) ?: return ignored
+            if (trigger != null && trigger.reminderRevision != revision) return ignored
+        }
         connection.rows("SELECT id FROM bookings WHERE id = ? FOR UPDATE", bookingId) { it.getLong(1) }
         val booking =
             loadById(
@@ -975,6 +1028,16 @@ class GuestBookingRepository(
             ) ?: return BookingReminderScheduleResult(
                 0, 0, 0,
             )
+        if (trigger != null &&
+            (
+                trigger.id != booking.id || trigger.venueId != booking.venueId || trigger.userId != booking.userId ||
+                    trigger.status != booking.status || trigger.scheduledAt != booking.scheduledAt ||
+                    trigger.venueConfirmedAt != booking.venueConfirmedAt ||
+                    trigger.lastRescheduledAt != booking.lastRescheduledAt
+            )
+        ) {
+            return ignored
+        }
         if (booking.userId == null || booking.status !in REMINDER_ELIGIBLE_STATUSES) {
             val canceledCount = cancelUnsentM7cReminders(connection, bookingId)
             return BookingReminderScheduleResult(0, 0, canceledCount)
@@ -2293,13 +2356,7 @@ class GuestBookingRepository(
                 buildList {
                     while (rs.next()) {
                         val scheduledAt = rs.getTimestamp("scheduled_at").toInstant()
-                        val holdMinutes =
-                            rs.getInt("hold_minutes").let {
-                                if (rs.wasNull()) DEFAULT_HOLD_MINUTES else it
-                            }
-                        val arrivalDeadlineAt =
-                            rs.getTimestamp("arrival_deadline_at")?.toInstant()
-                                ?: scheduledAt.plus(Duration.ofMinutes(holdMinutes.toLong()))
+                        val arrivalDeadlineAt = rs.reminderDeadline(scheduledAt)
                         add(
                             BookingReminderDelivery(
                                 reminderId = rs.getLong("reminder_id"),
@@ -2524,7 +2581,5 @@ class GuestBookingRepository(
             setOf(BookingStatus.CANCELED, BookingStatus.EXPIRED, BookingStatus.NO_SHOW, BookingStatus.SEATED)
         private const val REMINDER_POLICY_M7C = "M7C"
         private val REMINDER_ELIGIBLE_STATUSES = setOf(BookingStatus.CONFIRMED, BookingStatus.CHANGED)
-        private val REMINDER_QUIET_WINDOW_START = LocalTime.of(10, 0)
-        private val REMINDER_QUIET_WINDOW_END = LocalTime.of(22, 0)
     }
 }

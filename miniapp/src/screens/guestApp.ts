@@ -2,7 +2,7 @@ import './guestExperience.css'
 import { clearVenueBrowse, getVenueBrowseId, getVenueBrowsePayload, isPersonalVenueBrowse, rememberVenueBrowse } from '../shared/state/venueBrowseContext'
 import { requestApi } from '../shared/api/request'
 import { getBackendBaseUrl } from '../shared/api/backend'
-import { clearSession, getAccessToken, getSessionBotUsername } from '../shared/api/auth'
+import { clearSession, getAccessToken, getSessionBotUsername, scopedApiDeps } from '../shared/api/auth'
 import { guestEndTableSession, guestGetActiveOrder, guestGetStaffCallStatus, guestGetTabs } from '../shared/api/guestApi'
 import { isDebugEnabled } from '../shared/debug'
 import {
@@ -27,7 +27,8 @@ import { getCartSnapshot, resolveCartConflict, retryCartStorage, setCartTableTok
 import { parsePositiveInt } from '../shared/parse'
 import { bindTelegramBackButton } from '../shared/telegramBackButton'
 import { applicationHash, guestApplicationUrl, createGuestNavigation, guestMenuItemParent, guestRouteHash } from '../shared/guestNavigation'
-import { getTelegramContext, getTelegramQrScanner } from '../shared/telegram'
+import { captureTelegramAccount, getTelegramContext, getTelegramQrScanner } from '../shared/telegram'
+import { onGuestBookingResume } from '../shared/guestBookingScope'
 import { openBotChat } from '../shared/telegramActions'
 import { extractTableTokenFromScannedText, tableTokenQueryParamKeys } from '../shared/validation/tableToken'
 import { append, el, on } from '../shared/ui/dom'
@@ -43,6 +44,7 @@ import { renderOrderScreen } from './order'
 
 type GuestAppOptions = {
   root: HTMLDivElement | null
+  onVisitAccountChanged: () => void
 }
 
 type RouteName = 'catalog' | 'venue' | 'cart' | 'order' | 'bookings' | 'account' | 'messages' | 'support'
@@ -488,12 +490,14 @@ function mountGuestScreens(options: GuestAppOptions) {
   const isDebug = isDebugEnabled()
 
   const refs = buildGuestShell(root)
+  let ownsVisit = captureTelegramAccount()
   let tableSnapshot = getTableContext()
   let currentRoute: Route = resolveRoute()
   let mounted = true
   let selectedVenue = currentRoute.venueId ?? getVenueBrowseId()
   const profileDraft: GuestProfileDraft = {}
   let draftOwner = getTelegramContext().telegramUserId
+  let profileLaunch = getTelegramContext().initData
   const conversations: Record<'messages' | 'support', GuestConversationState> = {
     messages: { filter: 'active', listScroll: 0, drafts: new Map() },
     support: { filter: 'active', listScroll: 0, drafts: new Map() }
@@ -613,7 +617,7 @@ function mountGuestScreens(options: GuestAppOptions) {
     const controller = new AbortController()
     exitCheckAbort = controller
     setCanLeaveTable(false)
-    const deps = { isDebug, getAccessToken, clearSession }
+    const deps = scopedApiDeps(isDebug, () => mounted && !controller.signal.aborted && ownsVisit())
     void (async () => {
       const staffStatus = await guestGetStaffCallStatus(backendUrl, scope, deps, controller.signal)
       if (controller.signal.aborted || exitCheckAbort !== controller) return
@@ -662,6 +666,7 @@ function mountGuestScreens(options: GuestAppOptions) {
   const navigation = createGuestNavigation(onNavigationChange, () => fallbackBackHash(), contentRoot)
   let lastResolvedTable = tableSnapshot.status === 'resolved' ? tableSnapshot : null
   const tableSubscription = subscribeTable((snapshot) => {
+    if (rerenderForTableChange && !checkVisitOwner()) return
     const previousCanOpenOrder = canOpenActiveOrder(tableSnapshot)
     const previousMode = resolveTableMode(tableSnapshot)
     const nextCanOpenOrder = canOpenActiveOrder(snapshot)
@@ -1057,8 +1062,26 @@ function mountGuestScreens(options: GuestAppOptions) {
     }
   }
   renderShellActions()
+  function checkVisitOwner() {
+    if (!mounted) return false
+    if (ownsVisit()) return true
+    const hasContext = tableSnapshot.tableToken || tableSnapshot.venueId || selectedVenue || lastResolvedTable?.venueId
+    if (!hasContext && !resolvingQr && !visitExitPending) {
+      // No venue or visit to carry over. A new account can make its own selection.
+      const next = captureTelegramAccount()
+      if (getTelegramContext().telegramUserId !== null && next()) ownsVisit = next
+      return true
+    }
+    // Never rebind a previous visit or replay its launch QR for the new account.
+    dispose()
+    options.onVisitAccountChanged()
+    return false
+  }
+  disposables.push(onGuestBookingResume(checkVisitOwner))
+  refs.app.addEventListener('hookah:guest-account-changed', checkVisitOwner)
+  disposables.push(() => refs.app.removeEventListener('hookah:guest-account-changed', checkVisitOwner))
   const refreshResolvedTableContext = () => {
-    if (!resolvingQr && !visitExitPending && tableSnapshot.status === 'resolved' && tableSnapshot.tableSessionActive) {
+    if (checkVisitOwner() && !resolvingQr && !visitExitPending && tableSnapshot.status === 'resolved' && tableSnapshot.tableSessionActive) {
       void refreshTableContext()
     }
   }
@@ -1091,16 +1114,20 @@ function mountGuestScreens(options: GuestAppOptions) {
   const unbindBackButton = bindTelegramBackButton(router)
 
   const render = () => {
+    if (!checkVisitOwner()) return
     const route = resolveRoute()
     renderedHash = guestRouteHash()
     syncMenuItemRoute = null
     currentRoute = route
     refs.statusCard.append(refs.primaryActions)
-    const guestId = getTelegramContext().telegramUserId
-    if (guestId !== draftOwner) {
-      draftOwner = guestId
+    const { telegramUserId: guestId, initData } = getTelegramContext()
+    if (guestId !== draftOwner || initData !== profileLaunch) {
+      profileLaunch = initData
       delete profileDraft.name
       delete profileDraft.birthday
+    }
+    if (guestId !== draftOwner) {
+      draftOwner = guestId
       Object.values(conversations).forEach((state) => {
         state.drafts.clear()
         state.filter = 'active'
@@ -1212,7 +1239,8 @@ function mountGuestScreens(options: GuestAppOptions) {
   render()
   notifyRouteChange()
 
-  return () => {
+  function dispose() {
+    if (!mounted) return
     mounted = false
     if (resolvingQr) cancelPendingTableRefresh()
     navigation.dispose()
@@ -1223,4 +1251,5 @@ function mountGuestScreens(options: GuestAppOptions) {
     cartSubscription()
     tableSubscription()
   }
+  return dispose
 }

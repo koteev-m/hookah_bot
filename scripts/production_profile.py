@@ -137,11 +137,15 @@ BILLING_CORRECTIONS_CONTRACT = "billing-corrections-schema.sql"
 OPERATIONAL_ORDERS_SCHEMA = 155
 OPERATIONAL_ORDERS_CONTRACT = "operational-orders-schema.sql"
 OPERATIONAL_ORDERS_TRANSITION = (BILLING_CORRECTIONS_SCHEMA, OPERATIONAL_ORDERS_SCHEMA)
+SPLIT_BILLS_SCHEMA = 156
+SPLIT_BILLS_CONTRACT = "split-bills-schema.sql"
+SPLIT_BILLS_TRANSITION = (OPERATIONAL_ORDERS_SCHEMA, SPLIT_BILLS_SCHEMA)
 BRANDING_TRANSITION = (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA)
 RESTORE_MANIFESTS = {
     148: "7882faeef2425d232f8dba0e543cacac22c3e52a513d75f2e52dc83cf383e915",
     MENU_ITEM_PHOTO_SCHEMA: "9ed6dee1ac62ff7731a7f1ebeb2a72c203eb24749e7ea9ee32b8c725ca9486df",
     VENUE_BRANDING_SCHEMA: "8ff21a3406525783f8b71064b9f6208fce6c4eb960bed0a1d2595b3fd2694164",
+    SPLIT_BILLS_SCHEMA: "d6dfa29ff74976893f0e96fdefb9a05bbaee53a00175fccd6d07658d94019f88",
     OPERATIONAL_ORDERS_SCHEMA: "5f45795f0b5923e2e6e641d31d697494c34d9fc69cea01aaab6195698e6bc9d1",
     BILLING_CORRECTIONS_SCHEMA: "a1840ac18269916ffe7c06d81552bed4f3a3a65524777db7f485bc8ed20cb45e",
 }
@@ -149,7 +153,8 @@ RESTORABLE_SCHEMAS = (142, 143, 147, *RESTORE_MANIFESTS)
 # New schema versions require a reviewed SQL manifest, media/recovery coverage and
 # an explicit transition profile before production can execute them.
 ORDINARY_SCHEMAS = (
-    143, 147, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA, OPERATIONAL_ORDERS_SCHEMA,
+    143, 147, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA,
+    OPERATIONAL_ORDERS_SCHEMA, SPLIT_BILLS_SCHEMA,
 )
 
 
@@ -157,6 +162,7 @@ ORDINARY_SCHEMAS = (
 class StrictTransition:
     inventory_sql: str
     pristine_sql: str
+    opening_clearance: bool = False
 
 
 STRICT_TRANSITIONS = {
@@ -165,7 +171,9 @@ STRICT_TRANSITIONS = {
     (VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA): StrictTransition(
         "participation-inventory.sql", "billing-corrections-pristine.sql"),
     OPERATIONAL_ORDERS_TRANSITION: StrictTransition(
-        "operational-orders-inventory.sql", "operational-orders-pristine.sql"),
+        "operational-orders-inventory.sql", "operational-orders-pristine.sql", opening_clearance=True),
+    SPLIT_BILLS_TRANSITION: StrictTransition(
+        "split-bills-inventory.sql", "split-bills-pristine.sql", opening_clearance=True),
 }
 RECOVERY_PRISTINE = {
     147: ("bot_prepared_checkouts", "guest_visit_generations"),
@@ -175,6 +183,8 @@ RECOVERY_PRISTINE = {
     BILLING_CORRECTIONS_SCHEMA: (),
     # The order submission journal must survive an incident recovery.
     OPERATIONAL_ORDERS_SCHEMA: (),
+    # Paid tabs and their idempotency and freeze records belong to the restored state.
+    SPLIT_BILLS_SCHEMA: (),
 }
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",
@@ -644,10 +654,11 @@ def cluster_identity(plan):
 
 
 def schema_contracts(schema):
-    # The V151 billing contract continues to apply during the strict prefix and on V155.
+    # Each admitted prefix retains all earlier physical contracts, including on restore.
     return tuple(contract for version, contract in (
         (BILLING_CORRECTIONS_SCHEMA, BILLING_CORRECTIONS_CONTRACT),
         (OPERATIONAL_ORDERS_SCHEMA, OPERATIONAL_ORDERS_CONTRACT),
+        (SPLIT_BILLS_SCHEMA, SPLIT_BILLS_CONTRACT),
     ) if version <= schema)
 
 
@@ -758,7 +769,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("history", help="verify ordered Flyway JSON on stdin").add_argument(
-        "--schema", type=int, choices=(142, 143, 147), default=143)
+        "--schema", type=int, choices=RESTORABLE_SCHEMAS, default=143)
     actions.add_parser("running", help="check live image, configuration and bindings").add_argument("plan", type=Path)
     for name in ("bind-db", "backup-db"):
         cmd = actions.add_parser(name)

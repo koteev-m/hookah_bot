@@ -1,5 +1,5 @@
-import { clearSession, getAccessToken } from '../shared/api/auth'
-import { requestApi } from '../shared/api/request'
+import './guestLoyalty.css'
+import { guestAccountScope } from './guestAccountScope'
 import type { TableContextSnapshot } from '../shared/state/tableContext'
 import { append, el } from '../shared/ui/dom'
 
@@ -34,8 +34,7 @@ export function renderGuestLoyalty(
   root: HTMLElement, backendUrl: string, isDebug: boolean, venueId: number | null, table: TableContextSnapshot,
   onBack: () => void, onOpenVenue: (venueId: number) => void, navigate: (hash: string) => void
 ) {
-  const controller = new AbortController()
-  const deps = { isDebug, getAccessToken, clearSession }
+  const { current, request, dispose } = guestAccountScope(root, backendUrl, isDebug)
   const wrapper = el('div', { className: 'venue-settings' })
   const header = el('section', { className: 'card' })
   const back = el('button', { text: 'К профилю', className: 'button-secondary button-small' })
@@ -44,8 +43,9 @@ export function renderGuestLoyalty(
   status.setAttribute('role', 'status')
   const retry = el('button', { text: 'Повторить', className: 'button-secondary button-small' })
   const list = el('div', { className: 'venue-settings' })
-  append(header, back, el('h1', { text: 'Лояльность' }))
-  append(wrapper, header, status, retry, list)
+  const actions = el('div', { className: 'guest-loyalty-actions' })
+  append(header, append(actions, back, retry), el('h1', { text: 'Лояльность' }), status)
+  append(wrapper, header, list)
   root.replaceChildren(wrapper)
 
   const renderProgram = (program: LoyaltyProgram) => {
@@ -59,16 +59,24 @@ export function renderGuestLoyalty(
     const reward = program.rewardConditions?.length
       ? [...new Set(program.rewardConditions.flatMap(condition => condition.rewardTargets))].join(', ')
       : cycle?.rewardTargets?.join(', ') ?? targetText(program.rewardTargets)
+    const progress = el('progress')
+    progress.max = paidRequired
+    progress.value = currentProgress
+    progress.setAttribute('aria-label', 'До бесплатного кальяна')
+    progress.setAttribute('aria-valuetext', `${currentProgress} из ${paidRequired}`)
+    const balance = el('div', { className: 'guest-rewards' })
+    for (const [label, count] of [
+      ['Доступно', program.rewardsAvailable], ['В резерве', program.rewardsReserved], ['Выдано', program.rewardsApplied]
+    ] as const) {
+      balance.append(append(el('p'), el('strong', { text: String(count ?? '—') }), el('span', { text: label })))
+    }
     append(card,
       el('h2', { text: program.venueName }),
-      el('p', { text: `Бесплатный кальян после ${paidRequired} подтверждённо оплаченных кальянов.` }),
-      el('p', { text: `Прогресс программы · ${currentProgress} из ${paidRequired}` }),
-      el('p', { className: 'status', text: 'Прогресс начисляется после выдачи кальянов, закрытия заказа и полной подтверждённой оплаты соответствующего счёта. Частичная оплата не начисляет прогресс.' }),
-      el('p', { className: 'status', text: 'Если заказ общий, дождитесь оплаты всего заказа, включая другие вкладки.' }),
-      el('p', { className: 'status', text: 'Бесплатная единица по награде не участвует в новом накоплении. Уже сохранённая в заказе скидка не создаёт долг гостя.' }),
-      el('p', { text: `Доступно наград · ${program.rewardsAvailable}` }),
-      el('p', { text: `Зарезервировано в заказах · ${program.rewardsReserved}` }),
-      el('p', { text: `Выдано наград · ${program.rewardsApplied ?? 0}` })
+      el('strong', { text: `Прогресс программы · ${currentProgress} из ${paidRequired}` }),
+      progress,
+      el('p', { text: `Каждый ${paidRequired + 1}-й кальян бесплатно` }),
+      balance,
+      el('p', { className: 'status', text: 'Прогресс начисляется после выдачи и полной подтверждённой оплаты этого счёта. Частичная оплата не начисляет прогресс. Ждать оплаты других счетов не нужно.' })
     )
     if (!enabled) card.appendChild(el('p', { className: 'status', text: 'Программа приостановлена или архивирована. Накопления сохранены; использование сейчас недоступно.' }))
     if ((program.legacyProgress ?? 0) > 0 || (program.legacyAvailable ?? 0) > 0 || program.rewardConditions?.some(condition => condition.origin === 'LEGACY_CUTOVER')) card.appendChild(el('p', { className: 'status', text: 'Сохранены исторические остатки. Их происхождение не является подтверждением оплаты.' }))
@@ -83,28 +91,35 @@ export function renderGuestLoyalty(
     if (reward) card.appendChild(el('p', { className: 'status', text: `Можно выбрать в награду · ${reward}` }))
     if (program.currentSessionRewardUsed) card.appendChild(el('p', { className: 'status', text: 'Награда этой программы уже зарезервирована или использована в этом визите. Другие доступные награды сохранены до следующего посещения.' }))
     if (program.rewardsAvailable > 0 && enabled && !program.currentSessionRewardUsed) {
-      card.appendChild(el('p', { className: 'status', text: 'При отправке заказа награда резервируется. После подтверждённой выдачи она использована. При отмене до выдачи статус обновится; повторное использование зависит от условий программы. После выдачи автоматического возврата нет.' }))
       card.appendChild(el('p', { className: 'status', text: activeHere
         ? 'Добавьте подходящий кальян в корзину. Сервер проверит награду, наличие и варианты. В одном визите используется одна награда программы.'
         : 'Чтобы использовать награду, отсканируйте QR стола в этом заведении и добавьте подходящий кальян.' }))
     }
     const open = el('button', { className: 'button-secondary', text: activeHere ? 'К меню' : 'Открыть заведение' })
     open.addEventListener('click', () => {
+      if (!current()) return
       if (activeHere) navigate(`#/venue/${program.venueId}?browseMenu=1`)
       else onOpenVenue(program.venueId)
     })
     card.appendChild(open)
+    if (program.rewardsReserved > 0 || program.rewardsAvailable > 0) {
+      card.appendChild(el('p', { className: 'status', text: 'При отправке заказа награда резервируется. После подтверждённой выдачи она использована. При отмене до выдачи статус обновится; повторное использование зависит от условий программы. После выдачи автоматического возврата нет.' }))
+    }
+    card.appendChild(el('p', { className: 'status', text: 'Бесплатная единица по награде не участвует в новом накоплении. Уже сохранённая в заказе скидка не создаёт долг гостя.' }))
     return card
   }
 
   const load = async () => {
+    if (!current()) return
     retry.disabled = true
+    list.replaceChildren()
     retry.hidden = true
+    status.hidden = false
     status.textContent = 'Загружаем лояльность…'
     const fetchPrograms = (suffix: string) =>
-      requestApi<{ items: LoyaltyProgram[] }>(backendUrl, `/api/guest/loyalty${suffix}${table.tableSessionId ? `${suffix ? '&' : '?'}tableSessionId=${table.tableSessionId}` : ''}`, { signal: controller.signal }, deps)
+      request<{ items: LoyaltyProgram[] }>(`/api/guest/loyalty${suffix}${table.tableSessionId ? `${suffix ? '&' : '?'}tableSessionId=${table.tableSessionId}` : ''}`)
     const [all, selected] = await Promise.all([fetchPrograms(''), venueId ? fetchPrograms(`?venueId=${venueId}`) : null])
-    if (controller.signal.aborted) return
+    if (!current()) return
     if (!all.ok || (selected && !selected.ok && selected.error.status !== 404)) {
       status.textContent = 'Не удалось загрузить программы лояльности.'
       retry.textContent = 'Повторить'
@@ -116,6 +131,7 @@ export function renderGuestLoyalty(
     if (selected?.ok) for (const program of selected.data.items) programs.set(`${program.venueId}:${program.programId ?? "current"}`, program)
     const cards = [...programs.values()].filter((program) => program.programType === 'NTH_HOOKAH_FREE').map(renderProgram)
     status.textContent = cards.length ? '' : 'Здесь появится прогресс после заказов в заведениях с программой лояльности.'
+    status.hidden = cards.length > 0
     list.replaceChildren(...cards)
     retry.textContent = 'Обновить'
     retry.hidden = false
@@ -123,5 +139,5 @@ export function renderGuestLoyalty(
   }
   retry.addEventListener('click', () => void load())
   void load()
-  return () => controller.abort()
+  return dispose
 }

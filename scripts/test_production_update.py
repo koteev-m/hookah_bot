@@ -214,7 +214,13 @@ class OrdinaryUpdateTest(Fixture):
             self.backup.assert_called_once()
 
     def test_resumed_v155_requires_fresh_admission_before_fencing_an_open_v151(self):
-        self.args.strict_transition = "151:155"
+        self.check_resumed_fence("151:155")
+
+    def test_resumed_v156_requires_fresh_admission_before_fencing_an_open_v155(self):
+        self.check_resumed_fence("155:156")
+
+    def check_resumed_fence(self, transition):
+        self.args.strict_transition = transition
         self.args.operator_sha = "c"*40
         self.args.accept_jvm = None
         op = u.StrictCutover(self.args, u.flags(self.args))
@@ -246,10 +252,16 @@ class OrdinaryUpdateTest(Fixture):
             self.backup.assert_called_once()
 
     def test_v155_opening_rechecks_custodian_hold_without_requiring_another_backup(self):
+        self.check_opening_hold("151:155")
+
+    def test_v156_opening_rechecks_custodian_hold_without_requiring_another_backup(self):
+        self.check_opening_hold("155:156")
+
+    def check_opening_hold(self, transition):
         instance = "reviewed-instance"
         receipts = self.root / "receipts"
         receipts.mkdir(mode=0o700)
-        args = SimpleNamespace(strict_transition="151:155", accept_jvm=instance)
+        args = SimpleNamespace(strict_transition=transition, accept_jvm=instance)
         request = {"kind": "allow-opening", "instance": instance}
         self.assertIs(u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release), True)
         for name in ("release-hold", "restore-pending"):
@@ -258,16 +270,106 @@ class OrdinaryUpdateTest(Fixture):
             with self.assertRaisesRegex(u.Refused, "unresolved backup or restore issue"):
                 u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release)
             latch.unlink()
-        args.on_demand_point = "full-20260114T120001Z"
-        on_demand = receipts / bp.ON_DEMAND
-        on_demand.mkdir(mode=0o700)
-        (on_demand / "restore-pending").touch()
-        with self.assertRaisesRegex(u.Refused, "unresolved backup or restore issue"):
-            u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release)
-        (on_demand / "restore-pending").unlink()
+        for child in (bp.ON_DEMAND, "participation"):
+            directory = receipts / child
+            self.assertFalse(directory.exists())
+            directory.mkdir(mode=0o700)
+            latch = directory / "restore-pending"
+            latch.touch()
+            for point in (None, "full-20260114T120001Z"):
+                args.on_demand_point = point
+                with self.subTest(child=child, point=point), self.assertRaisesRegex(
+                        u.Refused, "unresolved backup or restore issue"):
+                    u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release)
+            latch.unlink()
         self.assertIs(u.handle_request(request, {"receipts": str(receipts)}, args, 0, self.release), True)
         with self.assertRaisesRegex(u.Refused, "unexpected opening request"):
             u.handle_request(dict(request, instance="other"), {"receipts": str(receipts)}, args, 0, self.release)
+
+    def split_cutover(self):
+        self.args.strict_transition = "155:156"
+        self.args.operator_sha = "c"*40
+        self.args.accept_jvm = None
+        op = u.StrictCutover(self.args, u.flags(self.args))
+        self.assertEqual(op.maintenance, "strict-155-156")
+        self.assertEqual(op.inventory_file, "split-bills-inventory.sql")
+        self.assertEqual(op.pristine_sql, (p.PROFILE / "split-bills-pristine.sql").read_text())
+        self.gate.unlink()
+        self.timer = False
+        self.replace(op, "plans")
+        op.record = dict(key=op.key, old=str(self.old), point="full-20261210T010203Z", inventory="before",
+                         writers=["legacy-backend", "legacy-pdf"])
+        return op
+
+    def test_split_cutover_does_not_replace_writers_without_quiet_database_and_exact_cold_restore(self):
+        op = self.split_cutover()
+        op.phase("cold-backup")
+        self.backend = "OLD stopped"
+        op.config["AGE_RECIPIENT_FILE"].write_text("test-recipient")
+        self.replace(p, "verified_database", return_value="pg")
+        output = self.replace(u, "output", return_value=json.dumps([{"Containers": {"pg": {}, "extra": {}}}]))
+        query = self.replace(p, "pg_query", return_value="f")
+        qualify = self.replace(op, "qualify_point", side_effect=u.Refused("off-site maintenance restore did not match"))
+        replace = self.replace(op, "replace", side_effect=AssertionError("unsafe replacement"))
+        with self.assertRaisesRegex(u.Refused, "another database network attachment"):
+            op.run()
+        output.return_value = json.dumps([{"Containers": {"pg": {}}}])
+        with self.assertRaisesRegex(u.Refused, "other clients"):
+            op.run()
+        qualify.assert_not_called()
+        query.return_value = "t"
+        with self.assertRaisesRegex(u.Refused, "restore did not match"):
+            op.run()
+        qualify.assert_called_once_with(self.old, "pg", op.point(), 155, online=False)
+        qualify.side_effect = None
+        self.replace(op, "inventory", return_value="changed")
+        with self.assertRaisesRegex(u.Refused, "source changed during backup"):
+            op.run()
+        replace.assert_not_called()
+        self.assertEqual(u.private_json(op.journal)["phase"], "cold-backup")
+
+    def test_split_closed_acceptance_requires_pristine_target_restore_same_jvm_and_mac_clearance(self):
+        op = self.split_cutover()
+        op.record.update(target_id="target", phase="acceptance")
+        self.backend = "NEW running"
+        self.replace(p, "verified_database", return_value="pg")
+        query = self.replace(p, "pg_query", return_value="f")
+        self.replace(u.traffic, "image_assets", return_value={})
+        self.replace(u.traffic, "await_readiness", return_value="instance")
+        self.replace(op, "inventory", side_effect=lambda cid, schema=None: {None: "before", 156: "full"}[schema])
+        qualify = self.replace(op, "qualify_point", side_effect=u.Refused("restore mismatch"))
+        arm = self.replace(op, "arm_backups", side_effect=KeyboardInterrupt)
+        with self.assertRaisesRegex(u.Refused, "migration data changed"):
+            op.run()
+        qualify.assert_not_called()
+        query.return_value = "t"
+        with self.assertRaisesRegex(u.Refused, "restore mismatch"):
+            op.run()
+        qualify.assert_called_once_with(self.new, "pg", op.point("target_point"), 156, online=True)
+        self.args.accept_jvm = "instance"
+        with self.assertRaisesRegex(u.Refused, "qualify V156"):
+            op.run()
+        self.args.accept_jvm = None
+        qualify.side_effect = None
+        qualify.return_value = dict(pin="target-pin", result="PASS", tools=u.media_backup.recovery_tools(p.ROOT))
+        self.assertEqual(op.run(), "acceptance")
+        self.assertEqual(op.record["target_inventory"], "full")
+        self.args.accept_jvm = "other"
+        with self.assertRaisesRegex(u.Refused, "another JVM"):
+            op.run()
+        self.args.accept_jvm = "instance"
+        self.replace(bp, "verified", return_value="target-pin")
+        with patch.object(u, "ask", return_value=False) as ask:
+            with self.assertRaisesRegex(u.Refused, "Mac did not authorize"):
+                op.run()
+            ask.assert_called_once_with("allow-opening", instance="instance")
+            arm.assert_not_called()
+            ask.return_value = True
+            with self.assertRaises(KeyboardInterrupt):
+                op.run()
+            arm.assert_called_once()
+        self.assertFalse(self.gate.exists())
+        self.assertEqual(qualify.call_count, 2)
 
     def test_failure_while_closed_restores_predecessor_and_timer(self):
         self.smoke.side_effect = [u.Refused("new failed"), None]
@@ -572,6 +674,38 @@ class BoundariesTest(Fixture):
                 u.mac_backup({"receipts": str(state), "toshiba_uuid": "fixture"}, "tools")
             backup.assert_not_called()
 
+    def test_scheduled_admission_refuses_unfinished_restore_in_any_receipt_scope(self):
+        state = self.root / "receipts"
+        spool = self.root / "Hookah-Production-Scheduled"
+        state.mkdir(mode=0o700)
+        spool.mkdir(mode=0o700)
+        config = {"receipts": str(state), "toshiba_uuid": "fixture"}
+        now = datetime.now(timezone.utc)
+        name = (now - timedelta(hours=1)).strftime(bp.STAMP)
+        bp.record(state, name, bp.verified(point(spool, name)))
+        evidence = bp.external_point(spool, state, name)
+        u.atomic(state / "release-restore.json", dict(evidence, result="PASS", tools="tools", completed=now.timestamp()))
+        device = self.root / "device"
+        stat = os.stat
+        device_info = SimpleNamespace(st_rdev=spool.stat().st_dev)
+
+        def disk_stat(path, *args, **kwargs):
+            return device_info if path == device else stat(path, *args, **kwargs)
+
+        with patch.object(bp, "VOLUME", self.root), \
+                patch.object(bp, "external_disk", return_value={"DeviceNode": device}), \
+                patch.object(u.os, "stat", side_effect=disk_stat), patch.object(u, "output", return_value="last exit code = 0"):
+            self.assertEqual(u.mac_backup(config, "tools"), {"fresh": evidence, "tested": name})
+            for child in (bp.ON_DEMAND, "participation"):
+                directory = state / child
+                directory.mkdir(mode=0o700)
+                latch = directory / "restore-pending"
+                latch.touch()
+                with self.subTest(child=child), self.assertRaisesRegex(u.Refused, "unresolved"):
+                    u.mac_backup(config, "tools")
+                latch.unlink()
+            self.assertEqual(u.mac_backup(config, "tools"), {"fresh": evidence, "tested": name})
+
     def test_on_demand_admission_uses_its_own_receipt_and_restore_instead_of_agent_exit(self):
         state = self.root / "receipts"
         receipts = state / bp.ON_DEMAND
@@ -786,6 +920,23 @@ class BoundariesTest(Fixture):
                 u.compatible_diff(OLD, NEW, operator, migrating=True)
             self.assertIn(":(literal)scripts/production_update.py", runner.call_args.args[0])
 
+    def test_only_split_cutover_may_use_descendant_media_registry_without_other_tool_drift(self):
+        payload = ["deploy/production/media_backup.py", "scripts/test_production_media_backup.py",
+                   "deploy/production/backup_points.py", "settings.gradle.kts"]
+        with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as paths:
+            paths.return_value = ("\0".join(payload) + "\0").encode()
+            for pair, descendant in (((155, 156), True), ((151, 155), True), ((155, 156), False)):
+                with self.subTest(pair=pair, descendant=descendant):
+                    runner.return_value.returncode = 0 if descendant else 1
+                    if descendant:
+                        u.compatible_diff(OLD, NEW, "c"*40, migrating=True, strict_pair=pair)
+                    else:
+                        with self.assertRaisesRegex(u.Refused, "differs from the enrolled"):
+                            u.compatible_diff(OLD, NEW, "c"*40, migrating=True, strict_pair=pair)
+                    checked = payload[2:] if pair == (155, 156) and descendant else payload
+                    args = runner.call_args.args[0]
+                    self.assertEqual(args[args.index("--")+1:], [":(literal)" + path for path in checked])
+
     def test_only_v155_strict_accepts_reviewed_build_and_ci_inputs_without_byte_drift(self):
         payload = "\0".join(sorted(u.V155_RELEASE_PATHS)).encode() + b"\0"
         operator = "c"*40
@@ -801,6 +952,40 @@ class BoundariesTest(Fixture):
             runner.return_value.returncode = 1
             with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
                 u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(151, 155))
+
+    def test_split_cutover_checks_both_compose_helpers_even_with_descendant_controller(self):
+        helpers = ["scripts/install-compose-ci-postgres.py", "scripts/test_install_compose_ci_postgres.py"]
+        operator = "c" * 40
+        paths = ["scripts/production_update.py", *helpers]
+        with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as changes:
+            changes.return_value = ("\0".join(paths) + "\0").encode()
+            runner.return_value.returncode = 0
+            u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(155, 156))
+            self.assertEqual(runner.call_args_list[1].args[0][-3:], ["--is-ancestor", NEW, operator])
+            self.assertEqual(runner.call_args.args[0][-6:],
+                             ["--quiet", operator, NEW, "--", *[":(literal)" + path for path in helpers]])
+            for helper in helpers:
+                with self.subTest(helper=helper):
+                    changes.return_value = (helper + "\0").encode()
+                    runner.return_value.returncode = 1
+                    with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
+                        u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(155, 156))
+
+    def test_split_compose_exception_requires_exact_paths_pair_and_operator(self):
+        operator = "c" * 40
+        with patch.object(subprocess, "run"), patch.object(subprocess, "check_output") as changes:
+            for path in ("scripts/install-compose-ci-postgres.py", "scripts/test_install_compose_ci_postgres.py"):
+                changes.return_value = (path + "\0").encode()
+                for sha, migrating, pair in ((operator, False, None), (operator, False, (155, 156)),
+                                             (operator, True, None), (operator, True, (150, 151)),
+                                             (None, True, (155, 156))):
+                    with self.subTest(path=path, sha=sha, migrating=migrating, pair=pair):
+                        with self.assertRaisesRegex(u.Refused, "changes outside"):
+                            u.compatible_diff(OLD, NEW, sha, migrating=migrating, strict_pair=pair)
+            for path in ("miniapp/vite.config.ts", "scripts/install-compose-ci-postgres.py.bak"):
+                changes.return_value = (path + "\0").encode()
+                with self.subTest(path=path), self.assertRaisesRegex(u.Refused, "changes outside"):
+                    u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(155, 156))
 
     def test_only_exact_running_staging_release(self):
         release = {"revision": NEW, "image": "backend@sha256:"+"b"*64, "ci_run": 3}

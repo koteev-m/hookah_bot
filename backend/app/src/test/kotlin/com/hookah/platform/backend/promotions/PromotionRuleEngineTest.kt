@@ -19,6 +19,14 @@ import kotlin.test.assertTrue
 
 class PromotionRuleEngineTest {
     @Test
+    fun `discount type takes precedence over the title and historical untyped labels still work`() {
+        assertTrue(isLoyaltyDiscount(null, "Лояльность: кальян"))
+        assertTrue(isLoyaltyDiscount("LOYALTY_NTH_HOOKAH", "Подарок"))
+        assertTrue(!isLoyaltyDiscount("HAPPY_HOURS_PERCENT", "Лояльность по понедельникам"))
+        assertTrue(!isLoyaltyDiscount("GIFT_WITH_ITEM", "Чай Лояльность в подарок"))
+    }
+
+    @Test
     fun `rule engine applies percent to hookah items only`() {
         val preview =
             PromotionRuleEngine.preview(
@@ -1282,6 +1290,123 @@ class PromotionRuleEngineTest {
         assertTrue(removed.appliedGifts.isEmpty())
         assertTrue(!removed.giftDecisionResolved)
     }
+
+    @Test
+    fun `historical conflict metadata cannot displace a discount on another line under the new policy`() {
+        val a = cartItem(10, "А", 1, 200000, MenuSemanticType.HOOKAH).copy(lineId = 1)
+        val b = cartItem(20, "Б", 1, 100000, MenuSemanticType.HOOKAH).copy(lineId = 2)
+        val percent = rule(101, MenuSemanticType.HOOKAH, 20).copy(conflictGroup = "old")
+        val gift = giftRule(201, MenuSemanticType.HOOKAH, rewardPriceMinor = 30000)
+        for (basket in listOf(listOf(a, b), listOf(b, a))) {
+            for (offer in listOf(gift, gift.copy(conflictGroup = "old"))) {
+                val rules = listOf(percent, offer)
+                val accepted = compatible(basket, rules, action = PromotionGiftDecisionAction.ACCEPT_FIXED)
+                assertEquals(20L, accepted.giftOffer.triggerMenuItemId)
+                assertEquals(20000L, accepted.giftOffer.discountRestoredOnSkipMinor)
+                assertEquals(1L, accepted.adjustments.single().lineId)
+                assertEquals(40000L, accepted.totalPreviewDiscountMinor)
+                val skipped = compatible(basket, rules, action = PromotionGiftDecisionAction.SKIP)
+                assertEquals(60000L, skipped.totalPreviewDiscountMinor)
+            }
+        }
+    }
+
+    @Test
+    fun `same basket always picks the least costly eligible trigger and skip restores both discounts`() {
+        val a = cartItem(10, "А", 1, 200000, MenuSemanticType.HOOKAH)
+        val b = cartItem(20, "Б", 1, 100000, MenuSemanticType.HOOKAH)
+        val rules =
+            listOf(
+                rule(101, MenuSemanticType.HOOKAH, 20),
+                rule(102, MenuSemanticType.HOOKAH, 15),
+                giftRule(201, MenuSemanticType.HOOKAH, rewardPriceMinor = 30000),
+                giftRule(202, MenuSemanticType.HOOKAH, rewardPriceMinor = 25000),
+            )
+        for (basket in listOf(listOf(a, b), listOf(b, a))) {
+            for (offers in listOf(rules, rules.reversed())) {
+                val ordered = basket.mapIndexed { index, item -> item.copy(lineId = index + 1L) }
+                val first = compatible(ordered, offers)
+                assertEquals(20L, first.giftOffer.triggerMenuItemId)
+                assertEquals(201L, first.giftOffer.ruleId)
+                assertEquals(20000L, first.giftOffer.discountRestoredOnSkipMinor)
+                assertEquals(40000L, first.totalPreviewDiscountMinor)
+                val accepted = compatible(ordered, offers, action = PromotionGiftDecisionAction.ACCEPT_FIXED)
+                assertEquals(1, accepted.appliedGifts.size)
+                assertEquals(40000L, accepted.totalPreviewDiscountMinor)
+                val skipped = compatible(ordered, offers, action = PromotionGiftDecisionAction.SKIP)
+                assertEquals(PromotionGiftOfferStatus.GIFT_SKIPPED, skipped.giftOffer.status)
+                assertEquals(60000L, skipped.totalPreviewDiscountMinor)
+                assertTrue(skipped.appliedGifts.isEmpty())
+                val combined =
+                    compatible(
+                        ordered,
+                        offers,
+                        PromotionCompatibility.COMBINED,
+                        PromotionGiftDecisionAction.ACCEPT_FIXED,
+                    )
+                assertEquals(60000L, combined.totalPreviewDiscountMinor)
+                assertEquals(1, combined.appliedGifts.size)
+                assertEquals(0L, combined.giftOffer.discountRestoredOnSkipMinor)
+            }
+        }
+    }
+
+    @Test
+    fun `choice compares actual variant value and cannot substitute a cheaper item`() {
+        val basket = listOf(cartItem(10, "А", 1, 100000, MenuSemanticType.HOOKAH))
+        val offers =
+            listOf(
+                rule(101, MenuSemanticType.HOOKAH, 20),
+                giftRule(
+                    201,
+                    MenuSemanticType.HOOKAH,
+                    rewardMode = PromotionRewardMode.CHOICE_ITEMS,
+                    rewardOptions =
+                        listOf(
+                            rewardOption(3, "Чай").copy(priceMinor = 10000),
+                            rewardOption(4, "Десерт").copy(priceMinor = 50000),
+                            rewardOption(5, "Нет", available = false),
+                        ),
+                ),
+            )
+        val first = compatible(basket, offers)
+        assertEquals(listOf(4L), first.giftOffer.selectableRewardItems.map { it.menuItemId })
+        val refused = compatible(basket, offers, action = PromotionGiftDecisionAction.SELECT_ITEM, choice = 3)
+        assertTrue(!refused.giftDecisionResolved && refused.appliedGifts.isEmpty())
+        val selected = compatible(basket, offers, action = PromotionGiftDecisionAction.SELECT_ITEM, choice = 4)
+        assertEquals(50000L, selected.appliedGifts.single().rewardPriceMinor)
+        val both =
+            compatible(basket, offers, PromotionCompatibility.COMBINED, PromotionGiftDecisionAction.SELECT_ITEM, 3)
+        assertEquals(10000L, both.appliedGifts.single().rewardPriceMinor)
+        assertEquals(20000L, both.totalPreviewDiscountMinor)
+    }
+
+    @Test
+    fun `zero payable cannot trigger another reward and manually discounted lines are protected`() {
+        val item = cartItem(10, "А", 1, 100000, MenuSemanticType.HOOKAH)
+        val rules = listOf(rule(101, MenuSemanticType.HOOKAH, 100), giftRule(201, MenuSemanticType.HOOKAH))
+        val free = compatible(listOf(item), rules, PromotionCompatibility.COMBINED)
+        assertEquals(PromotionGiftOfferStatus.NO_GIFT, free.giftOffer.status)
+        assertEquals(100000L, free.totalPreviewDiscountMinor)
+        val manual = compatible(listOf(item.copy(hasIncompatibleManualDiscount = true)), rules)
+        assertTrue(manual.adjustments.isEmpty() && manual.gifts.isEmpty())
+    }
+
+    private fun compatible(
+        items: List<PromotionRuleCartItem>,
+        offers: List<VenuePromotionRule>,
+        mode: PromotionCompatibility = PromotionCompatibility.EXCLUSIVE,
+        action: PromotionGiftDecisionAction? = null,
+        choice: Long? = null,
+    ) = PromotionRuleEngine.preview(
+        venueId = 10,
+        now = Instant.parse("2026-05-14T12:00:00Z"),
+        venueZoneId = ZoneId.of("Europe/Moscow"),
+        cartItems = items,
+        activeRules = offers,
+        compatibility = mode,
+        giftDecision = action?.let { PromotionGiftDecision(it, 601, 201, 1, choice) },
+    )
 
     private fun cartItem(
         id: Long,

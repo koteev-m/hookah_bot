@@ -862,10 +862,10 @@ Future recovery plan, after publication and separate execution authorization:
 
 ### Guest participation offline cutovers
 
-HT70 refuses any ordinary deployment whose appended PostgreSQL manifest crosses
-an offline version. The current set is V144 through V147 inclusive. The refusal is
-`PARTICIPATION_OFFLINE_CUTOVER_REQUIRED`. Ordinary compatibility attestations
-do not override the check. Compatible additions outside that set keep the
+HT70 refuses ordinary deployments crossing V144–V147 (guest participation),
+V151 (billing), V153 (open reservations), V154–V155 (operational visits and
+orders) or V156 (split bills). Ordinary compatibility attestations do not
+override these checks. Compatible additions outside that set keep the
 exact-manifest attestation requirement. Ordinary rollback requires identical manifests.
 
 V144 introduces participation generations. V145 adds the Bot preparation and final
@@ -1033,3 +1033,42 @@ HTTPS, polling, PDF worker и прежний runtime. Следующие V151 �
 обычный `deploy` при неизменном манифесте. При прерывании используйте текущий
 журнал. До подтверждения состояния сохраняйте закрытый режим. Бинарный откат
 на V150 поверх V151 запрещён.
+
+### Строгий staging-переход V155 → V156
+
+Используйте тот же `participation-cutover` с `--strict-transition 155:156`
+и точной успешной попыткой push CI в main. Сохранены строгие пары `152:153`
+и `153:155` из операторской ревизии `112bdd75`. Сама эта ревизия не поддерживает
+раздельные счета. Обычный deploy блокирует добавление V156 даже с положительной
+оценкой обратной совместимости.
+
+1. Сверьте исходную V155, SHA/digest, привязку БД, runtime и отсутствие
+   незавершённой операции. Используйте принятый контроллер и файлы из
+   `deploy/production/` рядом с ним с правами `0600` в каталоге HT70 —
+   `billing-corrections-schema.sql`, `operational-orders-schema.sql`,
+   `split-bills-inventory.sql`, `split-bills-schema.sql`, `split-bills-pristine.sql`.
+   Это общие проверки SQL. Ключи, копии, профили и журналы двух сред раздельны.
+2. Запустите команду из раздела выше с парой `155:156`, исходным кандидатом
+   CI, согласованным аккаунтом и свободным loopback-портом. В PREPARE прежний
+   writer остановлен. Сохраните и восстановите именно эту холодную V155 по
+   [зашифрованному профилю HT70](#отдельный-зашифрованный-backup-ht70).
+   Только после PASS продолжайте по тому же ID.
+
+   ```bash
+   python3 -B /opt/hookah-bot/simple_staging.py participation-cutover \
+     --directory /opt/hookah-bot --operation "$OPERATION" \
+     --restored-backup-sha256 "$RESTORED_DUMP_SHA256"
+   ```
+
+   Передайте SHA-256 восстановленного дампа. Контроллер сверяет подтверждение
+   оператора с записанным дампом. Само восстановление выполняется вне VPS.
+3. В закрытой ACCEPTANCE только чтение. Сверьте Flyway, прежние строки,
+   ограничения и отсутствие новых расчётов. После отдельного допуска выполните
+   `participation-open` с тем же ID. Проверьте SUCCESS, PRODUCT, единственный
+   backend, привязку БД, runtime, HTTPS, health, DB health, Mini App, PDF worker
+   и polling. При обрыве возобновляйте ту же операцию. В OPENING перед
+   запуском созданного PRODUCT контроллер заново проверяет холодный дамп и
+   его метаданные. Если PRODUCT уже работает, сверьте его состояние без
+   повторного запуска и требования пустых новых таблиц. Запуск V155 поверх V156
+   запрещён. После возможных записей сохраняйте их при исправлении вперёд
+   или отдельно согласованном восстановлении.

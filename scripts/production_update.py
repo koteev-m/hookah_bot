@@ -109,13 +109,12 @@ PRODUCTION_CONTROLLER_PATHS = {
 }
 
 
-# This compiled asset input and the two CI helpers changed in the V151 to V155 release.
-# Keep them byte-for-byte bound to the enrolled operator checkout for this pair only.
-V155_RELEASE_PATHS = {
-    "miniapp/vite.config.ts",
+# Both strict releases change the CI helpers. Only V151 to V155 changes the Vite input.
+COMPOSE_CI_POSTGRES_PATHS = {
     "scripts/install-compose-ci-postgres.py",
     "scripts/test_install_compose_ci_postgres.py",
 }
+V155_RELEASE_PATHS = COMPOSE_CI_POSTGRES_PATHS | {"miniapp/vite.config.ts"}
 
 
 def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair=None):
@@ -130,6 +129,8 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
     permitted_tooling = RELEASE_TOOLING_PATHS
     if migrating and strict_pair == profile.OPERATIONAL_ORDERS_TRANSITION:
         permitted_tooling = permitted_tooling | V155_RELEASE_PATHS
+    elif migrating and strict_pair == profile.SPLIT_BILLS_TRANSITION:
+        permitted_tooling = permitted_tooling | COMPOSE_CI_POSTGRES_PATHS
     for path in paths:
         if path.startswith(allowed) or path in ("", "PROJECT_STATUS.md"):
             continue
@@ -141,14 +142,19 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
             tooling.append(path)
             continue
         raise Refused("strict procedure required: changes outside ordinary application scope")
-    if migrating and PRODUCTION_CONTROLLER_PATHS.intersection(tooling):
+    controller_paths = PRODUCTION_CONTROLLER_PATHS
+    if strict_pair == profile.SPLIT_BILLS_TRANSITION:
+        # V155 images preceding #345 also pick up its media registry. Only the
+        # separately enrolled, restore-qualified operator supplies the V156 extension.
+        controller_paths = controller_paths | {"deploy/production/media_backup.py", "scripts/test_production_media_backup.py"}
+    if migrating and controller_paths.intersection(tooling):
         # A separately qualified strict controller may follow the already approved application image.
         # Only these files (outside the application's build) may differ in a descendant operator checkout.
         relation = subprocess.run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", new, operator_sha],
                                   cwd=ROOT)
         require(relation.returncode in (0, 1), "cannot establish candidate/operator ancestry")
         if relation.returncode == 0:
-            tooling = [path for path in tooling if path not in PRODUCTION_CONTROLLER_PATHS]
+            tooling = [path for path in tooling if path not in controller_paths]
     if tooling:
         result = subprocess.run(["git", "--no-optional-locks", "diff", "--no-ext-diff", "--quiet",
                                  operator_sha, new, "--", *[":(literal)" + path for path in tooling]], cwd=ROOT)
@@ -770,11 +776,12 @@ class ParticipationCutover(Update):
             require(not self.args.accept_jvm, "start maintenance before accepting it")
             self.prepare()
         self.plans()
-        strict_v155 = (self.source_schema, self.target_schema) == profile.OPERATIONAL_ORDERS_TRANSITION
-        if strict_v155 and self.record["phase"] in ("closing", "cold-backup", "replacement", "migration"):
+        contract = profile.STRICT_TRANSITIONS.get((self.source_schema, self.target_schema))
+        opening_clearance = contract is not None and contract.opening_clearance
+        if opening_clearance and self.record["phase"] in ("closing", "cold-backup", "replacement", "migration"):
             require(not self.args.accept_jvm, "complete closed technical acceptance before accepting a JVM")
         if self.record["phase"] == "closing":
-            if self.enable_venue_branding or strict_v155:
+            if self.enable_venue_branding or opening_clearance:
                 require(not self.args.accept_jvm, "complete closed technical acceptance before accepting a JVM")
                 if not fresh and os.path.lexists(profile.GATE):
                     # A lost result may leave OLD serving, even if its timer was already stopped.
@@ -827,7 +834,7 @@ class ParticipationCutover(Update):
                 return "acceptance"
             cid = self.record["target_id"]
             require(traffic.state(self.old, self.new, cid) == "NEW running", "accepted target changed")
-            if strict_v155:
+            if opening_clearance:
                 require(ask("allow-opening", instance=instance) is True, "Mac did not authorize opening")
             try:
                 self.arm_backups()
@@ -1001,6 +1008,18 @@ def server(args):
     return 0 if result in ("done", "acceptance") else 2
 
 
+def check_custodian_holds(state, *, on_demand):
+    # Called under the custodian's root lock. A pending restore outlives the choice of release point.
+    for directory in (state, state / points.ON_DEMAND, state / "participation"):
+        selected = directory == state or (on_demand and directory == state / points.ON_DEMAND)
+        if not selected and not os.path.lexists(directory):
+            continue
+        points.private_directory(directory)
+        require(not os.path.lexists(directory / "restore-pending")
+                and not (selected and os.path.lexists(directory / "release-hold")),
+                "unresolved backup or restore issue")
+
+
 def mac_backup(config, requested_tools, *, name=None, scheduled=None):
     state = Path(config["receipts"])
     # Protect against unmount/remount and concurrent transfers throughout the read-back.
@@ -1010,8 +1029,7 @@ def mac_backup(config, requested_tools, *, name=None, scheduled=None):
         if name is None:
             launch = output("launchctl", "print", f"gui/{os.getuid()}/com.hookahtootah.production-db-backup")
             require(re.search(r"(?m)^\s*last exit code = 0\s*$", launch), "Mac backup transfer is unverified or failed")
-        require(not any(os.path.lexists(state / n) for n in ("release-hold", "restore-pending")),
-                "unresolved scheduled backup or restore issue")
+        check_custodian_holds(state, on_demand=name is not None)
         if name is not None:
             require(isinstance(scheduled, dict) and scheduled.keys() == {"point", "pin"},
                     "missing scheduled transfer evidence")
@@ -1067,14 +1085,13 @@ def handle_request(message, config, args, port, release):
                     "isolated cold restore proof mismatch")
             return result
     if message["kind"] == "allow-opening":
-        require(getattr(args, "strict_transition", None) == "151:155"
+        guarded = {f"{source}:{target}" for (source, target), contract in profile.STRICT_TRANSITIONS.items()
+                   if contract.opening_clearance}
+        require(getattr(args, "strict_transition", None) in guarded
                 and args.accept_jvm and args.accept_jvm == message["instance"], "unexpected opening request")
         state = Path(config["receipts"])
-        receipts = (state, state / points.ON_DEMAND) if getattr(args, "on_demand_point", None) else (state,)
-        for directory in receipts:
-            points.private_directory(directory)
-            require(not any(os.path.lexists(directory / n) for n in ("release-hold", "restore-pending")),
-                    "unresolved backup or restore issue")
+        with points.exclusive(state):
+            check_custodian_holds(state, on_demand=bool(getattr(args, "on_demand_point", None)))
         return True
     if message["kind"] == "backup":
         name = message.get("point")

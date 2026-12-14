@@ -97,6 +97,16 @@ Once off-table orders exist, the previous runtime cannot safely list or settle t
 Release needs the schema-changing path and a qualified recovery point. An app-only
 rollback with these new writes is unsupported.
 
+### Раздельные счета
+
+PostgreSQL V156 и H2 V157 сохраняют прежние счета и финансовые события.
+Исторические оплаты остаются без привязки к конкретному счёту. В production
+применяется [строгий переход V155 → V156](PRODUCTION_PILOT.md#строгий-переход-v155--v156)
+с одним совместимым writer. Старый backend не учитывает анонимные счета,
+фиксированный состав при расчёте и адресные оплаты. Восстановление рабочей
+V156 должно сохранить эти данные и журнал идемпотентности. При проверке
+изменений сверяйте обе цепочки Flyway с реестрами CI и манифестом PostgreSQL
+из релизного JAR.
 
 ## Политика для CI
 

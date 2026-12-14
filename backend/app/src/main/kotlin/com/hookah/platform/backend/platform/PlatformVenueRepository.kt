@@ -24,6 +24,7 @@ import java.util.Locale
 import javax.sql.DataSource
 
 class PlatformVenueRepository(private val dataSource: DataSource?) {
+    internal val pipeline = PlatformPipeline(dataSource, this)
     internal val history = PlatformVenueHistoryRepository(dataSource)
 
     suspend fun createVenue(
@@ -376,34 +377,42 @@ class PlatformVenueRepository(private val dataSource: DataSource?) {
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use { connection ->
-                    val placeholders = ids.joinToString(",") { "?" }
-                    connection.prepareStatement(
-                        """
-                        SELECT vm.venue_id,
-                               vm.user_id,
-                               vm.role,
-                               u.username,
-                               u.first_name,
-                               u.last_name
-                        FROM venue_members vm
-                        LEFT JOIN users u ON u.telegram_user_id = vm.user_id
-                        WHERE vm.venue_id IN ($placeholders)
-                          AND UPPER(vm.role) = 'OWNER'
-                        ORDER BY vm.venue_id, vm.created_at, vm.user_id
-                        """.trimIndent(),
-                    ).use { statement ->
-                        ids.forEachIndexed { index, id -> statement.setLong(index + 1, id) }
-                        statement.executeQuery().use { rs ->
-                            val ownersByVenue = ids.associateWith { mutableListOf<PlatformVenueOwner>() }.toMutableMap()
-                            while (rs.next()) {
-                                ownersByVenue.getValue(rs.getLong("venue_id")).add(mapOwner(rs))
-                            }
-                            ownersByVenue
-                        }
-                    }
+                    listOwnersForVenues(connection, ids)
                 }
             } catch (_: SQLException) {
                 throw DatabaseUnavailableException()
+            }
+        }
+    }
+
+    internal fun listOwnersForVenues(
+        connection: Connection,
+        ids: List<Long>,
+    ): Map<Long, List<PlatformVenueOwner>> {
+        if (ids.isEmpty()) return emptyMap()
+        val placeholders = ids.joinToString(",") { "?" }
+        return connection.prepareStatement(
+            """
+            SELECT vm.venue_id,
+                   vm.user_id,
+                   vm.role,
+                   u.username,
+                   u.first_name,
+                   u.last_name
+            FROM venue_members vm
+            LEFT JOIN users u ON u.telegram_user_id = vm.user_id
+            WHERE vm.venue_id IN ($placeholders)
+              AND UPPER(vm.role) = 'OWNER'
+            ORDER BY vm.venue_id, vm.created_at, vm.user_id
+            """.trimIndent(),
+        ).use { statement ->
+            ids.forEachIndexed { index, id -> statement.setLong(index + 1, id) }
+            statement.executeQuery().use { rs ->
+                val ownersByVenue = ids.associateWith { mutableListOf<PlatformVenueOwner>() }.toMutableMap()
+                while (rs.next()) {
+                    ownersByVenue.getValue(rs.getLong("venue_id")).add(mapOwner(rs))
+                }
+                ownersByVenue
             }
         }
     }

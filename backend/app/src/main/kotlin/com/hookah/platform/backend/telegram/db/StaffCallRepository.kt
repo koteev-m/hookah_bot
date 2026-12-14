@@ -33,8 +33,44 @@ private val ACTIVE_STAFF_CALL_WINDOW: Duration = Duration.ofHours(24)
 class StaffCallRepository(
     private val dataSource: DataSource?,
     private val checkpoint: (String, Connection) -> Unit = { _, _ -> },
-    private val clock: Clock = Clock.systemUTC(),
+    clock: Clock? = null,
 ) {
+    private val serviceClock = clock ?: Clock.systemUTC()
+    private val useDatabaseClock = clock == null
+
+    private fun Connection.transitionTime(): Instant {
+        // PostgreSQL timestamps the audit on a separate transaction. Do not compare it with a JVM clock.
+        if (!useDatabaseClock || metaData.databaseProductName != "PostgreSQL") return serviceClock.instant()
+        return createStatement().use { statement ->
+            statement.executeQuery("SELECT clock_timestamp()").use { rs ->
+                check(rs.next())
+                rs.getTimestamp(1).toInstant()
+            }
+        }
+    }
+
+    private inline fun <T> DataSource.readQueue(
+        venueId: Long,
+        viewerId: Long?,
+        read: (Connection, VenueRole?) -> T,
+    ): T =
+        connection.use { connection ->
+            // Bot and assistant reads never request staff identities.
+            if (viewerId == null) return@use read(connection, null)
+            connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
+            connection.isReadOnly = true
+            connection.autoCommit = false
+            try {
+                checkpoint("BEFORE_QUEUE_ACCESS", connection)
+                val membership = VenueAccessRepository.findVenueMembership(connection, viewerId, venueId)
+                val role = VenueRoleMapping.fromDb(membership?.role) ?: throw ForbiddenException()
+                if (VenuePermission.ORDER_QUEUE_VIEW !in VenuePermissions.forRole(role)) throw ForbiddenException()
+                read(connection, role)
+            } finally {
+                connection.rollback()
+            }
+        }
+
     suspend fun listHistory(
         venueId: Long,
         userId: Long,
@@ -44,22 +80,9 @@ class StaffCallRepository(
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             try {
-                ds.connection.use { connection ->
-                    connection.transactionIsolation = Connection.TRANSACTION_REPEATABLE_READ
-                    connection.isReadOnly = true
-                    connection.autoCommit = false
-                    try {
-                        val membership = VenueAccessRepository.findVenueMembership(connection, userId, venueId)
-                        val role = VenueRoleMapping.fromDb(membership?.role)
-                        if ((role != VenueRole.OWNER && role != VenueRole.MANAGER) ||
-                            VenuePermission.ORDER_QUEUE_VIEW !in VenuePermissions.forRole(role)
-                        ) {
-                            throw ForbiddenException()
-                        }
-                        connection.readStaffCallHistory(venueId, clock.instant(), limit, before)
-                    } finally {
-                        connection.rollback()
-                    }
+                ds.readQueue(venueId, userId) { connection, role ->
+                    if (role != VenueRole.OWNER && role != VenueRole.MANAGER) throw ForbiddenException()
+                    connection.readStaffCallHistory(venueId, connection.transitionTime(), limit, before)
                 }
             } catch (e: SQLException) {
                 throw DatabaseUnavailableException()
@@ -71,12 +94,14 @@ class StaffCallRepository(
         venueId: Long,
         limit: Int,
         callId: Long? = null,
+        viewerId: Long? = null,
+        before: StaffCallHistoryCursor? = null,
     ): List<StaffCallQueueItem> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         val activeSince = Instant.now().minus(ACTIVE_STAFF_CALL_WINDOW)
         return withContext(Dispatchers.IO) {
             try {
-                ds.connection.use { connection ->
+                ds.readQueue(venueId, viewerId) { connection, viewer ->
                     connection.prepareStatement(
                         """
                         SELECT sc.id,
@@ -86,6 +111,9 @@ class StaffCallRepository(
                                sc.comment,
                                sc.status,
                                sc.created_at,
+                               sc.acknowledged_at, sc.acknowledged_channel,
+                               sc.completed_at, sc.completion_kind, sc.completion_channel,
+                               sc.cancelled_at, sc.cancellation_kind,
                                sc.order_id,
                                sc.tab_id,
                                sc.payment_method,
@@ -93,13 +121,14 @@ class StaffCallRepository(
                                t.type AS tab_type,
                                u.guest_display_name
                         FROM staff_calls sc
-                        JOIN venue_tables vt ON vt.id = sc.table_id
+                        JOIN venue_tables vt ON vt.id = sc.table_id AND vt.venue_id = sc.venue_id
                         LEFT JOIN orders o ON o.id = sc.order_id
                         LEFT JOIN tab t ON t.id = sc.tab_id
                         LEFT JOIN users u ON u.telegram_user_id = sc.created_by_user_id
                         WHERE sc.venue_id = ?
                           AND ((? IS NULL AND sc.status IN ('NEW', 'ACK') AND sc.created_at >= ?)
                             OR sc.id = ?)
+                          ${if (before == null) "" else "AND (sc.created_at < ? OR (sc.created_at = ? AND sc.id < ?))"}
                         ORDER BY sc.created_at DESC, sc.id DESC
                         LIMIT ?
                         """.trimIndent(),
@@ -108,14 +137,28 @@ class StaffCallRepository(
                         statement.setObject(2, callId, java.sql.Types.BIGINT)
                         statement.setTimestamp(3, Timestamp.from(activeSince))
                         statement.setObject(4, callId, java.sql.Types.BIGINT)
-                        statement.setInt(5, limit)
-                        statement.executeQuery().use { rs ->
-                            val result = mutableListOf<StaffCallQueueItem>()
-                            while (rs.next()) {
-                                result.add(rs.toStaffCallQueueItem())
-                            }
-                            result
+                        if (before != null) {
+                            statement.setTimestamp(5, Timestamp.from(before.time))
+                            statement.setTimestamp(6, Timestamp.from(before.time))
+                            statement.setLong(7, before.id)
                         }
+                        statement.setInt(if (before == null) 5 else 8, limit)
+                        val calls = mutableListOf<StaffCallQueueItem>()
+                        val rows = mutableListOf<HistoryRow>()
+                        statement.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                calls.add(rs.toStaffCallQueueItem())
+                                if (viewer != null && calls.last().status != "NEW") rows.add(rs.historyRow())
+                            }
+                        }
+                        if (rows.isEmpty()) return@withContext calls
+                        val facts = rows.associate { it.item.id to it.item }.toMutableMap()
+                        if (viewer == VenueRole.OWNER || viewer == VenueRole.MANAGER) {
+                            val since = connection.transitionTime().minus(staffCallHistoryWindow)
+                            val recent = rows.filter { it.sortAt >= since }
+                            connection.withStaffCallActors(venueId, recent).associateByTo(facts) { it.id }
+                        }
+                        calls.map { it.copy(transitions = facts[it.id]) }
                     }
                 }
             } catch (e: SQLException) {
@@ -395,7 +438,7 @@ class StaffCallRepository(
                 sessionId,
                 venueId,
                 tableId,
-                clock.instant(),
+                serviceClock.instant(),
             ) { it.getLong(1) }.isEmpty()
         ) {
             throw NotFoundException()
@@ -983,7 +1026,7 @@ class StaffCallRepository(
         kind: String,
         channel: AnalyticsChannel,
     ) {
-        val now = clock.instant().truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC)
+        val now = connection.transitionTime().truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC)
         val assignments =
             when (status) {
                 StaffCallStatus.ACK -> "acknowledged_at = ?, acknowledged_channel = ?"
@@ -1220,6 +1263,7 @@ data class StaffCallQueueItem(
     val orderDisplayLabel: String? = null,
     val tabDisplayLabel: String? = null,
     val guestDisplayName: String? = null,
+    val transitions: StaffCallHistoryItem? = null,
 )
 
 data class StaffOrderActivityItem(

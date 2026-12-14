@@ -889,7 +889,7 @@ class TelegramBotRouterTableTokenTest {
                 )
             }
         coEvery { guestBookingRepository.listActiveByUser(any(), any()) } returns emptyList()
-        coEvery { guestBookingRepository.scheduleRemindersForBooking(any(), any(), any()) } returns
+        coEvery { guestBookingRepository.scheduleRemindersForBooking(any<Long>(), any(), any(), any()) } returns
             BookingReminderScheduleResult(pendingCount = 0, skippedCount = 0, canceledCount = 0)
         coEvery {
             ordersRepository.listActiveOrderSummariesForUser(any(), any())
@@ -1913,6 +1913,8 @@ class TelegramBotRouterTableTokenTest {
                         it.contains("🎁 Лояльность") &&
                             it.contains("Mix") &&
                             it.contains("Вы накопили 1 из 5 подтверждённо оплаченных кальянов.") &&
+                            it.contains("после выдачи нужна полная подтверждённая оплата этого счёта", true) &&
+                            it.contains("Другие счета могут оставаться открытыми.") &&
                             it.contains("частичная оплата не учитывается.") &&
                             it.contains("До бесплатного кальяна осталось: 4.") &&
                             it.contains("Другой сохранённый цикл: 1 из 2.") &&
@@ -19156,7 +19158,9 @@ class TelegramBotRouterTableTokenTest {
             }
             // PENDING is the authoritative Bot-create reminder outcome: no due_at/status row exists
             // until a separate Venue-confirm operation schedules it with that operation's zone.
-            coVerify(exactly = 0) { guestBookingRepository.scheduleRemindersForBooking(any(), any(), any()) }
+            coVerify(exactly = 0) {
+                guestBookingRepository.scheduleRemindersForBooking(any<Long>(), any(), any(), any())
+            }
             coVerify(exactly = 1) {
                 outboxEnqueuer.enqueueSendMessage(
                     100L,
@@ -19679,6 +19683,7 @@ class TelegramBotRouterTableTokenTest {
                     status = BookingStatus.CONFIRMED,
                     displayNumber = 7,
                     displayDate = LocalDate.parse("2026-04-03"),
+                    reminderRevision = "enabled-at-confirm",
                     guestDisplayName = "Максим",
                 )
 
@@ -19695,6 +19700,14 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
+            coVerify(exactly = 1) {
+                guestBookingRepository.scheduleRemindersForBooking(
+                    77L,
+                    any(),
+                    any(),
+                    match { it?.reminderRevision == "enabled-at-confirm" },
+                )
+            }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
                     555L,
@@ -22950,7 +22963,8 @@ class TelegramBotRouterTableTokenTest {
                     match {
                         it.contains("🎁 Лояльность") &&
                             it.contains("Гость копит выданные и подтверждённо оплаченные кальяны") &&
-                            it.contains("Требуются закрытие заказа и полная оплата его учётной продажи.") &&
+                            it.contains("Нужна полная оплата счёта с этими позициями.") &&
+                            it.contains("Ждать расчёта других счетов не нужно.") &&
                             it.contains("после оплаты 5 подходящих кальянов гость получает бесплатный кальян") &&
                             it.contains("Программа пока не настроена")
                     },
@@ -23013,8 +23027,9 @@ class TelegramBotRouterTableTokenTest {
                             it.contains("Оплаченных до бонуса: 4") &&
                             it.contains("Статус: Черновик") &&
                             it.contains(
-                                "Начисление происходит после выдачи, закрытия заказа " +
-                                    "и полной подтверждённой оплаты",
+                                "Начисление происходит после выдачи и полной подтверждённой " +
+                                    "оплаты конкретного счёта. " +
+                                    "При раздельном расчёте остальные счета могут оставаться открытыми.",
                             )
                     },
                     match { markup ->
@@ -31675,6 +31690,53 @@ class TelegramBotRouterTableTokenTest {
                                 !it.decisionScopeToken.contains("30000") &&
                                 !it.decisionScopeToken.contains("40000")
                         },
+                    analyticsChannel = AnalyticsChannel.TELEGRAM,
+                )
+            }
+        }
+
+    @Test
+    fun `cart requires another confirmation when the strict server quote changes before checkout`() =
+        runBlocking {
+            stubBotGiftCartContext(Instant.parse("2026-03-30T10:00:00Z"))
+            var quote = "p1:visit:c1:original"
+            coEvery {
+                ordersRepository.previewGuestOrderBatch(
+                    venueId = 10L,
+                    userId = 200L,
+                    items = any(),
+                    venueZoneId = ZoneId.of("Europe/Moscow"),
+                    giftDecision = null,
+                    tableSessionId = 55L,
+                    tabId = 77L,
+                    comment = null,
+                    giftDecisionCommand = null,
+                )
+            } answers { giftCartPreview(PromotionGiftOffer(PromotionGiftOfferStatus.NO_GIFT), quote) }
+
+            processBotCallback(31_901, "strict-add", "bot_menu_item:500:1000")
+            processBotCallback(31_902, "strict-cart", "bot_menu_item_cart")
+            quote = "p1:visit:c1:changed"
+            processBotCallback(31_903, "strict-checkout", "bot_menu_cart_checkout:1j.0")
+            coVerify(exactly = 1) {
+                outboxEnqueuer.enqueueSendMessage(
+                    100,
+                    "Сумма или условия изменились. Проверьте счёт и подтвердите заказ заново.",
+                    null,
+                )
+            }
+            coVerify(exactly = 0) {
+                ordersRepository.createGuestOrderBatch(
+                    tableId = 11L,
+                    venueId = 10L,
+                    tableSessionId = 55L,
+                    userId = 200L,
+                    expectedTableToken = "TOKEN",
+                    idempotencyKey = any(),
+                    tabId = 77L,
+                    comment = null,
+                    items = any(),
+                    expectedPreviewFingerprint = any(),
                     analyticsChannel = AnalyticsChannel.TELEGRAM,
                 )
             }

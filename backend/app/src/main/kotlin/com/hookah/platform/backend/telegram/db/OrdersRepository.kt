@@ -46,15 +46,19 @@ import com.hookah.platform.backend.promotions.GiftDecisionCommand
 import com.hookah.platform.backend.promotions.GiftDecisionScopeClaims
 import com.hookah.platform.backend.promotions.GiftDecisionScopeTokenService
 import com.hookah.platform.backend.promotions.InvalidGiftDecisionScopeException
+import com.hookah.platform.backend.promotions.PromotionCompatibility
 import com.hookah.platform.backend.promotions.PromotionGiftDecision
 import com.hookah.platform.backend.promotions.PromotionGiftOffer
 import com.hookah.platform.backend.promotions.PromotionGiftOfferStatus
 import com.hookah.platform.backend.promotions.PromotionGiftRewardItem
+import com.hookah.platform.backend.promotions.PromotionPolicy
 import com.hookah.platform.backend.promotions.PromotionRuleCartItem
 import com.hookah.platform.backend.promotions.PromotionRuleEngine
 import com.hookah.platform.backend.promotions.PromotionRulePreviewGiftChoice
 import com.hookah.platform.backend.promotions.decisionOfferIdentityOrNull
+import com.hookah.platform.backend.promotions.isLoyaltyDiscount
 import com.hookah.platform.backend.promotions.matchesAuthoritativeScope
+import com.hookah.platform.backend.promotions.promotionPolicy
 import com.hookah.platform.backend.promotions.toPromotionGiftDecision
 import com.hookah.platform.backend.telegram.ActiveOrderSummary
 import kotlinx.coroutines.Dispatchers
@@ -327,6 +331,50 @@ private fun GuestOrderCartPreview.calculatePricingFingerprint(scope: String?): S
             }
         }
     return scope.orEmpty() + sha256(canonical)
+}
+
+internal class OrderQuoteChanged : RuntimeException()
+
+// Neither an input position nor a generated database ID is a financial tie-breaker.
+private fun List<OrderBatchItemInput>.canonicalRanks(): List<Int> {
+    val ranks =
+        indices.sortedWith(
+            compareBy<Int> { this[it].itemId }
+                .thenBy { this[it].selectedOptionId }
+                .thenBy { this[it].preferenceNote }
+                .thenBy { this[it].qty },
+        ).withIndex().associate { it.value to it.index }
+    return indices.map { ranks.getValue(it) }
+}
+
+private fun GuestOrderCartPreview.compatibleQuote(
+    scope: String?,
+    policy: PromotionPolicy,
+    triggerRank: Int?,
+): GuestOrderCartPreview {
+    if (policy.mode == PromotionCompatibility.LEGACY || items.isEmpty()) return this
+    val canonical =
+        buildString {
+            append("$scope|${policy.mode}|${policy.revision}|$finalPayableTotalMinor|$loyaltyDiscountTotalMinor")
+            val lines =
+                items.map {
+                    val adjustment = it.promotionAdjustment
+                    listOf(
+                        it.itemId, it.qty, it.selectedOption?.optionId, sha256(it.preferenceNote.orEmpty()),
+                        it.currency, it.priceMinor, it.discountMinor, it.isPromotionReward, adjustment?.promotionId,
+                        adjustment?.ruleId, adjustment?.ruleVersion, adjustment?.ruleType,
+                    ).joinToString(":")
+                }
+            lines.sorted().forEach { append("|$it") }
+            with(giftOffer) {
+                append("|$status|$promotionId|$ruleId|$ruleVersion|$triggerRank|$discountRestoredOnSkipMinor")
+                append("|${selectedRewardItem?.menuItemId}")
+                (selectableRewardItems + listOfNotNull(fixedRewardItem)).sortedBy { it.menuItemId }.forEach {
+                    append("|${it.menuItemId}:${it.originalUnitPriceMinor}:${it.currency}")
+                }
+            }
+        }
+    return copy(pricingFingerprint = scope.orEmpty() + "c1:" + sha256(canonical))
 }
 
 private fun sha256(value: String): String =
@@ -1216,30 +1264,15 @@ class OrdersRepository(
                                 tableId = tableId,
                                 requestFingerprint = requestFingerprint,
                             )
-                            val orderDisplay = loadOrderDisplay(connection, existing.orderId)
-                            val promotionDiscounts = loadPromotionDiscountsForBatch(connection, existing.batchId)
-                            val createdItems = loadCreatedOrderBatchItems(connection, existing.batchId)
-                            val pricing =
-                                buildPersistedBatchPricing(
-                                    pricingScope = pricingScope,
-                                    items = createdItems,
-                                    discounts = promotionDiscounts,
-                                    giftOffer = loadPersistedGiftOffer(connection, existing.batchId),
+                            val replay =
+                                buildIdempotentCreatedBatch(
+                                    connection,
+                                    existing,
+                                    expectedPreviewFingerprint,
+                                    pricingScope,
                                 )
                             connection.commit()
-                            return@use CreatedOrderBatch(
-                                orderId = existing.orderId,
-                                batchId = existing.batchId,
-                                idempotencyReplay = true,
-                                displayNumber = orderDisplay.displayNumber,
-                                displayDate = orderDisplay.displayDate,
-                                promotionDiscounts = promotionDiscounts,
-                                items = createdItems,
-                                pricing = pricing,
-                                recalculated =
-                                    expectedPreviewFingerprint != null &&
-                                        expectedPreviewFingerprint != pricing.pricingFingerprint,
-                            )
+                            return@use replay
                         }
                         if (!requestActive) {
                             connection.rollback()
@@ -1273,31 +1306,15 @@ class OrdersRepository(
                                 tableId = tableId,
                                 requestFingerprint = requestFingerprint,
                             )
-                            val orderDisplay = loadOrderDisplay(connection, concurrentExisting.orderId)
-                            val promotionDiscounts =
-                                loadPromotionDiscountsForBatch(connection, concurrentExisting.batchId)
-                            val createdItems = loadCreatedOrderBatchItems(connection, concurrentExisting.batchId)
-                            val pricing =
-                                buildPersistedBatchPricing(
-                                    pricingScope = pricingScope,
-                                    items = createdItems,
-                                    discounts = promotionDiscounts,
-                                    giftOffer = loadPersistedGiftOffer(connection, concurrentExisting.batchId),
+                            val replay =
+                                buildIdempotentCreatedBatch(
+                                    connection,
+                                    concurrentExisting,
+                                    expectedPreviewFingerprint,
+                                    pricingScope,
                                 )
                             connection.commit()
-                            return@use CreatedOrderBatch(
-                                orderId = concurrentExisting.orderId,
-                                batchId = concurrentExisting.batchId,
-                                idempotencyReplay = true,
-                                displayNumber = orderDisplay.displayNumber,
-                                displayDate = orderDisplay.displayDate,
-                                promotionDiscounts = promotionDiscounts,
-                                items = createdItems,
-                                pricing = pricing,
-                                recalculated =
-                                    expectedPreviewFingerprint != null &&
-                                        expectedPreviewFingerprint != pricing.pricingFingerprint,
-                            )
+                            return@use replay
                         }
                         checkActiveParticipation(connection, userId, tableSessionId, expectedVisitGeneration)
                         checkGuestWriteTarget(
@@ -1309,6 +1326,7 @@ class OrdersRepository(
                             expectedOrderId,
                         )
                         checkPreviewParticipation(expectedPreviewFingerprint, pricingScope)
+                        val policy = connection.promotionPolicy(venueId)
                         val giftResolution =
                             resolveAuthoritativeGiftDecision(
                                 expectedVisitGeneration = expectedVisitGeneration,
@@ -1360,7 +1378,7 @@ class OrdersRepository(
                                 items = items,
                                 checkoutMenuItems = checkoutMenuItems,
                                 selectedOptionsByKey = selectedOptionsByKey,
-                            )
+                            ).ranked(policy, items)
                         val loyaltyRedemption =
                             applyLoyaltyRedemptionForBatch(
                                 connection = connection,
@@ -1386,9 +1404,24 @@ class OrdersRepository(
                                 giftDecision = giftResolution.authoritativeGiftDecision,
                                 giftDecisionCommand = giftDecisionCommand,
                                 giftDecisionScopeClaims = giftResolution.decisionScopeClaims,
+                                compatibility = policy.mode,
                                 excludedBatchItemIds = setOfNotNull(loyaltyRedemption?.redeemedOrderBatchItemId),
                             )
                         val createdItems = loadCreatedOrderBatchItems(connection, batchId)
+                        val discounts = promotionResult.discounts + listOfNotNull(loyaltyRedemption?.discount)
+                        val proposed =
+                            buildPersistedBatchPricing(
+                                pricingScope = pricingScope,
+                                items = createdItems,
+                                discounts = discounts,
+                                giftOffer = promotionResult.giftOffer,
+                            )
+                        val pricing =
+                            verifyNewQuote(
+                                connection, policy, pricingScope, expectedPreviewFingerprint, proposed,
+                                insertedItems.rankOf(promotionResult.giftOffer.triggerLineId),
+                                venueId, userId, batchId,
+                            )
                         insertBatchIdempotency(
                             connection = connection,
                             venueId = venueId,
@@ -1427,14 +1460,6 @@ class OrdersRepository(
                         )
                         val firstTabSend = isFirstTabSend(connection, orderId, tabId, batchId)
                         connection.commit()
-                        val discounts = promotionResult.discounts + listOfNotNull(loyaltyRedemption?.discount)
-                        val pricing =
-                            buildPersistedBatchPricing(
-                                pricingScope = pricingScope,
-                                items = createdItems,
-                                discounts = discounts,
-                                giftOffer = promotionResult.giftOffer,
-                            )
                         CreatedOrderBatch(
                             orderId = orderId,
                             batchId = batchId,
@@ -1464,29 +1489,12 @@ class OrdersRepository(
                                     tableId = tableId,
                                     requestFingerprint = requestFingerprint,
                                 )
-                                val promotionDiscounts =
-                                    loadPromotionDiscountsForBatch(connection, existing.batchId)
-                                val createdItems = loadCreatedOrderBatchItems(connection, existing.batchId)
-                                val pricing =
-                                    buildPersistedBatchPricing(
-                                        pricingScope = pricingScope,
-                                        items = createdItems,
-                                        discounts = promotionDiscounts,
-                                        giftOffer = loadPersistedGiftOffer(connection, existing.batchId),
-                                    )
                                 val replay =
-                                    CreatedOrderBatch(
-                                        orderId = existing.orderId,
-                                        batchId = existing.batchId,
-                                        idempotencyReplay = true,
-                                        displayNumber = existing.displayNumber,
-                                        displayDate = existing.displayDate,
-                                        promotionDiscounts = promotionDiscounts,
-                                        items = createdItems,
-                                        pricing = pricing,
-                                        recalculated =
-                                            expectedPreviewFingerprint != null &&
-                                                expectedPreviewFingerprint != pricing.pricingFingerprint,
+                                    buildIdempotentCreatedBatch(
+                                        connection,
+                                        existing,
+                                        expectedPreviewFingerprint,
+                                        pricingScope,
                                     )
                                 connection.commit()
                                 return@use replay
@@ -1647,6 +1655,7 @@ class OrdersRepository(
             checkActiveParticipation(connection, userId, tableSessionId, expectedVisitGeneration)
             checkGuestWriteTarget(connection, venueId, tableId, tableSessionId, expectedTableToken, expectedOrderId)
             checkPreviewParticipation(expectedPreviewFingerprint, pricingScope)
+            val policy = connection.promotionPolicy(venueId)
             val giftResolution =
                 resolveAuthoritativeGiftDecision(
                     expectedVisitGeneration = expectedVisitGeneration,
@@ -1703,7 +1712,7 @@ class OrdersRepository(
                     items = items,
                     checkoutMenuItems = checkoutMenuItems,
                     selectedOptionsByKey = selectedOptionsByKey,
-                )
+                ).ranked(policy, items)
             val loyaltyRedemption =
                 applyLoyaltyRedemptionForBatch(
                     connection = connection,
@@ -1729,9 +1738,24 @@ class OrdersRepository(
                     giftDecision = giftResolution.authoritativeGiftDecision,
                     giftDecisionCommand = giftDecisionCommand,
                     giftDecisionScopeClaims = giftResolution.decisionScopeClaims,
+                    compatibility = policy.mode,
                     excludedBatchItemIds = setOfNotNull(loyaltyRedemption?.redeemedOrderBatchItemId),
                 )
             val createdItems = loadCreatedOrderBatchItems(connection, batchId)
+            val discounts = promotionResult.discounts + listOfNotNull(loyaltyRedemption?.discount)
+            val proposed =
+                buildPersistedBatchPricing(
+                    pricingScope = pricingScope,
+                    items = createdItems,
+                    discounts = discounts,
+                    giftOffer = promotionResult.giftOffer,
+                )
+            val pricing =
+                verifyNewQuote(
+                    connection, policy, pricingScope, expectedPreviewFingerprint, proposed,
+                    insertedItems.rankOf(promotionResult.giftOffer.triggerLineId),
+                    venueId, userId, batchId,
+                )
             insertBatchIdempotency(
                 connection = connection,
                 venueId = venueId,
@@ -1768,14 +1792,6 @@ class OrdersRepository(
                         idempotencyKey = "batch_created:$venueId:$batchId",
                     ),
             )
-            val discounts = promotionResult.discounts + listOfNotNull(loyaltyRedemption?.discount)
-            val pricing =
-                buildPersistedBatchPricing(
-                    pricingScope = pricingScope,
-                    items = createdItems,
-                    discounts = discounts,
-                    giftOffer = promotionResult.giftOffer,
-                )
             CreatedOrderBatch(
                 orderId = orderId,
                 batchId = batchId,
@@ -1820,6 +1836,14 @@ class OrdersRepository(
                 when (e) {
                     is CartMenuSelectionUnavailableException -> reject(OrderBatchRejection(e))
                     is PreparedMenuValidationFailure -> reject(OrderBatchRejection(e.error))
+                    is OrderQuoteChanged ->
+                        reject(
+                            OrderBatchRejection(
+                                OrderBatchRejection.PRICE_CHANGED,
+                                409,
+                                "Сумма или условия изменились. Проверьте счёт и подтвердите заказ заново.",
+                            ),
+                        )
                     is GiftDecisionRequiredException ->
                         reject(
                             OrderBatchRejection(
@@ -1881,7 +1905,7 @@ class OrdersRepository(
                 items = createdItems,
                 discounts = promotionDiscounts,
                 giftOffer = loadPersistedGiftOffer(connection, existing.batchId),
-            )
+            ).acceptedQuote(connection, existing.batchId, expectedPreviewFingerprint)
         return CreatedOrderBatch(
             orderId = existing.orderId,
             batchId = existing.batchId,
@@ -2402,6 +2426,18 @@ class OrdersRepository(
         }
     }
 
+    private fun List<InsertedOrderBatchItem>.rankOf(lineId: Long?): Int? =
+        find { it.batchItemId == lineId }?.canonicalRank
+
+    private fun List<InsertedOrderBatchItem>.ranked(
+        policy: PromotionPolicy,
+        inputs: List<OrderBatchItemInput>,
+    ): List<InsertedOrderBatchItem> {
+        if (policy.mode == PromotionCompatibility.LEGACY) return this
+        val ranks = inputs.canonicalRanks()
+        return mapIndexed { i, item -> item.copy(canonicalRank = ranks[i]) }
+    }
+
     private fun insertBatchItems(
         connection: Connection,
         batchId: Long,
@@ -2874,6 +2910,8 @@ class OrdersRepository(
                         val originalAutoCommit = connection.autoCommit
                         connection.autoCommit = false
                         try {
+                            // Use the same venue-before-visit lock order as checkout and policy changes.
+                            val policy = connection.promotionPolicy(venueId)
                             if (tableSessionId != null && tabId != null) {
                                 val accessible =
                                     lockActiveGuestOrderScope(
@@ -2903,6 +2941,7 @@ class OrdersRepository(
                                     checkoutMenuItems = checkoutMenuItems,
                                     selectedOptionsByKey = selectedOptionsByKey,
                                     activeRules = rules,
+                                    policy = policy,
                                 )
                             connection.commit()
                             result
@@ -2941,6 +2980,8 @@ class OrdersRepository(
             return null
         }
 
+        val ranks = items.canonicalRanks()
+        val strict = inputs.policy.mode != PromotionCompatibility.LEGACY
         val loyaltyPreview =
             loyaltyRepository?.previewRedemptionForCart(
                 venueId = venueId,
@@ -2950,6 +2991,7 @@ class OrdersRepository(
                     baseItems.map { item ->
                         LoyaltyCartItem(
                             lineId = item.lineId,
+                            canonicalRank = ranks[item.lineId.toInt() - 1].takeIf { strict },
                             menuItemId = item.itemId,
                             itemName = item.itemName,
                             qty = item.qty,
@@ -2965,6 +3007,7 @@ class OrdersRepository(
                 .map { item ->
                     PromotionRuleCartItem(
                         lineId = item.lineId,
+                        canonicalRank = ranks[item.lineId.toInt() - 1],
                         menuItemId = item.itemId,
                         itemName = item.itemName,
                         qty = item.qty,
@@ -2982,6 +3025,7 @@ class OrdersRepository(
                 venueZoneId = venueZoneId,
                 cartItems = promotionCartItems,
                 activeRules = inputs.activeRules,
+                compatibility = inputs.policy.mode,
                 selectedGiftChoices = effectiveSelectedGiftChoices,
                 skippedGiftRuleIds = effectiveSkippedGiftRuleIds,
                 giftDecision = null,
@@ -3006,6 +3050,7 @@ class OrdersRepository(
                     venueZoneId = venueZoneId,
                     cartItems = promotionCartItems,
                     activeRules = inputs.activeRules,
+                    compatibility = inputs.policy.mode,
                     selectedGiftChoices = effectiveSelectedGiftChoices,
                     skippedGiftRuleIds = effectiveSkippedGiftRuleIds,
                     giftDecision = verifiedGiftDecision,
@@ -3173,7 +3218,13 @@ class OrdersRepository(
                 giftOffer = promotionPreview.giftOffer,
             )
         val pricingScope = previewParticipation(userId, venueId, tableSessionId, tabId, expectedVisitGeneration)
-        val pricedResult = result.copy(pricingFingerprint = result.calculatePricingFingerprint(pricingScope))
+        val pricedResult =
+            result.copy(pricingFingerprint = result.calculatePricingFingerprint(pricingScope))
+                .compatibleQuote(
+                    pricingScope,
+                    inputs.policy,
+                    result.giftOffer.triggerLineId?.let { ranks[it.toInt() - 1] },
+                )
         if (giftDecisionScopeTokenService == null || decisionCartScope == null) {
             return pricedResult
         }
@@ -3208,18 +3259,68 @@ class OrdersRepository(
         )
     }
 
+    // Replays use the version accepted with the batch, even after a change of venue policy.
+    private fun GuestOrderCartPreview.acceptedQuote(
+        connection: Connection,
+        batchId: Long,
+        expected: String?,
+    ): GuestOrderCartPreview {
+        if (expected?.contains(":c1:") != true || connection.metaData.databaseProductName != "PostgreSQL") return this
+        val saved =
+            connection.rows(
+                "SELECT payload_json::jsonb ->> 'fingerprint', payload_json::jsonb ->> 'gift' FROM audit_log " +
+                    "WHERE action = 'PROMOTION_COMPATIBILITY_APPLIED' " +
+                    "AND entity_type = 'ORDER_BATCH' AND entity_id = ?",
+                batchId,
+            ) { it.getString(1) to it.getString(2) }.singleOrNull() ?: return this
+        // Skipping a gift intentionally leaves no reward item to reconstruct the decision from.
+        val offer =
+            if (saved.second == PromotionGiftOfferStatus.GIFT_SKIPPED.name) {
+                giftOffer.copy(status = PromotionGiftOfferStatus.GIFT_SKIPPED)
+            } else {
+                giftOffer
+            }
+        return copy(pricingFingerprint = saved.first, giftOffer = offer)
+    }
+
+    private fun verifyNewQuote(
+        connection: Connection,
+        policy: PromotionPolicy,
+        scope: String?,
+        expected: String?,
+        pricing: GuestOrderCartPreview,
+        triggerRank: Int?,
+        venueId: Long,
+        userId: Long,
+        batchId: Long,
+    ): GuestOrderCartPreview {
+        if (policy.mode == PromotionCompatibility.LEGACY || pricing.items.isEmpty()) return pricing
+        val confirmed = pricing.compatibleQuote(scope, policy, triggerRank)
+        if (scope == null || confirmed.pricingFingerprint != expected) throw OrderQuoteChanged()
+        AuditLogRepository(dataSource).appendJson(
+            connection,
+            userId,
+            "PROMOTION_COMPATIBILITY_APPLIED",
+            "ORDER_BATCH",
+            batchId,
+            buildJsonObject {
+                put("venueId", venueId)
+                put("mode", policy.mode.name)
+                put("revision", policy.revision)
+                put("gift", pricing.giftOffer.status.name)
+                put("fingerprint", confirmed.pricingFingerprint)
+            },
+        )
+        return confirmed
+    }
+
     private fun buildPersistedBatchPricing(
         items: List<CreatedOrderBatchItem>,
         discounts: List<CreatedOrderPromotionDiscount>,
         giftOffer: PromotionGiftOffer = PromotionGiftOffer(PromotionGiftOfferStatus.NO_GIFT),
         pricingScope: String?,
     ): GuestOrderCartPreview {
-        val promotionDiscounts =
-            discounts.filterNot { discount ->
-                discount.ruleType.equals("LOYALTY_NTH_HOOKAH", ignoreCase = true) ||
-                    discount.label.contains("Лояльность", ignoreCase = true)
-            }
-        val loyaltyDiscounts = discounts - promotionDiscounts.toSet()
+        val (loyaltyDiscounts, promotionDiscounts) = discounts.partition { isLoyaltyDiscount(it.ruleType, it.label) }
         val previewItems =
             items.map { item ->
                 val gross = item.priceMinor * item.qty.toLong()
@@ -3299,6 +3400,7 @@ class OrdersRepository(
         giftDecision: PromotionGiftDecision? = null,
         giftDecisionCommand: GiftDecisionCommand? = null,
         giftDecisionScopeClaims: GiftDecisionScopeClaims? = null,
+        compatibility: PromotionCompatibility,
         excludedBatchItemIds: Set<Long> = emptySet(),
     ): PromotionRulesApplicationResult {
         val applicationRepository =
@@ -3335,6 +3437,7 @@ class OrdersRepository(
                 val menuItem = checkoutMenuItems[inserted.menuItemId] ?: return@mapNotNull null
                 PromotionRuleCartItem(
                     lineId = inserted.batchItemId,
+                    canonicalRank = inserted.canonicalRank ?: 0,
                     menuItemId = inserted.menuItemId,
                     itemName = menuItem.name,
                     qty = inserted.qty,
@@ -3359,6 +3462,7 @@ class OrdersRepository(
                     venueZoneId = venueZoneId,
                     cartItems = cartItems,
                     activeRules = rules,
+                    compatibility = compatibility,
                     selectedGiftChoices = selectedGiftChoices,
                     skippedGiftRuleIds = skippedGiftRuleIds,
                     giftDecision = null,
@@ -3374,6 +3478,7 @@ class OrdersRepository(
                 venueZoneId = venueZoneId,
                 cartItems = cartItems,
                 activeRules = rules,
+                compatibility = compatibility,
                 selectedGiftChoices = selectedGiftChoices,
                 skippedGiftRuleIds = skippedGiftRuleIds,
                 giftDecision = giftDecision,
@@ -3592,6 +3697,7 @@ class OrdersRepository(
                 val menuItem = checkoutMenuItems[inserted.menuItemId] ?: return@mapNotNull null
                 LoyaltyCheckoutItem(
                     orderBatchItemId = inserted.batchItemId,
+                    canonicalRank = inserted.canonicalRank,
                     menuItemId = inserted.menuItemId,
                     itemName = menuItem.name,
                     qty = inserted.qty,
@@ -3610,6 +3716,7 @@ class OrdersRepository(
         )
     }
 
+    // Replay reads the original submission. Active bill projections apply their own lifecycle filters.
     private fun loadPromotionDiscountsForBatch(
         connection: Connection,
         batchId: Long,
@@ -3640,15 +3747,8 @@ class OrdersRepository(
                 obipa.final_amount_minor
             FROM order_promotion_applications opa
             JOIN order_batch_item_promotion_adjustments obipa ON obipa.application_id = opa.id
-            JOIN order_batch_items obi ON obi.id = obipa.order_batch_item_id
-            JOIN order_batches ob ON ob.id = obi.order_batch_id
+            JOIN order_batch_items obi ON obi.id = obipa.order_batch_item_id AND obi.order_batch_id = opa.batch_id
             WHERE opa.batch_id = ?
-              AND ob.status <> 'REJECTED'
-              AND ob.status <> 'CLOSED'
-              AND ob.rejected_reason_code IS NULL
-              AND ob.rejected_reason_text IS NULL
-              AND obi.is_excluded = FALSE
-              AND COALESCE(obi.item_status, 'ACTIVE') = 'ACTIVE'
             ORDER BY opa.id, obipa.id
             """.trimIndent(),
         ).use { statement ->
@@ -3907,6 +4007,7 @@ class OrdersRepository(
             )
         }
 
+    // A later exclusion changes the current bill, never the receipt returned for the original key.
     private fun loadCreatedOrderBatchItems(
         connection: Connection,
         batchId: Long,
@@ -3950,8 +4051,6 @@ class OrdersRepository(
             ) promo ON promo.order_batch_item_id = obi.id
             LEFT JOIN order_promotion_reward_items opri ON opri.reward_order_batch_item_id = obi.id
             WHERE obi.order_batch_id = ?
-              AND obi.is_excluded = FALSE
-              AND COALESCE(obi.item_status, 'ACTIVE') = 'ACTIVE'
             ORDER BY obi.id
             """.trimIndent(),
         ).use { statement ->
@@ -4016,6 +4115,7 @@ class OrdersRepository(
         val qty: Int,
         val preferenceNote: String? = null,
         val selectedOption: CheckoutSelectedOption? = null,
+        val canonicalRank: Int? = null,
     )
 
     private data class PromotionRulesApplicationResult(
@@ -4036,6 +4136,7 @@ class OrdersRepository(
         val checkoutMenuItems: Map<Long, CheckoutMenuItem>,
         val selectedOptionsByKey: Map<OrderBatchItemInputKey, CheckoutSelectedOption>,
         val activeRules: List<VenuePromotionRule>,
+        val policy: PromotionPolicy,
     )
 
     private data class CartMenuItemState(

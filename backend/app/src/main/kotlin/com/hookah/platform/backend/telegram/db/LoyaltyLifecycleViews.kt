@@ -60,6 +60,7 @@ data class OrderLoyaltyExpense(
     val actorUserId: Long? = null,
     val issuedAt: String? = null,
     val correctionId: Long? = null,
+    val currency: String? = null,
 )
 
 @Serializable
@@ -79,6 +80,8 @@ data class OrderLoyaltyUnit(
     val correctedBy: Long?,
     val correctedByLabel: String?,
     val correctionReason: String?,
+    val currency: String?,
+    val active: Boolean,
 )
 
 internal fun Connection.loyaltyOrderRewards(
@@ -117,7 +120,8 @@ internal fun Connection.loyaltyOrderUnits(
             "(SELECT MIN(l.created_at) FROM " +
             "guest_loyalty_ledger l WHERE l.paid_unit_id " +
             "= u.id AND l.event_type = 'EARN'), " +
-            "u.active, x.id, x.created_at, x.actor_user_id, x.actor_label_snapshot, x.reason " +
+            "u.active, x.id, x.created_at, x.actor_user_id, x.actor_label_snapshot, x.reason, " +
+            "i.currency_snapshot " +
             "FROM loyalty_paid_units u JOIN orders o ON " +
             "o.id = u.order_id JOIN " +
             "loyalty_accumulation_cycles cy ON cy.id = " +
@@ -140,6 +144,7 @@ internal fun Connection.loyaltyOrderUnits(
                 13,
             )?.toInstant()?.toString(),
             r.getObject(14)?.let { r.getLong(14) }, r.getString(15), r.getString(16),
+            r.getString(17), r.getBoolean(11),
         )
     }
 
@@ -151,9 +156,10 @@ internal fun Connection.loyaltyOrderExpenses(
         "SELECT e.amount_minor, e.reason, " +
             "e.resolved_at, e.id, e.created_at, " +
             "e.recorded_by_user_id, e.issued_at_snapshot, " +
-            "e.correction_id FROM " +
+            "e.correction_id, i.currency_snapshot FROM " +
             "loyalty_correction_expenses e " +
-            "JOIN loyalty_redemptions r ON r.id = e.redemption_id " +
+            "JOIN loyalty_redemptions r ON r.id = e.redemption_id AND r.venue_id = e.venue_id " +
+            "JOIN order_batch_items i ON i.id = r.order_batch_item_id " +
             "WHERE e.venue_id = ? AND (e.order_id = ? OR r.order_id = ?) ORDER BY e.created_at,e.id",
         venue,
         order,
@@ -170,10 +176,8 @@ internal fun Connection.loyaltyOrderExpenses(
                 it.getLong(6)
             },
             it.getTimestamp(7)?.toInstant()?.toString(),
-            it.getObject(8)?.let {
-                    _ ->
-                it.getLong(8)
-            },
+            it.getObject(8)?.let { _ -> it.getLong(8) },
+            it.getString(9),
         )
     }
 

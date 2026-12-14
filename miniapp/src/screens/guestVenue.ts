@@ -1700,7 +1700,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
         const add = el('button', { className: 'button-small', text: 'Добавить в корзину' })
         add.onclick = () => {
           if (!canPlaceOrders() || !findMenuItem(item.id)?.isAvailable) return
-          const result = addToCart(item.id)
+          const result = addToCart(item.id, { draftLabel: item.name })
           if (!result.ok) { itemFeedback.textContent = 'Не удалось добавить позицию. Проверьте корзину.'; return }
           closeItemRoute()
         }
@@ -1747,6 +1747,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
         const result = replaceCartLineRef
           ? replaceCartLineOption(replaceCartLineRef, selectedOption, noteInput.value)
           : addToCart(item.id, {
+              draftLabel: item.name,
               selectedOptionId: selectedOption.id,
               selectedOptionName: selectedOption.name,
               priceDeltaMinor: selectedOption.priceDeltaMinor,
@@ -1967,7 +1968,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
           openItemRoute(itemId, refs.addButton.hidden ? refs.plusButton : refs.addButton)
           return
         }
-        const result = addToCart(itemId)
+        const result = addToCart(itemId, { draftLabel: findMenuItem(itemId)?.name })
         if (!result.ok) {
           if (result.reason === 'limit') {
             setMessage('Лимит: не более 50 позиций в корзине.')

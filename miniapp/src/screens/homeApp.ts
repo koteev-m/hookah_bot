@@ -1,11 +1,11 @@
-import { openHomeMode, returnToGuestApplication } from '../shared/homeMode'
+import { guestModeExitIssue, openHomeMode, returnToGuestApplication } from '../shared/homeMode'
 import { getExplicitVenueBrowsePayload } from '../shared/state/venueBrowseContext'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { platformGetMe } from '../shared/api/platformApi'
 import { isVenueAccessForUser, venueGetMe } from '../shared/api/venueApi'
 import { isDebugEnabled } from '../shared/debug'
 import { getTelegramContext } from '../shared/telegram'
-import { botVisitExitHint, checkGuestVisit, subscribe } from '../shared/state/tableContext'
+import { checkGuestVisit, subscribe } from '../shared/state/tableContext'
 import { append, el } from '../shared/ui/dom'
 import { mountGuestApp } from './guestApp'
 import { mountPlatformApp } from './platformApp'
@@ -15,7 +15,7 @@ type Mode = 'guest' | 'venue' | 'platform'
 const labels: Record<Mode, string> = { guest: 'Гость', venue: 'Заведение', platform: 'Платформа' }
 
 // This selector only chooses a surface. Each surface retains its own server access checks.
-export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null; backendUrl: string }) {
+export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: HTMLDivElement | null; backendUrl: string; directGuest?: boolean }) {
   if (!root) return () => undefined
   const controller = new AbortController()
   const deps = { isDebug: isDebugEnabled(), getAccessToken, clearSession }
@@ -28,7 +28,9 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
   actions.setAttribute('aria-label', 'Режим приложения')
   const content = el('div')
   const frame = el('div', { className: 'home-entry' })
-  const requested = new URLSearchParams(window.location.search).get('entry')
+  const params = new URLSearchParams(window.location.search)
+  const requested = directGuest ? 'guest' : params.get('entry')
+  const actor = getTelegramContext().telegramUserId
   const pendingVenueTitle = requested === 'venue' ? el('h1', { text: 'Панель заведения' }) : null
   if (pendingVenueTitle) {
     frame.classList.add('home-venue-pending')
@@ -36,34 +38,58 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
     status.setAttribute('role', 'status')
   }
   actions.hidden = true
-  append(frame, status, actions, content)
-  root.replaceChildren(frame)
+  append(frame, status, actions)
+  if (!directGuest) {
+    frame.append(content)
+    root.replaceChildren(frame)
+  }
 
-  const fail = (message: string) => {
+  const onVisitAccountChanged = () => {
+    dispose()
+    const card = el('section', { className: 'card' })
+    card.setAttribute('role', 'status')
+    append(card, el('h1', { text: 'Аккаунт изменился' }),
+      el('p', { text: 'Чтобы открыть свой профиль и проверить посещение, закройте и откройте Mini App заново в Telegram.' }))
+    root.replaceChildren(append(el('main', { className: 'container' }), card))
+  }
+
+  const fail = (message: string, retryAccess = false) => {
+    status.hidden = false
+    status.setAttribute('role', 'status')
     status.textContent = message
     const retry = el('button', { text: 'Повторить' })
-    retry.addEventListener('click', () => window.location.reload())
+    retry.addEventListener('click', () => {
+      if (!directGuest || !retryAccess) return window.location.reload()
+      retry.disabled = true
+      status.textContent = 'Проверяем доступ к рабочим режимам…'
+      void start()
+    })
     actions.hidden = false
     actions.replaceChildren(retry)
+    if (directGuest) {
+      frame.classList.add('home-mode-bar')
+      root.prepend(frame)
+    }
   }
   const start = async () => {
     const [venue, platform, visit] = await Promise.all([
       venueGetMe(backendUrl, deps, controller.signal),
       platformGetMe(backendUrl, deps, controller.signal),
-      checkGuestVisit(backendUrl, controller.signal)
+      directGuest ? null : checkGuestVisit(backendUrl, controller.signal)
     ])
     if (disposed) return
     const launch = getTelegramContext()
     const explicitQr = launch.tableTokenStatus === 'valid' && launch.tableTokenAutoResolve
     if ((visit === 'unknown' && !explicitQr && window.location.hash !== '#/account/venue-application' &&
         !window.history.state?.hookahGuestNavigation) || (!venue.ok && venue.error.status !== 403) || (!platform.ok && platform.error.status !== 403)) {
-      fail('Не удалось проверить доступ или посещение. Повторите попытку; если сессия истекла, откройте приложение из Telegram заново.')
+      if (directGuest) fail('Не удалось проверить доступ к рабочим режимам.', true)
+      else fail('Не удалось проверить доступ или посещение. Повторите попытку; если сессия истекла, откройте приложение из Telegram заново.')
       return
     }
-    const userId = getTelegramContext().telegramUserId
+    const userId = launch.telegramUserId
     const venueAccessValid = !venue.ok || isVenueAccessForUser(venue.data, userId)
     const platformAccessValid = !platform.ok || (platform.data?.ok === true && platform.data.ownerUserId === userId)
-    if (!venueAccessValid || !platformAccessValid) {
+    if (actor !== userId || !venueAccessValid || !platformAccessValid) {
       fail('Не удалось подтвердить доступные роли. Откройте приложение из Telegram заново.')
       return
     }
@@ -72,14 +98,17 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
     if (platform.ok && platform.data.ok) allowed.push('platform')
     const explicitTable = getTelegramContext().tableTokenStatus !== 'missing'
     const activeVisit = visit === 'active'
-    const params = new URLSearchParams(window.location.search)
+    // Only a deliberate switch resumes work over an active visit. A fresh QR or
+    // personal link still wins, even when an old work destination is in the URL.
+    const resumeWork = params.get('visit') === 'restore' &&
+      (requested === 'venue' || requested === 'platform') && allowed.includes(requested)
     if (requested === 'venue' && params.get('from') === 'venue-application' &&
         (!venue.ok || !venue.data.venues.some(item => item.role === 'OWNER' && String(item.venueId) === params.get('venueId')))) {
       returnToGuestApplication()
       return
     }
     const workModes = allowed.filter(mode => mode !== 'guest')
-    const selected: Mode | null = visit === 'unknown' || explicitTable || activeVisit || getExplicitVenueBrowsePayload() !== null ||
+    const selected: Mode | null = visit === 'unknown' || explicitTable || (activeVisit && !resumeWork) || getExplicitVenueBrowsePayload() !== null ||
       window.location.hash === '#/account/venue-application' ? 'guest'
       : requested && allowed.includes(requested as Mode) ? requested as Mode
       : workModes.length > 1 ? null : workModes[0] ?? 'guest'
@@ -88,6 +117,14 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
     frame.classList.remove('home-venue-pending')
     pendingVenueTitle?.remove()
     let switching = false
+    // Browser Back can restore an entire document without running the access bootstrap.
+    window.addEventListener('pageshow', event => {
+      if (event.persisted && (switching || selected === 'venue' || selected === 'platform')) {
+        frame.hidden = true
+        window.location.reload()
+      }
+    }, { signal: controller.signal })
+    actions.replaceChildren()
     const buttons: HTMLButtonElement[] = []
     for (const mode of allowed) {
       const button = el('button', { text: labels[mode] })
@@ -97,22 +134,18 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
         if (switching) return
         switching = true
         buttons.forEach(item => { item.disabled = true })
-        // Recheck server-owned visit state; an active visit permits Guest but blocks work modes.
+        // The authenticated check must succeed. Switching surfaces never ends the visit.
         const currentVisit = await checkGuestVisit(backendUrl, controller.signal)
         if (disposed) return
-        if (currentVisit === 'unknown' || (mode !== 'guest' && currentVisit === 'active')) {
+        const issue = currentVisit === 'unknown' || actor !== getTelegramContext().telegramUserId
+          ? 'Не удалось проверить посещение. Повторите попытку.'
+          : selected === 'guest' ? guestModeExitIssue() : null
+        const prompt = selected === 'guest' && currentVisit === 'active'
+          ? 'Перейти в рабочий кабинет? Посещение и корзина сохранятся. Несохранённые изменения формы будут потеряны.'
+          : 'Перейти в другой режим? Несохранённые изменения на текущем экране будут потеряны.'
+        if (issue || (selected !== null && (!window.confirm(prompt) || !canLeaveMode()))) {
           status.hidden = false
-          status.textContent = currentVisit === 'active'
-            ? 'Сначала завершите текущее посещение в гостевом режиме. ' + botVisitExitHint
-            : 'Не удалось проверить посещение. Повторите попытку.'
-          switching = false
-          buttons.forEach((item, index) => { item.disabled = allowed[index] === selected })
-          return
-        }
-
-        if (selected !== null && (!window.confirm('Перейти в другой режим? Несохранённые изменения на текущем экране будут потеряны.') || !canLeaveMode())) {
-          status.hidden = false
-          status.textContent = 'Переход отменён. Завершите текущую операцию или сохраните изменения перед сменой режима.'
+          status.textContent = issue ?? 'Переход отменён. Завершите текущую операцию или сохраните изменения перед сменой режима.'
           switching = false
           buttons.forEach((item, index) => { item.disabled = allowed[index] === selected })
           return
@@ -123,7 +156,25 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
       append(actions, button)
     }
     actions.hidden = allowed.length === 1
-    if (requested && !allowed.includes(requested as Mode) && !activeVisit && !explicitTable) {
+    // Keep the return path visible during a visit. Ordinary Venue entry keeps
+    // its existing compact header and the same controls.
+    const pinnedModes = !actions.hidden && selected !== null && (selected !== 'venue' || activeVisit)
+    if (pinnedModes) {
+      status.setAttribute('role', 'status')
+      if (directGuest) {
+        frame.classList.add('home-mode-bar')
+      } else {
+        const bar = el('header', { className: 'home-mode-bar' })
+        bar.append(status, actions)
+        frame.prepend(bar)
+      }
+    }
+    if (directGuest) {
+      if (actions.hidden) frame.remove()
+      else root.prepend(frame)
+      return
+    }
+    if (requested && !allowed.includes(requested as Mode) && !explicitTable) {
       status.hidden = false
       status.textContent = 'Выбранный режим больше недоступен. Доступные режимы проверены заново.'
     }
@@ -135,27 +186,37 @@ export function mountHomeApp({ root, backendUrl }: { root: HTMLDivElement | null
       content.replaceChildren(choice)
       choice.appendChild(actions)
     } else if (selected === 'guest') {
-      disposeApp = mountGuestApp({ root: content })
-      unsubscribe = subscribe(snapshot => {
-        if (snapshot.tableSessionActive && allowed.length > 1) {
-          status.hidden = false
-          status.textContent = 'Идёт посещение. Для перехода в рабочий режим сначала завершите визит. ' + botVisitExitHint
-        } else if (snapshot.status !== 'resolving' && snapshot.status !== 'error') {
-          status.hidden = !(requested && !allowed.includes(requested as Mode))
-          if (!status.hidden) status.textContent = 'Выбранный режим больше недоступен. Доступные режимы проверены заново.'
-        }
-      })
+      disposeApp = mountGuestApp({ root: content, onVisitAccountChanged })
     } else if (selected === 'venue') {
-      disposeApp = mountVenueApp({ root: content, backendUrl, modeControls: actions, registerModeExitGuard: guard => { canLeaveMode = guard } })
+      disposeApp = mountVenueApp({
+        root: content, backendUrl,
+        modeControls: pinnedModes ? undefined : actions,
+        registerModeExitGuard: guard => { canLeaveMode = guard }
+      })
     } else {
       disposeApp = mountPlatformApp({ root: content, backendUrl })
     }
   }
-  void start()
-  return () => {
+  if (directGuest) {
+    // Legacy Guest links open without waiting for optional work access checks.
+    disposeApp = mountGuestApp({ root, onVisitAccountChanged })
+    if (disposed) return dispose
+    let checked = false
+    unsubscribe = subscribe(snapshot => {
+      if (!checked && snapshot.tableSessionActive) {
+        checked = true
+        void start()
+      }
+    })
+  } else {
+    void start()
+  }
+  function dispose() {
+    if (disposed) return
     disposed = true
     controller.abort()
     unsubscribe?.()
     disposeApp?.()
   }
+  return dispose
 }

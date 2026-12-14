@@ -16,6 +16,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.Instant
@@ -160,17 +161,13 @@ class TelegramOutboxWorker(
                 } else if (message.method == GUEST_MENU_PHOTO_METHOD) {
                     guestMenuPhotoDispatch?.invoke(message, payload, apiClient) ?: TelegramCallResult.TrafficDenied
                 } else if (message.bookingReminderId != null) {
-                    repository.dispatchClaimedBookingReminder(message, nowProvider) { bookingId ->
+                    repository.dispatchClaimedBookingReminder(message, nowProvider) { bookingId, text ->
                         try {
                             val keyboard =
                                 TelegramKeyboards.inlineBookingReminderActions(bookingId, message.bookingReminderId)
-                            val updatedPayload =
-                                if (payload is JsonObject) {
-                                    val markup = json.encodeToJsonElement(InlineKeyboardMarkup.serializer(), keyboard)
-                                    JsonObject(payload + ("reply_markup" to markup))
-                                } else {
-                                    payload
-                                }
+                            val markup = json.encodeToJsonElement(InlineKeyboardMarkup.serializer(), keyboard)
+                            val content = payload.jsonObject + ("text" to JsonPrimitive(text))
+                            val updatedPayload = JsonObject(content + ("reply_markup" to markup))
                             if (canDispatch()) {
                                 apiClient.dispatchOutbox(message.chatId, message.method, updatedPayload)
                             } else {
