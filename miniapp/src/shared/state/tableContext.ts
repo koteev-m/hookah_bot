@@ -42,6 +42,7 @@ export type TableContextSnapshot = {
   unavailableReason: string | null
   tableLabel: string | null
   orderAllowed: boolean
+  billVerificationPending?: boolean
   blockReasonText: string | null
   error: ApiErrorInfo | null
 }
@@ -349,6 +350,17 @@ export function subscribe(listener: (snapshot: TableContextSnapshot) => void): (
   }
 }
 
+// Invalidate every consumer of this visit, including reads started by the guest shell.
+// Retain the exact pointer and draft until the server confirms what changed.
+export function verifyRejectedBillVisit() {
+  if (currentSnapshot.status !== 'resolved' || !currentSnapshot.orderAllowed) return
+  updateSnapshot({
+    ...currentSnapshot, orderAllowed: false, billVerificationPending: true,
+    blockReasonText: 'Проверяем посещение после отказа в запросе счёта.'
+  })
+  return refresh({ verifyOnly: true })
+}
+
 export async function refresh(options?: {
   forceResolveSession?: boolean
   scannedToken?: string
@@ -381,7 +393,8 @@ export async function refresh(options?: {
     Boolean(currentSnapshot.tableToken)
   // Resume verifies the visit currently on screen, even after scanning a different QR.
   const verifying = options?.verifyOnly && !entry && !forceResolveSession &&
-    currentSnapshot.status === 'resolved' && currentSnapshot.orderAllowed && currentSnapshot.tableSessionId &&
+    currentSnapshot.status === 'resolved' && (currentSnapshot.orderAllowed || currentSnapshot.billVerificationPending) &&
+    currentSnapshot.tableSessionId &&
     currentSnapshot.tableToken && validGeneration(currentSnapshot.visitGeneration) ? currentSnapshot : null
   const nextToken = verifying?.tableToken ?? options?.scannedToken ?? (tableTokenStatus === 'valid' && tableToken ? tableToken : hasResolvedSnapshotToken ? currentSnapshot.tableToken : null)
   const contextTableSessionId =
@@ -574,7 +587,12 @@ export async function refresh(options?: {
     return result
   })
   inFlight = resolution
-  return resolution
+  try {
+    return await resolution
+  } finally {
+    // A failed QR scan interrupts the HTTP check but leaves the rejected visit on screen.
+    if (isScan && live() && currentSnapshot.billVerificationPending) void refresh({ verifyOnly: true })
+  }
 }
 
 async function restoreActiveContext(): Promise<void> {

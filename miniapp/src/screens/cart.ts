@@ -33,7 +33,7 @@ import {
   type CartLine
 } from '../shared/state/cartStore'
 import {
-  chooseGuestTab, getSelectedGuestTabId, guestWritableTabs, readGuestSharedCreation, rememberGuestSharedCreation,
+  chooseGuestTab, getSelectedGuestTabId, guestReadableTabs, guestWritableTabs, readGuestSharedCreation, rememberGuestSharedCreation,
   setSelectedGuestTabId
 } from '../shared/state/guestTabSelection'
 import { getItemMeta } from '../shared/state/itemCache'
@@ -801,13 +801,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     inviteRestoreAbort = null
     inviteRestoreTabId = null
-    if (!result.ok) {
-      const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
-      return
-    }
+    if (!result.ok) return
     setSharedInvite({
       tabId: selectedTab.id,
       token: result.data.token,
@@ -818,11 +812,12 @@ export function renderCartScreen(options: CartScreenOptions) {
 
   let loadedTabsSession: number | null = null
   const updateTabsUi = () => {
+    const readableTabs = guestReadableTabs(tabState.tabs, tableSnapshot.tableSessionId)
     const activeTabs = getActiveTabs()
     const selectedTab = getSelectedTab()
     const isCurrentSharedOwner = isOwnerSharedTab(selectedTab)
     const needsChoice = !selectedTab && activeTabs.length > 0
-    const choices = activeTabs.map(tab => [String(tab.id), formatGuestTabLabel(tab, activeTabs)])
+    const choices = activeTabs.map(tab => [String(tab.id), formatGuestTabLabel(tab, readableTabs)])
     if (needsChoice) choices.unshift(['', 'Выберите счёт'])
     const existing = refs.tabSelector.options
     if (existing.length !== choices.length || choices.some(([id, label], i) =>
@@ -832,13 +827,13 @@ export function renderCartScreen(options: CartScreenOptions) {
     const value = selectedTab ? String(selectedTab.id) : ''
     if (refs.tabSelector.value !== value) refs.tabSelector.value = value
     refs.tabSummary.textContent = selectedTab
-      ? formatGuestTabLabel(selectedTab, activeTabs)
+      ? formatGuestTabLabel(selectedTab, readableTabs)
       : tabState.loading ? 'Загрузка…' : 'Счёт не выбран'
-    refs.checkoutAccount.textContent = selectedTab ? `Счёт: ${formatGuestTabLabel(selectedTab, activeTabs)}` : ''
+    refs.checkoutAccount.textContent = selectedTab ? `Счёт: ${formatGuestTabLabel(selectedTab, readableTabs)}` : ''
     refs.checkoutAccount.hidden = !selectedTab || !cartSnapshot.items.size
     refs.tabSelector.hidden = !needsChoice && activeTabs.length <= 1
     refs.tabSelector.disabled = tabState.loading || tabState.creatingTab || tabState.joining || !activeTabs.length
-    refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || tabState.tabs.some(tab => tab.type === 'PERSONAL' && tab.status === 'ACTIVE' && tab.tableSessionId === tableSnapshot.tableSessionId)
+    refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || readableTabs.some(tab => tab.type === 'PERSONAL')
     const changingTabs = !!tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining
     refs.personalButton.disabled = changingTabs
     refs.createSharedButton.disabled = changingTabs || !isTableReady()
@@ -868,7 +863,7 @@ export function renderCartScreen(options: CartScreenOptions) {
 
   const reloadTabs = async (failedPreview?: { tabId: number; fingerprint: string; message: string }, background = false) => {
     if (!background) loadedTabsSession = null
-    if (tableSnapshot.status !== 'resolved' || !tableSnapshot.tableSessionId) {
+    if (tableSnapshot.status !== 'resolved' || !tableSnapshot.tableSessionId || tableSnapshot.billVerificationPending) {
       tabState.tabs = []
       tabState.selectedTabId = null
       updateSubmitState()
@@ -896,10 +891,6 @@ export function renderCartScreen(options: CartScreenOptions) {
     tabsAbort = null
     tabState.loading = false
     if (!result.ok) {
-      const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       loadedTabsSession = null
       tabState.tabs = []
       tabState.selectedTabId = null
@@ -1354,9 +1345,6 @@ export function renderCartScreen(options: CartScreenOptions) {
     previewLoading = false
     if (!result.ok) {
       const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         renderCartPreview()
         return
@@ -1911,9 +1899,6 @@ export function renderCartScreen(options: CartScreenOptions) {
         return
       }
       const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         updateSubmitState()
         return
@@ -2084,9 +2069,6 @@ export function renderCartScreen(options: CartScreenOptions) {
       tabState.creatingTab = false
       tabActionAbort = null
       const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         updateSubmitState()
         return
@@ -2152,9 +2134,6 @@ export function renderCartScreen(options: CartScreenOptions) {
     tabActionAbort = null
     if (!inviteResult.ok) {
       const code = normalizeErrorCode(inviteResult.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         updateSubmitState()
         return
@@ -2247,9 +2226,6 @@ export function renderCartScreen(options: CartScreenOptions) {
     tabActionAbort = null
     if (!result.ok) {
       const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-        clearSession()
-      }
       if (code === ApiErrorCodes.REQUEST_ABORTED) {
         updateSubmitState()
         return
@@ -2339,7 +2315,7 @@ export function renderCartScreen(options: CartScreenOptions) {
 
   const tableSubscription = subscribeTable((snapshot) => {
     const rechecked = snapshot !== tableSnapshot && snapshot.status === 'resolved' && snapshot.orderAllowed &&
-      tableSnapshot.orderAllowed && snapshot.tableToken === tableSnapshot.tableToken &&
+      (tableSnapshot.orderAllowed || tableSnapshot.billVerificationPending) && snapshot.tableToken === tableSnapshot.tableToken &&
       snapshot.tableSessionId === tableSnapshot.tableSessionId && snapshot.visitGeneration === tableSnapshot.visitGeneration
     const previousStatus = tableSnapshot.status
     const generationChanged = snapshot.visitGeneration !== tableSnapshot.visitGeneration

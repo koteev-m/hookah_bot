@@ -1,11 +1,11 @@
-import { clearSession, getAccessToken } from '../shared/api/auth'
+import { scopedApiDeps } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { guestGetActiveOrder, guestGetTabs, guestRequestBill } from '../shared/api/guestApi'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import type { ActiveOrderDto, BillPaymentMethod, GuestTabDto, OrderBatchDto } from '../shared/api/guestDtos'
 import { getItemMeta } from '../shared/state/itemCache'
-import { chooseGuestTab } from '../shared/state/guestTabSelection'
-import { getTableContext, subscribe as subscribeTable } from '../shared/state/tableContext'
+import { chooseGuestTab, guestReadableTabs } from '../shared/state/guestTabSelection'
+import { getTableContext, subscribe as subscribeTable, verifyRejectedBillVisit } from '../shared/state/tableContext'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
@@ -54,10 +54,6 @@ const STATUS_LABELS: Record<string, string> = {
   delivered: 'Доставлен',
   closed: 'Счёт закрыт',
   rejected: 'Отклонён'
-}
-
-function buildApiDeps(isDebug: boolean) {
-  return { isDebug, getAccessToken, clearSession }
 }
 
 function resolveTableHint(snapshot: ReturnType<typeof getTableContext>): string | null {
@@ -418,10 +414,6 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   }
 
   const showError = (error: ApiErrorInfo) => {
-    const normalizedCode = normalizeErrorCode(error)
-    if (normalizedCode === ApiErrorCodes.UNAUTHORIZED || normalizedCode === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
-    }
     const presentation = presentApiError(error, { isDebug, scope: 'table' })
     refs.errorTitle.textContent = presentation.title
     refs.errorMessage.textContent = presentation.message
@@ -484,6 +476,11 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     updateHint()
     hideError()
     refs.header.hidden = !currentOrder
+    refs.billButton.hidden = !currentOrder
+    if (tableSnapshot.billVerificationPending) {
+      refs.content.appendChild(el('p', { className: 'order-empty', text: 'Запрос счёта не отправлен. Проверяем посещение…' }))
+      return
+    }
     if (inFlight && !lastSuccessfulRefreshAt) {
       refs.content.appendChild(el('p', { className: 'order-empty', text: 'Загрузка заказа…' }))
       return
@@ -494,7 +491,6 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       return
     }
     if (!currentOrder) {
-      refs.billButton.hidden = true
       refs.content.appendChild(
         el('p', {
           className: 'order-empty',
@@ -506,7 +502,6 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       )
       return
     }
-    refs.billButton.hidden = false
     refs.title.textContent = currentOrder.displayNumber ? `Заказ №${currentOrder.displayNumber}` : 'Мой заказ'
     refs.statusValue.textContent = `Статус: ${orderStatusLabel(resolveGuestOrderStatus(currentOrder))}`
     refs.accountValue.hidden = !picker.hidden
@@ -555,7 +550,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
         expectedOrderId: order.orderId,
         paymentMethod
       },
-      buildApiDeps(isDebug),
+      scopedApiDeps(isDebug, () => !disposed && billAbort === controller && !controller.signal.aborted),
       controller.signal
     )
     if (disposed || billAbort !== controller) {
@@ -564,6 +559,10 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     billAbort = null
     billRequestInFlight = false
     if (!result.ok) {
+      if (result.error.status === 409 && normalizeErrorCode(result.error) === ApiErrorCodes.VISIT_GENERATION_CHANGED) {
+        await verifyRejectedBillVisit()
+        return
+      }
       if ([401, 403, 404].includes(result.error.status)) {
         clearOrder()
         syncPicker([], null)
@@ -644,14 +643,12 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       lastError = error
       renderState()
     }
-    const deps = buildApiDeps(isDebug)
-    const tabsResult = await guestGetTabs(backendUrl, tableScope.tableSessionId, deps, controller.signal)
+    const deps = () => scopedApiDeps(isDebug, () => !stale())
+    const tabsResult = await guestGetTabs(backendUrl, tableScope.tableSessionId, deps(), controller.signal)
     if (stale()) return
     if (!tabsResult.ok) return failed(tabsResult.error)
 
-    const tabs = tabsResult.data.tabs.filter(tab =>
-      tab.status === 'ACTIVE' && tab.tableSessionId === tableScope.tableSessionId &&
-      Number.isSafeInteger(tab.id) && tab.id > 0 && (tab.type === 'PERSONAL' || tab.type === 'SHARED'))
+    const tabs = guestReadableTabs(tabsResult.data.tabs, tableScope.tableSessionId)
     const selectedTab = viewTabId === null ? chooseGuestTab(tabs, tableScope.tableSessionId)
       : tabs.find(tab => tab.id === viewTabId) ?? null
     const wasHidden = picker.hidden
@@ -665,7 +662,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     }
     viewTabId = selectedTab.id
     const result = await guestGetActiveOrder(
-      backendUrl, tableScope.tableToken, tableScope.tableSessionId, selectedTab.id, deps, controller.signal
+      backendUrl, tableScope.tableToken, tableScope.tableSessionId, selectedTab.id, deps(), controller.signal
     )
     if (stale()) return
     if (!result.ok) return failed(result.error)
@@ -739,14 +736,15 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   }
 
   const updateTableSnapshot = (snapshot: typeof tableSnapshot) => {
-    const previous = getTableScope()
-    const changed = snapshot !== tableSnapshot
+    const previous = tableSnapshot
+    const changed = snapshot !== previous
     tableSnapshot = snapshot
     const next = getTableScope()
     syncPolling()
-    if (!next || previous?.expectedVisitGeneration !== next.expectedVisitGeneration ||
-        previous.tableToken !== next.tableToken || previous.tableSessionId !== next.tableSessionId) {
-      viewTabId = null
+    const changedVisit = previous.visitGeneration !== snapshot.visitGeneration ||
+      previous.tableToken !== snapshot.tableToken || previous.tableSessionId !== snapshot.tableSessionId
+    if (!next || changedVisit) {
+      if (changedVisit || !snapshot.billVerificationPending) viewTabId = null
       clearOrder()
       syncPicker([], null)
       renderState()

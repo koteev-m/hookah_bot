@@ -25183,6 +25183,235 @@ for (const deniedFirst of [true, false]) {
   })
 }
 
+async function mockOrderWithActiveCall(page: Page) {
+  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext() })
+  // The shell checks orders independently for "leave table" unless a call already prevents exit.
+  api.setStaffCallStatuses([{
+    staffCallId: 901, status: 'NEW', statusLabel: 'Вызов отправлен', createdAtEpochSeconds: 1894302000,
+    reason: 'COALS', reasonLabel: 'Заменить угли'
+  }])
+}
+
+async function denyAfterTokenRefresh(page: Page, url: string) {
+  await page.route(url, async route => {
+    expect(route.request().headers().authorization).toBe('Bearer e2e-session-token')
+    await page.evaluate(() => {
+      sessionStorage.setItem('hookah_session_token:' + location.host + ':user:123456789',
+        JSON.stringify({ userId: 123456789, token: 'refreshed', expiresAtEpochSeconds: 4_102_444_800 }))
+    })
+    await route.fulfill(jsonResponse({ error: { code: 'UNAUTHORIZED' } }, 401))
+  }, { times: 1 })
+}
+
+test('V156 late cart preview denial preserves the new session for the next calculation', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockHomeRoles(page)
+  await mockGuestApi(page, { restoreContext: buildRestoreContext() })
+  await page.goto('?mode=guest')
+  await page.getByRole('button', { name: /Кальянное меню/ }).click()
+  await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
+  const preview = '**/api/guest/order/preview'
+  await denyAfterTokenRefresh(page, preview)
+  await page.locator('.guest-nav').getByRole('button', { name: 'Корзина (1)' }).click()
+  const retry = page.getByRole('button', { name: 'Повторить расчёт' })
+  await expect(retry).toBeVisible()
+  const next = page.waitForRequest(preview)
+  await retry.click()
+  expect((await next).headers().authorization).toBe('Bearer refreshed')
+  await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeEnabled()
+})
+
+test('V156 late order denial does not erase the refreshed session', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockHomeRoles(page)
+  await mockOrderWithActiveCall(page)
+  await page.goto('?mode=guest')
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+  const item = page.locator('.order-item').first()
+  await expect(item).toBeVisible()
+  await denyAfterTokenRefresh(page, '**/api/guest/order/active?**')
+  const refresh = page.locator('.order-refresh-panel button')
+  await refresh.click()
+  await expect(page.locator('.order-screen .error-card')).toBeVisible()
+  await expect(item).toBeHidden()
+  expect(await page.evaluate(() => sessionStorage.getItem('hookah_authenticated_session_actor'))).toBe('123456789')
+  const next = page.waitForRequest('**/api/guest/order/active?**')
+  await refresh.click()
+  expect((await next).headers().authorization).toBe('Bearer refreshed')
+  await expect(item).toBeVisible()
+})
+
+test('V156 stale bill request verifies the exact visit before showing another order and never resends', async ({ page }) => {
+  await page.clock.install()
+  await installTelegramWebApp(page, 123456789)
+  await mockHomeRoles(page)
+  await mockOrderWithActiveCall(page)
+  await page.goto('?mode=guest')
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+  const bill = page.getByRole('button', { name: 'Попросить счёт' })
+  await bill.click()
+  const attempts: number[] = []
+  await page.route('**/api/guest/order/bill-request', async route => {
+    attempts.push(route.request().postDataJSON().expectedOrderId)
+    await route.fulfill(jsonResponse({ error: { code: 'VISIT_GENERATION_CHANGED' } }, 409))
+  })
+  let release!: () => void
+  const verify = new Promise<void>(resolve => { release = resolve })
+  const checks: URL[] = []
+  await page.route('**/api/guest/table/resolve?**', async route => {
+    checks.push(new URL(route.request().url()))
+    await verify
+    await route.fallback()
+  })
+  let reads = 0
+  await page.route('**/api/guest/order/active?**', async route => {
+    reads++
+    await route.fulfill(jsonResponse({ order: null }))
+  })
+  try {
+    await page.getByRole('button', { name: 'Наличными', exact: true }).click()
+    await expect.poll(() => checks.length).toBe(1)
+    const query = checks[0].searchParams
+    expect(query.get('tableToken')).toBe(tableToken)
+    expect(query.get('tableSessionId')).toBe('77')
+    expect(query.get('verifyOnly')).toBe('true')
+    expect(query.get('resolveMode')).not.toBe('create')
+    await expect(bill).toBeHidden()
+    await expect(page.locator('.order-item, .order-bill-request')).toHaveCount(0)
+    await expect(page.locator('.order-refresh-panel button')).toBeDisabled()
+    await page.getByRole('button', { name: 'Корзина', exact: true }).click()
+    await expect(page.locator('.cart-accounts')).toBeAttached()
+    await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+    await expect(page.locator('.order-refresh-panel button')).toBeDisabled()
+    await expect(page.getByText('Запрос счёта не отправлен. Проверяем посещение…')).toBeVisible()
+    if (process.env.HT_UX_IMAGES && test.info().project.name === 'webkit') {
+      await page.screenshot({ path: process.env.HT_UX_IMAGES + '/verification.png' })
+    }
+    await page.clock.fastForward(12100)
+    expect(reads).toBe(0)
+  } finally {
+    release()
+  }
+  await expect.poll(() => reads).toBe(1)
+  await expect(page.getByText('Активного заказа нет.', { exact: true })).toBeVisible()
+  expect(attempts).toEqual([900])
+})
+
+test('V156 rejected bill blocks exit reads and resumes exact verification after a failed QR scan', async ({ page }) => {
+  await installQrScanner(page)
+  await mockHomeRoles(page)
+  await mockGuestApi(page, { restoreContext: buildRestoreContext() })
+  await page.goto(`?mode=guest&tgWebAppBotUsername=${tableQrFixture.botUsername}`)
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+  await page.getByRole('button', { name: 'Попросить счёт' }).click()
+  let writes = 0
+  let reads = 0
+  await page.route('**/api/guest/order/bill-request', route => {
+    writes++
+    return route.fulfill(jsonResponse({ error: { code: 'VISIT_GENERATION_CHANGED' } }, 409))
+  })
+  await page.route('**/api/guest/order/active?**', route => {
+    reads++
+    return route.fallback()
+  })
+  const ended = buildRestoreContext({ tableSessionActive: false, tableSessionStatus: 'CLOSED' })
+  const checks: string[] = []
+  let release!: () => void
+  const outstanding = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/guest/table/resolve?**', async route => {
+    const query = new URL(route.request().url()).searchParams
+    if (query.get('tableToken') === tableQrFixture.tableToken) {
+      checks.push('scan')
+      return route.fulfill(jsonResponse({ error: { code: 'NOT_FOUND' } }, 404))
+    }
+    expect(query.get('tableToken')).toBe(tableToken)
+    expect(query.get('tableSessionId')).toBe('77')
+    expect(query.get('verifyOnly')).toBe('true')
+    expect(query.has('resolveMode')).toBe(false)
+    checks.push('verify')
+    if (checks.length === 1) await outstanding
+    await route.fulfill(jsonResponse(ended))
+  })
+  try {
+    await page.getByRole('button', { name: 'Наличными', exact: true }).click()
+    await expect.poll(() => checks).toEqual(['verify'])
+    await page.getByRole('button', { name: 'Корзина', exact: true }).click()
+    await expect(page.locator('.cart-accounts')).toBeAttached()
+    await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+    await expect(page.locator('.order-refresh-panel button')).toBeDisabled()
+    await page.getByRole('button', { name: 'QR', exact: true }).first().click()
+    await scanQr(page, tableQrFixture.qrText)
+    await expect.poll(() => checks).toEqual(['verify', 'scan', 'verify'])
+    await expect(page).toHaveURL(/#\/catalog$/)
+  } finally {
+    release()
+  }
+  await expect(page.getByRole('status')).toContainText('Контекст стола устарел')
+  await expect(page.locator('.order-screen')).toHaveCount(0)
+  expect({ reads, writes }).toEqual({ reads: 0, writes: 1 })
+})
+
+test('V156 frozen and writable shared bills keep the same numbers and exact IDs in the cart and order', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installTelegramWebApp(page, 123456789)
+  await mockHomeRoles(page)
+  await installPolishTheme(page, 'dark')
+  const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
+  const frozen = { ...personal, id: 121, type: 'SHARED', ownerUserId: 555, canAddItems: false } as const
+  const writable = { ...frozen, id: 146, canAddItems: true }
+  const excluded = [
+    { ...writable, id: 41, tableSessionId: 78, label: 'Другой стол' },
+    { ...writable, id: 51, status: 'CLOSED' as const },
+    { ...personal, id: 61, ownerUserId: 555 }
+  ]
+  const api = await mockGuestApi(page, {
+    restoreContext: buildRestoreContext(), tabs: [writable, ...excluded, personal, frozen], activeOrder: null
+  })
+  const reads: number[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname === '/api/guest/order/active') reads.push(Number(url.searchParams.get('tabId')))
+  })
+  await page.goto('?mode=guest')
+  await page.getByRole('button', { name: /Кальянное меню/ }).click()
+  await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
+  await page.locator('.guest-nav').getByRole('button', { name: 'Корзина (1)' }).click()
+  const accounts = page.locator('.cart-accounts')
+  await expect(accounts.locator('summary')).toContainText('Личный счёт')
+  await openGuestCartAccounts(page)
+  const target = accounts.getByRole('combobox')
+  await expect(target.locator('option')).toHaveCount(2)
+  await expect(target.locator('option[value="146"]')).toHaveText('Общий счёт 2')
+  await target.selectOption('146')
+  await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(146)
+  await expect(page.locator('.cart-actions .cart-summary')).toHaveText('Счёт: Общий счёт 2')
+  await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeEnabled()
+  if (process.env.HT_UX_IMAGES && browserName === 'webkit') {
+    await accounts.evaluate(node => node.scrollIntoView({ block: 'start', behavior: 'instant' }))
+    await page.screenshot({ path: process.env.HT_UX_IMAGES + '/number-cart.png' })
+  }
+
+  api.setTabs([frozen, personal, ...excluded, writable])
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+  const view = page.getByRole('combobox', { name: 'Счёт для просмотра' })
+  await expect(view).toHaveValue('146')
+  await expect(view.locator('option')).toHaveCount(3)
+  await expect(view.locator('option[value="146"]')).toHaveText('Общий счёт 2')
+  await expect(view.locator('option[value="121"]')).toHaveText('Общий счёт 1')
+  await expect(page.getByText('Активного заказа нет.', { exact: true })).toBeVisible()
+  if (process.env.HT_UX_IMAGES && browserName === 'webkit') {
+    await page.screenshot({ path: process.env.HT_UX_IMAGES + '/number-order.png' })
+  }
+  const read = page.waitForRequest('**/api/guest/order/active?**')
+  await view.selectOption('121')
+  expect(new URL((await read).url()).searchParams.get('tabId')).toBe('121')
+  await expect(view).toHaveValue('121')
+  await page.getByRole('banner').getByRole('button', { name: 'Корзина (1)' }).click()
+  await expect(accounts.locator('summary')).toContainText('Общий счёт 2')
+  await expect(accounts.locator('select')).toHaveValue('146')
+  expect(reads).toEqual([146, 121])
+})
+
 test('guest bill request payment method posts json from order screen and shows duplicate copy', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   const api = await mockGuestApi(page, { restoreContext: buildRestoreContext() })
