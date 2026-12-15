@@ -15129,7 +15129,7 @@ test('venue bill renders persisted happy hours amounts without recalculating the
   await expect(bill).toContainText(/К оплате.*600,00\s*₽/)
 
   const batch = page.locator('.order-batch[data-batch-id="300"]')
-  await page.evaluate(() => { window.location.hash = window.location.hash.split('?')[0] + '?batchId=300' })
+  await expect(page).toHaveURL(/#\/order\/900\?batchId=300$/)
   await expect(batch).toHaveAttribute('data-highlighted', 'true')
   await expect(batch).toBeFocused()
   await expect(batch).toContainText('Скидки по заявке')

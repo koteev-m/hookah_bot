@@ -829,6 +829,11 @@ const recordedOrder = (): AccountingSale => ({
   tableLabel: 'Без стола', source: 'STAFF',
   payments: [{ id: 'settlement-receipt', amountMinor: 3000, method: 'CASH', recordedAt: sale().createdAt, voidReason: null }]
 })
+const visitBatch = {
+  batchId: 11, status: 'delivered', source: 'STAFF', promotionDiscounts: [], createdAt: '2030-01-07T15:00:00Z',
+  items: [{ batchItemId: 12, itemId: 13, name: 'Чай', qty: 1, itemStatus: 'active',
+    currency: 'RUB', lineGrossMinor: 10000, linePayableMinor: 10000 }]
+}
 async function stubVisitOrder(page: Page, onClose?: () => void) {
   let status = onClose ? 'delivered' : 'closed'
   if (onClose) await page.route('**/api/venue/orders/71/close?venueId=1', route => {
@@ -839,7 +844,7 @@ async function stubVisitOrder(page: Page, onClose?: () => void) {
   await page.route('**/api/venue/orders/71?venueId=1', route => route.fulfill({ json: { order: {
     supportsBatchActions: true, orderId: visitOrderId, accountingShiftId: 1, venueId: 1, tableId: null, tableLabel: 'Без стола', status,
     createdAt: '2030-01-07T15:00:00Z', updatedAt: '2030-01-07T15:00:00Z',
-    batches: [{ batchId: 11, status: 'delivered', source: 'STAFF', items: [], promotionDiscounts: [], createdAt: '2030-01-07T15:00:00Z' }],
+    batches: [visitBatch],
     bill: {
       currency: 'RUB', grossTotalMinor: 10000, manualDiscountTotalMinor: 0, promoDiscounts: [],
       promoDiscountTotalMinor: 0, loyaltyDiscounts: [], loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 10000
@@ -874,13 +879,16 @@ for (const back of ['screen', 'Telegram Back'] as const) {
     await page.getByRole('button', { name: 'К отчёту' }).click()
     await expect(openSale).toBeVisible()
     await expect(cashFilter).toHaveAttribute('aria-pressed', 'true')
+    // The queue still lists the delivered batch when the order closes. Reopening it must drop the sale return context.
     await page.route('**/api/venue/orders/queue?*', route => route.fulfill({ json: {
-      items: [{ orderId: visitOrderId, batchId: 72, tableNumber: '', tableLabel: 'Без стола',
-        createdAt: recordedOrder().createdAt, status: 'new', itemsCount: 1 }], nextCursor: null
+      items: [{ orderId: visitOrderId, batchId: visitBatch.batchId, tableNumber: '', tableLabel: 'Без стола',
+        createdAt: visitBatch.createdAt, status: visitBatch.status, itemsCount: visitBatch.items.length }], nextCursor: null
     } }))
     await page.getByRole('button', { name: 'Заказы', exact: true }).click()
     await page.getByRole('button', { name: 'Открыть', exact: true }).click()
+    await expect(page).toHaveURL(url => url.hash === `#/order/${visitOrderId}?batchId=${visitBatch.batchId}`)
     await expect(page.getByRole('heading', { name: 'Заказ №71' })).toBeVisible()
+    await expect(page.locator('.order-batch[data-highlighted="true"]')).toHaveAttribute('data-batch-id', String(visitBatch.batchId))
     await page.getByRole('button', { name: back === 'screen' ? 'Назад к очереди' : back, exact: true }).click()
     await expect(page.getByRole('button', { name: 'Открыть', exact: true })).toBeVisible()
     expect(api.commands).toEqual([])
