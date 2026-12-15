@@ -26,7 +26,7 @@ type OrdersScreenOptions = {
   isDebug: boolean
   venueId: number
   access: VenueAccessDto
-  onOpenOrder: (orderId: number) => void
+  onOpenOrder: (orderId: number, batchId: number) => void
 }
 
 type OrdersRefs = {
@@ -135,7 +135,7 @@ function orderStatusLabel(status: OrderQueueItemDto['status']) {
   return STATUS_LABELS[status] ?? status
 }
 
-function renderOrderRow(item: OrderQueueItemDto, onOpenOrder: (orderId: number) => void) {
+function renderOrderRow(item: OrderQueueItemDto, onOpenOrder: (orderId: number, batchId: number) => void) {
   const row = el('div', { className: 'venue-order-row' })
   const meta = el('div', { className: 'venue-order-meta' })
   const title = el('strong', { text: orderNumberLabel(item) })
@@ -166,7 +166,7 @@ function renderOrderRow(item: OrderQueueItemDto, onOpenOrder: (orderId: number) 
 
   const actions = el('div', { className: 'venue-order-actions' })
   const openButton = el('button', { className: 'button-small', text: 'Открыть' }) as HTMLButtonElement
-  openButton.addEventListener('click', () => onOpenOrder(item.orderId))
+  openButton.addEventListener('click', () => onOpenOrder(item.orderId, item.batchId))
   append(actions, openButton)
 
   append(row, meta, actions)

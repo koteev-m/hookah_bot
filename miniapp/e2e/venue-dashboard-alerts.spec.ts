@@ -1088,8 +1088,8 @@ test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch 
   await page.locator('[data-home-table="12"]').getByRole('link', { name: 'Открыть стол' }).click()
   await expect(card).toContainText('Посадка не отмечена')
   await expect(card).not.toContainText('посажены')
-  await expect(card.locator('[data-visit-bill="31"]')).toContainText('450,00')
-  await expect(card.locator('[data-visit-bill="32"]')).toContainText('450,00')
+  await expect(card.locator('[data-visit-bill="31"] dd').last()).toHaveText('450 ₽')
+  await expect(card.locator('[data-visit-bill="32"] dd').last()).toHaveText('450 ₽')
   await expect(card.getByRole('link', { name: 'Открыть вызов №8' })).toHaveAttribute('href', /callId=8.*hallTableId=12/)
   await expect(card.getByRole('button', { name: 'Гости ушли', exact: true })).toHaveCount(0)
   expect(commands).toEqual([])
@@ -1113,15 +1113,16 @@ test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch 
   await expect(page.locator('[data-batch-id="23"]')).toBeVisible()
   expect(sent).toEqual([{ batchId: 21, expectedTabId: 31, expectedStatus: 'new', nextStatus: 'accepted' }])
   await page.getByRole('button', { name: 'К столу', exact: true }).click()
-  await expect(card.locator('[data-visit-bill="32"]')).toContainText('900,00')
+  await expect(card.locator('[data-visit-bill="32"] dd').last()).toHaveText('900 ₽')
   await expect(card.getByRole('link', { name: /Дозаказ.*Общий счёт 1.*Лимонад/ })).toHaveCount(1)
-  await card.getByRole('link', { name: /Гости здесь/ }).click()
-  const seat = page.getByRole('button', { name: 'Подтвердить посадку', exact: true })
-  await expect(seat).toBeDisabled()
-  await page.getByRole('checkbox', { name: /За столом те же гости/ }).check()
+  await card.getByRole('link', { name: 'Гости за столом', exact: true }).click()
+  const seat = page.getByRole('button', { name: 'Подтвердить', exact: true })
+  await expect(seat).toBeEnabled()
+  await expect(page.getByRole('checkbox', { name: /За столом те же гости/ })).toHaveCount(0)
   await seat.click()
-  await expect(card).toContainText('Гостей: 2')
-  await card.getByText('Добавить или изменить число гостей').click()
+  await expect(card).toContainText('2 гостя · с 19:03')
+  await expect(card.getByRole('link', { name: 'Гости за столом' })).toHaveCount(0)
+  await card.locator('.venue-table-party summary').click()
   await card.getByRole('button', { name: '+1 гость' }).click()
   await expect(card.getByLabel('Гостей сейчас')).toHaveValue('3')
   await card.getByLabel('Гостей сейчас').fill('5')
@@ -1132,12 +1133,98 @@ test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch 
   await expect(page.getByText('Проверил изменения, продолжить')).toHaveCount(0)
   await capture('guest-count')
   await card.getByRole('button', { name: 'Сохранить количество' }).click()
-  await expect(card).toContainText('Гостей: 4')
-  await expect(card.locator('[data-visit-bill="32"]')).toContainText('900,00')
+  await expect(card).toContainText('4 гостя · с 19:03')
+  await card.getByRole('link', { name: /Дозаказ.*Общий счёт 1.*Лимонад/ }).click()
+  await page.getByRole('link', { name: 'Открыть стол и расчёт' }).click()
+  await expect(card.locator('[data-batch-id="23"]')).toHaveClass(/order-send-highlight/)
+  await expect(card).toContainText('4 гостя · с 19:03')
+  await expect(card.getByRole('link', { name: 'Гости за столом' })).toHaveCount(0)
+  await expect(card.locator('[data-visit-bill="32"] dd').last()).toHaveText('900 ₽')
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await capture('table-bills')
   expect(commands).toHaveLength(2)
 })
+
+for (const boundary of ['late hall', 'saved edit', 'session changed', 'lost seat'] as const) test(
+  `HT-SPLIT-BILLS-001 QR seat · ${boundary}`, async ({ page }) => {
+    const table = homeTable(12, 1, 100, 'RECONCILE')
+    const hall: HallState = { ...homeHall, tables: [table], bookings: [], visits: [], unresolvedBookings: 0,
+      unseatedWork: [{ tableId: 12, sessionId: 98, active: true, activeOrderIds: [], closedOrderIds: [], activeCallIds: [] }] }
+    await fixture(page, { ...freeTableOverview, permissions: [...permissions, 'SEATING_OPERATE'] }, hall, 0, true)
+    const commands: SeatingCommand[] = []
+    const publish = () => {
+      table.seating = { id: 16, tableId: 12, visitId: 42, tableSessionId: 98, bookingId: null, partySize: 2,
+        startedAt: '2030-08-10T16:03:00Z', agreedEndAt: null, revision: 0 }
+      table.state = 'OCCUPIED'
+      hall.unseatedWork = []
+      hall.visits = [{ id: 42, bookingId: null, bookingNumber: null, guestName: null, partySize: 2, reservedTableId: null,
+        arrivedAt: table.seating.startedAt, seating: table.seating, activeOrderId: null, activeCallIds: [] }]
+    }
+    await page.route('**/api/venue/*/*/tabs?venueId=1', route => route.fulfill({ json: { tabs: [] } }))
+    await page.route('**/api/venue/1/hall/commands', route => {
+      const command = route.request().postDataJSON() as SeatingCommand
+      commands.push(command)
+      if (command.action === 'SEAT') {
+        expect(command).toMatchObject({ expectedSessionId: 98, reconcileLegacySession: true, tableId: 12, partySize: 2 })
+        if (boundary === 'session changed') {
+          hall.unseatedWork![0].sessionId = 99
+          return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: 'Сеанс изменился.' } } })
+        }
+        if (boundary !== 'late hall') publish()
+        if (boundary === 'lost seat' && commands.length === 1) return route.abort()
+      } else {
+        expect(command).toMatchObject({ action: 'PARTY_SIZE', tableId: 12, id: 16, revision: 0, partySize: 3 })
+        table.seating!.partySize = 3
+        table.seating!.revision++
+        hall.visits![0].partySize = 3
+      }
+      return route.fulfill({ json: { id: 16, revision: table.seating?.revision ?? 0 } })
+    })
+    const open = page.locator('[data-home-table="12"]').getByRole('link', { name: 'Открыть стол' })
+    await open.click()
+    const offer = page.getByRole('link', { name: 'Гости за столом' })
+    await offer.click()
+    if (boundary === 'saved edit') await page.evaluate(() => {
+      const key = Object.keys(sessionStorage).find(k => k.startsWith('hookah:hall:') && k.endsWith(':work:table:12'))
+      if (!key) throw Error('Missing persisted table workspace')
+      sessionStorage.setItem(key, JSON.stringify({ form: 'operation', selected: 12, revision: 'empty', values: { extendEnd: '2030-08-10T21:00' } }))
+    })
+    const seat = page.getByRole('button', { name: 'Подтвердить', exact: true })
+    await seat.click()
+    if (boundary === 'session changed') {
+      await expect(page.getByText(/Обслуживание изменилось/)).toBeVisible()
+      await expect(seat).toHaveCount(0)
+      expect(commands).toHaveLength(1)
+      return
+    }
+    if (boundary === 'lost seat') {
+      await page.getByRole('button', { name: 'Проверить результат повтором' }).click()
+      await expect.poll(() => commands.length).toBe(2)
+      expect(commands[0]).toEqual(commands[1])
+    }
+    if (boundary === 'late hall') {
+      await expect(page.getByText(/Посадка зарегистрирована/)).toBeVisible()
+      await expect(offer).toHaveCount(0)
+      publish()
+      await page.getByRole('button', { name: 'Обновить стол' }).click()
+    }
+    const card = page.locator('[data-work-table="12"]')
+    await expect(card).toContainText('2 гостя · с 19:03')
+    await expect(offer).toHaveCount(0)
+    if (boundary === 'saved edit') {
+      await expect(page.getByText(/Продление или пересадка изменились/)).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Продлить посадку' })).toBeDisabled()
+      await card.locator('.venue-table-party summary').click()
+      await card.getByRole('button', { name: '+1 гость' }).click()
+      await card.getByRole('button', { name: 'Сохранить количество' }).click()
+      await expect(card).toContainText('3 гостя · с 19:03')
+    }
+    await page.getByRole('link', { name: 'К главной', exact: true }).click()
+    await open.click()
+    await expect(card).toContainText('с 19:03')
+    await expect(offer).toHaveCount(0)
+    expect(commands).toHaveLength(['lost seat', 'saved edit'].includes(boundary) ? 2 : 1)
+  })
 
 test('HT-SPLIT-BILLS-001 finishing unseated service requires consent and addresses only the displayed session', async ({ page }) => {
   const table = homeTable(12, 1, 100, 'RECONCILE')
@@ -2438,7 +2525,7 @@ for (const startsWithBooking of [false, true]) test(
     await snapshot('02-Посадка')
     await expect(page.getByRole('button', { name: 'Посадить за стол 3' })).toBeInViewport()
     await page.getByRole('button', { name: 'Посадить за стол 3' }).click()
-    await expect(table).toContainText('Гостей: 3')
+    await expect(table).toContainText('3 гостя · с ')
     await page.getByRole('link', { name: 'К главной', exact: true }).click()
   }
   await page.getByRole('combobox', { name: 'Зал для обзора' }).selectOption('2')
@@ -2469,9 +2556,11 @@ for (const startsWithBooking of [false, true]) test(
   await expect(send).toBeInViewport()
   await snapshot('04-Дозаказ')
   await send.click()
+  await table.getByText('Обработанные позиции', { exact: true }).click()
   await expect(table.getByRole('link', { name: /^Дозаказ/ })).toBeVisible()
   expect(submissions).toHaveLength(2)
-  expect(submissions[0]).toMatchObject({ items: [{ itemId: 21, qty: 1, selectedOptionId: 8, preferenceNote: 'Без сахара' }] })
+  // This fixture deliberately retains the legacy unassigned order response for fallback checkout.
+  expect(submissions[0]).toMatchObject({ openTableBillForSession: 50, items: [{ itemId: 21, qty: 1, selectedOptionId: 8, preferenceNote: 'Без сахара' }] })
   expect(submissions[1]).toMatchObject({ items: [{ itemId: 21, qty: 1 }] })
   const composer = table.getByRole('link', { name: 'Добавить позиции' })
   const originalVisit = structuredClone(hall.visits![0])
@@ -2494,6 +2583,7 @@ for (const startsWithBooking of [false, true]) test(
   await expect(page.locator('.venue-staff-basket')).toContainText('Чай × 1')
   await page.getByRole('link', { name: 'К столу', exact: true }).click()
   expect(submissions).toHaveLength(2)
+  await table.getByText('Обработанные позиции', { exact: true }).click()
   await expect(table.locator('.venue-work-order-summary').getByRole('link', { name: /^(Первая отправка|Дозаказ)/ })).toHaveCount(2)
   await table.getByRole('link', { name: 'К расчёту' }).click()
   const close = page.getByRole('button', { name: 'Завершить весь заказ', exact: true })
@@ -2534,9 +2624,10 @@ for (const startsWithBooking of [false, true]) test(
   await page.getByRole('button', { name: 'К столу', exact: true }).click()
   await expect(table).toContainText('Занят')
   await expect(table.getByRole('link', { name: 'К расчёту' })).toBeVisible()
-  await page.getByText('Ещё по этому столу', { exact: true }).click()
+  await expect(page.getByText('Ещё по этому столу', { exact: true }).locator('..')).not.toHaveAttribute('open', '')
   page.once('dialog', dialog => void dialog.accept())
   await page.getByRole('button', { name: 'Гости ушли', exact: true }).click()
+  await expect(table).toContainText('Обслуживание завершено')
   await expect(table).toContainText('Свободен сейчас')
   expect(payments).toHaveLength(2)
   await page.getByRole('link', { name: 'К главной', exact: true }).click()

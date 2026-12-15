@@ -330,6 +330,7 @@ export type GuestTabDto = {
   label?: string | null
   canAddItems?: boolean
   hasPersonalItems?: boolean
+  memberCount?: number
 }
 
 export type GuestTabsResponse = {
@@ -349,7 +350,7 @@ export type GuestTabShareRequest = {
 
 export type GuestTabShareConfirmation = GuestTabShareRequest & {
   consent: true
-  expectedOrderId: number
+  expectedOrderId: number | null
   expectedVersion: string
 }
 
@@ -361,7 +362,7 @@ type GuestTabShareLine = {
 }
 
 export type GuestTabSharePreview = {
-  orderId: number
+  orderId: number | null
   personalTabId: number
   sharedTabId: number | null
   sharedLabel: string | null
@@ -742,6 +743,7 @@ export type GuestBookingListResponse = {
 }
 
 export type GuestVisitOrderDto = {
+  personalItemsTransferred?: boolean
   orderId: number
   displayNumber?: number | null
   displayDate?: string | null

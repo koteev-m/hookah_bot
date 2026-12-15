@@ -1,0 +1,113 @@
+.venue-work-table-card, .table-receipt {
+  --service-tint: color-mix(in srgb, var(--app-success) 11%, var(--app-surface));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .75rem;
+  position: relative;
+  padding-block: .4rem .8rem;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.venue-table-toolbar, .table-heading, .service-order-head, .service-bills-title {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .25rem .55rem;
+}
+.venue-table-toolbar > :empty, .service-primary:empty, .service-payment :is([hidden],p:empty),
+.venue-work-table-card [hidden] { display: none !important; }
+.venue-table-toolbar > :is(a,button), .venue-work-table-card .service-link, .venue-visit-bills .service-bills-title button, .venue-table-party summary {
+  background: transparent; color: var(--app-accent); border: 0; padding: .25rem 0; font-size: .93rem;
+  display: inline-flex; align-items: center; justify-content: center; min-height: 44px; text-decoration: none;
+  box-shadow: none; font-weight: 600; cursor: pointer;
+}
+.venue-table-toolbar > a::before { content: '‹'; margin-right: .35rem; font-size: 1.4rem; }
+.venue-work-table-card :is(h3,h4,h5,p), .table-receipt :is(h3,p) { margin: 0; }
+.venue-work-table-card :is(h3,h4,h5), .table-receipt h3 { line-height: 1.18; }
+.table-heading h3, .table-receipt h3 { font-size: 1.55rem; }
+.table-heading:has(+ .table-occupancy + .venue-table-party) { padding-right: 6.3rem; }
+.table-occupancy {
+  background: var(--service-tint); border-radius: .6rem; font-size: .91rem;
+  padding: .35rem .68rem; font-weight: 600; justify-self: start;
+}
+.venue-table-party summary { position: absolute; top: 0; right: 0; }
+.venue-table-party summary::-webkit-details-marker { display: none; }
+.venue-table-party:not([open]) { height: 0; margin-bottom: -.75rem; }
+.venue-table-party[open], .venue-table-service, .service-batch, .service-primary, .receipt-facts {
+  display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; gap: .55rem;
+}
+.venue-work-table-card :is(a.button,a.button-secondary), .table-receipt a.button {
+  display: flex; align-items: center; justify-content: center; text-align: center; min-height: 44px;
+  padding-inline: .65rem; border-radius: var(--app-control-radius); text-decoration: none;
+}
+.venue-work-table-card .table-add { order: 10; }
+.venue-work-table-card .venue-work-order-summary { gap: .4rem; margin: 0; grid-template-columns: minmax(0,1fr); }
+.service-order-head h4 { font-size: 1rem; }
+.service-batch { border-radius: var(--app-radius); background: var(--service-tint); padding: .8rem; }
+.service-batch h4, .service-bills-title h4 { font-size: 1.15rem; }
+.service-batch-meta { font-size: .88rem; text-decoration: none; color: var(--app-muted); }
+.service-batch-meta::after { content: ' ›'; color: var(--app-accent); }
+.service-items { background: var(--app-surface); border-radius: .7rem; padding-inline: .6rem; }
+.service-items > div { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .24rem .5rem; padding-block: .55rem; }
+.service-items > div + div { border-top: 1px solid var(--app-border); }
+.service-items > div small { grid-column: 1/-1; color: var(--app-muted); }
+.service-items strong { font-weight: 600; }
+.service-batch-total { justify-self: end; font-size: 1.32rem; }
+.service-batch .order-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin: 0; }
+.service-batch .order-actions button { flex: 1 1 6.3rem; min-height: 44px; font-size: .98rem; }
+.service-batch label { display: grid; padding-block: .45rem; gap: .3rem; }
+.service-past summary, .venue-work-table-actions summary { color: var(--app-muted); cursor: pointer; padding-block: .65rem; }
+.service-past .service-batch { margin-block: .4rem; background: var(--app-soft); }
+.service-past .service-batch h4 { font-size: .95rem; }
+.service-bills-title .venue-work-filters { gap: .8rem; }
+.service-bills-title .venue-work-filters button { font-size: .86rem; }
+.venue-work-table-card .venue-visit-bills { gap: .45rem; }
+.venue-work-table-card .venue-visit-bill { border: 1px solid var(--app-border); padding: .75rem; margin: 0; }
+.venue-visit-bill h5 { font-size: 1.03rem; }
+.venue-visit-bill .muted, .venue-visit-bill-balances dt { font-size: .82rem; }
+.venue-visit-bill-balances dd { font-size: .96rem; }
+.venue-visit-bill-balances > div:last-child { text-align: right; }
+.venue-visit-bill-balances > div:last-child dd { font-size: 1.13rem; }
+.venue-visit-bill .venue-visit-bill-actions:empty { display: none; }
+.service-issue { color: var(--app-warning); }
+.venue-work-table-card .venue-visit-bills > .status { font: inherit; }
+.table-receipt .service-link { display: grid; place-items: center; color: var(--app-accent); min-height: 44px; }
+.service-primary button, .table-receipt a.button { min-height: 46px; font-size: 1.03rem; font-weight: 650; }
+.service-primary button:not(.button-secondary), .table-receipt a.button,
+.service-payment .accounting-payment-methods input:checked + span {
+  color: var(--app-on-accent); background: var(--app-accent);
+}
+.venue-work-table-card:has(.service-checkout) > :not(.service-checkout,:has(.service-checkout)),
+.venue-work-table-card .venue-table-service:has(.service-checkout) > :not(.service-checkout),
+.venue-work-table-card:has(.service-checkout) + .venue-work-table-actions { display: none; }
+.service-checkout .service-bills-title h4 { font-size: 1.4rem; }
+.venue-work-table-card .service-selected { padding: 0; border: 0; background: transparent; }
+.service-selected h5 { font-size: 1rem; color: var(--app-muted); }
+.service-due { display: grid; gap: .2rem; justify-items: center; padding: .75rem; border-radius: var(--app-radius); background: var(--service-tint); }
+.service-due span { font-weight: 600; }
+.service-due strong { font-size: clamp(1.7rem, 9vw, 2.4rem); }
+.service-selected .accounting-payment-form { display: grid; grid-template-columns: minmax(0,1fr); gap: .65rem; padding: 0; border: none; background: transparent; margin: 0; }
+.service-payment .accounting-payment-methods { margin: 0; }
+.service-payment .accounting-payment-methods legend { position: absolute; clip-path: inset(50%); }
+.service-payment > button { min-height: 44px; }
+.service-payment > button[type=submit] { font-size: 1rem; font-weight: 650; }
+.service-payment small { color: var(--app-muted); }
+.service-departure { border: 0; min-width: 0; padding: 0; margin: 0; }
+.service-departure legend { font-size: 1.1rem; font-weight: 700; padding: 0; }
+.service-departure label { display: flex; align-items: center; gap: .5rem; border: 1px solid var(--app-border); border-radius: .65rem; margin-top: .4rem; min-height: 44px; padding: .25rem .55rem; }
+.service-departure label:has(:checked) { background: var(--service-tint); font-weight: 650; }
+.table-receipt { text-align: center; padding-block: 1rem; gap: 1rem; }
+.service-check { border-radius: 50%; display: grid; place-items: center; background: var(--service-tint); color: var(--app-success); font-size: 2.7rem; font-weight: 700; width: 5rem; height: 5rem; margin: .6rem auto; }
+.receipt-facts { background: var(--app-surface); border-radius: var(--app-radius); text-align: start; padding: 1rem; }
+.receipt-facts p::before { content: '✓'; color: var(--app-success); margin-inline-end: .5rem; }
+.table-receipt .table-occupancy { justify-self: center; }
+
+
+.venue-work-table-card .venue-visit-bills:not(.service-checkout):has(.service-primary > button:only-child) {
+  display: contents;
+}
+.venue-work-table-card > :is(.table-heading, .table-occupancy, .venue-table-party) { order: -2; }
+.venue-work-table-card :is(.venue-work-order-summary, .service-primary) { min-width: 0; }
+.venue-work-table-card .service-primary:has([data-calculate]) { order: -1; }
+.venue-work-table-card .service-primary:has([data-calculate]) button { width: 100%; }
+
+.venue-work-table-card :is(a, button, input, summary) { scroll-margin-bottom: calc(var(--venue-bottom-nav-height, 65px) + 4rem); }
+.venue-work-table-card .table-add.button-secondary { background: var(--app-surface); border: 1px solid var(--app-border); color: var(--app-text); }
+.venue-table-party > div { align-items: center; }

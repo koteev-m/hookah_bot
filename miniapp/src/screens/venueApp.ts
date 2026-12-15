@@ -1192,7 +1192,7 @@ export function mountVenueApp(options: VenueAppOptions) {
           isDebug,
           venueId,
           access,
-          onOpenOrder: (orderId) => navigate(`#/order/${orderId}`)
+          onOpenOrder: (orderId, batchId) => navigate(`#/order/${orderId}${batchId ? `?batchId=${batchId}` : ''}`)
         })
       case 'order':
         return renderVenueOrderDetailScreen({
@@ -1267,7 +1267,17 @@ export function mountVenueApp(options: VenueAppOptions) {
       case 'hall':
       case 'hall-settings':
       case 'seating-rules':
-        return renderVenueHall({ root: screenRoot, backendUrl, venueId, access, userId: currentUserId, mode: route.name === 'hall-settings' ? 'settings' : route.name === 'seating-rules' ? 'rules' : 'work' })
+        return renderVenueHall({
+          onProcessed: () => eventMonitor?.refreshAfterChange(),
+          replaceTableQuery: query => {
+            // Consume the seat/order pointer without remounting the receipt on currententrychange.
+            if (disposed || renderedUrl !== window.location.href || route !== currentRoute) return
+            window.history.replaceState(window.history.state, '', `#/hall?${query}`)
+            renderedUrl = window.location.href
+          },
+          root: screenRoot, backendUrl, venueId, access, userId: currentUserId,
+          mode: route.name === 'hall-settings' ? 'settings' : route.name === 'seating-rules' ? 'rules' : 'work'
+        })
       case 'tables':
         return renderVenueTablesScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
       case 'my-profile':

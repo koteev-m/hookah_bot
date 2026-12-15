@@ -237,6 +237,8 @@ class StaffVisitOrdersHttpPostgresTest {
                     request(statusPath, transition(batch.batchId, batch.tabId, "new", "accepted"))
                     request(statusPath, transition(batch.batchId, batch.tabId, "accepted", "delivered"))
                 }
+                val serviceClose = """{"expectedBatchIds":$ids,"expectedSessionId":$session}"""
+                request("$orderPath/close?venueId=$venue", serviceClose, expected = HttpStatusCode.Conflict)
                 request("$orderPath/close?venueId=$venue", """{"expectedBatchIds":$ids}""")
                 val settledVisit =
                     seatingJson.decodeFromString<HallState>(request("/api/venue/$venue/hall")).visits.single()
@@ -300,7 +302,6 @@ class StaffVisitOrdersHttpPostgresTest {
                         amountMinor = 100,
                         expectedVersion = withoutTable.version,
                     )
-                request("/api/venue/$venue/accounting/commands", seatingJson.encodeToString(cash), user = OWNER)
                 val hallPath = "/api/venue/$venue/hall"
                 val beforeSeat =
                     seatingJson.decodeFromString<HallState>(request(hallPath)).visits.single { it.id == walkIn.id }
@@ -312,7 +313,22 @@ class StaffVisitOrdersHttpPostgresTest {
                 assertEquals(tables[0], afterSeat.seating?.tableId)
                 assertEquals(unseated, afterSeat.latestClosedOrderId)
                 assertNull(accounting().sales.single { it.id == withoutTable.id }.tableId)
-                hall(cmd("RELEASE").copy(id = lateSeat.id, revision = lateSeat.revision))
+                // The order was closed before seating. Its table stays null but the visit still owes the balance.
+                val departure =
+                    cmd("RELEASE").copy(
+                        id = lateSeat.id,
+                        revision = lateSeat.revision,
+                        expectedSessionId = requireNotNull(afterSeat.seating).tableSessionId,
+                    )
+                val unpaid =
+                    request(
+                        "$hallPath/commands",
+                        seatingJson.encodeToString(departure),
+                        expected = HttpStatusCode.Conflict,
+                    )
+                assertTrue(unpaid.contains("неоплаченный счёт"))
+                request("/api/venue/$venue/accounting/commands", seatingJson.encodeToString(cash), user = OWNER)
+                hall(departure)
                 request(
                     "/api/venue/visits/${walkIn.id}/order-submissions?venueId=$venue",
                     payload("after-leaving", 1),
@@ -459,6 +475,10 @@ class StaffVisitOrdersHttpPostgresTest {
                 tabId = accounts[0],
                 expectedTabVersion = 0,
                 expectedTabPayableMinor = 200,
+                expectedTabLines =
+                    accounting().sales.single { it.id == splitSaleId }.lines.filter {
+                        it.tabId == accounts[0]
+                    },
             )
 
         suspend fun settle(
@@ -486,6 +506,7 @@ class StaffVisitOrdersHttpPostgresTest {
                 action = "PAY",
                 expectedTabVersion = 1,
                 expectedTabPayableMinor = null,
+                expectedTabLines = null,
                 paymentMethod = "CASH",
                 amountMinor = 100,
             )
@@ -521,7 +542,12 @@ class StaffVisitOrdersHttpPostgresTest {
         request(statusPath, transition(otherBatch, accounts[1], "new", "accepted"))
         request(statusPath, transition(otherBatch, accounts[1], "accepted", "delivered"))
         settle(
-            freeze.copy(requestId = "freeze-other-account", tabId = accounts[1], expectedTabPayableMinor = 100),
+            freeze.copy(
+                requestId = "freeze-other-account",
+                tabId = accounts[1],
+                expectedTabPayableMinor = 100,
+                expectedTabLines = splitSale.lines.filter { it.tabId == accounts[1] },
+            ),
         )
         settle(partial.copy(requestId = "pay-other-account", tabId = accounts[1]))
         settle(
@@ -582,6 +608,53 @@ class StaffVisitOrdersHttpPostgresTest {
         assertTrue(released.visits.none { it.id == splitVisit.id })
         assertEquals("FREE", released.tables.single { it.id == table }.state)
         request(splitPath, payload("after-split-release", 1, accounts[1]), expected = HttpStatusCode.NotFound)
+
+        // A fresh physical seating can start with a staff order before anyone scans a QR.
+        val fresh = hall(cmd("ARRIVE_WALK_IN").copy(partySize = 2))
+        val currentSeat = hall(cmd("SEAT").copy(id = fresh.id, tableId = table))
+        val session =
+            seatingJson.decodeFromString<HallState>(request(hallPath))
+                .visits.single { it.id == fresh.id }.seating!!.tableSessionId
+        val path = "/api/venue/visits/${fresh.id}/order-submissions?venueId=$venue"
+
+        fun start(
+            key: String,
+            scope: Long,
+        ) = payload(key, 1, null).dropLast(1) + ""","openTableBillForSession":$scope}"""
+
+        request(path, start("auto", splitSession), expected = HttpStatusCode.Conflict)
+        val receipt = request(path, start("auto", session))
+        assertEquals(receipt, request(path, start("auto", session)))
+        request(path, start("concurrent", session), expected = HttpStatusCode.Conflict)
+        val id = id(receipt, "orderId")
+        val orderPath = "/api/venue/orders/$id"
+        val order = Json.decodeFromString<OrderDetailResponse>(request("$orderPath?venueId=$venue")).order
+        val batch = order.batches.single()
+        val target = requireNotNull(batch.tabId)
+        assertEquals("Стол", batch.tabDisplayLabel)
+        assertEquals("ANONYMOUS", batch.tabType)
+        val status = "$orderPath/status?venueId=$venue"
+        request(status, transition(batch.batchId, target, "new", "accepted"))
+        request(status, transition(batch.batchId, target, "accepted", "delivered"))
+        val sale = accounting().sales.single { it.orderId == id }
+        assertEquals(target, sale.lines.single().tabId)
+        settle(
+            freeze.copy(
+                requestId = "staff-auto-freeze",
+                saleId = sale.id,
+                tabId = target,
+                expectedTabPayableMinor = 100,
+                expectedTabLines = sale.lines,
+            ),
+        )
+        settle(partial.copy(requestId = "staff-auto-payment", saleId = sale.id, tabId = target))
+        val close = """{"expectedBatchIds":[${batch.batchId}],"expectedSessionId":$session}"""
+        request("$orderPath/close?venueId=$venue", close)
+        hall(cmd("RELEASE").copy(id = currentSeat.id, revision = currentSeat.revision, expectedSessionId = session))
+        val total = accounting().sales.single { it.orderId == id }
+        assertTrue(total.orderClosed)
+        assertEquals(100L, total.paid)
+        assertEquals(target, total.payments.single().tabId)
     }
 
     private fun id(

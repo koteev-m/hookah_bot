@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.miniapp.guest.db
 
+import com.hookah.platform.backend.api.AccountingConflictException
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.NotFoundException
@@ -37,6 +38,7 @@ data class GuestTabModel(
     val label: String? = null,
     val canAddItems: Boolean = true,
     val hasPersonalItems: Boolean = false,
+    val memberCount: Int? = null,
 )
 
 data class RestorableTableContext(
@@ -482,7 +484,9 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
                          ) OR EXISTS (
                              SELECT 1 FROM order_service_charges c WHERE c.order_id=o.id AND c.tab_id=t.id
                          ))
-                   )) AS has_personal_items
+                   )) AS has_personal_items,
+                   CASE WHEN t.type='SHARED' THEN (SELECT COUNT(*) FROM tab_member m WHERE m.tab_id=t.id)
+                       ELSE NULL END AS member_count
             FROM tab t
             JOIN tab_member tm ON tm.tab_id = t.id
             WHERE t.venue_id = ?
@@ -499,7 +503,12 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
             statement.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) {
-                        add(mapTab(rs).copy(hasPersonalItems = rs.getBoolean("has_personal_items")))
+                        add(
+                            mapTab(rs).copy(
+                                hasPersonalItems = rs.getBoolean("has_personal_items"),
+                                memberCount = rs.getInt("member_count").takeUnless { rs.wasNull() },
+                            ),
+                        )
                     }
                 }
             }
@@ -538,9 +547,11 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
         tableSessionId: Long,
         ownerUserId: Long,
     ): GuestTabModel {
-        val existing = findSharedTabForOwnerForUpdate(connection, venueId, tableSessionId, ownerUserId)
+        val existing = connection.ownActiveSharedTab(venueId, tableSessionId, ownerUserId)
         if (existing != null) {
-            ensureMember(connection, existing.id, ownerUserId, "OWNER")
+            if (!existing.canAddItems) {
+                throw AccountingConflictException("Общий счёт уже в расчёте. Обратитесь к сотруднику.")
+            }
             return existing
         }
         ensureUserExists(connection, ownerUserId)
@@ -703,13 +714,6 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
         }
         ensureUserExists(connection, userId)
         ensureMember(connection, tab.id, userId, "MEMBER")
-        closeEmptyOwnedSharedTabsAfterJoin(
-            connection = connection,
-            venueId = venueId,
-            tableSessionId = tableSessionId,
-            userId = userId,
-            joinedTabId = tab.id,
-        )
         return tab
     }
 
@@ -840,33 +844,6 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
         }
     }
 
-    private fun findSharedTabForOwnerForUpdate(
-        connection: Connection,
-        venueId: Long,
-        tableSessionId: Long,
-        ownerUserId: Long,
-    ): GuestTabModel? {
-        return connection.prepareStatement(
-            """
-            SELECT id, venue_id, table_session_id, type, owner_user_id, status, split_bill_label, $splitBillWritableProjection
-            FROM tab t
-            WHERE venue_id = ?
-              AND table_session_id = ?
-              AND type = 'SHARED'
-              AND owner_user_id = ?
-              AND status = 'ACTIVE'
-              AND split_bill_label IS NULL
-            ORDER BY id
-            FOR UPDATE
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, venueId)
-            statement.setLong(2, tableSessionId)
-            statement.setLong(3, ownerUserId)
-            statement.executeQuery().use { rs -> if (rs.next()) mapTab(rs) else null }
-        }
-    }
-
     fun findInviteForUpdate(
         connection: Connection,
         venueId: Long,
@@ -892,46 +869,6 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
             statement.setLong(2, venueId)
             statement.setLong(3, tableSessionId)
             statement.executeQuery().use { rs -> if (rs.next()) rs.getLong("invite_id") to mapTab(rs) else null }
-        }
-    }
-
-    private fun closeEmptyOwnedSharedTabsAfterJoin(
-        connection: Connection,
-        venueId: Long,
-        tableSessionId: Long,
-        userId: Long,
-        joinedTabId: Long,
-    ) {
-        connection.prepareStatement(
-            """
-            UPDATE tab
-            SET status = 'CLOSED'
-            WHERE venue_id = ?
-              AND table_session_id = ?
-              AND type = 'SHARED'
-              AND status = 'ACTIVE'
-              AND split_bill_label IS NULL
-              AND owner_user_id = ?
-              AND id <> ?
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM order_batches ob
-                  WHERE ob.tab_id = tab.id
-              )
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM tab_member tm
-                  WHERE tm.tab_id = tab.id
-                    AND tm.user_id <> ?
-              )
-            """.trimIndent(),
-        ).use { statement ->
-            statement.setLong(1, venueId)
-            statement.setLong(2, tableSessionId)
-            statement.setLong(3, userId)
-            statement.setLong(4, joinedTabId)
-            statement.setLong(5, userId)
-            statement.executeUpdate()
         }
     }
 

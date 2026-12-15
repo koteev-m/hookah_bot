@@ -18,6 +18,8 @@ data class GuestTabDto(
     val canAddItems: Boolean = true,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val hasPersonalItems: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val memberCount: Int? = null,
 )
 
 @Serializable
@@ -92,7 +94,7 @@ data class GuestTabShareLine(
 
 @Serializable
 data class GuestTabSharePreview(
-    val orderId: Long,
+    val orderId: Long?,
     val personalTabId: Long,
     val sharedTabId: Long?,
     val sharedLabel: String?,

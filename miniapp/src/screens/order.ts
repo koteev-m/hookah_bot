@@ -1,10 +1,13 @@
+import { renderTabSharing, requestTabShare } from './cartTabSharing'
+import { getCartSnapshot, setCartGiftDecision } from '../shared/state/cartStore'
+import { getTelegramContext } from '../shared/telegram'
 import { scopedApiDeps } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
-import { guestGetActiveOrder, guestGetTabs, guestRequestBill } from '../shared/api/guestApi'
+import { guestCreateTabInvite, guestGetActiveOrder, guestGetTabs, guestRequestBill } from '../shared/api/guestApi'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
-import type { ActiveOrderDto, BillPaymentMethod, GuestTabDto, OrderBatchDto } from '../shared/api/guestDtos'
+import type { ActiveOrderDto, BillPaymentMethod, GuestTabDto, GuestTabSharePreview, OrderBatchDto } from '../shared/api/guestDtos'
 import { getItemMeta } from '../shared/state/itemCache'
-import { chooseGuestTab, guestReadableTabs } from '../shared/state/guestTabSelection'
+import { chooseGuestTab, guestReadableTabs, setSelectedGuestTabId } from '../shared/state/guestTabSelection'
 import { getTableContext, subscribe as subscribeTable, verifyRejectedBillVisit } from '../shared/state/tableContext'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
@@ -23,6 +26,10 @@ type OrderScreenOptions = {
 }
 
 type OrderRefs = {
+  billHeading: HTMLHeadingElement
+  sharing: HTMLElement
+  inviteButton: HTMLButtonElement
+  buttons: HTMLDivElement
   header: HTMLDivElement
   title: HTMLHeadingElement
   statusValue: HTMLParagraphElement
@@ -146,6 +153,7 @@ function buildOrderDom(root: HTMLDivElement): OrderRefs {
   const wrapper = el('div', { className: 'order-screen' })
   const header = el('div', { className: 'card order-summary' }) as HTMLDivElement
   header.hidden = true
+  const billHeading = el('h2', { className: 'guest-bill-heading' })
   const title = el('h3', { text: 'Мой заказ' })
   const statusValue = el('p', { className: 'order-status', text: '' })
   const accountValue = el('p', { className: 'order-status', text: '' })
@@ -153,15 +161,18 @@ function buildOrderDom(root: HTMLDivElement): OrderRefs {
   const hint = el('p', { className: 'order-hint', text: '' })
   hint.hidden = true
 
-  const buttonRow = el('div', { className: 'button-row order-actions' })
-  const addButton = el('button', { className: 'button-small', text: 'Добавить к заказу' }) as HTMLButtonElement
+  const sharing = el('section', { className: 'order-tab-share' })
+  const buttons = el('div', { className: 'guest-bill-actions' })
+  const inviteButton = el('button', { text: 'Пригласить' })
+  sharing.hidden = buttons.hidden = inviteButton.hidden = true
+  const addButton = el('button', { className: 'button-small', text: 'Добавить позиции' }) as HTMLButtonElement
   const billButton = el('button', { className: 'button-small button-secondary', text: 'Попросить счёт' }) as HTMLButtonElement
-  append(buttonRow, addButton, billButton)
+  append(buttons, inviteButton, addButton, billButton)
   const billChoiceSlot = el('div', { className: 'order-bill-request-slot' }) as HTMLDivElement
-  append(header, title, statusValue, accountValue, scopeValue, hint, buttonRow, billChoiceSlot)
+  append(header, billHeading, accountValue, scopeValue, title, statusValue, hint, billChoiceSlot)
 
   const refreshPanel = el('div', { className: 'button-row order-refresh-panel' }) as HTMLDivElement
-  const refreshButton = el('button', { className: 'button-small', text: '🔄 Обновить' }) as HTMLButtonElement
+  const refreshButton = el('button', { className: 'button-small button-secondary', text: '🔄 Обновить' }) as HTMLButtonElement
   const updatedAt = el('p', { className: 'order-updated-at', text: '' })
   updatedAt.hidden = true
   append(refreshPanel, refreshButton, updatedAt)
@@ -179,10 +190,13 @@ function buildOrderDom(root: HTMLDivElement): OrderRefs {
 
   const content = el('div', { className: 'order-content' })
 
-  append(wrapper, header, message, error, content, refreshPanel)
+  header.appendChild(refreshPanel)
+  message.setAttribute('role', 'status')
+  append(wrapper, header, error, content, message, sharing, buttons)
   root.replaceChildren(wrapper)
 
   return {
+    billHeading, sharing, inviteButton, buttons,
     header,
     title,
     statusValue,
@@ -235,7 +249,6 @@ function renderDiscountBreakdown(container: HTMLElement, order: ActiveOrderDto) 
 
 function renderOrderBill(container: HTMLElement, order: ActiveOrderDto) {
   const bill = el('div', { className: 'card venue-order-bill' })
-  bill.appendChild(el('h3', { text: 'Итого по счёту' }))
   const serviceCharges = order.serviceCharges ?? []
   const hasDiscounts =
     order.manualDiscountTotalMinor > 0 ||
@@ -328,12 +341,13 @@ function renderBatches(container: HTMLElement, batches: OrderBatchDto[]) {
       if (item.preferenceNote) {
         info.appendChild(el('span', { className: 'order-item-details', text: `Пожелание: ${item.preferenceNote}` }))
       }
-      const priceMeta = renderItemPriceMeta(item)
+      const simple = !item.manualDiscountMinor && !item.promoDiscountMinor && item.linePayableMinor != null
+      const priceMeta = simple ? '' : renderItemPriceMeta(item)
       if (priceMeta) {
         info.appendChild(el('span', { className: 'order-item-details', text: priceMeta }))
       }
       const qty = el('span', { className: 'order-item-qty', text: `×${item.qty}` })
-      append(row, info, qty)
+      append(row, info, qty, simple ? el('strong', { text: formatMoney(item.linePayableMinor, item.currency) }) : null)
       items.appendChild(row)
     })
     append(card, items)
@@ -394,6 +408,12 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   let billRequestInFlight = false
   let billChoiceVisible = false
   let currentOrder: ActiveOrderDto | null = null
+  let readable: GuestTabDto[] = []
+  let sharePreview: GuestTabSharePreview | null = null
+  let accountAction: AbortController | null = null
+  const actor = getTelegramContext().telegramUserId
+  const currentTab = () => readable.find(tab => tab.id === viewTabId)
+  const ownShared = () => readable.filter(tab => tab.type === 'SHARED' && tab.ownerUserId === actor)
   let currentAccountLabel: string | null = null
   let currentAccountType: string | null = null
   let lastError: ApiErrorInfo | null = null
@@ -454,20 +474,27 @@ export function renderOrderScreen(options: OrderScreenOptions) {
 
   const updateHint = () => {
     const hintText = resolveTableHint(tableSnapshot)
-    refs.hint.textContent = hintText ?? ''
-    refs.hint.hidden = !hintText
+    const frozen = currentTab()?.canAddItems === false
+    refs.hint.textContent = hintText ?? (frozen ? 'Счёт уже в расчёте. Для новых позиций выберите другой счёт в корзине.' : '')
+    refs.hint.hidden = !hintText && !frozen
     const tableScope = getTableScope()
     const blocked = Boolean(hintText) || !tableScope
-    select.disabled = billRequestInFlight
+    const reviewing = !!sharePreview || !!accountAction
+    select.disabled = billRequestInFlight || reviewing
+    refs.sharing.querySelectorAll('button').forEach(button => {
+      button.disabled = blocked || inFlight || billRequestInFlight || !!accountAction
+    })
+    refs.inviteButton.disabled = blocked || inFlight || billRequestInFlight || reviewing
     refs.billChoiceSlot.querySelectorAll('button').forEach(button => {
       button.disabled = inFlight || billRequestInFlight
     })
-    refs.refreshButton.disabled = blocked || inFlight || billRequestInFlight
-    refs.addButton.disabled = blocked
+    refs.refreshButton.disabled = blocked || inFlight || billRequestInFlight || reviewing
+    refs.addButton.disabled = blocked || reviewing || frozen
     refs.billButton.disabled =
-      blocked || inFlight || billRequestInFlight || !currentOrder || isClosedOrderStatus(currentOrder.status)
+      blocked || frozen || reviewing || inFlight || billRequestInFlight || !currentOrder || isClosedOrderStatus(currentOrder.status)
     refs.updatedAt.textContent = lastSuccessfulRefreshAt ? `Обновлено ${formatRefreshTime(lastSuccessfulRefreshAt)}` : ''
     refs.updatedAt.hidden = !lastSuccessfulRefreshAt
+    refs.refreshButton.title = refs.updatedAt.textContent
   }
 
   const renderState = () => {
@@ -475,8 +502,32 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     if (!billChoiceVisible || !currentOrder) refs.billChoiceSlot.replaceChildren()
     updateHint()
     hideError()
-    refs.header.hidden = !currentOrder
+    const tab = currentTab()
+    const writable = tab?.canAddItems !== false && !isClosedOrderStatus(currentOrder?.status)
+    const owner = actor && tab?.ownerUserId === actor && actor === getTelegramContext().telegramUserId
+    const canInvite = !!owner && tab?.type === 'SHARED' && writable
+    const review = !!sharePreview
+    refs.header.hidden = !currentOrder || review
+    if (currentOrder) refs.header.appendChild(refs.refreshPanel)
+    else refs.header.after(refs.refreshPanel)
+    if (review) picker.hidden = true
+    else if (tab) picker.hidden = readable.length <= 1
+    refs.buttons.hidden = !currentOrder || review
+    refs.inviteButton.hidden = !canInvite
+    refs.addButton.classList.toggle('button-secondary', canInvite)
     refs.billButton.hidden = !currentOrder
+    refs.sharing.hidden = true
+    refs.sharing.replaceChildren()
+    if (currentOrder && owner && writable && tab?.type === 'PERSONAL' && !billChoiceVisible) {
+      renderTabSharing(refs.sharing, {
+        selected: tab, personal: tab, owned: ownShared(), readable, preview: sharePreview,
+        busy: inFlight || billRequestInFlight || !!accountAction,
+        check: target => void share(target?.id ?? null),
+        confirm: () => void share(sharePreview?.sharedTabId ?? null, true),
+        cancel: () => { sharePreview = null; setMessage(null); renderState() }
+      })
+      if (review) return
+    }
     if (tableSnapshot.billVerificationPending) {
       refs.content.appendChild(el('p', { className: 'order-empty', text: 'Запрос счёта не отправлен. Проверяем посещение…' }))
       return
@@ -502,11 +553,13 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       )
       return
     }
+    refs.billHeading.textContent = currentAccountType === 'SHARED' ? 'Общий счёт' : 'Мой счёт'
     refs.title.textContent = currentOrder.displayNumber ? `Заказ №${currentOrder.displayNumber}` : 'Мой заказ'
     refs.statusValue.textContent = `Статус: ${orderStatusLabel(resolveGuestOrderStatus(currentOrder))}`
     refs.accountValue.hidden = !picker.hidden
     refs.accountValue.textContent = currentAccountLabel ? `Счёт: ${currentAccountLabel}` : ''
-    refs.scopeValue.textContent = picker.hidden && currentAccountType === 'SHARED' ? 'Показан только этот счёт.' : ''
+    refs.scopeValue.textContent = currentAccountType === 'SHARED' && tab?.memberCount
+      ? `Участников: ${tab.memberCount}` : ''
     if (billChoiceVisible && !isClosedOrderStatus(currentOrder.status)) {
       renderBillRequestChooser(refs.billChoiceSlot, billRequestInFlight, (method) => void requestBill(method))
     }
@@ -520,6 +573,76 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       )
     }
     renderOrderBill(refs.content, currentOrder)
+  }
+
+  const share = async (sharedTabId: number | null, confirm = false) => {
+    const scope = getTableScope()
+    const tab = currentTab()
+    if (!scope || !tab || !actor || tab.ownerUserId !== actor || tab.type !== 'PERSONAL' ||
+        getTelegramContext().telegramUserId !== actor || inFlight || billRequestInFlight || accountAction ||
+        !!sharePreview !== confirm || (sharePreview && sharePreview.personalTabId !== tab.id)) return
+    if (getCartSnapshot().checkout) {
+      setMessage('Сначала проверьте результат предыдущей отправки в корзине.')
+      return
+    }
+    const controller = new AbortController()
+    accountAction = controller
+    const current = () => !disposed && accountAction === controller && actor === getTelegramContext().telegramUserId
+    setMessage(null)
+    updateHint()
+    const result = await requestTabShare(backendUrl, {
+      tableSessionId: scope.tableSessionId, expectedVisitGeneration: scope.expectedVisitGeneration,
+      personalTabId: tab.id, sharedTabId
+    }, sharePreview, actor, scopedApiDeps(isDebug, current), controller.signal)
+    if (!current()) return
+    accountAction = null
+    if (result.shared) {
+      const target = result.shared.id
+      clearOrder()
+      setSelectedGuestTabId(scope.tableSessionId, target)
+      setCartGiftDecision(null)
+      viewTabId = target
+      await loadOrder()
+      if (!disposed && currentOrder?.tabId === target && actor === getTelegramContext().telegramUserId) {
+        setMessage(sharedTabId ? 'Позиции перенесены в общий счёт' : 'Позиции сохранены. Для заказа выбран общий счёт.', 'success')
+        refs.billHeading.scrollIntoView({ block: 'nearest' })
+      }
+      return
+    }
+    if (result.error && !result.retry) {
+      sharePreview = null
+      renderState()
+      await loadOrder()
+      if (!disposed && viewTabId === tab.id && actor === getTelegramContext().telegramUserId) setMessage(result.error)
+      return
+    }
+    if (result.preview) sharePreview = result.preview
+    if (result.error) setMessage(result.error)
+    renderState()
+    refs.sharing.querySelector('h3')?.focus()
+  }
+
+  const invite = async () => {
+    const scope = getTableScope()
+    const tab = currentTab()
+    if (!scope || !tab || !actor || tab.ownerUserId !== actor || tab.type !== 'SHARED' || tab.canAddItems === false ||
+        getTelegramContext().telegramUserId !== actor || inFlight || billRequestInFlight || accountAction) return
+    const controller = new AbortController()
+    accountAction = controller
+    const current = () => !disposed && accountAction === controller && actor === getTelegramContext().telegramUserId
+    setMessage(null)
+    updateHint()
+    const result = await guestCreateTabInvite(backendUrl, tab.id, {
+      tableSessionId: scope.tableSessionId, expectedVisitGeneration: scope.expectedVisitGeneration
+    }, scopedApiDeps(isDebug, current), controller.signal)
+    if (!current()) return
+    accountAction = null
+    updateHint()
+    if (result.ok && result.data.tabId === tab.id) {
+      setMessage(`Код приглашения: ${result.data.token}. Отправьте его только тем, с кем хотите заказать вместе.`, 'success')
+    } else {
+      setMessage('Не удалось получить код. Обновите счёт и повторите приглашение.')
+    }
   }
 
   const requestBill = async (paymentMethod: BillPaymentMethod) => {
@@ -577,6 +700,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   }
 
   const syncPicker = (tabs: GuestTabDto[], selected: GuestTabDto | null) => {
+    readable = tabs
     const labels = tabs.map(tab => [String(tab.id), formatGuestTabLabel(tab, tabs)])
     const signature = JSON.stringify([labels, !selected])
     if (signature !== pickerSignature) {
@@ -602,6 +726,9 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   const clearOrder = () => {
     // A late 200 must not restore the bill after its payment request was denied.
     cancelRead()
+    accountAction?.abort()
+    accountAction = null
+    sharePreview = null
     billAbort?.abort()
     billAbort = null
     billRequestInFlight = false
@@ -613,6 +740,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     lastError = null
     emptyStateReason = 'none'
     lastSuccessfulRefreshAt = null
+    refs.billHeading.textContent = ''
     refs.statusValue.textContent = 'Статус: —'
     refs.title.textContent = 'Мой заказ'
     refs.accountValue.textContent = ''
@@ -622,7 +750,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
 
   const loadOrder = async () => {
     const tableScope = getTableScope()
-    if (!tableScope || inFlight || disposed) return
+    if (!tableScope || inFlight || disposed || accountAction || sharePreview) return
     const controller = new AbortController()
     orderAbort = controller
     inFlight = true
@@ -651,6 +779,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const tabs = guestReadableTabs(tabsResult.data.tabs, tableScope.tableSessionId)
     const selectedTab = viewTabId === null ? chooseGuestTab(tabs, tableScope.tableSessionId)
       : tabs.find(tab => tab.id === viewTabId) ?? null
+    const priorTabs = readable
     const wasHidden = picker.hidden
     syncPicker(tabs, selectedTab)
     if (!selectedTab) {
@@ -681,7 +810,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const label = formatGuestTabLabel(selectedTab, tabs)
     lastSuccessfulRefreshAt = new Date()
     lastError = null
-    if (refreshing && wasHidden === picker.hidden && currentAccountLabel === label &&
+    if (refreshing && JSON.stringify(priorTabs) === JSON.stringify(tabs) && wasHidden === picker.hidden && currentAccountLabel === label &&
         currentAccountType === selectedTab.type && JSON.stringify(currentOrder) === JSON.stringify(activeOrder)) {
       updateHint()
       return
@@ -764,6 +893,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       clearOrder()
       void loadOrder()
     }),
+    on(refs.inviteButton, 'click', () => void invite()),
     on(refs.refreshButton, 'click', () => {
       void loadOrder()
     }),
@@ -786,6 +916,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
 
   return () => {
     disposed = true
+    accountAction?.abort()
     orderAbort?.abort()
     billAbort?.abort()
     if (pollTimer) {

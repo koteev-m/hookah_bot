@@ -25,14 +25,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.security.MessageDigest
 import java.sql.Connection
 
 internal const val SHARED_STAFF_ORIGIN = "PERSONAL_STAFF_BATCH_SHARED"
-private const val SHARE_ACTION = "PERSONAL_TAB_SHARED"
+internal const val SHARE_ACTION = "PERSONAL_TAB_SHARED"
 private const val STALE = "Состав или доступ изменился. Проверьте счета ещё раз."
-private const val EMPTY = "На личном счёте пока нет позиций. Можно создать отдельный общий счёт."
+private const val EMPTY = "На личном счёте нет позиций для переноса. Выберите общий счёт для заказа."
 private const val SETTLING = "Расчёт уже начат. Попросите сотрудника проверить счёт."
 
 private fun conflict(message: String): Nothing = throw AccountingConflictException(message)
@@ -133,13 +134,14 @@ internal fun Connection.previewTabShare(
     val source = ownedTab(session, actor, request.personalTabId, "PERSONAL")
     val target = request.sharedTabId?.let { ownedTab(session, actor, it, "SHARED") }
     if (source.status != "ACTIVE" || target != null && target.status != "ACTIVE") conflict(STALE)
+    if (target == null) requireNoOwnSharedTab(session.venueId, session.id, actor)
     val members =
         target?.let {
             rows("SELECT user_id FROM tab_member WHERE tab_id=? ORDER BY user_id FOR UPDATE", it.id) { row ->
                 row.getLong(1)
             }
         }.orEmpty()
-    val order =
+    val orders =
         rows(
             """
             SELECT id FROM orders WHERE venue_id=? AND table_id=? AND table_session_id=? AND status='ACTIVE'
@@ -148,7 +150,28 @@ internal fun Connection.previewTabShare(
             session.venueId,
             session.tableId,
             session.id,
-        ) { it.getLong(1) }.singleOrNull() ?: conflict(EMPTY)
+        ) { it.getLong(1) }
+
+    // Do not reveal a neighbouring company's active order through an empty personal bill.
+    fun emptyPreview() =
+        GuestTabSharePreview(
+            null,
+            source.id,
+            null,
+            null,
+            0,
+            false,
+            emptyList(),
+            emptyList(),
+            0,
+            digest("empty:$actor:$session:${request.expectedVisitGeneration}:${source.id}"),
+        )
+
+    if (orders.isEmpty()) {
+        if (target != null) conflict(EMPTY)
+        return emptyPreview()
+    }
+    val order = orders.singleOrNull() ?: conflict(STALE)
     checkShareAllowed(order, source.id, target?.id)
     val detail =
         VenueOrdersRepository(null).loadOrderDetail(this, session.venueId, order, useMenuFallback = false)
@@ -160,7 +183,11 @@ internal fun Connection.previewTabShare(
         conflict("Не удалось проверить авторство позиций. Обратитесь к сотруднику.")
     }
     val personal = detail.shareLines(source.id)
-    if (personal.isEmpty()) conflict(EMPTY)
+    if (personal.isEmpty()) {
+        if (target != null || from.any { it.status != OrderWorkflowStatus.CLOSED }) conflict(EMPTY)
+        // Rejected batches retain their original address and private history.
+        return emptyPreview()
+    }
     val shared = target?.let { detail.shareLines(it.id) }.orEmpty()
     val preview =
         GuestTabSharePreview(
@@ -214,23 +241,21 @@ private fun Connection.replayShare(
     val targetId = receipt.getValue("sharedTabId").jsonPrimitive.long
     if (receipt.getValue("version").jsonPrimitive.content != request.expectedVersion ||
         receipt.getValue("visitGeneration").jsonPrimitive.content != request.expectedVisitGeneration ||
-        receipt.getValue("orderId").jsonPrimitive.long != request.expectedOrderId ||
+        receipt.getValue("orderId").jsonPrimitive.longOrNull != request.expectedOrderId ||
         (if (receipt.getValue("created").jsonPrimitive.content == "true") null else targetId) != request.sharedTabId
     ) {
         conflict(STALE)
     }
     val target = ownedTab(session, actor, targetId, "SHARED")
-    if (target.status != "ACTIVE" ||
+    if (target.status != "ACTIVE") conflict(STALE)
+    val active =
         rows(
-            "SELECT id FROM orders WHERE id=? AND table_session_id=? AND venue_id=? AND status='ACTIVE' FOR UPDATE",
-            request.expectedOrderId,
+            "SELECT id FROM orders WHERE table_session_id=? AND venue_id=? AND status='ACTIVE' FOR UPDATE",
             session.id,
             session.venueId,
-        ) { it.getLong(1) }.singleOrNull() == null
-    ) {
-        conflict(STALE)
-    }
-    requireWritableBill(checkNotNull(request.expectedOrderId), target.id)
+        ) { it.getLong(1) }
+    if (request.expectedOrderId != null && active.singleOrNull() != request.expectedOrderId) conflict(STALE)
+    active.forEach { requireWritableBill(it, target.id) }
     return target
 }
 
@@ -240,7 +265,7 @@ internal fun Connection.sharePersonalTab(
     request: GuestTabShareRequest,
 ): GuestTabModel {
     check(!autoCommit)
-    if (!request.consent || request.expectedVersion.isNullOrBlank() || request.expectedOrderId == null) {
+    if (!request.consent || request.expectedVersion.isNullOrBlank()) {
         throw InvalidInputException("Сначала проверьте состав и подтвердите открытие доступа.")
     }
     val source = ownedTab(session, actor, request.personalTabId, "PERSONAL")
@@ -272,27 +297,7 @@ internal fun Connection.sharePersonalTab(
             }
             existing
         }
-    requireWritableBill(preview.orderId, target.id)
-    val batches =
-        rows(
-            "SELECT id,source FROM order_batches WHERE order_id=? AND tab_id=? ORDER BY id FOR UPDATE",
-            preview.orderId,
-            source.id,
-        ) { it.getLong(1) to it.getString(2) }
-    val updated =
-        write(
-            "UPDATE order_batches SET tab_id=? WHERE order_id=? AND tab_id=?",
-            target.id,
-            preview.orderId,
-            source.id,
-        )
-    if (updated != batches.size) conflict(STALE)
-    write(
-        "UPDATE order_service_charges SET tab_id=? WHERE order_id=? AND tab_id=?",
-        target.id,
-        preview.orderId,
-        source.id,
-    )
+    val batches = preview.orderId?.let { transferBatches(it, source.id, target.id) }.orEmpty()
     if (write("UPDATE tab SET status='CLOSED' WHERE id=? AND status='ACTIVE'", source.id) != 1) conflict(STALE)
     val audit = AuditLogRepository(null)
     // Only staff submissions previously assigned to this personal bill retain their original
@@ -326,9 +331,39 @@ internal fun Connection.sharePersonalTab(
             put("orderId", preview.orderId)
             put("sharedTabId", target.id)
             put("created", request.sharedTabId == null)
+            put("hadItems", preview.personalItems.isNotEmpty())
             put("version", preview.version)
             put("batchIds", buildJsonArray { batches.forEach { add(it.first) } })
         },
     )
     return target
+}
+
+private fun Connection.transferBatches(
+    order: Long,
+    source: Long,
+    target: Long,
+): List<Pair<Long, String>> {
+    requireWritableBill(order, target)
+    val batches =
+        rows(
+            "SELECT id,source FROM order_batches WHERE order_id=? AND tab_id=? ORDER BY id FOR UPDATE",
+            order,
+            source,
+        ) { it.getLong(1) to it.getString(2) }
+    val updated =
+        write(
+            "UPDATE order_batches SET tab_id=? WHERE order_id=? AND tab_id=?",
+            target,
+            order,
+            source,
+        )
+    if (updated != batches.size) conflict(STALE)
+    write(
+        "UPDATE order_service_charges SET tab_id=? WHERE order_id=? AND tab_id=?",
+        target,
+        order,
+        source,
+    )
+    return batches
 }

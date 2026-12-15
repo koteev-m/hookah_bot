@@ -82,6 +82,7 @@ data class GuestVisitOrderDto(
     val totalMinor: Long? = null,
     val currency: String? = null,
     val promotionDiscounts: List<GuestVisitPromotionDiscountDto>,
+    val personalItemsTransferred: Boolean = false,
 )
 
 @Serializable

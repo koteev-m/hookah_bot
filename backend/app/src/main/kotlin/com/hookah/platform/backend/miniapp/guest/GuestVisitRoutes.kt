@@ -243,6 +243,7 @@ private fun GuestVisitOrder.toDto(): GuestVisitOrderDto =
         totalMinor = totalMinor,
         currency = currency,
         promotionDiscounts = promotionDiscounts.map { it.toDto() },
+        personalItemsTransferred = personalItemsTransferred,
     )
 
 private fun GuestVisitPromotionDiscount.toDto(): GuestVisitPromotionDiscountDto =

@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.miniapp.venue.orders
 
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.miniapp.guest.db.SHARE_ACTION
 import com.hookah.platform.backend.miniapp.guest.db.SplitBillTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.createSplitBillTab
 import com.hookah.platform.backend.miniapp.guest.db.pendingQrWork
@@ -20,7 +21,10 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.sql.Connection
 
@@ -34,6 +38,8 @@ private data class VenueVisitTab(
     val label: String,
     val status: String,
     val canAddItems: Boolean,
+    val transferredToShared: Boolean = false,
+    val sharedWithoutItems: Boolean = false,
 )
 
 @Serializable
@@ -88,19 +94,7 @@ internal fun Route.venueVisitTabsRoutes(
                 authorizeSeating(connection, venueId, actor)
                 val sessionId = connection.activeSeatingSession(venueId, visitId)
                 lockSeatingContext(connection, sessionId)
-                connection.createSplitBillTab(venueId, sessionId, actor, 0L, "ANONYMOUS", request) { tabId ->
-                    audit.appendJson(
-                        connection,
-                        actor,
-                        "ANONYMOUS_TAB_CREATED",
-                        "tab",
-                        tabId,
-                        buildJsonObject {
-                            put("venueId", venueId)
-                            put("visitId", visitId)
-                        },
-                    )
-                }
+                connection.createStaffTab(venueId, sessionId, actor, visitId, request, audit)
             }
         call.respond(
             VenueVisitTab(account.id, account.type, checkNotNull(account.label), account.status, account.canAddItems),
@@ -108,7 +102,28 @@ internal fun Route.venueVisitTabsRoutes(
     }
 }
 
-private fun Connection.activeSeatingSession(
+internal fun Connection.createStaffTab(
+    venue: Long,
+    session: Long,
+    actor: Long,
+    visit: Long,
+    request: SplitBillTabRequest,
+    audit: AuditLogRepository,
+) = createSplitBillTab(venue, session, actor, 0L, "ANONYMOUS", request) { tabId ->
+    audit.appendJson(
+        this,
+        actor,
+        "ANONYMOUS_TAB_CREATED",
+        "tab",
+        tabId,
+        buildJsonObject {
+            put("venueId", venue)
+            put("visitId", visit)
+        },
+    )
+}
+
+internal fun Connection.activeSeatingSession(
     venueId: Long,
     visitId: Long,
 ): Long =
@@ -133,14 +148,23 @@ private fun Connection.staffTabs(
     val ordinal = mutableMapOf<String, Int>()
     return rows(
         """
-        SELECT id, type, status, split_bill_label, $splitBillWritableProjection FROM tab t
+        SELECT id, type, status, split_bill_label, $splitBillWritableProjection,
+            (SELECT a.payload_json FROM audit_log a WHERE a.entity_type='tab' AND a.entity_id=t.id
+                AND t.type='PERSONAL' AND t.status='CLOSED'
+                AND a.actor_user_id=t.owner_user_id AND a.action=? LIMIT 1) AS share_receipt
+        FROM tab t
         WHERE venue_id=? AND table_session_id=?
           AND (type<>'PERSONAL' OR owner_user_id IS NOT NULL)
         ORDER BY id
         """.trimIndent(),
+        SHARE_ACTION,
         venueId,
         sessionId,
     ) {
+        val hadItems =
+            it.getString("share_receipt")?.let { receipt ->
+                Json.parseToJsonElement(receipt).jsonObject["hadItems"]?.jsonPrimitive?.content != "false"
+            }
         val type = it.getString("type")
         val number = (ordinal[type] ?: 0) + 1
         ordinal[type] = number
@@ -156,6 +180,8 @@ private fun Connection.staffTabs(
             it.getString("split_bill_label") ?: "$base $number",
             it.getString("status"),
             it.getString("status") == "ACTIVE" && it.getBoolean("split_bill_writable"),
+            transferredToShared = hadItems == true,
+            sharedWithoutItems = hadItems == false,
         )
     }
 }

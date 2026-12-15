@@ -1,0 +1,85 @@
+import type { OrderBatchDto, OrderDetailDto } from '../shared/api/venueDtos'
+import { venueRejectOrderBatch, venueUpdateOrderBatchStatus } from '../shared/api/venueApi'
+import type { RequestDependencies } from '../shared/api/request'
+import { append, el } from '../shared/ui/dom'
+
+export const REJECT_REASONS = [
+  { value: 'NO_STOCK', label: 'Нет в наличии' },
+  { value: 'CUSTOMER_REQUEST', label: 'Запрос клиента' },
+  { value: 'OTHER', label: 'Другое' }
+]
+
+export type BatchAction =
+  | { nextStatus: 'accepted' | 'delivered' }
+  | { nextStatus: 'rejected'; reasonCode: string; reasonText?: string }
+
+export type BatchActions = {
+  canUpdate: boolean
+  canReject: boolean
+  onBatch: (batch: OrderBatchDto, action: BatchAction) => void
+}
+
+export function renderBatchActions(card: HTMLElement, batch: OrderBatchDto, label: string, handlers: BatchActions, compact = false) {
+  if (!handlers.canUpdate) return
+  const fresh = batch.status === 'new'
+  if (!fresh && !['accepted', 'cooking', 'delivering'].includes(batch.status)) return
+  const controls = el('div', { className: 'order-actions' })
+  const submit = el('button', { className: 'button-small', text: fresh ? compact ? 'Принять' : 'Принять позиции' : 'Выдать позиции' })
+  submit.addEventListener('click', () => handlers.onBatch(batch, { nextStatus: fresh ? 'accepted' : 'delivered' }))
+  controls.append(submit)
+  if (compact) card.append(controls)
+  else card.append(el('p', { className: 'order-batch-comment', text: 'Только действующие позиции этой отправки' }), controls)
+  if (!fresh || !handlers.canReject) return
+
+  const reject = el('button', { className: 'button-small button-secondary', text: compact ? 'Отклонить' : 'Отклонить отправку' })
+  const panel = el('div')
+  panel.hidden = true
+  reject.setAttribute('aria-expanded', 'false')
+  const reason = el('select', { className: 'venue-select' })
+  const comment = el('input', { className: 'venue-input' })
+  comment.maxLength = 1000
+  for (const option of REJECT_REASONS) reason.append(new Option(option.label, option.value))
+  const confirm = el('button', { className: 'button-small', text: 'Подтвердить отказ' })
+  const cancel = el('button', { className: 'button-small button-secondary', text: 'Отмена' })
+  panel.append(
+    el('p', { text: `${label}. Все позиции этой отправки будут исключены из оплаты. Остальные отправки и счета сохранятся. Отменить отказ нельзя.` }),
+    append(el('label', { text: 'Причина отказа' }), reason),
+    append(el('label', { text: 'Комментарий (необязательно)' }), comment),
+    append(el('div', { className: 'order-actions' }), confirm, cancel)
+  )
+  const toggle = (open: boolean) => {
+    panel.hidden = !open
+    submit.disabled = open
+    reject.setAttribute('aria-expanded', String(open))
+    if (open) reason.focus()
+    else reject.focus()
+  }
+  reject.addEventListener('click', () => toggle(panel.hidden))
+  cancel.addEventListener('click', () => toggle(false))
+  confirm.addEventListener('click', () => handlers.onBatch(batch, {
+    nextStatus: 'rejected', reasonCode: reason.value, reasonText: comment.value.trim() || undefined
+  }))
+  controls.append(reject)
+  card.append(panel)
+}
+
+export function confirmReward(order: OrderDetailDto, batch: OrderBatchDto) {
+  const reward = order.loyaltyRewards?.some(reward => reward.status === 'RESERVED' &&
+    reward.origin === 'PAYMENT_POLICY' && batch.items.some(item => item.batchItemId === reward.batchItemId))
+  return !reward || window.confirm(
+    'Подтвердить выдачу всех действующих позиций этой отправки? Её награды станут использованными. Обычная отмена их не вернёт. Бонусы за счёт заведения будут учтены без изменения счёта гостя.'
+  )
+}
+
+export async function changeBatch(backendUrl: string, venueId: number, orderId: number,
+  batch: OrderBatchDto, action: BatchAction, deps: RequestDependencies) {
+  const batchId = batch.batchId
+  const expectedTabId = batch.tabId ?? null
+  return action.nextStatus === 'rejected'
+    ? await venueRejectOrderBatch(backendUrl, { venueId, orderId, body: {
+      batchId, expectedTabId, expectedStatus: 'new', reasonCode: action.reasonCode, reasonText: action.reasonText
+    } }, deps)
+    : await venueUpdateOrderBatchStatus(backendUrl, { venueId, orderId, body: {
+      batchId, expectedTabId, expectedStatus: batch.status, nextStatus: action.nextStatus
+    } }, deps)
+}

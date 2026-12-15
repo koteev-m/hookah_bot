@@ -11,8 +11,9 @@ export type PaymentDraft = { version: number; method: string; partial: boolean; 
 export function accountingPaymentEditor(options: {
   remaining: number; draft: PaymentDraft; save: () => void; submit: (body: Partial<AccountingCommand>) => void
   inferPartial?: boolean
+  table?: { allowDeparture: boolean; leaving: (enabled: boolean) => void; frozen: boolean }
 }) {
-  const { remaining, draft, inferPartial = false } = options
+  const { remaining, draft, table, inferPartial = false } = options
   const form = el('form', { className: 'card accounting-payment-form' }); form.noValidate = true
   const errors = new Map<string, string>()
   let attempted = false
@@ -66,6 +67,24 @@ export function accountingPaymentEditor(options: {
   const ack = el('input'); ack.type = 'checkbox'; ack.checked = draft.acknowledge
   const ackRow = add('Подтверждаю частичную оплату: неоплаченный остаток останется', ack, 'ack')
   const send = el('button', { text: 'Записать оплату' }); send.type = 'submit'
+  const departure = el('fieldset', { className: 'service-departure' })
+  departure.append(el('legend', { text: 'После оплаты' }))
+  const stay = el('input'), leave = el('input')
+  stay.checked = true
+  const updateChoice = () => {
+    const leaving = !departure.hidden && leave.checked
+    table?.leaving(leaving)
+    send.textContent = leaving ? 'Записать оплату и освободить стол' : 'Записать оплату'
+  }
+  for (const input of [stay, leave]) {
+    input.type = 'radio'; input.name = 'departure'
+    input.onchange = updateChoice
+    departure.append(append(el('label'), input, el('span', { text: input === stay ? 'Гости остаются' : 'Гости уходят' })))
+  }
+  const more = el('button', { className: 'service-link', text: 'Другая сумма или способ' })
+  more.type = 'button'
+  let expanded = false
+  more.onclick = () => { expanded = true; update(); amount.focus(); amount.select() }
   let busy = false
   const split = () => draft.method === 'SPLIT'
   const validation = () => {
@@ -116,6 +135,16 @@ export function accountingPaymentEditor(options: {
     components.hidden = !split(); amountRow.hidden = split(); amount.readOnly = !inferPartial && !draft.partial
     if (amount.readOnly) amount.value = accountingDecimal(remaining)
     const state = validation(), { sum } = state
+    if (table) {
+      expanded ||= split() || draft.method === 'TRANSFER' || sum !== remaining
+      more.hidden = expanded
+      amountRow.hidden = split() || !expanded
+      for (const label of Array.from(choices.children).slice(2)) (label as HTMLElement).hidden = !expanded
+      total.hidden = !expanded
+      departure.hidden = !table.allowDeparture || sum !== remaining || state.problems.size > 0
+      if (departure.hidden) stay.checked = true
+      updateChoice()
+    }
     ackRow.hidden = inferPartial ? !(sum != null && sum > 0 && sum < remaining) : !draft.partial
     if (attempted) {
       // Reconcile dependent local constraints; keep independent server errors intact.
@@ -138,11 +167,21 @@ export function accountingPaymentEditor(options: {
   partial.onchange = () => { draft.partial = partial.checked; draft.amount = accountingDecimal(remaining); amount.value = draft.amount; changed() }
   amount.oninput = () => { draft.amount = amount.value; changed() }
   ack.onchange = () => { draft.acknowledge = ack.checked; options.save(); update() }
-  append(form, methods, amountRow, components)
+  if (table) {
+    form.classList.add('service-payment')
+    for (const [index, label] of ['Наличные','Карта'].entries()) choices.children[index].querySelector('span')!.textContent = label
+  }
+  append(form, methods, table ? more : null, amountRow, components)
   if (inferPartial) append(form, total, ackRow)
   else append(form, add('Частичная оплата', partial, 'partial'), ackRow, total)
+  if (table) {
+    form.append(departure)
+    if (!table.frozen) form.append(el('small', { text: 'При подтверждении состав счёта фиксируется.' }))
+  }
   append(form, error, progress, send,
-    el('p', { className: 'muted', text: 'Запись фактически полученных денег. Без списания, банковской сверки и фискализации.' }))
+    el('p', { className: 'muted', text: table
+      ? 'Запишите только полученные деньги. Без списания, сверки с банком и чека.'
+      : 'Запись фактически полученных денег. Без списания, банковской сверки и фискализации.' }))
   form.onsubmit = event => {
     event.preventDefault(); if (busy) return
     attempted = true

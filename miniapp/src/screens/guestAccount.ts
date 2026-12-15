@@ -206,7 +206,9 @@ function renderVisitOrder(order: GuestVisitOrderDto) {
       })
     )
   })
-  append(card, title, meta, itemList, discountList)
+  append(card, title, meta, order.personalItemsTransferred ? el('p', {
+    className: 'venue-order-sub', text: 'Личный счёт · Позиции перенесены в общий счёт'
+  }) : null, itemList, discountList)
   return card
 }
 

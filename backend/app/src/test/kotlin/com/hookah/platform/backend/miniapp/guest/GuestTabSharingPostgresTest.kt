@@ -181,10 +181,15 @@ class GuestTabSharingPostgresTest {
                     return Json.decodeFromString(request("order/add-batch", Json.encodeToString(body)))
                 }
 
-                preview(address, conflict)
+                val beforeOrder = checked(address)
+                assertEquals(null, beforeOrder.expectedOrderId)
                 preview(address.copy(personalTabId = foreign), forbidden)
+                val otherAddress = Json.encodeToString(address.copy(personalTabId = foreign))
+                val emptyBefore = request("tabs/share-preview", otherAddress, other)
                 val first = send(source, "personal-before-share")
                 val order = first.orderId
+                assertEquals(emptyBefore, request("tabs/share-preview", otherAddress, other))
+                confirm(beforeOrder, conflict)
                 assertTrue(Json.decodeFromString<GuestTabsResponse>(request(tabs)).tabs.single().hasPersonalItems)
                 val neighbor =
                     ds.connection.use { c ->
@@ -197,6 +202,13 @@ class GuestTabSharingPostgresTest {
                         )
                     }
                 preview(address, conflict)
+                ds.connection.use { c ->
+                    c.write("UPDATE order_batches SET status='REJECTED' WHERE id=?", neighbor)
+                }
+                assertEquals(emptyBefore, request("tabs/share-preview", otherAddress, other))
+                ds.connection.use { c ->
+                    c.write("UPDATE order_batches SET status='DELIVERED' WHERE id=?", neighbor)
+                }
                 val separateOther =
                     Json.decodeFromString<GuestTabResponse>(
                         request(
@@ -254,7 +266,10 @@ class GuestTabSharingPostgresTest {
                         Json.decodeFromString<GuestTabResponse>(retries.first()).tab
                     }
                 assertNotEquals(source, shared.id)
-                assertEquals(listOf(shared), Json.decodeFromString<GuestTabsResponse>(request(tabs)).tabs)
+                assertEquals(
+                    listOf(shared.copy(memberCount = 1)),
+                    Json.decodeFromString<GuestTabsResponse>(request(tabs)).tabs,
+                )
                 val exact = "order/active?tableToken=sharing-qr&tableSessionId=$session&tabId="
                 request(exact + source, expected = forbidden)
                 request(exact + shared.id, actor = other, expected = forbidden)
@@ -278,6 +293,13 @@ class GuestTabSharingPostgresTest {
                 assertEquals(order, second.orderId)
                 val merge = address.copy(personalTabId = next.id, sharedTabId = shared.id)
                 val beforeJoin = checked(merge)
+                preview(merge.copy(sharedTabId = null), conflict)
+                preview(merge.copy(sharedTabId = separateOther.id), forbidden)
+                val opened =
+                    request("tabs/shared", Json.encodeToString(CreateSharedTabRequest(session, "0")))
+                assertEquals(shared.id, Json.decodeFromString<GuestTabResponse>(opened).tab.id)
+                val untouched = Json.decodeFromString<ActiveOrderResponse>(request(exact + next.id)).order
+                assertEquals(100L, untouched?.finalPayableTotalMinor)
                 val invite =
                     Json.decodeFromString<CreateTabInviteResponse>(
                         request(
@@ -355,20 +377,36 @@ class GuestTabSharingPostgresTest {
                         order,
                     )
                 }
-                val separate =
-                    Json.decodeFromString<GuestTabResponse>(
-                        request(
-                            "tabs/shared",
-                            Json.encodeToString(CreateSharedTabRequest(session, "0", "independent-bill-001")),
-                        ),
-                    ).tab
-                assertNotEquals(shared.id, separate.id)
+                request(
+                    "tabs/shared",
+                    Json.encodeToString(CreateSharedTabRequest(session, "0", "independent-bill-001")),
+                    expected = conflict,
+                )
                 val third =
                     Json.decodeFromString<GuestTabResponse>(
                         request("tabs/personal", Json.encodeToString(CreatePersonalTabRequest(session, "0"))),
                     ).tab
                 send(third.id, "eligible-for-merge")
                 val review = checked(merge.copy(personalTabId = third.id))
+                // An earlier client could create two active shared bills. Neither is an implicit destination.
+                val duplicate =
+                    ds.connection.use { c ->
+                        val id =
+                            c.insert(
+                                "INSERT INTO tab(venue_id,table_session_id,type,owner_user_id) VALUES (?,?,'SHARED',?)",
+                                venue,
+                                session,
+                                guest,
+                            )
+                        c.write("INSERT INTO tab_member(tab_id,user_id,role) VALUES (?,?,'OWNER')", id, guest)
+                        id
+                    }
+                preview(review.copy(sharedTabId = null), conflict)
+                request("tabs/shared", Json.encodeToString(CreateSharedTabRequest(session, "0")), expected = conflict)
+                val selection = review.copy(sharedTabId = duplicate)
+                val explicit = Json.decodeFromString<GuestTabSharePreview>(preview(selection))
+                assertEquals(100L, explicit.totalMinor)
+                assertEquals(duplicate, explicit.sharedTabId)
                 val accounting = AccountingRepository(ds)
                 val shift = assertNotNull(accounting.state(venue, OWNER).current)
                 val freeze =
@@ -380,15 +418,19 @@ class GuestTabSharingPostgresTest {
                         tabId = shared.id,
                         expectedTabVersion = 0,
                         expectedTabPayableMinor = 480,
+                        expectedTabLines = shift.sales.single().lines.filter { it.tabId == shared.id },
                     )
                 accounting.execute(venue, OWNER, freeze)
                 confirm(review, conflict)
+                preview(review.copy(sharedTabId = null), conflict)
+                request("tabs/shared", Json.encodeToString(CreateSharedTabRequest(session, "0")), expected = conflict)
                 val partial =
                     freeze.copy(
                         requestId = "partial-shared-qr-account",
                         action = "PAY",
                         expectedTabVersion = 1,
                         expectedTabPayableMinor = null,
+                        expectedTabLines = null,
                         paymentMethod = "CASH",
                         amountMinor = 100,
                     )
@@ -475,6 +517,7 @@ class GuestTabSharingPostgresTest {
         val visits = VisitRepository(ds)
         val visit = visits.recordOrderClosedVisits(order).visitIds.single()
         val detail = assertNotNull(visits.getGuestVisitDetail(guest, visit))
+        assertTrue(detail.orders.single().personalItemsTransferred)
         assertEquals(listOf("Originally personal"), detail.orders.single().items.map { it.itemName })
         assertEquals(null, visits.getGuestVisitDetail(1003, visit))
     }

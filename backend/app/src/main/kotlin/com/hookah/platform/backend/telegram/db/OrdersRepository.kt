@@ -24,6 +24,7 @@ import com.hookah.platform.backend.api.SubscriptionBlockedException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
 import com.hookah.platform.backend.miniapp.guest.db.GUEST_TAB_VISIBILITY
+import com.hookah.platform.backend.miniapp.guest.db.SplitBillTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionRepository
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
@@ -32,6 +33,8 @@ import com.hookah.platform.backend.miniapp.venue.accounting.AccountingShiftOpeni
 import com.hookah.platform.backend.miniapp.venue.accounting.isSplitAccount
 import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBill
 import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
+import com.hookah.platform.backend.miniapp.venue.orders.activeSeatingSession
+import com.hookah.platform.backend.miniapp.venue.orders.createStaffTab
 import com.hookah.platform.backend.miniapp.venue.seating.authorizeSeating
 import com.hookah.platform.backend.miniapp.venue.seating.conflict
 import com.hookah.platform.backend.miniapp.venue.seating.insert
@@ -2140,6 +2143,7 @@ class OrdersRepository(
         items: List<OrderBatchItemInput>,
         audit: AuditLogRepository,
         tabId: Long?,
+        openTableBillForSession: Long?,
         stageBatch: (Long, Long) -> Unit,
     ): Pair<Long, Long> {
         if (requestId.length !in 1..64 || requestId.isBlank() ||
@@ -2162,7 +2166,13 @@ class OrdersRepository(
             throw ForbiddenException()
         }
         val itemPayload = Json.encodeToString(items)
-        val fingerprint = sha256(if (tabId == null) itemPayload else "tab:$tabId:$itemPayload")
+        if (tabId != null && openTableBillForSession != null) throw InvalidInputException("Выберите один счёт.")
+        val fingerprint =
+            when {
+                openTableBillForSession != null -> sha256("table:$openTableBillForSession:$itemPayload")
+                tabId != null -> sha256("tab:$tabId:$itemPayload")
+                else -> sha256(itemPayload)
+            }
         val prior =
             connection.rows(
                 """
@@ -2191,6 +2201,14 @@ class OrdersRepository(
             ) { it.longOrNull("table_id") to it.longOrNull("table_session_id") }.singleOrNull()
                 ?: throw NotFoundException()
         val (tableId, sessionId) = location
+        if (openTableBillForSession != null) {
+            if (sessionId != openTableBillForSession ||
+                connection.activeSeatingSession(venueId, visitId) != sessionId
+            ) {
+                conflict("Посадка изменилась. Проверьте стол.")
+            }
+            lockSeatingContext(connection, sessionId)
+        }
         if (tabId != null) {
             if (sessionId == null || tableId == null) throw NotFoundException()
             lockSeatingContext(connection, sessionId)
@@ -2225,6 +2243,28 @@ class OrdersRepository(
         ) {
             conflict("Счёт не связан с текущим заказом посещения.")
         }
+        val bill =
+            if (openTableBillForSession == null) {
+                tabId
+            } else {
+                val tabs =
+                    connection.rows(
+                        "SELECT id FROM tab WHERE venue_id=? AND table_session_id=?",
+                        venueId,
+                        openTableBillForSession,
+                    ) { it.getLong(1) }
+                if (existingOrder != null || tabs.isNotEmpty()) {
+                    conflict("У стола уже есть заказ или счёт. Проверьте состав и выберите счёт.")
+                }
+                connection.createStaffTab(
+                    venueId,
+                    openTableBillForSession,
+                    actor,
+                    visitId,
+                    SplitBillTabRequest("staff:${sha256(requestId)}", "Стол"),
+                    audit,
+                ).id
+            }
         lockGuestOrderMenuSelections(connection, items)
         validateCartMenuSelections(connection, venueId, items)
         val catalogue = loadCheckoutMenuItems(connection, venueId, items.map { it.itemId }.toSet())
@@ -2244,7 +2284,7 @@ class OrdersRepository(
                 AccountingShiftOpening(clock).open(connection, venueId, actor, "DIGITAL_ORDER")
                 insertActiveOrder(connection, venueId, tableId, sessionId, seatingZone(connection, venueId), visitId)
             }
-        connection.requireWritableBill(orderId, tabId)
+        connection.requireWritableBill(orderId, bill)
         val batchId =
             connection.insert(
                 """
@@ -2252,7 +2292,7 @@ class OrdersRepository(
                 VALUES (?, ?, 'STAFF', 'NEW', TRUE)
                 """.trimIndent(),
                 orderId,
-                tabId,
+                bill,
             )
         insertBatchItems(connection, batchId, items, catalogue, options)
         connection.write(
@@ -2273,7 +2313,7 @@ class OrdersRepository(
                 put("venueId", venueId)
                 put("orderId", orderId)
                 put("visitId", visitId)
-                if (tabId != null) put("tabId", tabId)
+                if (bill != null) put("tabId", bill)
             },
         )
         stageBatch(orderId, batchId)

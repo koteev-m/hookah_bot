@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.miniapp.guest.db
 
 import com.hookah.platform.backend.api.AccountingConflictException
+import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.miniapp.venue.seating.insert
 import com.hookah.platform.backend.miniapp.venue.seating.rows
@@ -33,6 +34,66 @@ internal data class SplitBillTabRequest(val id: String, val label: String?) {
             return SplitBillTabRequest(id, normalized)
         }
     }
+}
+
+// The session row also serializes the first creation when there is no tab row to lock yet.
+internal fun Connection.ownActiveSharedTab(
+    venue: Long,
+    session: Long,
+    actor: Long,
+): GuestTabModel? {
+    check(!autoCommit)
+    if (rows(
+            "SELECT id FROM table_sessions WHERE id=? AND venue_id=? FOR UPDATE",
+            session,
+            venue,
+        ) { it.getLong(1) }.isEmpty()
+    ) {
+        throw ForbiddenException()
+    }
+    val matches =
+        rows(
+            """
+            SELECT t.id,t.split_bill_label,$splitBillWritableProjection,
+                   EXISTS (SELECT 1 FROM tab_member m WHERE m.tab_id=t.id AND m.user_id=t.owner_user_id AND m.role='OWNER')
+                       AS has_owner
+            FROM tab t
+            WHERE t.venue_id=? AND t.table_session_id=? AND t.type='SHARED'
+              AND t.owner_user_id=? AND t.status='ACTIVE'
+            ORDER BY t.id FOR UPDATE
+            """.trimIndent(),
+            venue,
+            session,
+            actor,
+        ) {
+            if (!it.getBoolean("has_owner")) throw ForbiddenException()
+            GuestTabModel(
+                it.getLong("id"),
+                venue,
+                session,
+                "SHARED",
+                actor,
+                "ACTIVE",
+                it.getString("split_bill_label"),
+                it.getBoolean("split_bill_writable"),
+            )
+        }
+    if (matches.size > 1) {
+        throw AccountingConflictException("У вас несколько общих счетов. Выберите нужный счёт в приложении.")
+    }
+    return matches.singleOrNull()
+}
+
+internal fun Connection.requireNoOwnSharedTab(
+    venue: Long,
+    session: Long,
+    actor: Long,
+) {
+    val existing = ownActiveSharedTab(venue, session, actor) ?: return
+    if (!existing.canAddItems) {
+        throw AccountingConflictException("Общий счёт уже в расчёте. Обратитесь к сотруднику.")
+    }
+    throw AccountingConflictException("У вас уже есть общий счёт. Проверьте его состав и подтвердите перенос.")
 }
 
 /** Caller takes the venue and physical session locks and checks scope before creation. */
@@ -78,6 +139,7 @@ internal fun Connection.createSplitBillTab(
             )
         }.singleOrNull()
     if (prior != null) return prior
+    if (owner != null) requireNoOwnSharedTab(venueId, sessionId, owner)
 
     val label =
         request.label ?: run {

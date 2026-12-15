@@ -7,6 +7,8 @@ import com.hookah.platform.backend.miniapp.guest.api.CreateTabInviteResponse
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabDto
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabInviteTarget
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabResponse
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabSharePreview
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabShareRequest
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabsResponse
 import com.hookah.platform.backend.miniapp.guest.api.JoinTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.GuestTabsRepository
@@ -150,10 +152,13 @@ class VenueVisitTabsHttpPostgresTest {
                         val two = async { shared("shared-request-0001", label = "Компания А") }
                         one.await().also { assertEquals(it, two.await()) }
                     }
-                val second = shared("shared-request-0002")
                 assertEquals("Компания А", first.label)
-                assertEquals("Общий счёт 2", second.label)
-                assertNotEquals(first.id, second.id)
+                request(
+                    "/api/guest/tabs/shared",
+                    guest,
+                    Json.encodeToString(CreateSharedTabRequest(session, "0", "shared-request-0002")),
+                    HttpStatusCode.Conflict,
+                )
                 assertEquals(first, shared("shared-request-0001", label = "Компания А"))
                 request(
                     "/api/guest/tabs/shared",
@@ -161,7 +166,54 @@ class VenueVisitTabsHttpPostgresTest {
                     Json.encodeToString(CreateSharedTabRequest(session, "0", "shared-request-0001", "Иное")),
                     HttpStatusCode.Conflict,
                 )
-                val other = shared("shared-request-0003", otherGuest)
+                val otherSource =
+                    Json.decodeFromString<GuestTabsResponse>(
+                        request("/api/guest/tabs?table_session_id=$session", otherGuest),
+                    ).tabs.single().id
+                val address = GuestTabShareRequest(session, "0", otherSource)
+                val preview =
+                    Json.decodeFromString<GuestTabSharePreview>(
+                        request("/api/guest/tabs/share-preview", otherGuest, Json.encodeToString(address)),
+                    )
+                assertEquals(null, preview.orderId)
+                assertEquals(0L, preview.totalMinor)
+                val confirmation = Json.encodeToString(address.copy(expectedVersion = preview.version, consent = true))
+
+                suspend fun race(
+                    path: String,
+                    body: String,
+                ): HttpStatusCode =
+                    client.post("/api/guest/tabs/$path") {
+                        bearerAuth(tokens.issueToken(otherGuest).token)
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }.status
+
+                val outcomes =
+                    coroutineScope {
+                        val convert = async { race("share", confirmation) }
+                        val create =
+                            async {
+                                val body = CreateSharedTabRequest(session, "0", "shared-request-0003")
+                                race("shared", Json.encodeToString(body))
+                            }
+                        listOf(convert.await(), create.await())
+                    }
+                assertEquals(listOf(200, 409), outcomes.map { it.value }.sorted())
+                val winner =
+                    if (outcomes.first() == HttpStatusCode.OK) {
+                        Json.decodeFromString<GuestTabResponse>(
+                            request("/api/guest/tabs/share", otherGuest, confirmation),
+                        ).tab
+                    } else {
+                        shared("shared-request-0003", otherGuest)
+                    }
+                val other =
+                    Json.decodeFromString<GuestTabsResponse>(
+                        request("/api/guest/tabs?table_session_id=$session", otherGuest),
+                    ).tabs.single { it.type == "SHARED" }
+                assertEquals(winner.id, other.id)
+                assertNotEquals(first.id, other.id)
                 val invite =
                     Json.decodeFromString<CreateTabInviteResponse>(
                         request(
@@ -196,7 +248,7 @@ class VenueVisitTabsHttpPostgresTest {
                     c.write(
                         "INSERT INTO order_tab_settlement_locks (order_id,tab_id) VALUES (?,?),(?,?)",
                         orderId,
-                        second.id,
+                        other.id,
                         orderId,
                         anonymousId,
                     )
@@ -206,13 +258,14 @@ class VenueVisitTabsHttpPostgresTest {
                         request("/api/guest/tabs?table_session_id=$session", guest),
                     ).tabs
                 assertEquals(
-                    setOf(first.id, second.id, other.id),
+                    setOf(first.id, other.id),
                     visible.filter { it.type == "SHARED" }.map { it.id }.toSet(),
                 )
                 assertEquals(1, visible.count { it.type == "PERSONAL" })
                 assertEquals(false, visible.any { it.id == anonymousId })
                 assertEquals(true, visible.single { it.id == first.id }.canAddItems)
-                assertEquals(false, visible.single { it.id == second.id }.canAddItems)
+                assertEquals(false, visible.single { it.id == other.id }.canAddItems)
+                assertEquals(2, visible.single { it.id == other.id }.memberCount)
                 val frozen = Json.parseToJsonElement(request(staffTabs, STAFF, anonymousRequest)).jsonObject
                 assertEquals("false", frozen.getValue("canAddItems").jsonPrimitive.content)
                 ds.connection.use { c ->

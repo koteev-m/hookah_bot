@@ -1,8 +1,13 @@
 package com.hookah.platform.backend.miniapp.guest.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.miniapp.venue.seating.rows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.sql.Connection
 import java.sql.Date
 import java.sql.SQLException
@@ -74,6 +79,7 @@ data class GuestVisitOrder(
     val totalMinor: Long?,
     val currency: String?,
     val promotionDiscounts: List<GuestVisitPromotionDiscount> = emptyList(),
+    val personalItemsTransferred: Boolean = false,
 )
 
 data class GuestVisitPromotionDiscount(
@@ -377,7 +383,28 @@ class VisitRepository(private val dataSource: DataSource?) {
             try {
                 ds.connection.use { connection ->
                     val visit = loadGuestVisitHeader(connection, userId, visitId) ?: return@use null
-                    val orders = loadGuestVisitOrders(connection, visit, userId)
+                    val transferredOrders =
+                        connection.rows(
+                            """
+                            SELECT a.payload_json FROM audit_log a JOIN tab t ON t.id=a.entity_id
+                            WHERE a.action=? AND a.entity_type='tab' AND a.actor_user_id=?
+                              AND t.venue_id=? AND t.table_session_id=? AND t.type='PERSONAL'
+                              AND t.owner_user_id=a.actor_user_id AND t.status='CLOSED'
+                            """.trimIndent(),
+                            SHARE_ACTION,
+                            userId,
+                            visit.venueId,
+                            visit.tableSessionId,
+                        ) {
+                            val receipt = Json.parseToJsonElement(it.getString(1)).jsonObject
+                            receipt["orderId"]?.jsonPrimitive?.longOrNull?.takeUnless {
+                                receipt["hadItems"]?.jsonPrimitive?.content == "false"
+                            }
+                        }
+                    val orders =
+                        loadGuestVisitOrders(connection, visit, userId).map {
+                            it.copy(personalItemsTransferred = it.orderId in transferredOrders)
+                        }
                     val total = combineOrderTotals(orders)
                     GuestVisitDetail(
                         visitId = visit.id,

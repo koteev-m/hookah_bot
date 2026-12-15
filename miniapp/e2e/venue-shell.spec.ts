@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { OperationalVisit, Seating } from '../src/shared/api/seating'
-import type { OrderQueueItemDto } from '../src/shared/api/venueDtos'
+import type { OrderBatchDto, OrderQueueItemDto } from '../src/shared/api/venueDtos'
 import dashboard from './fixtures/venue-dashboard-http.json' with { type: 'json' }
 
 const tabs = ['Главная', 'Брони', 'Заказы', 'Ещё']
@@ -145,6 +145,14 @@ const nav = (page: Page) => page.getByRole('navigation', { name: 'Основна
 const tab = (page: Page, name: string) => nav(page).getByRole('button', { name, exact: true })
 const audio = (page: Page) => page.getByRole('button', { name: /^События и звук\./ })
 
+function queueBatch(batchId: number, createdAt: string, name: string, comment?: string | null): OrderBatchDto {
+  return {
+    batchId, createdAt, updatedAt: createdAt, comment, status: 'new', source: 'MINIAPP', promotionDiscounts: [],
+    items: [{ batchItemId: batchId + 100, itemId: batchId + 200, name, qty: 1, itemStatus: 'active',
+      currency: 'RUB', lineGrossMinor: 25000, linePayableMinor: 25000, manualDiscountMinor: 0, promoDiscountMinor: 0, isExcluded: false }]
+  }
+}
+
 for (const scenario of [
   { width: 360, height: 800, timezoneId: 'Asia/Yekaterinburg', times: ['09.11.2026, 20:10', '09.11.2026, 04:45'] },
   { width: 390, height: 844, timezoneId: 'America/Los_Angeles', times: ['09.11.2026, 07:10', '08.11.2026, 15:45'] }
@@ -158,6 +166,16 @@ for (const scenario of [
         comment: 'Гости попросили подавать позиции по готовности и оставить место для подарка. ' +
           'КодПожеланияБезПробелов'.repeat(4) }
       const orders = [activeOrder, longOrder]
+      const details = [
+        { order: activeOrder, tableId: activeTable.id, batches: [
+          queueBatch(1, dashboard.attention[0].createdAt, 'Чай'),
+          queueBatch(activeOrder.batchId, activeOrder.createdAt, 'Лимонад')
+        ] },
+        { order: longOrder, tableId: 4, batches: [
+          queueBatch(4, '2026-11-08T23:40:00Z', 'Вода'),
+          queueBatch(longOrder.batchId, longOrder.createdAt, 'Морс', longOrder.comment)
+        ] }
+      ]
       await installFixture(page, { dark: true, orders })
       const opened: number[] = []
       await page.route(url => /^\/api\/venue\/orders\/[12]$/.test(url.pathname), route => {
@@ -165,10 +183,14 @@ for (const scenario of [
         const orderId = Number(url.pathname.split('/').at(-1))
         expect(url.searchParams.get('venueId')).toBe('1')
         opened.push(orderId)
+        const { order, tableId, batches } = details.find(entry => entry.order.orderId === orderId)!
+        const total = batches.reduce((sum, batch) => sum + batch.items[0].linePayableMinor, 0)
         return route.fulfill({ json: { order: {
-          ...orders.find(order => order.orderId === orderId), venueId: 1, batches: [],
-          bill: { currency: 'RUB', grossTotalMinor: 0, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
-            loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 0, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
+          orderId, venueId: 1, tableId, tableNumber: order.tableNumber, tableLabel: order.tableLabel,
+          createdAt: batches[0].createdAt, updatedAt: order.createdAt, status: order.status, supportsBatchActions: true, batches,
+          bill: { currency: 'RUB', grossTotalMinor: total, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
+            loyaltyDiscountTotalMinor: 0, excludedTotalMinor: 0, canceledTotalMinor: 0, rejectedTotalMinor: 0,
+            finalPayableTotalMinor: total, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
         } } })
       })
       await page.goto('?mode=home&entry=venue&venueId=1#/orders')
@@ -198,11 +220,20 @@ for (const scenario of [
         expect(box.y + box.height).toBeLessThanOrEqual((await nav(page).boundingBox())!.y)
         await page.screenshot({ scale: 'css', path: info.outputPath('orders-360-scrolled.png') })
       }
-      for (const order of orders) {
+      for (const { order, tableId, batches } of details) {
         await rowFor(order.orderId).getByRole('button', { name: 'Открыть', exact: true }).click()
-        await expect(page).toHaveURL(new RegExp(`#/order/${order.orderId}$`))
+        await expect(page).toHaveURL(url => url.hash === `#/order/${order.orderId}?batchId=${order.batchId}`)
         await expect(page.getByRole('heading', { name: `Заказ №${order.orderId}`, exact: true })).toBeVisible()
+        await expect(page.locator('.order-batch')).toHaveCount(batches.length)
+        const selected = page.locator('.order-batch[data-highlighted="true"]')
+        await expect(selected).toHaveAttribute('data-batch-id', String(order.batchId))
+        await expect(selected).toContainText('Выбранная отправка')
+        await expect(selected).toBeFocused()
+        await expect(page.getByRole('link', { name: 'Открыть стол и расчёт' })).toHaveAttribute(
+          'href', `#/hall?work=table&tableVenue=1&tableId=${tableId}&focusOrder=${order.orderId}&focusBatch=${order.batchId}`
+        )
         await tab(page, 'Заказы').click()
+        await expect(rowFor(order.orderId)).toBeVisible()
       }
       expect(opened).toEqual([1, 2])
     })
