@@ -16,6 +16,8 @@ data class GuestTabDto(
     val label: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val canAddItems: Boolean = true,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val hasPersonalItems: Boolean = false,
 )
 
 @Serializable
@@ -68,3 +70,36 @@ data class JoinTabRequest(
 
 @Serializable
 data class GuestTabInviteTarget(val inviteId: String, val tabId: Long)
+
+@Serializable
+data class GuestTabShareRequest(
+    val tableSessionId: Long,
+    val expectedVisitGeneration: String,
+    val personalTabId: Long,
+    val sharedTabId: Long? = null,
+    val expectedOrderId: Long? = null,
+    val expectedVersion: String? = null,
+    val consent: Boolean = false,
+)
+
+@Serializable
+data class GuestTabShareLine(
+    val name: String,
+    val qty: Int,
+    val payableMinor: Long,
+    val discountMinor: Long,
+)
+
+@Serializable
+data class GuestTabSharePreview(
+    val orderId: Long,
+    val personalTabId: Long,
+    val sharedTabId: Long?,
+    val sharedLabel: String?,
+    val otherMemberCount: Int,
+    val includesStaffItems: Boolean,
+    val personalItems: List<GuestTabShareLine>,
+    val sharedItems: List<GuestTabShareLine>,
+    val totalMinor: Long,
+    val version: String,
+)

@@ -3,6 +3,7 @@ package com.hookah.platform.backend.miniapp.venue.orders
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.miniapp.guest.db.SplitBillTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.createSplitBillTab
+import com.hookah.platform.backend.miniapp.guest.db.pendingQrWork
 import com.hookah.platform.backend.miniapp.guest.db.splitBillWritableProjection
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.requireUserId
@@ -50,34 +51,28 @@ internal fun Route.venueVisitTabsRoutes(
             seating.transaction { connection ->
                 authorizeSeating(connection, venueId, actor)
                 val sessionId = connection.activeSeatingSession(venueId, visitId)
-                val ordinal = mutableMapOf<String, Int>()
+                connection.staffTabs(venueId, sessionId)
+            }
+        call.respond(VenueVisitTabs(tabs))
+    }
+    get("/table-sessions/{sessionId}/tabs") {
+        val venueId = call.requireVenueId()
+        val actor = call.requireUserId()
+        val sessionId = call.parameters["sessionId"]?.toLongOrNull() ?: throw NotFoundException()
+        val tabs =
+            seating.transaction { connection ->
+                authorizeSeating(connection, venueId, actor)
                 connection.rows(
                     """
-                    SELECT id, type, status, split_bill_label, $splitBillWritableProjection FROM tab t
-                    WHERE venue_id=? AND table_session_id=?
-                      AND (type<>'PERSONAL' OR owner_user_id IS NOT NULL)
-                    ORDER BY id
+                    SELECT s.id FROM table_sessions s JOIN venues v ON v.id=s.venue_id
+                    WHERE s.venue_id=? AND s.id=? AND s.status='ACTIVE' AND s.ended_at IS NULL
+                      AND v.status<>'DELETED' AND (s.expires_at>CURRENT_TIMESTAMP OR ($pendingQrWork))
+                      AND NOT EXISTS (SELECT 1 FROM table_seatings x WHERE x.table_session_id=s.id)
                     """.trimIndent(),
                     venueId,
                     sessionId,
-                ) {
-                    val type = it.getString("type")
-                    val number = (ordinal[type] ?: 0) + 1
-                    ordinal[type] = number
-                    val base =
-                        when (type) {
-                            "ANONYMOUS" -> "Гость"
-                            "SHARED" -> "Общий счёт"
-                            else -> "Личный счёт"
-                        }
-                    VenueVisitTab(
-                        it.getLong("id"),
-                        type,
-                        it.getString("split_bill_label") ?: "$base $number",
-                        it.getString("status"),
-                        it.getString("status") == "ACTIVE" && it.getBoolean("split_bill_writable"),
-                    )
-                }
+                ) { it.getLong(1) }.singleOrNull() ?: throw NotFoundException()
+                connection.staffTabs(venueId, sessionId)
             }
         call.respond(VenueVisitTabs(tabs))
     }
@@ -130,3 +125,37 @@ private fun Connection.activeSeatingSession(
         venueId,
         visitId,
     ) { it.getLong(1) }.singleOrNull() ?: throw NotFoundException()
+
+private fun Connection.staffTabs(
+    venueId: Long,
+    sessionId: Long,
+): List<VenueVisitTab> {
+    val ordinal = mutableMapOf<String, Int>()
+    return rows(
+        """
+        SELECT id, type, status, split_bill_label, $splitBillWritableProjection FROM tab t
+        WHERE venue_id=? AND table_session_id=?
+          AND (type<>'PERSONAL' OR owner_user_id IS NOT NULL)
+        ORDER BY id
+        """.trimIndent(),
+        venueId,
+        sessionId,
+    ) {
+        val type = it.getString("type")
+        val number = (ordinal[type] ?: 0) + 1
+        ordinal[type] = number
+        val base =
+            when (type) {
+                "ANONYMOUS" -> "Гость"
+                "SHARED" -> "Общий счёт"
+                else -> "Личный счёт"
+            }
+        VenueVisitTab(
+            it.getLong("id"),
+            type,
+            it.getString("split_bill_label") ?: "$base $number",
+            it.getString("status"),
+            it.getString("status") == "ACTIVE" && it.getBoolean("split_bill_writable"),
+        )
+    }
+}

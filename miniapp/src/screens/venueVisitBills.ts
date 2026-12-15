@@ -1,4 +1,5 @@
 import { accountingCommand, accountingReport, linePayable, type AccountingCommand, type AccountingReport, type AccountingTabSettlement } from '../shared/api/accounting'
+import { requestApi } from '../shared/api/request'
 import { seatingDeps } from '../shared/api/seating'
 import { venueCreateVisitTab, venueGetOrderDetail, venueGetVisitTabs } from '../shared/api/venueApi'
 import type { OrderDetailDto, VenueVisitTabDto } from '../shared/api/venueDtos'
@@ -11,7 +12,7 @@ import './venueVisitBills.css'
 type AddBill = { requestId: string; label?: string }
 type Pending = { kind: 'create'; body: AddBill } | { kind: 'accounting'; orderId: number; body: AccountingCommand }
 type Options = {
-  backendUrl: string; venueId: number; visitId: number; tableSessionId: number; orderId: number | null; userId: number
+  backendUrl: string; venueId: number; visitId: number | null; tableSessionId: number; orderId: number | null; userId: number
   canReadAccounting: boolean
   activeOrderId: number | null
   addHref: ((tabId: number) => string) | null
@@ -70,7 +71,9 @@ export function renderVenueVisitBills(root: HTMLElement, { backendUrl, venueId, 
     render()
     const signal = controller.signal
     const [tabResult, orderResult] = await Promise.all([
-      venueGetVisitTabs(backendUrl, venueId, visitId, seatingDeps, signal),
+      visitId == null
+        ? requestApi<{ tabs: VenueVisitTabDto[] }>(backendUrl, `/api/venue/table-sessions/${tableSessionId}/tabs?venueId=${venueId}`, { signal }, seatingDeps)
+        : venueGetVisitTabs(backendUrl, venueId, visitId, seatingDeps, signal),
       orderId == null || !canReadAccounting ? null : venueGetOrderDetail(backendUrl, { venueId, orderId }, seatingDeps, signal)
     ])
     if (signal.aborted) return
@@ -99,6 +102,7 @@ export function renderVenueVisitBills(root: HTMLElement, { backendUrl, venueId, 
 
   async function submit(attempt: Pending) {
     if (busy || loading || controller.signal.aborted) return
+    if (attempt.kind === 'create' && visitId == null) return
     if (attempt.kind === 'accounting') {
       // A stored attempt belongs to this venue, visit and session. Replay its original command after navigation.
       const exactReplay = attempt === pending
@@ -119,7 +123,7 @@ export function renderVenueVisitBills(root: HTMLElement, { backendUrl, venueId, 
     error = ''
     render()
     const response = attempt.kind === 'create'
-      ? await venueCreateVisitTab(backendUrl, venueId, visitId, attempt.body, seatingDeps, controller.signal)
+      ? await venueCreateVisitTab(backendUrl, venueId, visitId!, attempt.body, seatingDeps, controller.signal)
       : await accountingCommand(backendUrl, venueId, attempt.body, seatingDeps, controller.signal)
     if (controller.signal.aborted) return
     busy = false
@@ -164,7 +168,7 @@ export function renderVenueVisitBills(root: HTMLElement, { backendUrl, venueId, 
     if (!tabs.length) cards.append(el('p', { className: 'muted', text: 'В этом посещении ещё нет отдельных счетов.' }))
     const add = button('Создать счёт', () => { creating = true; render(); cards.querySelector<HTMLInputElement>('.venue-visit-bill-create input')?.focus() })
     add.disabled = Boolean(pending)
-    controls.prepend(add)
+    if (visitId != null) controls.prepend(add)
     const incident = Boolean(sale?.issue || sale?.sourceWarning || sale?.cancelReason || sale?.disputeReason || sale?.textReconciliation)
     const hasLegacyLines = Boolean(sale?.lines.some(line => line.tabId == null))
     const hasLegacyPayment = Boolean(sale?.payments.some(payment => payment.tabId == null))
@@ -194,7 +198,7 @@ export function renderVenueVisitBills(root: HTMLElement, { backendUrl, venueId, 
         : settled ? 'Расчёт начат' : tab.status !== 'ACTIVE' ? 'Закрыт' : tab.canAddItems ? 'Открыт' : 'Недоступен для отправки' })
       card.append(append(el('div', { className: 'venue-visit-bill-heading' }), label, status))
       const subtotal = settled?.payableMinor ?? sale?.lines.filter(line => line.tabId === tab.tabId).reduce((sum, line) => sum + linePayable(line), 0) ?? (orderId == null ? 0 : null)
-      if (subtotal != null && !incident) {
+      if (subtotal != null && !incident && !hasLegacyPayment && !hasLegacyLines) {
         const balance = el('dl', { className: 'venue-visit-bill-balances' })
         for (const [title, value] of [['Сумма', subtotal], ['Оплачено', settled?.paidMinor ?? 0], ['Остаток', subtotal - (settled?.paidMinor ?? 0)]] as const) {
           balance.append(append(el('div'), el('dt', { text: title }), el('dd', { text: money(value) })))
@@ -217,10 +221,12 @@ export function renderVenueVisitBills(root: HTMLElement, { backendUrl, venueId, 
       }
       if (!pending && canStartCheckout && !settled && tab.canAddItems && subtotal != null) {
         const batches = order?.batches.filter(batch => batch.tabId === tab.tabId) ?? []
-        if (batches.length && batches.every(batch => canFreezeStatus.has(batch.status))) {
+        const charge = sale?.lines.some(line => line.tabId === tab.tabId && line.source === 'SERVICE_CHARGE')
+        const payable = batches.some(batch => batch.status === 'delivered') || charge
+        if (batches.length && payable && batches.every(batch => canFreezeStatus.has(batch.status))) {
           actions.append(button(subtotal ? 'Начать расчёт' : 'Закрыть нулевой счёт', () =>
             send({ action: 'FREEZE_TAB', expectedTabPayableMinor: subtotal }, 0)))
-        } else if (batches.length) {
+        } else if (batches.some(batch => !canFreezeStatus.has(batch.status))) {
           card.append(el('p', { className: 'muted', text: 'Для расчёта завершите выдачу позиций этого счёта.' }))
         }
       }

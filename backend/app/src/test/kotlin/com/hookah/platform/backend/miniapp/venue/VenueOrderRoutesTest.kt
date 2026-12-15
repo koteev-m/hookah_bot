@@ -779,7 +779,7 @@ class VenueOrderRoutesTest {
             val audit = json.decodeFromString(OrderAuditResponse.serializer(), auditResponse.bodyAsText())
             assertTrue(audit.items.isNotEmpty())
             val entry = audit.items.first()
-            assertEquals("STATUS_CHANGE", entry.action)
+            assertEquals("BATCH_STATUS_CHANGE", entry.action)
             assertEquals("new", entry.fromStatus)
             assertEquals("accepted", entry.toStatus)
             assertEquals(1, countAnalyticsEvents(jdbcUrl, "batch_status_changed", venueId))
@@ -884,6 +884,89 @@ class VenueOrderRoutesTest {
             val delivered = json.decodeFromString(OrderStatusResponse.serializer(), deliverResponse.bodyAsText())
             assertEquals("delivered", delivered.status)
             assertTrue(outboxPayloads(jdbcUrl, GUEST_USER_ID).any { it.contains("Ваш заказ доставлен") })
+        }
+
+    @Test
+    fun `batch action uses the original guest and rejects foreign order stale status and ambiguous legacy input`() =
+        testApplication {
+            val jdbc = buildJdbcUrl("addressed-batch")
+            val config = buildConfig(jdbc)
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+            val venue = seedVenueWithRole(jdbc, TELEGRAM_USER_ID, "MANAGER")
+            seedUser(jdbc, GUEST_USER_ID)
+            seedUser(jdbc, GUEST_USER_ID + 1)
+            val table = seedTable(jdbc, venue, 11)
+            val item = seedMenu(jdbc, venue)
+            val order = seedOrder(jdbc, venue, table, "ACTIVE", displayNumber = 11)
+            val other = seedOrder(jdbc, venue, table, "ACTIVE", displayNumber = 12)
+            val first = seedBatch(jdbc, order, "NEW", Instant.now().minusSeconds(60), GUEST_USER_ID)
+            val later = seedBatch(jdbc, order, "NEW", Instant.now(), GUEST_USER_ID + 1)
+            val foreign = seedBatch(jdbc, other, "NEW", Instant.now(), GUEST_USER_ID + 1)
+            for (batch in listOf(first, later, foreign)) seedBatchItem(jdbc, batch, item)
+            val token = issueToken(config)
+
+            suspend fun send(
+                operation: String,
+                body: String,
+                expected: HttpStatusCode,
+            ) {
+                val result =
+                    client.post("/api/venue/orders/$order/$operation?venueId=$venue") {
+                        headers {
+                            append(HttpHeaders.Authorization, "Bearer $token")
+                            append(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        }
+                        setBody(body)
+                    }
+                assertEquals(expected, result.status, result.bodyAsText())
+            }
+
+            fun accept(id: Long) = """{"batchId":$id,"expectedStatus":"new","nextStatus":"accepted"}"""
+
+            send("status", accept(foreign), HttpStatusCode.NotFound)
+            send("status", """{"nextStatus":"accepted"}""", HttpStatusCode.Conflict)
+            send("reject", """{"reasonCode":"OTHER"}""", HttpStatusCode.Conflict)
+            send("status", accept(first), HttpStatusCode.OK)
+            send("status", accept(first), HttpStatusCode.Conflict)
+            send("status", """{"nextStatus":"accepted"}""", HttpStatusCode.Conflict)
+            send(
+                "status",
+                """{"batchId":$first,"expectedStatus":"accepted","nextStatus":"delivered"}""",
+                HttpStatusCode.OK,
+            )
+            assertTrue(outboxPayloads(jdbc, GUEST_USER_ID).any { it.contains("Ваш заказ принят") })
+            assertTrue(outboxPayloads(jdbc, GUEST_USER_ID).any { it.contains("Ваш заказ доставлен") })
+            assertTrue(outboxPayloads(jdbc, GUEST_USER_ID + 1).isEmpty())
+            val close = """{"expectedBatchIds":[$first,$later]}"""
+            send("close", close, HttpStatusCode.Conflict)
+            val refusal = """{"batchId":$later,"expectedStatus":"new","reasonCode":"NO_STOCK"}"""
+            send("reject", refusal, HttpStatusCode.OK)
+            send("reject", refusal, HttpStatusCode.Conflict)
+            send("close", """{"expectedBatchIds":[$first]}""", HttpStatusCode.Conflict)
+            assertEquals(3, countAnalyticsEvents(jdbc, "batch_status_changed", venue))
+            DriverManager.getConnection(jdbc, "sa", "").use { c ->
+                assertEquals("ACTIVE", c.lq("SELECT status FROM orders WHERE id=?", order) { it.getString(1) }.single())
+                val states = c.lq("SELECT status FROM order_batches ORDER BY id") { it.getString(1) }
+                assertEquals(listOf("DELIVERED", "REJECTED", "NEW"), states)
+            }
+            send("close", close, HttpStatusCode.OK)
+
+            val legacy =
+                client.post("/api/venue/orders/$other/reject?venueId=$venue") {
+                    headers {
+                        append(HttpHeaders.Authorization, "Bearer $token")
+                        append(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                    }
+                    setBody("""{"reasonCode":"OTHER"}""")
+                }
+            assertEquals(HttpStatusCode.OK, legacy.status)
+            DriverManager.getConnection(jdbc, "sa", "").use { c ->
+                assertEquals("ACTIVE", c.lq("SELECT status FROM orders WHERE id=?", other) { it.getString(1) }.single())
+                val state = c.lq("SELECT status FROM order_batches WHERE id=?", foreign) { it.getString(1) }.single()
+                assertEquals("REJECTED", state)
+            }
         }
 
     @Test
@@ -1508,11 +1591,11 @@ class VenueOrderRoutesTest {
             val activeBatch = payload.order.batches.first { it.batchId == activeBatchId }
             assertEquals(personalTabId, activeBatch.tabId)
             assertEquals("PERSONAL", activeBatch.tabType)
-            assertEquals("Личный счёт гостя", activeBatch.tabDisplayLabel)
+            assertEquals("Личный счёт 1", activeBatch.tabDisplayLabel)
             val rejectedBatch = payload.order.batches.first { it.batchId == rejectedBatchId }
             assertEquals(sharedTabId, rejectedBatch.tabId)
             assertEquals("SHARED", rejectedBatch.tabType)
-            assertEquals("Общий счёт", rejectedBatch.tabDisplayLabel)
+            assertEquals("Общий счёт 1", rejectedBatch.tabDisplayLabel)
             val bill = payload.order.bill
             assertEquals(180_000, bill.grossTotalMinor)
             assertEquals(11_000, bill.manualDiscountTotalMinor)
@@ -1533,17 +1616,17 @@ class VenueOrderRoutesTest {
             assertEquals("Чай", excludedItem.name)
             assertEquals(30_000, excludedItem.lineGrossMinor)
             assertEquals("Не учитывать", excludedItem.reason)
-            assertEquals("Личный счёт гостя", excludedItem.tabDisplayLabel)
+            assertEquals("Личный счёт 1", excludedItem.tabDisplayLabel)
             val canceledItem = assertNotNull(excludedByStatus["canceled"])
             assertEquals("Лимонад", canceledItem.name)
             assertEquals(40_000, canceledItem.lineGrossMinor)
             assertEquals("Нет в наличии", canceledItem.reason)
-            assertEquals("Личный счёт гостя", canceledItem.tabDisplayLabel)
+            assertEquals("Личный счёт 1", canceledItem.tabDisplayLabel)
             val rejectedItem = assertNotNull(excludedByStatus["rejected_batch"])
             assertEquals("Закуска", rejectedItem.name)
             assertEquals(70_000, rejectedItem.lineGrossMinor)
             assertEquals("Нет позиции", rejectedItem.reason)
-            assertEquals("Общий счёт", rejectedItem.tabDisplayLabel)
+            assertEquals("Общий счёт 1", rejectedItem.tabDisplayLabel)
             val normalItem =
                 activeBatch.items.first { it.itemId == normalItemId }
             assertEquals(110_000, normalItem.priceMinor)

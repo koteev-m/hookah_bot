@@ -16,17 +16,23 @@ internal fun Connection.requireWritableBill(
     if (tabId != null && tabId in frozen || tabId == null && usesSplitBillMode(orderId)) {
         throw AccountingConflictException("Выберите открытый счёт. Состав счёта в расчёте нельзя изменить.")
     }
-    if (tabId != null && isSplitAccount(tabId) &&
+    if (tabId != null && isSplitAccount(tabId)) requireSplittableOrder(orderId)
+}
+
+internal fun Connection.requireSplittableOrder(orderId: Long) {
+    val unresolved =
         rows(
             """
-            SELECT id FROM order_batches WHERE order_id=? AND tab_id IS NULL AND status NOT IN ('REJECTED','CLOSED')
+            SELECT b.id FROM order_batches b WHERE b.order_id=? AND b.status NOT IN ('REJECTED','CLOSED')
+              AND (b.tab_id IS NULL OR (b.source='CHAT' AND NOT EXISTS
+                (SELECT 1 FROM order_batch_items i WHERE i.order_batch_id=b.id)))
             UNION ALL SELECT id FROM order_service_charges WHERE order_id=? AND tab_id IS NULL
             """.trimIndent(),
             orderId,
             orderId,
-        ) { it.getLong(1) }.isNotEmpty()
-    ) {
-        throw AccountingConflictException("Заказ содержит позиции без счёта. Завершите расчёт в прежнем режиме.")
+        ) { it.getLong(1) }
+    if (unresolved.isNotEmpty()) {
+        throw AccountingConflictException("Сейчас нельзя разделить заказ. Обратитесь к сотруднику для сверки.")
     }
 }
 

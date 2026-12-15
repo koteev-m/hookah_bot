@@ -1,6 +1,7 @@
+import { renderCartTabSharing } from './cartTabSharing'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
-import { guestAddBatch, guestCreateSharedTab, guestCreateTabInvite, guestGetTabs, guestInspectTabInvite, guestJoinTab, guestOpenPersonalTab, guestPreviewCart } from '../shared/api/guestApi'
+import { guestAddBatch, guestCreateSharedTab, guestCreateTabInvite, guestGetTabs, guestInspectTabInvite, guestJoinTab, guestOpenPersonalTab, guestPreviewCart, guestPreviewTabShare, guestSharePersonalTab } from '../shared/api/guestApi'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import type {
   CartMenuSelectionIssue,
@@ -10,7 +11,8 @@ import type {
   GiftDecisionDto,
   GiftOfferDto,
   GiftRewardItemDto,
-  GuestTabDto
+  GuestTabDto,
+  GuestTabSharePreview
 } from '../shared/api/guestDtos'
 import {
   addToCart,
@@ -173,7 +175,7 @@ function buildCartDom(root: HTMLDivElement): CartRefs {
   tabMessage.hidden = true
   tabMessage.setAttribute('role', 'status')
   const personalButton = el('button', { className: 'button-secondary', text: 'Открыть личный счёт' }) as HTMLButtonElement
-  const createSharedButton = el('button', { className: 'button-secondary', text: 'Создать общий счёт' }) as HTMLButtonElement
+  const createSharedButton = el('button', { className: 'button-secondary', text: 'Создать отдельный общий счёт' }) as HTMLButtonElement
   const joinRow = el('div', { className: 'cart-join-row' })
   const joinTokenInput = document.createElement('input')
   joinTokenInput.type = 'text'
@@ -550,6 +552,13 @@ export function renderCartScreen(options: CartScreenOptions) {
   let isChatSending = false
   let submitAbort: AbortController | null = null
   let tabActionAbort: AbortController | null = null
+  const shareBox = el('section', { className: 'cart-account-actions cart-tab-share' })
+  shareBox.hidden = true
+  shareBox.style.overflowWrap = 'anywhere'
+  shareBox.setAttribute('aria-label', 'Общий доступ к личному счёту')
+  refs.createSharedButton.before(shareBox)
+  let sharePreview: GuestTabSharePreview | null = null
+  let shareViewKey = ''
   const inviteButton = el('button', { text: 'Получить код приглашения' }) as HTMLButtonElement
   refs.inviteToken.after(inviteButton)
   const retryCheckout = el('button', { text: 'Повторить исходную отправку' }) as HTMLButtonElement
@@ -835,6 +844,25 @@ export function renderCartScreen(options: CartScreenOptions) {
     refs.tabSelector.disabled = tabState.loading || tabState.creatingTab || tabState.joining || !activeTabs.length
     refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || readableTabs.some(tab => tab.type === 'PERSONAL')
     const changingTabs = !!tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining
+    const personal = activeTabs.find(tab =>
+      tab.type === 'PERSONAL' && tab.ownerUserId === currentTelegramUserId && tab.hasPersonalItems)
+    const owned = activeTabs.filter(isOwnerSharedTab)
+    if (!isTableReady() || !currentTelegramUserId || currentTelegramUserId !== getTelegramContext().telegramUserId ||
+        !selectedTab || !personal || (sharePreview?.sharedTabId && !owned.some(tab => tab.id === sharePreview?.sharedTabId))) {
+      sharePreview = null
+    }
+    const busy = changingTabs || !isTableReady() || isSubmitting || isChatSending || !!cartSnapshot.checkout
+    const key = JSON.stringify([selectedTab?.id, readableTabs, sharePreview?.version, busy])
+    if (key !== shareViewKey) {
+      shareViewKey = key
+      renderCartTabSharing(shareBox, {
+        personal, owned, selected: selectedTab, readable: readableTabs, preview: sharePreview, busy,
+        check: target => void handleShare(target),
+        confirm: () => void handleShare(undefined, true),
+        cancel: () => { sharePreview = null; setTabMessage(''); updateSubmitState(true) }
+      })
+    }
+    refs.tabSelector.disabled ||= !!sharePreview
     refs.personalButton.disabled = changingTabs
     refs.createSharedButton.disabled = changingTabs || !isTableReady()
     refs.joinTokenInput.hidden = !isJoinMode
@@ -850,6 +878,9 @@ export function renderCartScreen(options: CartScreenOptions) {
     refs.inviteToken.hidden = !showInvite
     inviteButton.hidden = !(isCurrentSharedOwner && !showInvite)
     inviteButton.disabled = !!inviteRestoreAbort || !isTableReady()
+    if (sharePreview) {
+      refs.createSharedButton.disabled = refs.joinButton.disabled = refs.joinTokenInput.disabled = inviteButton.disabled = true
+    }
   }
 
   const syncDefaultTabSelection = () => {
@@ -1485,7 +1516,9 @@ export function renderCartScreen(options: CartScreenOptions) {
       }
     }
     const storageHint = cartSnapshot.draftStorage !== 'ready' ? 'Восстановите или сохраните корзину перед отправкой.' : null
-    const submitDisabledReason = storageHint ?? (!hasItems
+    const reviewing = sharePreview != null || tabState.creatingTab
+    const reviewHint = sharePreview ? 'Подтвердите изменение счёта или нажмите «Отмена».' : null
+    const submitDisabledReason = reviewHint ?? storageHint ?? (!hasItems
       ? 'Добавьте позиции в корзину.'
       : tableHint ?? (!selectedTab ? 'Выберите счёт для заказа.' : previewDisabledReason))
     refs.disabledReason.textContent = submitDisabledReason ?? ''
@@ -1498,7 +1531,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       checkoutHint.textContent = `Ожидается результат отправки в счёт №${pending.payload.tabId}. Количество — ${qty}. Повтор отправит исходный состав с тем же ключом. Новые правки останутся в корзине.`
     }
     refs.sendButton.disabled =
-      !!pending || !!tabsAbort || !!storageHint ||
+      reviewing || !!pending || !!tabsAbort || !!storageHint ||
       isSubmitting ||
       isChatSending ||
       !hasItems ||
@@ -1509,7 +1542,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       previewTimer !== null ||
       hasUnresolvedMenuSelections ||
       giftDecisionRequired(previewData)
-    refs.chatButton.disabled = !!pending || !!tabsAbort || !!storageHint || isSubmitting || isChatSending || !hasItems || !tableReady || hasUnresolvedMenuSelections || !selectedTab
+    refs.chatButton.disabled = reviewing || !!pending || !!tabsAbort || !!storageHint || isSubmitting || isChatSending || !hasItems || !tableReady || hasUnresolvedMenuSelections || !selectedTab
     updateTabsUi()
   }
 
@@ -1797,7 +1830,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
   const handleSubmit = async (retry = cartSnapshot.checkout) => {
-    if (isSubmitting || !isTableReady() || (!retry && (tabsAbort || expireGift()))) return
+    if (sharePreview || tabState.creatingTab || isSubmitting || !isTableReady() || (!retry && (tabsAbort || expireGift()))) return
     setMessage('')
     setChatMessage('')
     hideSubmitError()
@@ -1976,7 +2009,7 @@ export function renderCartScreen(options: CartScreenOptions) {
   }
 
   const handleChatOrder = () => {
-    if (isSubmitting || isChatSending || tabsAbort) return
+    if (sharePreview || tabState.creatingTab || isSubmitting || isChatSending || tabsAbort) return
     setMessage('')
     setChatMessage('')
     hideSubmitError()
@@ -2016,6 +2049,73 @@ export function renderCartScreen(options: CartScreenOptions) {
     setChatMessage('Откройте чат с ботом вручную.')
   }
 
+  const handleShare = async (target?: GuestTabDto, confirm = false) => {
+    if (tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining || !isTableReady() ||
+        isSubmitting || isChatSending || cartSnapshot.checkout) return
+    const { tableSessionId, visitGeneration } = tableSnapshot
+    const actor = getTelegramContext().telegramUserId
+    const personal = getActiveTabs().find(tab => tab.type === 'PERSONAL' && tab.ownerUserId === actor)
+    if (!actor || actor !== currentTelegramUserId || !personal || !tableSessionId || visitGeneration === undefined) return
+    const pending = sharePreview
+    if (confirm !== !!pending || (pending && pending.personalTabId !== personal.id)) return
+    const sharedTabId = pending ? pending.sharedTabId : target?.id ?? null
+    if (sharedTabId != null && !getActiveTabs().some(tab => tab.id === sharedTabId && isOwnerSharedTab(tab))) return
+    const input = { tableSessionId, expectedVisitGeneration: visitGeneration, personalTabId: personal.id, sharedTabId }
+    const controller = new AbortController()
+    tabActionAbort = controller
+    tabState.creatingTab = true
+    setTabMessage('')
+    updateSubmitState(true)
+    const deps = buildApiDeps(isDebug)
+    const result = pending
+      ? await guestSharePersonalTab(backendUrl, {
+        ...input, expectedOrderId: pending.orderId, expectedVersion: pending.version, consent: true
+      }, deps, controller.signal)
+      : await guestPreviewTabShare(backendUrl, input, deps, controller.signal)
+    if (disposed || controller.signal.aborted || tabActionAbort !== controller) return
+    tabActionAbort = null
+    tabState.creatingTab = false
+    if (actor !== getTelegramContext().telegramUserId || tableSnapshot.tableSessionId !== tableSessionId ||
+        tableSnapshot.visitGeneration !== visitGeneration || !isTableReady()) {
+      sharePreview = null
+      updateSubmitState()
+      return
+    }
+    if (!result.ok) {
+      const { status, message, code } = result.error
+      if (pending && (!status || status >= 500)) {
+        setTabMessage('Результат не получен. Повторите подтверждение, чтобы проверить тот же перенос.', 'error')
+      } else {
+        sharePreview = null
+        if (status === 403 || status === 409 || status === 404) await reloadTabs()
+        if (disposed || tableSnapshot.tableSessionId !== tableSessionId ||
+            tableSnapshot.visitGeneration !== visitGeneration || actor !== getTelegramContext().telegramUserId) return
+        setTabMessage(code === 'ACCOUNTING_CONFLICT' && message ? message :
+          'Не удалось проверить счета. Обновите визит и повторите.', 'error')
+      }
+    } else if (!pending && 'version' in result.data && result.data.personalTabId === personal.id &&
+        (result.data.sharedTabId ?? null) === sharedTabId && result.data.version && result.data.orderId > 0) {
+      sharePreview = result.data
+    } else if (pending && 'tab' in result.data && isOwnerSharedTab(result.data.tab) &&
+        result.data.tab.tableSessionId === tableSessionId && Number.isSafeInteger(result.data.tab.id) &&
+        result.data.tab.id > 0 && result.data.tab.id !== personal.id &&
+        (!sharedTabId || result.data.tab.id === sharedTabId)) {
+      const shared = result.data.tab
+      sharePreview = null
+      tabState.tabs = [...tabState.tabs.filter(tab => tab.id !== personal.id && tab.id !== shared.id), shared]
+      setSelectedTabId(shared.id)
+      setSharedInvite(null)
+      setTabMessage(sharedTabId ? 'Счета объединены. Для заказа выбран общий счёт.' :
+        'Счёт стал общим. Чтобы добавить участников, получите код приглашения.', 'success')
+    } else {
+      sharePreview = null
+      await reloadTabs()
+      setTabMessage('Не удалось подтвердить результат. Проверьте выбранный счёт.', 'error')
+    }
+    updateSubmitState()
+    if (sharePreview) shareBox.querySelector('h3')?.focus()
+  }
+
   const handleCreateTab = async (personal = false) => {
     if (tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining) return
     if (!tableSnapshot.tableSessionId) {
@@ -2038,17 +2138,10 @@ export function renderCartScreen(options: CartScreenOptions) {
       tableSnapshot.tableSessionId === sessionId && tableSnapshot.visitGeneration === generation &&
       currentTelegramUserId === getTelegramContext().telegramUserId
     const createShared = async () => {
-      const attempt = readGuestSharedCreation(sessionId) ?? generateIdempotencyKey()
-      rememberGuestSharedCreation(sessionId, attempt)
-      if (attempt !== 'legacy') {
-        const result = await guestCreateSharedTab(backendUrl, { ...participation, requestId: attempt }, deps, controller.signal)
-        // Explicit keyed creation requires a physical seating. The previous QR flow can still open one shared bill.
-        if (result.ok || result.error.status !== 404 || result.error.code !== ApiErrorCodes.NOT_FOUND || !isCurrent()) {
-          return result
-        }
-        rememberGuestSharedCreation(sessionId, 'legacy')
-      }
-      return guestCreateSharedTab(backendUrl, participation, deps, controller.signal)
+      const prior = readGuestSharedCreation(sessionId)
+      const requestId = prior && prior !== 'legacy' ? prior : generateIdempotencyKey()
+      rememberGuestSharedCreation(sessionId, requestId)
+      return guestCreateSharedTab(backendUrl, { ...participation, requestId }, deps, controller.signal)
     }
     const result = personal
       ? await guestOpenPersonalTab(backendUrl, participation, deps, controller.signal)
@@ -2341,6 +2434,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       setCartGiftDecision(null)
     }
     if (snapshot.tableSessionId !== previousTableSessionId || generationChanged) {
+      sharePreview = null
       tabActionAbort?.abort()
       tabActionAbort = null
       inviteRestoreAbort?.abort()

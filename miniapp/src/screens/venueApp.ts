@@ -1019,9 +1019,9 @@ export function mountVenueApp(options: VenueAppOptions) {
 
   const orderBackTarget = (route: Route): { hash: string; label?: string } => {
     const venueId = selectedVenueId
+    const table = tableBackTarget(route)
+    if (table) return table
     if (venueId != null && route.hallVenue === venueId && route.hallVisit && canAccessRoute('hall')) {
-      const table = tableBackTarget(route)
-      if (table) return table
       const back = new URLSearchParams({
         visitId: String(route.hallVisit), bookingVenue: String(venueId),
         view: route.hallView ?? 'list', scroll: String(route.hallScroll ?? 0)
@@ -1045,7 +1045,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     const sale = query.get('sale')
     const orderId = sale?.startsWith('order:') ? parsePositiveInt(sale.slice(6)) : null
     if (venueId == null || !orderId || query.get('av') !== String(venueId) ||
-      query.get('hallVenue') !== String(venueId) || !parsePositiveInt(query.get('hallVisitId')) ||
+      query.get('hallVenue') !== String(venueId) || (!parsePositiveInt(query.get('hallVisitId')) && !parsePositiveInt(query.get('hallTableId'))) ||
       !canAccessRoute('order') || !canAccessRoute('hall')) return null
     if (query.has('view')) {
       const back = new URLSearchParams(query)
@@ -1196,6 +1196,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         })
       case 'order':
         return renderVenueOrderDetailScreen({
+          onProcessed: () => eventMonitor?.refreshAfterChange(),
           root: screenRoot,
           backendUrl,
           isDebug,

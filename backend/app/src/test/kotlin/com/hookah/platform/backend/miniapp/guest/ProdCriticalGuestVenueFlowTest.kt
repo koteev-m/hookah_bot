@@ -103,7 +103,10 @@ class ProdCriticalGuestVenueFlowTest {
                 client.post("/api/venue/orders/${addBatchPayload.orderId}/status?venueId=$venueId") {
                     contentType(ContentType.Application.Json)
                     headers { append(HttpHeaders.Authorization, "Bearer $token") }
-                    setBody("""{"nextStatus":"accepted"}""")
+                    setBody(
+                        """{"batchId":${addBatchPayload.batchId},"expectedTabId":$personalTabId,
+                            "expectedStatus":"new","nextStatus":"accepted"}""",
+                    )
                 }
             assertEquals(HttpStatusCode.OK, statusResponse.status)
 

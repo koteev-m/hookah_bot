@@ -1843,6 +1843,7 @@ open class GuestTableResolveAvailabilityTest {
                             tableId = 201,
                             partySize = 1,
                             reconcileLegacySession = true,
+                            expectedSessionId = 301,
                         ),
                     )
                 val seated = snapshot(connection)
@@ -2779,6 +2780,7 @@ class GuestTableResolveAvailabilityPostgresTest : GuestTableResolveAvailabilityT
                             tableId = 201,
                             partySize = 1,
                             reconcileLegacySession = true,
+                            expectedSessionId = 301,
                         ),
                     )
                 connection.createStatement().use {

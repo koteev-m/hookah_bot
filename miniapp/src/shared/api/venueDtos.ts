@@ -1179,6 +1179,9 @@ export type OrderBatchDto = {
 
 export type OrderDetailDto = {
   orderId: number
+  timezone?: string | null
+  hasUnsettledSplitBill?: boolean
+  supportsBatchActions?: boolean
   displayNumber?: number | null
   displayDate?: string | null
   venueId: number
@@ -1219,16 +1222,23 @@ export type OrderDetailResponse = {
 }
 
 export type OrderStatusRequest = {
-  nextStatus: 'new' | 'accepted' | 'cooking' | 'delivering' | 'delivered' | 'closed'
+  batchId: number
+  expectedTabId: number | null
+  expectedStatus: OrderBatchDto['status']
+  nextStatus: 'accepted' | 'delivered'
 }
 
 export type OrderStatusResponse = {
   orderId: number
-  status: 'new' | 'accepted' | 'cooking' | 'delivering' | 'delivered' | 'closed'
+  batchId?: number | null
+  status: OrderBatchDto['status'] | 'rejected'
   updatedAt: string
 }
 
 export type OrderRejectRequest = {
+  batchId: number
+  expectedTabId: number | null
+  expectedStatus: 'new'
   reasonCode: string
   reasonText?: string
 }

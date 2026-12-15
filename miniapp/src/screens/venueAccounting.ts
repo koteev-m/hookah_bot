@@ -175,7 +175,7 @@ export function renderVenueAccountingScreen(options: Options) {
     const q = new URLSearchParams({ av: String(venueId), ...(report ? { shift: String(report.shiftId) } : {}), filter: salesFilter, list: listMode, ...params })
     const currentSale = query.get('sale')
     if (currentSale && q.get('sale') === currentSale && q.get('shift') === query.get('shift') &&
-      query.get('hallVenue') === String(venueId) && query.has('hallVisitId')) {
+      query.get('hallVenue') === String(venueId) && (query.has('hallVisitId') || query.has('hallTableId'))) {
       for (const key of hallOrderContextKeys) {
         const value = query.get(key)
         if (value) q.set(key, value)
@@ -412,7 +412,7 @@ export function renderVenueAccountingScreen(options: Options) {
   const detail = (sale: AccountingSale) => {
     const box = el('section', { className: 'card accounting-settlement' })
     const contextLabel = access.venueName?.trim() || `Заведение №${venueId}`
-    if (sale.orderId && query.get('hallVenue') === String(venueId) && query.get('hallVisitId')) {
+    if (sale.orderId && query.get('hallVenue') === String(venueId) && (query.get('hallVisitId') || query.get('hallTableId'))) {
       const context = new URLSearchParams()
       for (const key of hallOrderContextKeys) {
         const value = query.get(key)

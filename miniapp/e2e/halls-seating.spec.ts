@@ -878,10 +878,32 @@ test('hall conflict draft survives real Venue router Telegram BackButton and rel
   expect(posts).toBe(1)
 })
 
+test('booking SEAT never reuses consent for a different QR session at the same table', async ({ page }) => {
+  const state = structuredClone(wire.booked) as HallState
+  const tableId = state.bookings[0].tableId!
+  state.tables.find(table => table.id === tableId)!.state = 'RECONCILE'
+  const session = { tableId, sessionId: 777, active: true, activeOrderIds: [], closedOrderIds: [], activeCallIds: [] }
+  state.unseatedWork = [session]
+  await api(page, state)
+  await mount(page, 'bookings')
+  await page.getByRole('button', { name: 'Посадить по брони', exact: true }).click()
+  const checkbox = page.getByLabel('Лично сверил компанию', { exact: false })
+  await checkbox.check()
+  const seat = page.getByRole('button', { name: 'Подтвердить посадку', exact: true })
+  await expect(seat).toBeEnabled()
+  session.sessionId = 778
+  await mount(page, 'bookings')
+  await expect(checkbox).not.toBeChecked()
+  await expect(seat).toBeDisabled()
+  await expect(page.getByText('Сверьте компанию перед посадкой.')).toBeVisible()
+})
+
 for (const source of ['STAFF', 'GUEST'] as const) test(`stale ${source} booking SEAT preserves draft and requires explicit revision confirmation`, async ({ page }) => {
   const state = structuredClone(wire.booked) as HallState
   state.bookings[0].source = source
   const assignedTable = state.bookings[0].tableId!
+  state.tables.find(table => table.id === assignedTable)!.state = 'RECONCILE'
+  state.unseatedWork = [{ tableId: assignedTable, sessionId: 777, active: true, activeOrderIds: [], closedOrderIds: [], activeCallIds: [] }]
   const sent: SeatingCommand[] = []
   const second = await page.context().newPage()
   for (const client of [page, second]) {
@@ -917,7 +939,7 @@ for (const source of ['STAFF', 'GUEST'] as const) test(`stale ${source} booking 
   await expect(second.getByRole('button', { name: 'Проверил изменения, продолжить' })).toBeVisible()
   await expect(second.getByRole('button', { name: 'Подтвердить посадку' })).toBeDisabled()
   expect(state.bookings[0]).toMatchObject({ status: 'CONFIRMED', tableId: assignedTable, revision, agreedEndAt: '2030-01-07T20:00:00.000Z' })
-  expect(sent[1]).toMatchObject({ action: 'SEAT', tableId: assignedTable, reconcileLegacySession: true, revision: revision - 1 })
+  expect(sent[1]).toMatchObject({ action: 'SEAT', tableId: assignedTable, expectedSessionId: 777, reconcileLegacySession: true, revision: revision - 1 })
   await mount(second, 'bookings')
   await expect(second.getByLabel('Количество гостей')).toHaveValue('2')
   await expect(second.getByLabel('Стол для гостей')).toHaveValue(String(assignedTable))
@@ -928,7 +950,7 @@ for (const source of ['STAFF', 'GUEST'] as const) test(`stale ${source} booking 
   expect(sent).toHaveLength(2)
   await second.getByRole('button', { name: 'Подтвердить посадку' }).click()
   await expect(second.getByText('Сохранено.', { exact: true })).toBeVisible()
-  expect(sent[2]).toMatchObject({ action: 'SEAT', bookingId: state.bookings[0].id, revision, tableId: assignedTable, reconcileLegacySession: true })
+  expect(sent[2]).toMatchObject({ action: 'SEAT', bookingId: state.bookings[0].id, revision, tableId: assignedTable, expectedSessionId: 777, reconcileLegacySession: true })
   expect(sent[2].partySize).toBeUndefined()
   expect(sent[2].localEnd).toBeUndefined()
   expect(sent[2].requestId).not.toBe(sent[1].requestId)
@@ -1042,9 +1064,10 @@ test('closing the visit order opens its exact accounting sale with the Hall cont
   let status = 'delivered'
   await page.route('**/api/venue/orders/71?venueId=1', route => route.fulfill({
     json: { order: {
-      orderId: 71, accountingShiftId: 11, venueId: 1, tableId: null,
+      supportsBatchActions: true, orderId: 71, accountingShiftId: 11, venueId: 1, tableId: null,
       tableLabel: 'Без стола', status, createdAt: '2030-01-07T15:00:00Z', updatedAt: '2030-01-07T15:00:00Z',
-      batches: [], bill: {
+      batches: [{ batchId: 9, status: 'delivered', source: 'STAFF', createdAt: '2030-01-07T15:00:00Z',
+        items: [], promotionDiscounts: [] }], bill: {
         currency: 'RUB', grossTotalMinor: 10000, manualDiscountTotalMinor: 0, promoDiscounts: [],
         promoDiscountTotalMinor: 0, loyaltyDiscounts: [], loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 10000
       }
@@ -1068,7 +1091,7 @@ test('closing the visit order opens its exact accounting sale with the Hall cont
   await expect(page.getByRole('heading', { name: 'Заказ №71' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Открыть расчёт в смене' })).toHaveCount(0)
   page.once('dialog', dialog => void dialog.accept())
-  await page.getByRole('button', { name: 'Закрыть счёт' }).click()
+  await page.getByRole('button', { name: 'Завершить весь заказ' }).click()
   const settlement = page.getByRole('link', { name: 'Открыть расчёт в смене' })
   await expect(settlement).toBeInViewport()
   const href = await settlement.getAttribute('href')

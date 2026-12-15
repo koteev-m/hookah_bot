@@ -1,0 +1,40 @@
+.venue-work-table-card .venue-table-service,
+.venue-work-table-card .venue-table-party[open] {
+  display: grid;
+  gap: .65rem;
+  min-width: 0;
+}
+
+.venue-table-party summary { padding: .65rem 0; cursor: pointer; }
+.venue-table-party > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.venue-table-party input { min-width: 0; }
+.venue-work-table-card .venue-table-submission {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .25rem .5rem;
+  padding: .7rem 0;
+  color: var(--app-text);
+  border-bottom: 1px solid currentColor;
+  border-color: color-mix(in srgb, currentColor 16%, transparent);
+  margin-bottom: .6rem;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.venue-table-submission > * { grid-column: 1; }
+.venue-table-submission > span { font-size: .88rem; color: var(--app-muted); }
+.venue-table-submission::after { content: '›'; grid-column: 2; grid-row: 1 / 3; align-self: center; font-size: 1.4rem; color: var(--app-accent); }
+.venue-table-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; }
+.venue-table-toolbar > .status, .venue-table-toolbar > .hall-conflict { order: 1; width: 100%; font: inherit; }
+.venue-table-toolbar > :empty { display: none; }
+.venue-table-toolbar > a, .venue-table-service > a, .venue-work-table-card > a, .venue-work-order-summary > a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding-inline: .6rem;
+  text-decoration: none;
+}
+.venue-table-service > .venue-work-order-summary { margin: 0; }
+.venue-work-table-card .venue-table-submission strong { font-size: .925rem; text-wrap: balance; }
+.venue-work-table-card .venue-table-submission span:first-child { font-size: .8rem; }
+.venue-table-party summary { font-weight: 600; color: var(--app-accent); }

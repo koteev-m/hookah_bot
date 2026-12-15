@@ -2,7 +2,6 @@ package com.hookah.platform.backend.miniapp.guest.db
 
 import com.hookah.platform.backend.api.AccountingConflictException
 import com.hookah.platform.backend.api.InvalidInputException
-import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.miniapp.venue.seating.insert
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.write
@@ -34,26 +33,6 @@ internal data class SplitBillTabRequest(val id: String, val label: String?) {
             return SplitBillTabRequest(id, normalized)
         }
     }
-}
-
-internal fun Connection.requireSeatedBillSession(
-    venueId: Long,
-    sessionId: Long,
-) {
-    val seated =
-        rows(
-            """
-            SELECT v.id FROM table_seatings s
-            JOIN visits v ON v.id=s.visit_id AND v.venue_id=s.venue_id
-            JOIN table_sessions ts ON ts.id=s.table_session_id AND ts.venue_id=s.venue_id AND ts.table_id=s.table_id
-            WHERE s.venue_id=? AND s.table_session_id=? AND s.released_at IS NULL
-              AND v.operational_ended_at IS NULL AND ts.status='ACTIVE' AND ts.ended_at IS NULL
-              AND ts.expires_at > CURRENT_TIMESTAMP
-            """.trimIndent(),
-            venueId,
-            sessionId,
-        ) { it.getLong(1) }.singleOrNull()
-    if (seated == null) throw NotFoundException()
 }
 
 /** Caller takes the venue and physical session locks and checks scope before creation. */

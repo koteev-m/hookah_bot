@@ -95,6 +95,16 @@ data class OperationalVisit(
 )
 
 @Serializable
+data class TableWork(
+    val tableId: Long,
+    val sessionId: Long?,
+    val active: Boolean,
+    val activeOrderIds: List<Long>,
+    val closedOrderIds: List<Long>,
+    val activeCallIds: List<Long>,
+)
+
+@Serializable
 data class HallState(
     val venueId: Long,
     val timezone: String,
@@ -105,6 +115,7 @@ data class HallState(
     val unresolvedBookings: Int,
     val imageUploadAvailable: Boolean = false,
     val visits: List<OperationalVisit> = emptyList(),
+    val unseatedWork: List<TableWork> = emptyList(),
 )
 
 @Serializable
@@ -129,6 +140,10 @@ data class SeatingCommand(
     val bookingId: Long? = null,
     val shorterVisitAcknowledged: Boolean = false,
     val reconcileLegacySession: Boolean = false,
+    // Preserve fingerprints of previously accepted hall commands.
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val expectedSessionId: Long? = null,
     val planId: String? = null,
     val confirmPlanReplacement: Boolean = false,
 )

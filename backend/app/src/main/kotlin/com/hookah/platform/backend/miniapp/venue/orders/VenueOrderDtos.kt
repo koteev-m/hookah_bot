@@ -52,6 +52,9 @@ data class OrderDetailDto(
     val createdAt: String,
     val updatedAt: String,
     val bill: OrderBillDto,
+    val supportsBatchActions: Boolean,
+    val timezone: String? = null,
+    val hasUnsettledSplitBill: Boolean = false,
     val batches: List<OrderBatchDto>,
     val pendingShiftExtension: OrderPendingShiftExtensionDto? = null,
     val loyaltyRewards: List<OrderLoyaltyReward> = emptyList(),
@@ -188,17 +191,27 @@ data class OrderBillExcludedItemDto(
 @Serializable
 data class OrderStatusRequest(
     val nextStatus: String,
+    val batchId: Long? = null,
+    val expectedStatus: String? = null,
+    val expectedTabId: Long? = null,
 )
+
+@Serializable
+data class OrderCloseRequest(val expectedBatchIds: List<Long>? = null)
 
 @Serializable
 data class OrderStatusResponse(
     val orderId: Long,
     val status: String,
     val updatedAt: String,
+    val batchId: Long? = null,
 )
 
 @Serializable
 data class OrderRejectRequest(
+    val batchId: Long? = null,
+    val expectedStatus: String? = null,
+    val expectedTabId: Long? = null,
     val reasonCode: String,
     val reasonText: String? = null,
 )
