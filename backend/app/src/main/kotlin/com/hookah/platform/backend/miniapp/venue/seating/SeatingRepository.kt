@@ -7,6 +7,7 @@ import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
 import com.hookah.platform.backend.miniapp.guest.db.pendingQrWork
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -154,20 +155,16 @@ class SeatingRepository(
                         venue,
                         session,
                     ) { it.getLong(1) to it.getString(2) }
-                val calls =
-                    c.rows(
-                        "SELECT id FROM staff_calls WHERE venue_id=? AND table_session_id=? " +
-                            "AND status IN ('NEW','ACK') ORDER BY id",
-                        venue,
-                        session,
-                    ) { it.getLong(1) }
+                val activeOrders = orders.filter { it.second == "ACTIVE" }.map { it.first }
+                val calls = activeCalls(c, venue, session, activeOrders.singleOrNull())
                 TableWork(
                     table,
                     session,
                     rs.getString("status") == "ACTIVE" && rs.getObject("ended_at") == null,
-                    orders.filter { it.second == "ACTIVE" }.map { it.first },
+                    activeOrders,
                     orders.filter { it.second == "CLOSED" }.map { it.first },
-                    calls,
+                    activeCallIds = calls.map { it.first },
+                    billCallIds = calls.filter { it.second }.map { it.first },
                 )
             }
         val standalone =
@@ -178,6 +175,22 @@ class SeatingRepository(
             ) { TableWork(it.getLong(2), null, false, listOf(it.getLong(1)), emptyList(), emptyList()) }
         return sessions + standalone
     }
+
+    private fun activeCalls(
+        c: Connection,
+        venue: Long,
+        session: Long,
+        order: Long?,
+    ): List<Pair<Long, Boolean>> =
+        c.rows(
+            "SELECT id, reason, order_id FROM staff_calls WHERE venue_id=? AND table_session_id=? " +
+                "AND status IN ('NEW','ACK') ORDER BY id",
+            venue,
+            session,
+        ) {
+            val bill = order != null && it.getString("reason") == "BILL" && it.longOrNull("order_id") == order
+            it.getLong("id") to bill
+        }
 
     private fun operationalVisits(
         c: Connection,
@@ -203,21 +216,15 @@ class SeatingRepository(
         ) { rs ->
             val id = rs.getLong("id")
             val seat = seats[id]
+            val order = rs.longOrNull("order_id")
+            val calls = seat?.let { activeCalls(c, venue, it.tableSessionId, order) }.orEmpty()
             OperationalVisit(
                 id, rs.longOrNull("booking_id"), rs.intOrNull("display_number"), rs.getString("guest_name"),
                 seat?.partySize ?: rs.intOrNull("party_size"), rs.instant("arrived_at")!!.toString(),
-                rs.longOrNull("table_id"), seat, rs.longOrNull("order_id"),
-                if (seat == null) {
-                    emptyList()
-                } else {
-                    c.rows(
-                        "SELECT id FROM staff_calls WHERE venue_id=? AND table_session_id=? " +
-                            "AND status IN ('NEW','ACK') ORDER BY id",
-                        venue,
-                        seat.tableSessionId,
-                    ) { it.getLong(1) }
-                },
+                rs.longOrNull("table_id"), seat, order,
+                activeCallIds = calls.map { it.first },
                 latestClosedOrderId = rs.longOrNull("closed_order_id"),
+                billCallIds = calls.filter { it.second }.map { it.first },
             )
         }
 
@@ -1439,7 +1446,7 @@ class SeatingRepository(
             conflict("Посещение уже завершено или отмечена посадка. Обновите стол.")
         }
         lockSeatingContext(c, session)
-        finishSession(c, venue, session)
+        finishSession(c, venue, session, cmd.expectedSessionId)
         return SeatingResult(session)
     }
 
@@ -1447,7 +1454,11 @@ class SeatingRepository(
         c: Connection,
         venue: Long,
         session: Long,
+        expectedSessionId: Long?,
     ) {
+        if (expectedSessionId != null && session != expectedSessionId) {
+            conflict("Посещение изменилось. Откройте стол заново.")
+        }
         val orders =
             c.rows(
                 "SELECT status FROM orders WHERE table_session_id = ? ORDER BY id FOR UPDATE",
@@ -1464,6 +1475,7 @@ class SeatingRepository(
                     "является оплатой и не списывает долг.",
             )
         }
+        if (expectedSessionId != null) AccountingRepository(dataSource).requireServiceSettled(c, venue, session)
         val hasSplitDebt =
             c.rows(
                 """
@@ -1504,7 +1516,7 @@ class SeatingRepository(
         val seat = requireSeating(c, venue, cmd)
         lockTables(c, venue, listOf(seat.tableId))
         lockSeatingContext(c, seat.tableSessionId)
-        finishSession(c, venue, seat.tableSessionId)
+        finishSession(c, venue, seat.tableSessionId, cmd.expectedSessionId)
         val now = clock.instant()
         c.write("UPDATE table_seatings SET released_at = ?, revision = revision + 1 WHERE id = ?", now, seat.id)
         c.write(

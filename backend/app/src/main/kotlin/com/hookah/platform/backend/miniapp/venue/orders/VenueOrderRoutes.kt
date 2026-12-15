@@ -52,6 +52,7 @@ private data class StaffOrderSubmission(
     val requestId: String,
     val items: List<OrderBatchItemInput>,
     val tabId: Long? = null,
+    val openTableBillForSession: Long? = null,
 )
 
 @Serializable
@@ -87,6 +88,7 @@ fun Route.venueOrderRoutes(
                             payload.items,
                             auditLogRepository,
                             payload.tabId,
+                            payload.openTableBillForSession,
                         ) { order, batch ->
                             checkoutNotifications?.stageStaff(connection, venueId, order, batch, liveCard = true)
                         }
@@ -341,13 +343,13 @@ fun Route.venueOrderRoutes(
                     if (status?.batchId != null || status?.expectedStatus != null || status?.expectedTabId != null) {
                         throw InvalidInputException("Завершение относится ко всему заказу.")
                     }
-                    val expected =
+                    val close =
                         if (action == "close" && request.headers[HttpHeaders.ContentType] != null) {
-                            receive<OrderCloseRequest>().expectedBatchIds
+                            receive<OrderCloseRequest>()
                         } else {
                             null
                         }
-                    val ids = expected ?: listOf(detail.onlyBatch().batchId)
+                    val ids = close?.expectedBatchIds ?: listOf(detail.onlyBatch().batchId)
                     if (ids.isEmpty() || ids.size != ids.toSet().size || ids.any { it <= 0 }) {
                         throw InvalidInputException("Проверьте список отправок заказа.")
                     }
@@ -358,13 +360,14 @@ fun Route.venueOrderRoutes(
                             OrderWorkflowStatus.CLOSED,
                             actor,
                             expectedBatchIds = ids.toSet(),
+                            expectedSessionId = close?.expectedSessionId,
                         ) ?: throw NotFoundException()
                     if (!result.applied) {
                         throw OrderBatchConflictException(
                             "Заказ не завершён. Обновите его, проверьте выдачу и расчёт по всем счетам.",
                         )
                     }
-                    resolveActiveStaffCallsForClosedOrder(
+                    completeBillRequestsForClosedOrder(
                         staffCallRepository,
                         auditLogRepository,
                         venueId,
@@ -921,7 +924,7 @@ private fun OrderBillSelectedOptionSnapshot.toDto(): OrderItemSelectedOptionDto 
         priceDeltaMinor = priceDeltaMinor,
     )
 
-private suspend fun resolveActiveStaffCallsForClosedOrder(
+private suspend fun completeBillRequestsForClosedOrder(
     staffCallRepository: StaffCallRepository?,
     auditLogRepository: AuditLogRepository?,
     venueId: Long,
@@ -931,13 +934,13 @@ private suspend fun resolveActiveStaffCallsForClosedOrder(
     val repository = staffCallRepository ?: return
     val completed =
         runCatching {
-            repository.resolveActiveCallsForClosedOrder(
+            repository.completeActiveBillRequestsForOrder(
                 venueId = venueId,
                 orderId = orderId,
             )
         }.onFailure { error ->
             venueOrderRoutesLogger.warn(
-                "Failed to resolve staff calls for closed order venue_id={} order_id={}: {}",
+                "Failed to complete bill requests for closed order venue_id={} order_id={}: {}",
                 venueId,
                 orderId,
                 sanitizeTelegramForLog(error.message),

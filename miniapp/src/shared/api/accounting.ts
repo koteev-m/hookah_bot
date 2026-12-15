@@ -31,7 +31,7 @@ export type AccountingState = { current: AccountingReport | null; history: Accou
 export type AccountingLineInput = { id?: string; menuItemId?: number; name?: string; qty: number; unitPriceMinor?: number; discountMinor?: number; giftReason?: string | null; discountPercent?: string | null }
 export type AccountingCommand = {
   requestId: string; action: string; shiftId?: number; saleId?: string; expectedVersion?: number; tableId?: number
-  tabId?: number; expectedTabVersion?: number; expectedTabPayableMinor?: number
+  tabId?: number; expectedTabVersion?: number; expectedTabPayableMinor?: number; expectedTabLines?: AccountingLine[]
   lines?: AccountingLineInput[]; reason?: string; paymentMethod?: string; amountMinor?: number; paymentId?: string
   expectedReportHash?: string; acknowledgeUnpaid?: boolean; confirmationSource?: string
   paymentComponents?: { method: string; amountMinor: number }[]; acknowledgePartial?: boolean

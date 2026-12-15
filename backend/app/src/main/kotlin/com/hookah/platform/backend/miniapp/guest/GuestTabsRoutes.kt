@@ -270,4 +270,5 @@ private fun com.hookah.platform.backend.miniapp.guest.db.GuestTabModel.toDto(): 
         label = label,
         canAddItems = canAddItems,
         hasPersonalItems = hasPersonalItems,
+        memberCount = memberCount,
     )

@@ -6,7 +6,6 @@ const CONFIRMED_SELECTION_KEY = /^user:\d+:session:\d+:visit:\d+$/
 
 type TabSelection = number | 'choose'
 let memorySelection: Record<string, TabSelection> = {}
-const sharedCreationAttempts = new Map<string, string>()
 
 function normalizeId(value: number | null | undefined): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
@@ -127,31 +126,6 @@ export function restoreGuestTabSelection(sessionId: number, hasDraft: boolean): 
   const key = resolveSelectionKey(sessionId)
   if (readSelection(sessionId) !== undefined) return
   if (hasDraft) writeStorage({ ...selection, [key]: 'choose' })
-}
-
-export function readGuestSharedCreation(sessionId: number): string | null {
-  const scope = resolveSelectionKey(sessionId)
-  if (!CONFIRMED_SELECTION_KEY.test(scope)) return null
-  const key = `${STORAGE_KEY}:shared-create:${scope}`
-  try {
-    return window.sessionStorage.getItem(key) ?? sharedCreationAttempts.get(key) ?? null
-  } catch {
-    return sharedCreationAttempts.get(key) ?? null
-  }
-}
-
-export function rememberGuestSharedCreation(sessionId: number, requestId: string | null): void {
-  const scope = resolveSelectionKey(sessionId)
-  if (!CONFIRMED_SELECTION_KEY.test(scope)) return
-  const key = `${STORAGE_KEY}:shared-create:${scope}`
-  if (requestId) sharedCreationAttempts.set(key, requestId)
-  else sharedCreationAttempts.delete(key)
-  try {
-    if (requestId) window.sessionStorage.setItem(key, requestId)
-    else window.sessionStorage.removeItem(key)
-  } catch {
-    // The in-memory key survives navigation if session storage is unavailable.
-  }
 }
 
 export function guestReadableTabs(tabs: GuestTabDto[], tableSessionId: number | null): GuestTabDto[] {

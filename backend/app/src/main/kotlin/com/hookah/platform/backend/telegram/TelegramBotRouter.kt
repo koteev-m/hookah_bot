@@ -31700,6 +31700,9 @@ class TelegramBotRouter internal constructor(
                 mutateBotVisit(chatId, context) { connection, session ->
                     guestTabsRepository.createSharedTab(connection, session.venueId, session.id, context.userId)
                 }
+            } catch (e: com.hookah.platform.backend.api.AccountingConflictException) {
+                enqueueMessage(chatId, e.message)
+                return
             } catch (e: CancellationException) {
                 throw e
             } catch (e: DatabaseUnavailableException) {

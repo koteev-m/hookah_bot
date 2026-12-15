@@ -92,6 +92,7 @@ data class OperationalVisit(
     val activeOrderId: Long?,
     val activeCallIds: List<Long>,
     val latestClosedOrderId: Long? = null,
+    val billCallIds: List<Long> = emptyList(),
 )
 
 @Serializable
@@ -102,6 +103,7 @@ data class TableWork(
     val activeOrderIds: List<Long>,
     val closedOrderIds: List<Long>,
     val activeCallIds: List<Long>,
+    val billCallIds: List<Long> = emptyList(),
 )
 
 @Serializable

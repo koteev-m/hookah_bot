@@ -39,7 +39,6 @@ import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class GuestTabsRoutesTest {
@@ -445,7 +444,7 @@ class GuestTabsRoutesTest {
         }
 
     @Test
-    fun `join shared closes empty owner-only shared tabs of joiner in same session`() =
+    fun `join shared keeps the existing empty shared bill of the joiner`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("guest-tabs-join-cleanup-empty")
             val config = buildConfig(jdbcUrl)
@@ -471,7 +470,7 @@ class GuestTabsRoutesTest {
 
             joinSharedTab(client, ownerToken, tableSessionId, targetInviteToken)
 
-            assertEquals("CLOSED", fetchTabStatus(jdbcUrl, ownSharedTabId))
+            assertEquals("ACTIVE", fetchTabStatus(jdbcUrl, ownSharedTabId))
             assertEquals("ACTIVE", fetchTabStatus(jdbcUrl, targetSharedTabId))
 
             val tabsResponse =
@@ -480,7 +479,7 @@ class GuestTabsRoutesTest {
                 }
             assertEquals(HttpStatusCode.OK, tabsResponse.status)
             val tabsPayload = json.decodeFromString(GuestTabsResponse.serializer(), tabsResponse.bodyAsText())
-            assertFalse(tabsPayload.tabs.any { it.id == ownSharedTabId })
+            assertTrue(tabsPayload.tabs.any { it.id == ownSharedTabId })
             assertTrue(tabsPayload.tabs.any { it.id == targetSharedTabId })
         }
 

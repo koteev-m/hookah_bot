@@ -8,6 +8,7 @@ import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.miniapp.guest.db.VisitFeedbackRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
 import com.hookah.platform.backend.miniapp.venue.VenueRole
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingRepository
 import com.hookah.platform.backend.miniapp.venue.accounting.hasUnsettledSplitBill
 import com.hookah.platform.backend.miniapp.venue.accounting.requireNoFrozenBills
 import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBillBatch
@@ -1135,6 +1136,7 @@ class VenueOrdersRepository(
         nextStatus: OrderWorkflowStatus,
         actor: OrderActionActor,
         expectedBatchIds: Set<Long>? = null,
+        expectedSessionId: Long? = null,
     ): OrderStatusUpdateResult? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
@@ -1170,6 +1172,14 @@ class VenueOrdersRepository(
                                 return@use null
                             }
                         val current = resolveOrderWorkflowStatus(orderRow.status, orderRow.batches)
+                        if (nextStatus == OrderWorkflowStatus.CLOSED && expectedSessionId != null) {
+                            AccountingRepository(ds).requireServiceSettled(
+                                connection,
+                                venueId,
+                                expectedSessionId,
+                                orderId,
+                            )
+                        }
                         val transitionAllowed =
                             if (nextStatus == OrderWorkflowStatus.CLOSED) {
                                 if (expectedBatchIds != null || connection.usesSplitBillMode(orderId)) {

@@ -437,6 +437,14 @@ class AccountingRepository(
             ) {
                 conflict("Укажите счёт для всех позиций и завершите выдачу позиций выбранного счёта.")
             }
+            if (c.query(
+                    "SELECT id FROM shift_extension_requests WHERE order_id=? AND tab_id=? AND status='PENDING'",
+                    orderId,
+                    tabId,
+                ) { it.getLong(1) }.isNotEmpty()
+            ) {
+                conflict("Сначала примите или отклоните запрос на продление, затем проверьте сумму счёта.")
+            }
             val serviceSession =
                 c.query(
                     """
@@ -457,6 +465,11 @@ class AccountingRepository(
             val amount = lines.sumOf { it.payable }
             if (amount != command.expectedTabPayableMinor) {
                 conflict("Сумма счёта изменилась. Проверьте итог.")
+            }
+            // This check follows receipt replay so an older, already committed command is recoverable.
+            val expected = command.expectedTabLines ?: conflict("Обновите приложение и проверьте состав счёта заново.")
+            if (expected.sortedBy { it.id } != lines.sortedBy { it.id }) {
+                conflict("Состав счёта изменился. Проверьте позиции и подтвердите расчёт заново.")
             }
             val closed = amount == 0L
             c.exec(
@@ -804,6 +817,74 @@ class AccountingRepository(
                 giftReason = giftReason,
                 discountPercent = percent?.stripTrailingZeros()?.toPlainString(),
             )
+        }
+    }
+
+    // Both callers hold the venue writer lock. Check again on release because a correction,
+    // a new order or a call can arrive after the order-closing transaction has committed.
+    internal fun requireServiceSettled(
+        c: Connection,
+        venueId: Long,
+        sessionId: Long,
+        closingOrderId: Long? = null,
+    ) {
+        val linked =
+            c.query(
+                """
+                SELECT o.id, o.status, o.accounting_shift_id FROM orders o
+                JOIN table_sessions s ON s.venue_id=o.venue_id
+                WHERE o.venue_id=? AND s.id=? AND s.status='ACTIVE' AND s.ended_at IS NULL
+                  AND o.status IN ('ACTIVE','CLOSED')
+                  AND (o.table_session_id=s.id OR (o.status='CLOSED' AND o.table_session_id IS NULL
+                    AND EXISTS (SELECT 1 FROM table_seatings x WHERE x.venue_id=o.venue_id
+                      AND x.table_session_id=s.id AND x.released_at IS NULL AND x.visit_id=o.operational_visit_id)))
+                """.trimIndent(),
+                venueId,
+                sessionId,
+            ) { Triple(it.getLong(1), it.getString(2), (it.getObject(3) as? Number)?.toLong()) }
+        if (closingOrderId != null && linked.none { it.first == closingOrderId && it.second == "ACTIVE" }) {
+            conflict("Заказ или посещение изменились. Откройте стол заново.")
+        }
+        if (linked.any { it.second == "ACTIVE" && it.first != closingOrderId }) {
+            conflict("Появился другой активный заказ. Обновите стол и проверьте позиции.")
+        }
+        val unresolvedCalls =
+            c.query(
+                "SELECT reason, order_id FROM staff_calls WHERE venue_id=? AND table_session_id=? " +
+                    "AND status IN ('NEW','ACK')",
+                venueId,
+                sessionId,
+            ) {
+                closingOrderId == null || it.getString(1) != "BILL" || it.getLong(2) != closingOrderId
+            }
+        if (unresolvedCalls.any { it }) {
+            conflict("Есть активный вызов сотрудника. Ответьте гостям и завершите вызов.")
+        }
+        if (c.query(
+                "SELECT id FROM shift_extension_requests WHERE venue_id=? AND table_session_id=? AND status='PENDING'",
+                venueId,
+                sessionId,
+            ) { it.getLong(1) }.isNotEmpty()
+        ) {
+            conflict("Сначала примите или отклоните запрос на продление.")
+        }
+        if (closingOrderId != null && c.hasUnsettledSplitBill(closingOrderId, requireSettlement = true)) {
+            conflict("Проверьте выдачу позиций и завершите расчёт по всем счетам заказа.")
+        }
+        for ((shiftId, orders) in linked.groupBy { it.third }) {
+            val shift = header(c, venueId, shiftId ?: conflict("Нет смены для заказа. Нужна сверка с управляющим."))
+            // A debt explicitly acknowledged on shift closure stays in its immutable report.
+            if (shift.status == "CLOSED" && orders.all { it.second == "CLOSED" }) continue
+            val report = readOnlyReport(c, venueId, shift)
+            for ((id) in orders) {
+                val sale = report.sales.singleOrNull { it.orderId == id } ?: conflict("Проверьте заказ в учёте смены.")
+                if (sale.issue != null || sale.sourceWarning != null || sale.disputeReason != null) {
+                    conflict("Есть расхождение по заказу. Проверьте продажу в учёте смены.")
+                }
+                if (sale.paid != sale.payable || sale.tabSettlements.any { !it.closed }) {
+                    conflict("Остался неоплаченный счёт. Проверьте остаток и завершите расчёт.")
+                }
+            }
         }
     }
 

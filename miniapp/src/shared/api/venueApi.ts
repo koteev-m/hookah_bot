@@ -2132,7 +2132,7 @@ export async function venueRejectOrderBatch(
 
 export async function venueCloseOrder(
   backendUrl: string,
-  params: { venueId: number; orderId: number; expectedBatchIds: number[] },
+  params: { venueId: number; orderId: number; expectedBatchIds: number[]; expectedSessionId?: number },
   deps: RequestDependencies,
   signal?: AbortSignal
 ) {
@@ -2143,7 +2143,7 @@ export async function venueCloseOrder(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expectedBatchIds: params.expectedBatchIds }),
+      body: JSON.stringify({ expectedBatchIds: params.expectedBatchIds, expectedSessionId: params.expectedSessionId }),
       signal
     },
     deps

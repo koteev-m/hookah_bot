@@ -717,6 +717,7 @@ type GuestTableScopeFixture = {
 }
 
 type GuestTabFixture = {
+  memberCount?: number
   hasPersonalItems?: boolean
   label?: string
   canAddItems?: boolean
@@ -13657,7 +13658,7 @@ test('initial tab restore rejects a gift draft from a replaced table session on 
 async function openGuestCartAccounts(page: Page) {
   const disclosure = page.locator('.cart-accounts')
   if (!(await disclosure.evaluate((element: HTMLDetailsElement) => element.open))) {
-    await disclosure.locator('summary').click()
+    await disclosure.locator(':scope > summary').click()
   }
 }
 
@@ -13717,7 +13718,7 @@ test.describe('cart mobile layout', () => {
       await page.getByRole('button', { name: 'Корзина (1)' }).click()
       const accounts = page.locator('.cart-accounts')
       await expect(accounts.locator('summary')).toContainText('Личный счёт')
-      const shared = page.getByRole('button', { name: 'Создать отдельный общий счёт' })
+      const shared = page.getByRole('button', { name: 'Сделать счёт общим' })
       const join = page.getByRole('button', { name: 'Присоединиться к общему счёту' })
       await expect(shared).toBeHidden()
       await expect(join).toBeHidden()
@@ -13816,31 +13817,28 @@ test('cart ux shows other venues only on the venue home and preserves the table 
   expect(api.getAddBatchRequests()).toEqual([])
 })
 
-test('cart ux creates and selects a shared bill and exposes its invitation inside the account chooser', async ({ page }) => {
+test('cart ux opens an existing shared bill without moving items and invites only on request', async ({ page }) => {
   await installQrScanner(page)
-  const personal = { id: 121, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
-  const shared = { ...personal, id: 122, type: 'SHARED' } as const
-  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal] })
-  const writes: unknown[] = []
-  await page.route('**/api/guest/tabs/shared', route => {
-    writes.push(route.request().postDataJSON())
-    api.setTabs([personal, shared])
-    return route.fulfill(jsonResponse({ tab: shared }))
+  const personal = { id: 121, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789,
+    status: 'ACTIVE', hasPersonalItems: true } as const
+  const shared = { ...personal, id: 122, type: 'SHARED', hasPersonalItems: false, memberCount: 1 } as const
+  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext({ tabId: personal.id }), tabs: [personal, shared] })
+  const writes: string[] = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/api/guest/tabs/') && request.method() === 'POST') writes.push(path)
   })
-  await page.route('**/api/guest/tabs/122/invite', route => {
-    writes.push(route.request().postDataJSON())
-    return route.fulfill(jsonResponse({ token: '0123', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 300 }))
-  })
+  await page.route('**/api/guest/tabs/122/invite', route =>
+    route.fulfill(jsonResponse({ tabId: 122, token: '0123', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 300 })))
   await page.goto('?mode=guest')
   await page.getByRole('button', { name: 'Корзина', exact: true }).click()
   await openGuestCartAccounts(page)
-  await page.getByRole('button', { name: 'Создать отдельный общий счёт' }).click()
-  await expect(page.getByRole('combobox', { name: 'Выберите счёт' })).toHaveValue('122')
+  await page.getByRole('combobox', { name: 'Выберите счёт' }).selectOption('122')
+  await expect(page.locator('.cart-tab-share')).toBeHidden()
+  expect(writes).toEqual([])
+  await page.getByRole('button', { name: 'Пригласить', exact: true }).click()
   await expect(page.getByText('Код приглашения: 0123')).toBeVisible()
-  expect(writes).toEqual([
-    { tableSessionId: 77, expectedVisitGeneration: '0', requestId: expect.any(String) },
-    { tableSessionId: 77, expectedVisitGeneration: '0' }
-  ])
+  expect(writes).toEqual(['/api/guest/tabs/122/invite'])
   expect(api.getAddBatchRequests()).toEqual([])
 })
 
@@ -38837,58 +38835,45 @@ test.describe('HT-SPLIT-BILLS-001 guest checkout', () => {
     await expect.poll(() => api.getAddBatchRequests().at(-1)?.tabId).toBe(personal.id)
   })
 
-  test('shared creation retries the same request and can create a separate bill', async ({ page }, info) => {
-    await page.setViewportSize({ width: 360, height: 800 })
+  test('historical shared bills require an explicit target and never select a joined bill', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 })
     await installTelegramWebApp(page, 123456789)
     await installPolishTheme(page, 'dark')
-    const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
-    const shared = { ...personal, id: 122, type: 'SHARED', label: 'Общий счёт №1' } as const
-    const second = { ...shared, id: 123, label: 'Общий счёт №2' }
-    const api = await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal] })
-    const keys: string[] = []
-    await page.route('**/api/guest/tabs/shared', async route => {
-      keys.push(route.request().postDataJSON().requestId)
-      if (keys.length === 1) {
-        api.setTabs([personal, shared])
-        await route.abort('failed')
-        return
-      }
-      if (keys.length === 2) {
-        await route.fulfill(jsonResponse({ tab: shared }))
-        return
-      }
-      api.setTabs([personal, shared, second])
-      await route.fulfill(jsonResponse({ tab: second }))
+    const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789,
+      status: 'ACTIVE', hasPersonalItems: true } as const
+    const shared = { ...personal, id: 122, type: 'SHARED', label: 'День рождения в большой компании',
+      hasPersonalItems: false } as const
+    const second = { ...shared, id: 123 }
+    const frozen = { ...shared, id: 124, label: 'Встреча', canAddItems: false }
+    const similar = { ...shared, id: 126, label: shared.label + ' · №2' }
+    const joined = { ...shared, id: 125, label: 'Чужая компания', ownerUserId: 99888 }
+    await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal, joined, shared, second, frozen, similar] })
+    const writes: unknown[] = []
+    await page.route('**/api/guest/tabs/*', async route => {
+      const address = route.request().postDataJSON()
+      writes.push(address)
+      await route.fulfill(jsonResponse({ ...address, orderId: 900, sharedLabel: second.label, otherMemberCount: 1,
+        includesStaffItems: false, personalItems: [{ name: 'Чай', qty: 1, payableMinor: 54000, discountMinor: 0 }],
+        sharedItems: [], totalMinor: 54000, version: 'preview-1' }))
     })
-    await page.route('**/api/guest/tabs/*/invite', route =>
-      route.fulfill(jsonResponse({ token: '0123', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 300 })))
     await page.goto('?mode=guest')
-    await expect(page.locator(':root')).toHaveAttribute('data-color-scheme', 'dark')
     await page.getByRole('button', { name: 'Корзина', exact: true }).click()
     await openGuestCartAccounts(page)
-    const create = page.getByRole('button', { name: 'Создать отдельный общий счёт' })
-    await create.click()
-    await expect.poll(() => keys.length).toBe(1)
-    await expect(page.getByText('Не удалось создать общий счёт.', { exact: true })).toBeVisible()
-    await page.reload()
-    await openGuestCartAccounts(page)
-    await create.click()
-    const selector = page.getByRole('combobox', { name: 'Выберите счёт' })
-    await expect(selector).toHaveValue(String(shared.id))
-    await create.click()
-    await expect(selector).toHaveValue(String(second.id))
-    await expect(selector.locator('option')).toHaveText(['Личный счёт', shared.label, second.label])
-    expect(keys[0]).toBeTruthy()
-    expect(keys[1]).toBe(keys[0])
-    expect(keys[2]).not.toBe(keys[0])
+    const panel = page.locator('.cart-tab-share')
+    await panel.locator('summary').click()
+    await expect(panel).toContainText('У вас несколько общих счетов')
+    await expect(panel).toContainText('Встреча · идёт расчёт')
+    await expect(panel).not.toContainText('Чужая компания')
+    await expect(panel.getByRole('button')).toHaveCount(3)
+    await expect(panel.getByRole('button', { name: 'Общий · ' + similar.label, exact: true })).toBeVisible()
+    expect(writes).toEqual([])
+    await panel.getByRole('button', { name: /^№2 ·/ }).click()
+    await expect(panel).toContainText('№2 · Общий · День рождения в большой компании')
     await expectNoHorizontalOverflow(page)
-    const screenshotDir = process.env.HT_SPLIT_GUEST_SCREENSHOTS
-    if (screenshotDir) {
-      await page.screenshot({ path: screenshotDir + '/guest-cart-shared-' + info.project.name + '-360-dark.png' })
-    }
+    await panel.getByRole('button', { name: 'Отмена' }).click()
+    expect(writes).toEqual([{ tableSessionId: 77, expectedVisitGeneration: '0', personalTabId: 88, sharedTabId: 123 }])
   })
 })
-
 
 test('HT-SPLIT-BILLS-001 refreshes a bill rejected during preview', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
@@ -38912,37 +38897,33 @@ test('HT-SPLIT-BILLS-001 refreshes a bill rejected during preview', async ({ pag
   await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeEnabled()
 })
 
-test('HT-SPLIT-BILLS-001 keeps the explicit create key before seating and never silently reuses a bill', async ({ page }) => {
+test('HT-SPLIT-BILLS-001 empty bill before seating requires review and explicit confirmation', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789, status: 'ACTIVE' } as const
   const shared = { ...personal, id: 122, type: 'SHARED' } as const
-  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal] })
+  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal], activeOrder: null })
+  const address = { tableSessionId: 77, expectedVisitGeneration: '0', personalTabId: 88, sharedTabId: null }
   const attempts: unknown[] = []
-  await page.route('**/api/guest/tabs/shared', async route => {
-    const payload = route.request().postDataJSON()
-    attempts.push(payload)
-    if (attempts.length === 1) {
-      await route.fulfill(jsonResponse({ error: { code: 'NOT_FOUND', message: 'Not found' } }, 404))
-      return
-    }
-    api.setTabs([personal, shared])
+  await page.route('**/api/guest/tabs/share-preview', async route => {
+    expect(route.request().postDataJSON()).toEqual(address)
+    await route.fulfill(jsonResponse({ ...address, orderId: null, sharedLabel: null, otherMemberCount: 0,
+      includesStaffItems: false, personalItems: [], sharedItems: [], totalMinor: 0, version: 'empty-1' }))
+  })
+  await page.route('**/api/guest/tabs/share', async route => {
+    attempts.push(route.request().postDataJSON())
+    api.setTabs([shared])
     await route.fulfill(jsonResponse({ tab: shared }))
   })
-  await page.route('**/api/guest/tabs/122/invite', route =>
-    route.fulfill(jsonResponse({ token: '0123', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 300 })))
   await page.goto('?mode=guest')
   await page.getByRole('button', { name: 'Корзина', exact: true }).click()
   await openGuestCartAccounts(page)
-  await page.getByRole('button', { name: 'Создать отдельный общий счёт' }).click()
-  await expect(page.getByText('Не удалось создать общий счёт.', { exact: true })).toBeVisible()
-  expect(attempts).toHaveLength(1)
-  await page.getByRole('button', { name: 'Создать отдельный общий счёт' }).click()
-  await expect(page.getByRole('combobox', { name: 'Выберите счёт' })).toHaveValue(String(shared.id))
-  await expect(page.getByText('Код приглашения: 0123')).toBeVisible()
-  expect(attempts).toEqual([
-    { tableSessionId: 77, expectedVisitGeneration: '0', requestId: expect.any(String) },
-    attempts[0]
-  ])
+  await page.getByRole('button', { name: 'Сделать счёт общим' }).click()
+  await expect(page.locator('.cart-tab-share')).toContainText('Пока нет позиций')
+  expect(attempts).toEqual([])
+  await page.getByRole('button', { name: 'Сделать общим' }).click()
+  await expect(page.locator('.cart-accounts summary')).toContainText('Общий счёт')
+  await expect(page.getByRole('button', { name: 'Пригласить' })).toBeVisible()
+  expect(attempts).toEqual([{ ...address, expectedOrderId: null, expectedVersion: 'empty-1', consent: true }])
 })
 
 async function captureCompatibility(page: Page, name: string, anchor: string) {
@@ -39128,21 +39109,21 @@ for (const merge of [false, true]) {
       await page.getByRole('button', { name: 'Корзина (1)' }).click()
       await openGuestCartAccounts(page)
       const panel = page.locator('.cart-tab-share')
-      const start = panel.getByRole('button', { name: merge ? 'Объединить личный и общий счета' : 'Сделать счёт общим' })
-      const confirm = panel.getByRole('button', { name: merge ? 'Подтвердить объединение' : 'Подтвердить и открыть доступ' })
-      await expect(page.getByRole('button', { name: 'Создать отдельный общий счёт' })).toBeVisible()
+      const start = panel.getByRole('button', { name: 'Сделать счёт общим' })
+      const confirm = panel.getByRole('button', { name: merge ? 'Перенести в общий счёт' : 'Сделать общим' })
+      await expect(page.getByRole('button', { name: 'Создать отдельный общий счёт' })).toHaveCount(0)
       if (!merge) await expect(panel.getByText('Объединить личный и общий счета')).toHaveCount(0)
       await start.click()
       await expect(panel).toContainText('Чай с мятой × 2')
       await expect(panel).toContainText(/Учтена скидка\s*60,00/)
-      await expect(panel).toContainText('Личный счёт закроется')
+      await expect(panel).toContainText(merge ? 'Личный счёт закроется' : 'Все позиции сохранятся')
       await expect(panel).toContainText('по приглашению')
       await expect(panel.getByText(/персональных начислений по программе лояльности/)).toHaveCount(merge ? 0 : 1)
       await expect(panel.locator('.order-bill-total')).toContainText(merge ? /740,00/ : /540,00/)
       if (merge) {
         await expect(panel).toContainText('Сок × 1')
         await expect(panel).toContainText('Участники (2)')
-        await expect(panel).toContainText('Общий счёт 1 · №122')
+        await expect(panel).toContainText('Общий счёт 1')
       }
       await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeDisabled()
       await expectCartControlAboveNav(confirm)
@@ -39173,7 +39154,7 @@ for (const merge of [false, true]) {
       expect(mutations).toEqual([confirmation, { ...confirmation, expectedVersion: merge ? 'preview-v3' : 'preview-v2' }])
       expect(invites).toEqual([])
       await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(shared.id)
-      await page.getByRole('button', { name: 'Получить код приглашения' }).click()
+      await page.getByRole('button', { name: 'Пригласить', exact: true }).click()
       await expect(page.getByText('Код приглашения: 0123')).toBeVisible()
       expect(invites).toHaveLength(1)
       expect(api.getAddBatchRequests()).toEqual([])
@@ -39203,3 +39184,89 @@ for (const merge of [false, true]) {
       expect(next.getPreviewRequests().every(request => request.tabId === 122)).toBe(true)
     })
 }
+
+
+test('HT-SPLIT-BILLS-001 guest order makes one bill shared and keeps the basket', async ({ page, browserName }) => {
+  const iphone = browserName === 'webkit'
+  await page.setViewportSize(iphone ? { width: 390, height: 844 } : { width: 360, height: 800 })
+  await installQrScanner(page)
+  await mockHomeRoles(page)
+  await installPolishTheme(page, iphone ? 'dark' : 'light')
+  const personal = { id: 88, tableSessionId: 77, type: 'PERSONAL', ownerUserId: 123456789,
+    status: 'ACTIVE', hasPersonalItems: true } as const
+  const shared = { ...personal, id: 122, type: 'SHARED', hasPersonalItems: false, label: 'Общий счёт 1', memberCount: 1 } as const
+  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal] })
+  const lines = [
+    { name: 'Чай с жасмином', qty: 1, payableMinor: 35000, discountMinor: 0 },
+    { name: 'Домашний лимонад с облепихой и розмарином', qty: 2, payableMinor: 78000, discountMinor: 0 }
+  ]
+  const address = { tableSessionId: 77, expectedVisitGeneration: '0', personalTabId: 88, sharedTabId: null }
+  const posts: unknown[] = []
+  let converted = false
+  await page.route('**/api/guest/order/active?**', async route => {
+    const tabId = Number(new URL(route.request().url()).searchParams.get('tabId'))
+    const items = lines.map((line, i) => ({ itemId: 300 + i, name: line.name, qty: line.qty, currency: 'RUB',
+      priceMinor: line.payableMinor / line.qty, lineGrossMinor: line.payableMinor, linePayableMinor: line.payableMinor,
+      manualDiscountMinor: 0, promoDiscountMinor: 0, discountMinor: 0 }))
+    await route.fulfill(jsonResponse({ order: tabId !== (converted ? shared.id : personal.id) ? null : {
+      orderId: 900, displayNumber: 123, venueId: 1, tableId: 7, tableSessionId: 77, tabId, status: 'ACTIVE',
+      grossTotalMinor: 113000, finalPayableTotalMinor: 113000, currency: 'RUB',
+      manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0, loyaltyDiscountTotalMinor: 0,
+      discounts: [], serviceCharges: [], batches: [{ batchId: 333, status: 'ACCEPTED', items }]
+    } }))
+  })
+  await page.route('**/api/guest/tabs/share-preview', async route => {
+    expect(route.request().postDataJSON()).toEqual(address)
+    await route.fulfill(jsonResponse({ ...address, orderId: 900, sharedLabel: null, otherMemberCount: 0,
+      includesStaffItems: false, personalItems: lines, sharedItems: [], totalMinor: 113000, version: 'checked-1' }))
+  })
+  await page.route('**/api/guest/tabs/share', async route => {
+    posts.push(route.request().postDataJSON())
+    converted = true
+    api.setTabs([shared])
+    await route.fulfill(jsonResponse({ tab: shared }))
+  })
+  await page.route('**/api/guest/tabs/122/invite', async route => {
+    posts.push(route.request().postDataJSON())
+    await route.fulfill(jsonResponse({ tabId: 122, token: '0123', expiresAtEpochSeconds: 2200000000 }))
+  })
+  const capture = async (state: string) => {
+    await expectNoHorizontalOverflow(page)
+    if (process.env.HT_FLOW_SHOTS) {
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }))
+      await page.screenshot({ path: `${process.env.HT_FLOW_SHOTS}/guest-${state}-${browserName}.png`,
+        animations: 'disabled', scale: 'css' })
+    }
+  }
+  await page.goto('?mode=guest')
+  await page.getByRole('button', { name: /Кальянное меню/ }).click()
+  await page.getByRole('button', { name: 'Добавить', exact: true }).first().click()
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+  const screen = page.locator('.order-screen')
+  const start = screen.getByRole('button', { name: 'Сделать счёт общим' })
+  const confirm = screen.getByRole('button', { name: 'Сделать общим' })
+  await expect(start).toBeVisible()
+  await expect(screen.locator('.order-bill-total')).toContainText(/1\s*130,00/)
+  await expectCartControlAboveNav(start)
+  await capture('personal')
+  await start.click()
+  await expect(confirm).toBeVisible()
+  await expect(screen).toContainText('увидят состав, сумму и комментарии')
+  await expect(screen.locator('.order-bill-total')).toContainText(/1\s*130,00/)
+  await expectCartControlAboveNav(confirm)
+  await capture('confirm')
+  expect(posts).toEqual([])
+  await confirm.click()
+  await expect(screen).toContainText('Позиции сохранены')
+  await expect(screen).toContainText('Участников: 1')
+  await expect(screen.locator('.order-item-name')).toHaveText(lines.map(line => line.name))
+  await expectCartControlAboveNav(screen.getByRole('button', { name: 'Попросить счёт' }))
+  await capture('shared')
+  expect(posts).toEqual([{ ...address, consent: true, expectedOrderId: 900, expectedVersion: 'checked-1' }])
+  await screen.getByRole('button', { name: 'Пригласить' }).click()
+  await expect(screen).toContainText('Код приглашения: 0123')
+  await page.getByRole('button', { name: 'Корзина (1)', exact: true }).click()
+  await expect(page.locator('.cart-accounts summary')).toContainText(shared.label)
+  await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(shared.id)
+  expect(api.getAddBatchRequests()).toEqual([])
+})

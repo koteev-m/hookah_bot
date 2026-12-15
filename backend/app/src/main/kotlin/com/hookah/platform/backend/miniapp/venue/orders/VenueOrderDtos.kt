@@ -197,7 +197,10 @@ data class OrderStatusRequest(
 )
 
 @Serializable
-data class OrderCloseRequest(val expectedBatchIds: List<Long>? = null)
+data class OrderCloseRequest(
+    val expectedBatchIds: List<Long>? = null,
+    val expectedSessionId: Long? = null,
+)
 
 @Serializable
 data class OrderStatusResponse(

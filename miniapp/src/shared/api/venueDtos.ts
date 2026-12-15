@@ -1348,6 +1348,8 @@ export type VenueNotificationSettingsDto = {
 }
 
 export type VenueVisitTabDto = {
+  transferredToShared?: boolean
+  sharedWithoutItems?: boolean
   tabId: number
   type: 'PERSONAL' | 'SHARED' | 'ANONYMOUS'
   label: string

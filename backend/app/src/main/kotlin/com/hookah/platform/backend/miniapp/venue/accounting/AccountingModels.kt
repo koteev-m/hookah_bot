@@ -226,6 +226,8 @@ data class AccountingCommand(
     val expectedTabVersion: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val expectedTabPayableMinor: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val expectedTabLines: List<AccountingLine>? = null,
 )
 
 internal fun accountingTotals(sales: List<AccountingSale>): AccountingTotals {

@@ -1,3 +1,4 @@
+import { staffTabs } from '../shared/utils/venueTabLabels'
 import { venueGetMenu, venueGetOrderDetail, venueGetVisitTabs } from '../shared/api/venueApi'
 import { ApiErrorCodes } from '../shared/api/types'
 import { requestApi } from '../shared/api/request'
@@ -7,7 +8,7 @@ import { append, el } from '../shared/ui/dom'
 import { formatPrice } from '../shared/ui/price'
 
 type Line = { itemId: number; qty: number; selectedOptionId?: number; preferenceNote?: string }
-type Submission = { requestId: string; items: Line[]; tabId?: number }
+type Submission = { requestId: string; items: Line[]; tabId?: number; openTableBillForSession?: number }
 type Options = {
   root: HTMLElement; backendUrl: string; venueId: number; userId: number
   visit: OperationalVisit; table: HallTable | null; requestedTabId?: number; onSaved: (orderId: number) => void
@@ -38,6 +39,8 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   let tabs: VenueVisitTabDto[] = []
   let selectedTab = requestedTabId ?? read<number>(tabKey)
   let mustSelect = selectedTab != null
+  const firstTableSession = () => tabsReady && !mustSelect && !tabs.length && !visit.activeOrderId
+    ? visit.seating?.tableSessionId : undefined
   const writableTabs = () => tabs.filter(tab => tab.canAddItems)
   const targetTab = () => writableTabs().find(tab => tab.tabId === selectedTab)
     ?? (!mustSelect && selectedTab == null && writableTabs().length === 1 ? writableTabs()[0] : undefined)
@@ -119,6 +122,7 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     const hasNotes = Boolean(bill && draft.some(line => line.preferenceNote))
     target.replaceChildren()
     if (visit.seating && !tabsReady) target.append(el('p', { text: 'Проверяем доступные счета…' }))
+    if (firstTableSession()) target.append(el('p', { text: 'Счёт «Стол» откроется при отправке.' }))
     if (tabsReady && needsTab) {
       if (bill) target.append(el('p', { text: `Счёт: ${bill.label}` }))
       if (writableTabs().length > 1 || !bill && writableTabs().length) {
@@ -213,7 +217,7 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
       retryTabs.hidden = !response.ok && [401, 403].includes(response.error.status)
       return
     }
-    tabs = response.data.tabs
+    tabs = staffTabs(response.data.tabs)
     tabsReady = true
     paintBasket()
     if (loaded) paintCatalog()
@@ -251,7 +255,7 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     if (sending || send.disabled) return
     const bill = targetTab()
     const next = attempt ?? { requestId: crypto.randomUUID(), items: draft.map(line => ({ ...line })),
-      ...(bill ? { tabId: bill.tabId } : {}) }
+      ...(bill ? { tabId: bill.tabId } : { openTableBillForSession: firstTableSession() }) }
     if (!write(attemptKey, next)) {
       status.textContent = 'Не удалось сохранить ключ отправки. Черновик остаётся на экране.'
       return
@@ -271,7 +275,7 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     if ([400, 401, 403, 404, 409, 422].includes(response.error.status)) {
       attempt = null
       write(attemptKey, null)
-      if (next.tabId != null && [404, 409].includes(response.error.status)) {
+      if ((next.tabId != null || next.openTableBillForSession != null) && [404, 409].includes(response.error.status)) {
         selectedTab = null
         mustSelect = true
         write(tabKey, -1)

@@ -1,3 +1,5 @@
+import { staffBatches } from '../shared/utils/venueTabLabels'
+import { changeBatch, confirmReward, renderBatchActions, REJECT_REASONS, type BatchAction, type BatchActions } from './venueBatchActions'
 import { hallOrderContextKeys } from './venueHallWorkspace'
 import { getTelegramContext } from '../shared/telegram'
 import { requestApi } from '../shared/api/request'
@@ -10,11 +12,9 @@ import {
   venueCloseOrder,
   venueExcludeOrderItem,
   venueGetOrderDetail,
-  venueRejectOrderBatch,
   venueRejectShiftExtensionRequest,
   venueRestoreOrderItem,
-  venueSetOrderItemDiscount,
-  venueUpdateOrderBatchStatus
+  venueSetOrderItemDiscount
 } from '../shared/api/venueApi'
 import type {
   OrderBatchDto,
@@ -37,12 +37,6 @@ function loyaltyTime(value: string) {
   return Number.isNaN(date.getTime()) ? 'Время неизвестно' : date.toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-const REJECT_REASONS = [
-  { value: 'NO_STOCK', label: 'Нет в наличии' },
-  { value: 'CUSTOMER_REQUEST', label: 'Запрос клиента' },
-  { value: 'OTHER', label: 'Другое' }
-]
-
 const BATCH_STATUS: Record<OrderBatchDto['status'], string> = {
   new: 'Новая',
   accepted: 'Принята',
@@ -59,10 +53,6 @@ function orderTime(value: string, timezone?: string | null) {
   }
   return venueDate(value, 'UTC') + ' UTC'
 }
-
-type BatchAction =
-  | { nextStatus: 'accepted' | 'delivered' }
-  | { nextStatus: 'rejected'; reasonCode: string; reasonText?: string }
 
 type OrderDetailOptions = {
   root: HTMLDivElement | null
@@ -353,55 +343,6 @@ function nonPayableStatusLabel(status: string) {
   return status
 }
 
-type BatchActions = {
-  canUpdate: boolean
-  canReject: boolean
-  onBatch: (batch: OrderBatchDto, action: BatchAction) => void
-}
-
-function renderBatchActions(card: HTMLElement, batch: OrderBatchDto, label: string, handlers: BatchActions) {
-  if (!handlers.canUpdate) return
-  const fresh = batch.status === 'new'
-  if (!fresh && !['accepted', 'cooking', 'delivering'].includes(batch.status)) return
-  const controls = el('div', { className: 'order-actions' })
-  const submit = el('button', { className: 'button-small', text: fresh ? 'Принять позиции' : 'Выдать позиции' })
-  submit.addEventListener('click', () => handlers.onBatch(batch, { nextStatus: fresh ? 'accepted' : 'delivered' }))
-  controls.append(submit)
-  card.append(el('p', { className: 'order-batch-comment', text: 'Только действующие позиции этой отправки' }), controls)
-  if (!fresh || !handlers.canReject) return
-
-  const reject = el('button', { className: 'button-small button-secondary', text: 'Отклонить отправку' })
-  const panel = el('div')
-  panel.hidden = true
-  reject.setAttribute('aria-expanded', 'false')
-  const reason = el('select', { className: 'venue-select' })
-  const comment = el('input', { className: 'venue-input' })
-  comment.maxLength = 1000
-  for (const option of REJECT_REASONS) reason.append(new Option(option.label, option.value))
-  const confirm = el('button', { className: 'button-small', text: 'Подтвердить отказ' })
-  const cancel = el('button', { className: 'button-small button-secondary', text: 'Отмена' })
-  panel.append(
-    el('p', { text: `${label}. Все позиции этой отправки будут исключены из оплаты. Остальные отправки и счета сохранятся. Отменить отказ нельзя.` }),
-    append(el('label', { text: 'Причина отказа' }), reason),
-    append(el('label', { text: 'Комментарий (необязательно)' }), comment),
-    append(el('div', { className: 'order-actions' }), confirm, cancel)
-  )
-  const toggle = (open: boolean) => {
-    panel.hidden = !open
-    submit.disabled = open
-    reject.setAttribute('aria-expanded', String(open))
-    if (open) reason.focus()
-    else reject.focus()
-  }
-  reject.addEventListener('click', () => toggle(panel.hidden))
-  cancel.addEventListener('click', () => toggle(false))
-  confirm.addEventListener('click', () => handlers.onBatch(batch, {
-    nextStatus: 'rejected', reasonCode: reason.value, reasonText: comment.value.trim() || undefined
-  }))
-  controls.append(reject)
-  card.append(panel)
-}
-
 type BillItemActionHandlers = {
   onExclude: (item: OrderBatchItemDto) => void
   onRestore: (item: OrderBatchItemDto) => void
@@ -466,7 +407,7 @@ function renderBatches(
   const handled = el('section', { className: 'order-send-group' })
   fresh.append(el('h3', { text: 'Новые позиции — ожидают принятия' }))
   handled.append(el('h3', { text: 'Принятые и завершённые отправки' }))
-  order.batches.forEach((batch) => {
+  staffBatches(order.batches).forEach((batch) => {
     const label = `Отправка №${batch.batchId}`
     const tab = batch.tabId == null ? 'Отдельный счёт не указан' : batch.tabDisplayLabel || 'Счёт не определён'
     const card = el('section', { className: 'order-batch' })
@@ -771,21 +712,9 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     if (!orderId || isLoading || isUpdating || !canUpdate || !isCurrentLoyaltyContext()) return
     if (order.supportsBatchActions !== true) return
     if (action.nextStatus === 'rejected' && (!canReject || batch.status !== 'new')) return
-    const reward = order.loyaltyRewards?.some(reward => reward.status === 'RESERVED' &&
-      reward.origin === 'PAYMENT_POLICY' && batch.items.some(item => item.batchItemId === reward.batchItemId))
-    if (action.nextStatus === 'delivered' && reward && !window.confirm(
-      'Подтвердить выдачу всех действующих позиций этой отправки? Её награды станут использованными. Обычная отмена их не вернёт. Бонусы за счёт заведения будут учтены без изменения счёта гостя.'
-    )) return
+    if (action.nextStatus === 'delivered' && !confirmReward(order, batch)) return
     startAction()
-    const batchId = batch.batchId
-    const expectedTabId = batch.tabId ?? null
-    const result = action.nextStatus === 'rejected'
-      ? await venueRejectOrderBatch(backendUrl, { venueId, orderId, body: {
-        batchId, expectedTabId, expectedStatus: 'new', reasonCode: action.reasonCode, reasonText: action.reasonText
-      } }, deps)
-      : await venueUpdateOrderBatchStatus(backendUrl, { venueId, orderId, body: {
-        batchId, expectedTabId, expectedStatus: batch.status, nextStatus: action.nextStatus
-      } }, deps)
+    const result = await changeBatch(backendUrl, venueId, orderId, batch, action, deps)
     const message = action.nextStatus === 'accepted' ? 'Позиции приняты'
       : action.nextStatus === 'delivered' ? 'Позиции выданы' : 'Отправка отклонена'
     finishAction(message, result.ok ? undefined : result.error)
@@ -1088,6 +1017,15 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     refs.status.textContent = order.status === 'closed' ? 'Заказ завершён' :
       `Отправок: ${order.batches.length} · новых: ${pending} · в работе: ${active}`
     if (order.timezone) refs.status.append(el('span', { text: ` · Время заведения: ${order.timezone}` }))
+    if (order.tableId && order.status !== 'closed' && access.permissions.includes('TABLE_VIEW')) {
+      const context = new URLSearchParams(window.location.hash.split('?')[1])
+      const target = new URLSearchParams({ work: 'table', tableVenue: String(venueId), tableId: String(order.tableId), focusOrder: String(order.orderId) })
+      if (context.get('homeVenue') === String(venueId)) target.set('homeVenue', String(venueId))
+      if (context.has('batchId')) target.set('focusBatch', context.get('batchId')!)
+      const link = el('a', { text: 'Открыть стол и расчёт', className: 'service-link' })
+      link.href = `#/hall?${target}`
+      refs.meta.append(' · ', link)
+    }
     renderActions(order)
     renderShiftExtensionCard(
       refs.shiftExtensionCard,

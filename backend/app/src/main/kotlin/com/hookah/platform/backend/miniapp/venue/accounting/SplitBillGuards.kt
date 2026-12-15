@@ -100,8 +100,11 @@ private fun Connection.guardFrozenBill(
     }
 }
 
-internal fun Connection.hasUnsettledSplitBill(orderId: Long): Boolean {
-    if (!usesSplitBillMode(orderId)) {
+internal fun Connection.hasUnsettledSplitBill(
+    orderId: Long,
+    requireSettlement: Boolean = false,
+): Boolean {
+    if (!requireSettlement && !usesSplitBillMode(orderId)) {
         return false
     }
     return rows(
