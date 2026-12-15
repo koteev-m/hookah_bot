@@ -837,8 +837,9 @@ async function stubVisitOrder(page: Page, onClose?: () => void) {
     return route.fulfill({ json: { orderId: visitOrderId, status } })
   })
   await page.route('**/api/venue/orders/71?venueId=1', route => route.fulfill({ json: { order: {
-    orderId: visitOrderId, accountingShiftId: 1, venueId: 1, tableId: null, tableLabel: 'Без стола', status,
-    createdAt: '2030-01-07T15:00:00Z', updatedAt: '2030-01-07T15:00:00Z', batches: [],
+    supportsBatchActions: true, orderId: visitOrderId, accountingShiftId: 1, venueId: 1, tableId: null, tableLabel: 'Без стола', status,
+    createdAt: '2030-01-07T15:00:00Z', updatedAt: '2030-01-07T15:00:00Z',
+    batches: [{ batchId: 11, status: 'delivered', source: 'STAFF', items: [], promotionDiscounts: [], createdAt: '2030-01-07T15:00:00Z' }],
     bill: {
       currency: 'RUB', grossTotalMinor: 10000, manualDiscountTotalMinor: 0, promoDiscounts: [],
       promoDiscountTotalMinor: 0, loyaltyDiscounts: [], loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 10000
@@ -910,7 +911,7 @@ for (const back of ['screen', 'Telegram Back'] as const) {
     expect(scroll).toBeGreaterThan(0)
     await openOrder.click()
     page.once('dialog', dialog => void dialog.accept())
-    await page.getByRole('button', { name: 'Закрыть счёт', exact: true }).click()
+    await page.getByRole('button', { name: 'Завершить весь заказ', exact: true }).click()
     await page.getByRole('link', { name: 'Открыть расчёт в смене' }).click()
     await expect(page.locator('.accounting-settlement')).toContainText('Без стола')
     await expect(page.getByRole('heading', { name: 'Заказ №71' })).toBeVisible()

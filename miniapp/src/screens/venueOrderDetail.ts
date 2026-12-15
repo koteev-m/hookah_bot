@@ -1,6 +1,7 @@
 import { hallOrderContextKeys } from './venueHallWorkspace'
 import { getTelegramContext } from '../shared/telegram'
 import { requestApi } from '../shared/api/request'
+import { venueDate } from '../shared/api/seating'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
@@ -9,13 +10,14 @@ import {
   venueCloseOrder,
   venueExcludeOrderItem,
   venueGetOrderDetail,
-  venueRejectOrder,
+  venueRejectOrderBatch,
   venueRejectShiftExtensionRequest,
   venueRestoreOrderItem,
   venueSetOrderItemDiscount,
-  venueUpdateOrderStatus
+  venueUpdateOrderBatchStatus
 } from '../shared/api/venueApi'
 import type {
+  OrderBatchDto,
   OrderBatchItemDto,
   OrderBillDiscountDto,
   OrderDetailDto,
@@ -38,23 +40,29 @@ function loyaltyTime(value: string) {
 const REJECT_REASONS = [
   { value: 'NO_STOCK', label: 'Нет в наличии' },
   { value: 'CUSTOMER_REQUEST', label: 'Запрос клиента' },
-  { value: 'CLOSED', label: 'Заказ закрыт' },
   { value: 'OTHER', label: 'Другое' }
 ]
 
-const STATUS_LABELS: Record<OrderDetailDto['status'], string> = {
-  new: 'новый',
-  accepted: 'принят',
-  cooking: 'принят',
-  delivering: 'принят',
-  delivered: 'доставлен',
-  closed: 'закрыт'
+const BATCH_STATUS: Record<OrderBatchDto['status'], string> = {
+  new: 'Новая',
+  accepted: 'Принята',
+  cooking: 'Готовится',
+  delivering: 'Выдаётся',
+  delivered: 'Выдана',
+  closed: 'Отклонена'
 }
 
-const STATUS_ACTION_LABELS: Partial<Record<OrderDetailDto['status'], string>> = {
-  accepted: 'Принять заказ',
-  delivered: 'Доставлено'
+function orderTime(value: string, timezone?: string | null) {
+  if (!Number.isFinite(Date.parse(value))) return 'Время неизвестно'
+  if (timezone) {
+    try { return venueDate(value, timezone) } catch { /* Legacy or unsupported venue zone */ }
+  }
+  return venueDate(value, 'UTC') + ' UTC'
 }
+
+type BatchAction =
+  | { nextStatus: 'accepted' | 'delivered' }
+  | { nextStatus: 'rejected'; reasonCode: string; reasonText?: string }
 
 type OrderDetailOptions = {
   root: HTMLDivElement | null
@@ -64,6 +72,7 @@ type OrderDetailOptions = {
   orderId: number | null
   access: VenueAccessDto
   onBack: () => void
+  onProcessed?: () => void
   backLabel?: string
 }
 
@@ -80,10 +89,6 @@ type OrderDetailRefs = {
   managementNotice: HTMLDivElement
   actionsCard: HTMLDivElement
   actions: HTMLDivElement
-  rejectCard: HTMLDivElement
-  rejectReason: HTMLSelectElement
-  rejectText: HTMLInputElement
-  rejectButton: HTMLButtonElement
   backButton: HTMLButtonElement
   error: HTMLDivElement
   errorTitle: HTMLHeadingElement
@@ -141,23 +146,9 @@ function buildOrderDetailDom(root: HTMLDivElement, backLabel: string): OrderDeta
   )
 
   const actions = el('div', { className: 'card venue-order-actions-card' })
-  const actionsTitle = el('h3', { text: 'Смена статуса' })
+  const actionsTitle = el('h3', { text: 'Весь заказ' })
   const buttons = el('div', { className: 'order-actions' })
   append(actions, actionsTitle, buttons)
-
-  const rejectCard = el('div', { className: 'card' })
-  const rejectTitle = el('h3', { text: 'Отклонить заказ' })
-  const rejectReasonLabel = el('p', { className: 'field-label', text: 'Причина' })
-  const rejectReason = document.createElement('select')
-  rejectReason.className = 'venue-select'
-  REJECT_REASONS.forEach((reason) => rejectReason.appendChild(new Option(reason.label, reason.value)))
-  const rejectTextLabel = el('p', { className: 'field-label', text: 'Комментарий (необязательно)' })
-  const rejectText = document.createElement('input')
-  rejectText.type = 'text'
-  rejectText.className = 'venue-input'
-  rejectText.placeholder = 'Комментарий'
-  const rejectButton = el('button', { text: 'Отклонить заказ' }) as HTMLButtonElement
-  append(rejectCard, rejectTitle, rejectReasonLabel, rejectReason, rejectTextLabel, rejectText, rejectButton)
 
   const backButton = el('button', { className: 'button-secondary', text: backLabel }) as HTMLButtonElement
   const batches = el('div', { className: 'order-batches' })
@@ -170,7 +161,7 @@ function buildOrderDetailDom(root: HTMLDivElement, backLabel: string): OrderDeta
   const errorDetails = el('div')
   append(error, errorTitle, errorMessage, errorActions, errorDetails)
 
-  append(wrapper, header, shiftExtensionCard, batches, bill, managementNotice, actions, rejectCard, backButton, error)
+  append(wrapper, header, shiftExtensionCard, batches, bill, managementNotice, actions, backButton, error)
   root.replaceChildren(wrapper)
 
   bill.after(loyalty)
@@ -187,10 +178,6 @@ function buildOrderDetailDom(root: HTMLDivElement, backLabel: string): OrderDeta
     managementNotice,
     actionsCard: actions,
     actions: buttons,
-    rejectCard,
-    rejectReason,
-    rejectText,
-    rejectButton,
     backButton,
     error,
     errorTitle,
@@ -309,7 +296,7 @@ function renderBill(container: HTMLElement, order: OrderDetailDto) {
     )
   }
 
-  if (bill.excludedItems.length) {
+  if (bill.excludedItems?.length) {
     const excluded = el('div', { className: 'order-excluded-list' })
     excluded.appendChild(el('p', { className: 'order-batch-comment', text: 'Не входят в оплату' }))
     bill.excludedItems.forEach((item) => {
@@ -366,26 +353,53 @@ function nonPayableStatusLabel(status: string) {
   return status
 }
 
-function orderStatusLabel(status: OrderDetailDto['status']) {
-  return STATUS_LABELS[status] ?? status
+type BatchActions = {
+  canUpdate: boolean
+  canReject: boolean
+  onBatch: (batch: OrderBatchDto, action: BatchAction) => void
 }
 
-function directBotParityTransitions(status: OrderDetailDto['status']): OrderDetailDto['status'][] {
-  switch (status) {
-    case 'new':
-      return ['accepted']
-    case 'accepted':
-    case 'cooking':
-    case 'delivering':
-      return ['delivered']
-    case 'delivered':
-    default:
-      return []
+function renderBatchActions(card: HTMLElement, batch: OrderBatchDto, label: string, handlers: BatchActions) {
+  if (!handlers.canUpdate) return
+  const fresh = batch.status === 'new'
+  if (!fresh && !['accepted', 'cooking', 'delivering'].includes(batch.status)) return
+  const controls = el('div', { className: 'order-actions' })
+  const submit = el('button', { className: 'button-small', text: fresh ? 'Принять позиции' : 'Выдать позиции' })
+  submit.addEventListener('click', () => handlers.onBatch(batch, { nextStatus: fresh ? 'accepted' : 'delivered' }))
+  controls.append(submit)
+  card.append(el('p', { className: 'order-batch-comment', text: 'Только действующие позиции этой отправки' }), controls)
+  if (!fresh || !handlers.canReject) return
+
+  const reject = el('button', { className: 'button-small button-secondary', text: 'Отклонить отправку' })
+  const panel = el('div')
+  panel.hidden = true
+  reject.setAttribute('aria-expanded', 'false')
+  const reason = el('select', { className: 'venue-select' })
+  const comment = el('input', { className: 'venue-input' })
+  comment.maxLength = 1000
+  for (const option of REJECT_REASONS) reason.append(new Option(option.label, option.value))
+  const confirm = el('button', { className: 'button-small', text: 'Подтвердить отказ' })
+  const cancel = el('button', { className: 'button-small button-secondary', text: 'Отмена' })
+  panel.append(
+    el('p', { text: `${label}. Все позиции этой отправки будут исключены из оплаты. Остальные отправки и счета сохранятся. Отменить отказ нельзя.` }),
+    append(el('label', { text: 'Причина отказа' }), reason),
+    append(el('label', { text: 'Комментарий (необязательно)' }), comment),
+    append(el('div', { className: 'order-actions' }), confirm, cancel)
+  )
+  const toggle = (open: boolean) => {
+    panel.hidden = !open
+    submit.disabled = open
+    reject.setAttribute('aria-expanded', String(open))
+    if (open) reason.focus()
+    else reject.focus()
   }
-}
-
-function canCloseBillFromMiniApp(order: OrderDetailDto, access: VenueAccessDto) {
-  return access.permissions.includes('ORDER_STATUS_UPDATE') && order.status === 'delivered'
+  reject.addEventListener('click', () => toggle(panel.hidden))
+  cancel.addEventListener('click', () => toggle(false))
+  confirm.addEventListener('click', () => handlers.onBatch(batch, {
+    nextStatus: 'rejected', reasonCode: reason.value, reasonText: comment.value.trim() || undefined
+  }))
+  controls.append(reject)
+  card.append(panel)
 }
 
 type BillItemActionHandlers = {
@@ -435,7 +449,7 @@ function renderBatches(
   container: HTMLElement,
   order: OrderDetailDto,
   canEditBill: boolean,
-  handlers: BillItemActionHandlers
+  handlers: BillItemActionHandlers & BatchActions
 ) {
   container.replaceChildren()
   if (!order.batches.length) {
@@ -451,25 +465,20 @@ function renderBatches(
   const fresh = el('section', { className: 'order-send-group' })
   const handled = el('section', { className: 'order-send-group' })
   fresh.append(el('h3', { text: 'Новые позиции — ожидают принятия' }))
-  handled.append(el('h3', { text: 'Обработанные отправки' }))
-  const sendsByTab = new Map<string, number>()
+  handled.append(el('h3', { text: 'Принятые и завершённые отправки' }))
   order.batches.forEach((batch) => {
-    const key = String(batch.tabId ?? 'unknown')
-    const index = sendsByTab.get(key) ?? 0
-    sendsByTab.set(key, index + 1)
-    const card = el('div', { className: 'order-batch' })
+    const label = `Отправка №${batch.batchId}`
+    const tab = batch.tabId == null ? 'Отдельный счёт не указан' : batch.tabDisplayLabel || 'Счёт не определён'
+    const card = el('section', { className: 'order-batch' })
     card.dataset.batchId = String(batch.batchId)
     card.id = `order-send-${batch.batchId}`
+    card.setAttribute('aria-label', `${label} · ${tab}`)
     const header = el('div', { className: 'order-batch-header' })
-    append(
-      header,
-      el('strong', { text: batch.tabId == null ? 'Новые позиции · счёт не определён' : index === 0 ? 'Первый заказ' : `Дозаказ ${index}` }),
-      el('span', { text: orderStatusLabel(batch.status) })
-    )
-    const tabContext = batch.tabDisplayLabel
-      ? el('p', { className: 'venue-order-sub', text: batch.tabDisplayLabel })
-      : null
-    const comment = el('p', { className: 'order-batch-comment', text: batch.comment ?? 'Комментарий: —' })
+    append(header, el('strong', { text: tab }), el('span', { text: BATCH_STATUS[batch.status] }))
+    const reference = el('small', { className: 'order-batch-comment', text: label })
+    const source = batch.source === 'STAFF' ? 'Персонал' : batch.source === 'CHAT' ? 'Telegram' : 'Mini App'
+    const meta = el('p', { className: 'order-batch-comment', text: `${orderTime(batch.createdAt, order.timezone)} · ${source}` })
+    const comment = batch.comment ? el('p', { className: 'order-batch-comment', text: batch.comment }) : null
     const list = el('div', { className: 'order-items' })
     batch.items.forEach((item) => {
       const row = el('div', {
@@ -495,14 +504,15 @@ function renderBatches(
         info.appendChild(el('span', { className: 'order-item-details', text: priceMeta }))
       }
       append(row, info, el('span', { className: 'order-item-qty', text: `×${item.qty}` }))
-      if (canEditBill) {
-        renderBillItemControls(row, item, order, handlers)
+      if (canEditBill && batch.status !== 'closed') {
+        renderBillItemControls(info, item, order, handlers)
       }
       list.appendChild(row)
     })
-    append(card, header, tabContext, comment, list)
+    append(card, header, meta, reference, comment, list)
     if (batch.rejectedReasonCode) {
-      const rejectMeta = el('p', { className: 'venue-order-sub', text: `Отказ: ${batch.rejectedReasonCode}${batch.rejectedReasonText ? ` · ${batch.rejectedReasonText}` : ''}` })
+      const reason = REJECT_REASONS.find(entry => entry.value === batch.rejectedReasonCode)?.label ?? 'Другая причина'
+      const rejectMeta = el('p', { className: 'venue-order-sub', text: `Отказ: ${reason}${batch.rejectedReasonText ? ` · ${batch.rejectedReasonText}` : ''}` })
       card.appendChild(rejectMeta)
     }
     if (batch.promotionDiscounts.length) {
@@ -513,7 +523,9 @@ function renderBatches(
       })
       card.appendChild(promoList)
     }
-    ;(batch.status === 'new' ? fresh : handled).appendChild(card)
+    if (order.status !== 'closed') renderBatchActions(card, batch, `${label} · ${tab}`, handlers)
+    const group = batch.status === 'new' ? fresh : handled
+    group.appendChild(card)
   })
   if (fresh.children.length > 1) container.append(fresh)
   if (handled.children.length > 1) container.append(handled)
@@ -540,7 +552,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   const canConfirmShiftExtension = access.permissions.includes('SHIFT_EXTENSION_CONFIRM')
 
   const updateRefreshState = () => {
-    refs.refreshButton.disabled = isLoading || !orderId
+    refs.refreshButton.disabled = isLoading || isUpdating || !orderId
     refs.refreshButton.textContent = isLoading ? 'Обновляем…' : '🔄 Обновить'
     refs.updatedAt.textContent = lastSuccessfulRefreshAt ? `Обновлено ${formatRefreshTime(lastSuccessfulRefreshAt)}` : ''
     refs.updatedAt.hidden = !lastSuccessfulRefreshAt
@@ -571,25 +583,14 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
 
   const renderActions = (order: OrderDetailDto) => {
     refs.actions.replaceChildren()
-    const nextStatuses = directBotParityTransitions(order.status)
-    const canCloseBill = canCloseBillFromMiniApp(order, access)
     const canOpenShift = access.role === 'OWNER' || access.role === 'MANAGER' || access.role === 'STAFF' && !order.accountingShiftClosed
     const closedShift = order.status === 'closed' && canOpenShift ? order.accountingShiftId : null
-    refs.actionsCard.hidden = !nextStatuses.length && !canCloseBill && !closedShift
-    if (!nextStatuses.length && !canCloseBill && !closedShift) {
-      return
-    }
-    nextStatuses.forEach((status) => {
-      const button = el('button', { className: 'button-small', text: STATUS_ACTION_LABELS[status] ?? orderStatusLabel(status) }) as HTMLButtonElement
-      button.disabled = !canUpdate || isUpdating
-      button.title = canUpdate ? '' : 'Недостаточно прав'
-      button.addEventListener('click', () => void updateStatus(status))
-      refs.actions.appendChild(button)
-    })
+    refs.actionsCard.hidden = order.status === 'closed' ? !closedShift : !canUpdate
+    if (refs.actionsCard.hidden) return
     if (closedShift) {
       const target = new URLSearchParams({ av: String(venueId), shift: String(closedShift), sale: `order:${order.orderId}` })
       const context = new URLSearchParams(window.location.hash.split('?')[1] ?? '')
-      if (context.get('hallVenue') === String(venueId) && context.has('hallVisitId')) {
+      if (context.get('hallVenue') === String(venueId) && (context.has('hallVisitId') || context.has('hallTableId'))) {
         for (const key of hallOrderContextKeys) {
           const value = context.get(key)
           if (value) target.set(key, value)
@@ -604,12 +605,23 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       settlement.href = `#/accounting?${target}`
       refs.actions.append(settlement)
     }
-    if (canCloseBill) {
-      const closeButton = el('button', { className: 'button-small', text: 'Закрыть счёт' }) as HTMLButtonElement
-      closeButton.disabled = isUpdating
-      closeButton.addEventListener('click', () => void closeBill())
-      refs.actions.appendChild(closeButton)
+    if (order.status === 'closed') return
+    if (order.supportsBatchActions !== true) {
+      refs.actions.append(el('p', { className: 'venue-order-sub',
+        text: 'Сервер ещё не поддерживает обработку отдельных отправок. Обновите заказ после обновления сервера.' }))
+      return
     }
+    const pending = order.batches.some(batch => !['delivered', 'closed'].includes(batch.status))
+    if (pending || !order.batches.length || order.hasUnsettledSplitBill) {
+      const reason = pending || !order.batches.length
+        ? 'Чтобы завершить заказ, сначала обработайте все отправки и выдайте принятые позиции.'
+        : 'Сначала завершите расчёт по отдельным счетам в карточке стола. Затем обновите заказ.'
+      refs.actions.append(el('p', { className: 'venue-order-sub', text: reason }))
+      return
+    }
+    const closeButton = el('button', { className: 'button-small', text: 'Завершить весь заказ' })
+    closeButton.addEventListener('click', () => void closeOrder(order))
+    refs.actions.append(closeButton)
   }
 
   const renderManagementNotice = () => {
@@ -725,70 +737,68 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     void load()
   }
 
-  const updateStatus = async (nextStatus: OrderDetailDto['status']) => {
-    if (!orderId || isUpdating) return
-    if (!canUpdate) return
-    if (nextStatus === 'delivered' && hasReservedReward && !window.confirm('Подтвердить фактическую доставку всех действующих позиций? Зарезервированные награды станут использованными. Обычная отмена после выдачи их не вернёт; бонусы за счёт заведения будут учтены без изменения счёта гостя.')) return
+  const startAction = () => {
+    hideError()
     isUpdating = true
-    refs.rejectButton.disabled = true
-    const result = await venueUpdateOrderStatus(
-      backendUrl,
-      { venueId, orderId, body: { nextStatus } },
-      deps
-    )
-    if (disposed) return
+    refs.batches.inert = true
+    refs.actions.inert = true
+    updateRefreshState()
+  }
+
+  const finishAction = (message: string, error?: ApiErrorInfo) => {
+    if (disposed || getTelegramContext().telegramUserId !== actorScope) return
     isUpdating = false
-    refs.rejectButton.disabled = !canReject
-    if (!result.ok) {
-      showError(result.error)
+    updateRefreshState()
+    if (error) {
+      showError(error)
+      if (error.status === 409 || error.status === 404 || error.status === 400) {
+        refs.errorTitle.textContent = 'Изменение не применено'
+        refs.errorMessage.textContent = error.status === 409 && error.message
+          ? error.message
+          : 'Проверьте заведение и обновите заказ. Состав или статус отправки мог измениться.'
+      }
+      renderErrorActions(refs.errorActions, [{ label: 'Обновить заказ', kind: 'primary', onClick: () => void load() }])
+      refs.error.tabIndex = -1
+      refs.error.focus()
       return
     }
-    showToast('Статус обновлён')
+    showToast(message)
+    options.onProcessed?.()
     void load()
   }
 
-  const closeBill = async () => {
-    if (!orderId || isUpdating || !access.permissions.includes('ORDER_STATUS_UPDATE')) return
-    const confirmed = window.confirm('Закрыть счёт? После закрытия заказ уйдёт из активных.')
-    if (!confirmed) return
-    isUpdating = true
-    refs.rejectButton.disabled = true
-    const result = await venueCloseOrder(backendUrl, { venueId, orderId }, deps)
-    if (disposed) return
-    isUpdating = false
-    refs.rejectButton.disabled = !canReject
-    if (!result.ok) {
-      showError(result.error)
-      return
-    }
-    showToast('Счёт закрыт')
-    void load()
+  const updateBatch = async (order: OrderDetailDto, batch: OrderBatchDto, action: BatchAction) => {
+    if (!orderId || isLoading || isUpdating || !canUpdate || !isCurrentLoyaltyContext()) return
+    if (order.supportsBatchActions !== true) return
+    if (action.nextStatus === 'rejected' && (!canReject || batch.status !== 'new')) return
+    const reward = order.loyaltyRewards?.some(reward => reward.status === 'RESERVED' &&
+      reward.origin === 'PAYMENT_POLICY' && batch.items.some(item => item.batchItemId === reward.batchItemId))
+    if (action.nextStatus === 'delivered' && reward && !window.confirm(
+      'Подтвердить выдачу всех действующих позиций этой отправки? Её награды станут использованными. Обычная отмена их не вернёт. Бонусы за счёт заведения будут учтены без изменения счёта гостя.'
+    )) return
+    startAction()
+    const batchId = batch.batchId
+    const expectedTabId = batch.tabId ?? null
+    const result = action.nextStatus === 'rejected'
+      ? await venueRejectOrderBatch(backendUrl, { venueId, orderId, body: {
+        batchId, expectedTabId, expectedStatus: 'new', reasonCode: action.reasonCode, reasonText: action.reasonText
+      } }, deps)
+      : await venueUpdateOrderBatchStatus(backendUrl, { venueId, orderId, body: {
+        batchId, expectedTabId, expectedStatus: batch.status, nextStatus: action.nextStatus
+      } }, deps)
+    const message = action.nextStatus === 'accepted' ? 'Позиции приняты'
+      : action.nextStatus === 'delivered' ? 'Позиции выданы' : 'Отправка отклонена'
+    finishAction(message, result.ok ? undefined : result.error)
   }
 
-  const rejectOrder = async () => {
-    if (!orderId || isUpdating) return
-    if (!canReject) return
-    const reasonCode = refs.rejectReason.value
-    if (!reasonCode) {
-      showToast('Укажите причину')
-      return
-    }
-    isUpdating = true
-    refs.rejectButton.disabled = true
-    const result = await venueRejectOrder(
-      backendUrl,
-      { venueId, orderId, body: { reasonCode, reasonText: refs.rejectText.value.trim() || undefined } },
-      deps
-    )
-    if (disposed) return
-    isUpdating = false
-    refs.rejectButton.disabled = !canReject
-    if (!result.ok) {
-      showError(result.error)
-      return
-    }
-    showToast('Заказ отклонён')
-    void load()
+  const closeOrder = async (order: OrderDetailDto) => {
+    if (!orderId || isLoading || isUpdating || !canUpdate || !isCurrentLoyaltyContext()) return
+    if (order.supportsBatchActions !== true) return
+    if (!window.confirm('Завершить весь заказ? Он уйдёт из активных. Изменить позиции будет нельзя. Оплата автоматически не регистрируется.')) return
+    startAction()
+    const expectedBatchIds = order.batches.map(batch => batch.batchId)
+    const result = await venueCloseOrder(backendUrl, { venueId, orderId, expectedBatchIds }, deps)
+    finishAction('Заказ завершён', result.ok ? undefined : result.error)
   }
 
   const correctionDrafts = new Map<number, { reason: string; requestId: string }>()
@@ -812,7 +822,6 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       else window.sessionStorage.removeItem(unitDraftKey)
     } catch { /* Keep the current input when storage is unavailable. */ }
   }
-  let hasReservedReward = false
   const loyaltyError = (error: ApiErrorInfo) => {
     if (error.status === 403) return 'Изменение недоступно: проверьте роль и выбранное заведение. Финансовую корректировку выполняет только управляющий или владелец.'
     if ((error.status === 400 || error.status === 409) && error.message) return error.message
@@ -825,7 +834,6 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     const expenses = !manages ? [] : order.loyaltyExpenses ?? []
     const units = !manages ? [] : order.loyaltyUnits ?? []
     const history = !manages ? [] : order.loyaltyHistory ?? []
-    hasReservedReward = rewards.some(reward => reward.status === 'RESERVED' && reward.origin === 'PAYMENT_POLICY')
     refs.loyalty.hidden = rewards.length + expenses.length + units.length + history.length === 0
     if (refs.loyalty.hidden) return
     refs.loyalty.append(el('h3', { text: 'Награды лояльности' }))
@@ -841,7 +849,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       refs.loyalty.appendChild(el('strong', { text: `Позиция ${reward.batchItemId}: ${state}` }))
       if (reward.venueFunded && reward.status !== 'CANCELED') refs.loyalty.appendChild(el('p', { className: 'status', text: 'Бонус предоставляется за счёт заведения. Сумма счёта гостя не меняется.' }))
       if (reward.origin === 'PAYMENT_POLICY' && reward.status === 'RESERVED' && canUpdate) {
-        refs.loyalty.appendChild(el('p', { className: 'status', text: 'Подтверждайте только фактическую выдачу. «Доставлено» для заявки подтверждает все её действующие позиции. После выдачи автоматического возврата награды нет.' }))
+        refs.loyalty.appendChild(el('p', { className: 'status', text: 'Подтверждайте только фактическую выдачу. «Выдать позиции» подтверждает все действующие позиции этой отправки. После выдачи автоматического возврата награды нет.' }))
         const issue = el('button', { className: 'button-secondary', text: 'Подтвердить выдачу наградного кальяна' }) as HTMLButtonElement
         const resultText = el('p', { className: 'status' }); resultText.setAttribute('role', 'status')
         issue.disabled = isUpdating
@@ -1057,12 +1065,29 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       showError(result.error)
       return
     }
-    lastSuccessfulRefreshAt = new Date()
-    updateRefreshState()
     const order = result.data.order
+    if (order.orderId !== orderId || order.venueId !== venueId) {
+      refs.batches.replaceChildren()
+      refs.bill.replaceChildren()
+      refs.loyalty.replaceChildren()
+      refs.actions.replaceChildren()
+      refs.shiftExtensionCard.replaceChildren()
+      refs.title.textContent = 'Заказ недоступен. Проверьте выбранное заведение и обновите заказ.'
+      return
+    }
+    lastSuccessfulRefreshAt = new Date()
+    refs.batches.inert = false
+    refs.actions.inert = false
+    updateRefreshState()
     refs.title.textContent = order.displayNumber ? `Заказ №${order.displayNumber}` : `Заказ №${order.orderId}`
-    refs.meta.textContent = `${order.tableLabel || order.tableNumber} · Создан: ${new Date(order.createdAt).toLocaleString()}`
-    refs.status.textContent = `Статус: ${orderStatusLabel(order.status)}`
+    const table = order.tableLabel || order.tableNumber
+    const tableLabel = /^\d+$/.test(table) ? `Стол №${table}` : table
+    refs.meta.textContent = `${tableLabel} · ${orderTime(order.createdAt, order.timezone)}`
+    const pending = order.batches.filter(batch => batch.status === 'new').length
+    const active = order.batches.filter(batch => ['accepted', 'cooking', 'delivering'].includes(batch.status)).length
+    refs.status.textContent = order.status === 'closed' ? 'Заказ завершён' :
+      `Отправок: ${order.batches.length} · новых: ${pending} · в работе: ${active}`
+    if (order.timezone) refs.status.append(el('span', { text: ` · Время заведения: ${order.timezone}` }))
     renderActions(order)
     renderShiftExtensionCard(
       refs.shiftExtensionCard,
@@ -1084,34 +1109,47 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       {
         onExclude: excludeItem,
         onRestore: restoreItem,
-        onDiscount: setItemDiscount
+        onDiscount: setItemDiscount,
+        canUpdate: canUpdate && order.supportsBatchActions === true,
+        canReject,
+        onBatch: (batch, action) => void updateBatch(order, batch, action)
       }
     )
     if (!settlementFocused && new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('settlement') === '1') {
       settlementFocused = true
       const next = refs.actions.querySelector<HTMLElement>(order.status === 'closed' ? 'a' : 'button:not([disabled])')
-      const target = next ?? refs.bill
+      const target = next ?? (refs.actionsCard.hidden ? refs.bill : refs.actionsCard)
       if (!next) target.tabIndex = -1
       target.focus({ preventScroll: true })
       target.scrollIntoView({ block: 'nearest' })
     }
     const targetBatch = new URL(window.location.href).hash.split('?')[1]
     const targetId = new URLSearchParams(targetBatch ?? '').get('batchId')
-    if (targetId && /^\d+$/.test(targetId)) {
-      const target = refs.batches.querySelector<HTMLElement>(`[data-batch-id="${targetId}"]`)
-      if (target && highlightedTarget !== targetId) { target.classList.add('order-send-highlight'); highlightedTarget = targetId; target.dataset.highlighted = 'true'; target.tabIndex = -1; target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'start' }) }
+    if (targetId != null) {
+      const target = /^[1-9]\d*$/.test(targetId)
+        ? refs.batches.querySelector<HTMLElement>(`[data-batch-id="${targetId}"]`) : null
+      if (target) {
+        target.classList.add('order-send-highlight')
+        target.dataset.highlighted = 'true'
+        target.prepend(el('strong', { text: 'Выбранная отправка' }))
+        if (highlightedTarget !== targetId) {
+          target.tabIndex = -1
+          target.focus({ preventScroll: true })
+          target.scrollIntoView({ block: 'center' })
+          highlightedTarget = targetId
+        }
+      } else {
+        const notice = el('p', { className: 'card', text: 'Отправка по ссылке не найдена. Обновите заказ или вернитесь к списку событий.' })
+        notice.setAttribute('role', 'alert')
+        refs.batches.prepend(notice)
+      }
     }
-    refs.rejectCard.hidden = !canReject || order.status === 'closed'
   }
 
   const disposables: Array<() => void> = []
   disposables.push(on(refs.refreshButton, 'click', () => void load()))
-  disposables.push(on(refs.rejectButton, 'click', () => void rejectOrder()))
   disposables.push(on(refs.backButton, 'click', onBack))
 
-  refs.rejectCard.hidden = !canReject
-  refs.rejectButton.disabled = !canReject
-  refs.rejectButton.title = canReject ? '' : 'Недостаточно прав'
   updateRefreshState()
 
   void load()

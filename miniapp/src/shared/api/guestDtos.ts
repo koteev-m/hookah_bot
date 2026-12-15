@@ -329,6 +329,7 @@ export type GuestTabDto = {
   status: string
   label?: string | null
   canAddItems?: boolean
+  hasPersonalItems?: boolean
 }
 
 export type GuestTabsResponse = {
@@ -337,6 +338,39 @@ export type GuestTabsResponse = {
 
 export type GuestTabResponse = {
   tab: GuestTabDto
+}
+
+export type GuestTabShareRequest = {
+  tableSessionId: number
+  expectedVisitGeneration: string
+  personalTabId: number
+  sharedTabId: number | null
+}
+
+export type GuestTabShareConfirmation = GuestTabShareRequest & {
+  consent: true
+  expectedOrderId: number
+  expectedVersion: string
+}
+
+type GuestTabShareLine = {
+  name: string
+  qty: number
+  payableMinor: number
+  discountMinor: number
+}
+
+export type GuestTabSharePreview = {
+  orderId: number
+  personalTabId: number
+  sharedTabId: number | null
+  sharedLabel: string | null
+  otherMemberCount: number
+  includesStaffItems: boolean
+  personalItems: GuestTabShareLine[]
+  sharedItems: GuestTabShareLine[]
+  totalMinor: number
+  version: string
 }
 
 export type CreateSharedTabRequest = {

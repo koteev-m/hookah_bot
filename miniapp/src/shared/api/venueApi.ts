@@ -2090,7 +2090,7 @@ export async function venueGetOrderAudit(
   )
 }
 
-export async function venueUpdateOrderStatus(
+export async function venueUpdateOrderBatchStatus(
   backendUrl: string,
   params: { venueId: number; orderId: number; body: OrderStatusRequest },
   deps: RequestDependencies,
@@ -2110,7 +2110,7 @@ export async function venueUpdateOrderStatus(
   )
 }
 
-export async function venueRejectOrder(
+export async function venueRejectOrderBatch(
   backendUrl: string,
   params: { venueId: number; orderId: number; body: OrderRejectRequest },
   deps: RequestDependencies,
@@ -2132,7 +2132,7 @@ export async function venueRejectOrder(
 
 export async function venueCloseOrder(
   backendUrl: string,
-  params: { venueId: number; orderId: number },
+  params: { venueId: number; orderId: number; expectedBatchIds: number[] },
   deps: RequestDependencies,
   signal?: AbortSignal
 ) {
@@ -2140,7 +2140,12 @@ export async function venueCloseOrder(
   return requestApi<OrderStatusResponse>(
     backendUrl,
     `/api/venue/orders/${params.orderId}/close?${search.toString()}`,
-    { method: 'POST', signal },
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedBatchIds: params.expectedBatchIds }),
+      signal
+    },
     deps
   )
 }

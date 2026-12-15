@@ -437,21 +437,23 @@ class AccountingRepository(
             ) {
                 conflict("Укажите счёт для всех позиций и завершите выдачу позиций выбранного счёта.")
             }
-            val seated =
+            val serviceSession =
                 c.query(
                     """
                     SELECT t.id FROM tab t JOIN orders o ON o.table_session_id=t.table_session_id
-                    JOIN table_seatings s ON s.table_session_id=o.table_session_id AND s.released_at IS NULL
-                    JOIN table_sessions ts ON ts.id=s.table_session_id
+                    JOIN table_sessions ts ON ts.id=o.table_session_id AND ts.table_id=o.table_id AND ts.venue_id=o.venue_id
+                    LEFT JOIN table_seatings s ON s.table_session_id=ts.id
                     WHERE o.id=? AND o.venue_id=? AND t.id=? AND t.venue_id=o.venue_id
-                      AND t.status='ACTIVE' AND s.venue_id=o.venue_id AND s.table_id=o.table_id
-                      AND ts.status='ACTIVE' AND ts.ended_at IS NULL AND ts.expires_at > CURRENT_TIMESTAMP
+                      AND o.status='ACTIVE' AND t.status='ACTIVE' AND ts.status='ACTIVE' AND ts.ended_at IS NULL
+                      AND ((s.id IS NULL AND o.operational_visit_id IS NULL) OR
+                           (s.venue_id=o.venue_id AND s.table_id=o.table_id AND s.released_at IS NULL
+                            AND ts.expires_at > CURRENT_TIMESTAMP))
                     """.trimIndent(),
                     orderId,
                     venueId,
                     tabId,
                 ) { it.getLong(1) }.singleOrNull()
-            if (seated == null) throw NotFoundException()
+            if (serviceSession == null) throw NotFoundException()
             val amount = lines.sumOf { it.payable }
             if (amount != command.expectedTabPayableMinor) {
                 conflict("Сумма счёта изменилась. Проверьте итог.")

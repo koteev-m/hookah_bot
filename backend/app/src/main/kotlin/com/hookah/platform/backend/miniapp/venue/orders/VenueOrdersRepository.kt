@@ -13,6 +13,7 @@ import com.hookah.platform.backend.miniapp.venue.accounting.requireNoFrozenBills
 import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBillBatch
 import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBillItem
 import com.hookah.platform.backend.miniapp.venue.accounting.usesSplitBillMode
+import com.hookah.platform.backend.miniapp.venue.seating.seatingZone
 import com.hookah.platform.backend.telegram.db.LoyaltyRepository
 import com.hookah.platform.backend.telegram.db.OrderLoyaltyExpense
 import com.hookah.platform.backend.telegram.db.OrderLoyaltyHistoryEntry
@@ -116,6 +117,8 @@ data class OrderDetail(
     val loyaltyExpenses: List<OrderLoyaltyExpense> = emptyList(),
     val loyaltyUnits: List<OrderLoyaltyUnit> = emptyList(),
     val loyaltyHistory: List<OrderLoyaltyHistoryEntry> = emptyList(),
+    val timezone: String? = null,
+    val hasUnsettledSplitBill: Boolean = false,
 )
 
 data class OrderPendingShiftExtension(
@@ -137,6 +140,7 @@ data class OrderBatchDetail(
     val tabId: Long? = null,
     val tabType: String? = null,
     val tabOwnerUserId: Long? = null,
+    val tabDisplayLabel: String? = null,
     val status: OrderWorkflowStatus,
     val source: String,
     val comment: String?,
@@ -730,13 +734,22 @@ class VenueOrdersRepository(
         orderId: Long,
         checkoutSnapshot: Boolean = false,
         useMenuFallback: Boolean = !checkoutSnapshot,
+        includeServiceState: Boolean = false,
     ): OrderDetail? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use {
                         connection ->
-                    loadOrderDetail(connection, venueId, orderId, checkoutSnapshot, useMenuFallback)
+                    val detail = loadOrderDetail(connection, venueId, orderId, checkoutSnapshot, useMenuFallback)
+                    if (detail != null && includeServiceState) {
+                        detail.copy(
+                            timezone = seatingZone(connection, venueId).id,
+                            hasUnsettledSplitBill = connection.hasUnsettledSplitBill(orderId),
+                        )
+                    } else {
+                        detail
+                    }
                 }
             } catch (e: SQLException) {
                 throw DatabaseUnavailableException()
@@ -803,6 +816,11 @@ class VenueOrdersRepository(
                        ob.tab_id,
                        t.type AS tab_type,
                        t.owner_user_id AS tab_owner_user_id,
+                       t.split_bill_label,
+                       (SELECT COUNT(*) FROM tab sibling
+                        WHERE sibling.venue_id=t.venue_id AND sibling.table_session_id=t.table_session_id
+                          AND sibling.type=t.type AND sibling.id<=t.id
+                          AND (sibling.type<>'PERSONAL' OR sibling.owner_user_id IS NOT NULL)) AS tab_ordinal,
                        ob.status,
                        ob.source,
                        ob.guest_comment,
@@ -822,7 +840,7 @@ class VenueOrdersRepository(
                        ) AS guest_user_id,
                        u.guest_display_name AS guest_display_name
                 FROM order_batches ob
-                LEFT JOIN tab t ON t.id = ob.tab_id
+                LEFT JOIN tab t ON t.id = ob.tab_id AND t.venue_id = ?
                 LEFT JOIN users u
                   ON u.telegram_user_id = COALESCE(
                       ob.author_user_id,
@@ -838,7 +856,8 @@ class VenueOrdersRepository(
                 ORDER BY ob.created_at, ob.id
                 """.trimIndent(),
             ).use { statement ->
-                statement.setLong(1, orderId)
+                statement.setLong(1, venueId)
+                statement.setLong(2, orderId)
                 statement.executeQuery().use { rs ->
                     val result = mutableListOf<OrderBatchDetail>()
                     while (rs.next()) {
@@ -854,6 +873,13 @@ class VenueOrdersRepository(
                                         if (rs.wasNull()) null else value
                                     },
                                 tabType = rs.getString("tab_type"),
+                                tabDisplayLabel =
+                                    rs.getString("split_bill_label") ?: when (rs.getString("tab_type")) {
+                                        "ANONYMOUS" -> "Гость ${rs.getLong("tab_ordinal")}"
+                                        "PERSONAL" -> "Личный счёт ${rs.getLong("tab_ordinal")}"
+                                        "SHARED" -> "Общий счёт ${rs.getLong("tab_ordinal")}"
+                                        else -> null
+                                    },
                                 tabOwnerUserId =
                                     rs.getLong("tab_owner_user_id").let {
                                             value ->
@@ -1108,6 +1134,7 @@ class VenueOrdersRepository(
         orderId: Long,
         nextStatus: OrderWorkflowStatus,
         actor: OrderActionActor,
+        expectedBatchIds: Set<Long>? = null,
     ): OrderStatusUpdateResult? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
@@ -1145,15 +1172,16 @@ class VenueOrdersRepository(
                         val current = resolveOrderWorkflowStatus(orderRow.status, orderRow.batches)
                         val transitionAllowed =
                             if (nextStatus == OrderWorkflowStatus.CLOSED) {
-                                if (connection.usesSplitBillMode(orderId)) {
+                                if (expectedBatchIds != null || connection.usesSplitBillMode(orderId)) {
                                     orderRow.status == "ACTIVE" &&
                                         orderRow.batches.isNotEmpty() &&
+                                        (
+                                            expectedBatchIds == null ||
+                                                orderRow.batches.map { it.batchId }.toSet() == expectedBatchIds
+                                        ) &&
                                         orderRow.batches.all {
-                                            it.status in
-                                                setOf(
-                                                    OrderWorkflowStatus.DELIVERED,
-                                                    OrderWorkflowStatus.CLOSED,
-                                                )
+                                            it.status == OrderWorkflowStatus.DELIVERED ||
+                                                it.status == OrderWorkflowStatus.CLOSED
                                         } &&
                                         !connection.hasUnsettledSplitBill(orderId)
                                 } else {
@@ -1271,6 +1299,10 @@ class VenueOrdersRepository(
         expectedCurrentStatus: OrderBatchStatus,
         nextStatus: OrderBatchStatus,
         actor: OrderActionActor,
+        expectedOrderId: Long? = null,
+        expectedTabId: Long? = null,
+        requireSingleBatch: Boolean = false,
+        rejection: OrderRejectRequest? = null,
     ): BatchStatusUpdateResult? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
@@ -1287,9 +1319,15 @@ class VenueOrdersRepository(
                                 runCatching { connection.rollback() }
                                 return@use null
                             }
+                        if (expectedOrderId != null && batchRow.orderId != expectedOrderId) {
+                            connection.rollback()
+                            return@use null
+                        }
                         val currentWorkflow = batchRow.status.toWorkflow()
                         if (
                             !batchRow.orderStatus.equals("ACTIVE", ignoreCase = true) ||
+                            (expectedOrderId != null && batchRow.tabId != expectedTabId) ||
+                            (requireSingleBatch && loadBatchesForWorkflow(connection, batchRow.orderId).size != 1) ||
                             batchRow.status != expectedCurrentStatus || batchRow.status == nextStatus
                         ) {
                             runCatching { connection.rollback() }
@@ -1304,19 +1342,32 @@ class VenueOrdersRepository(
                         connection.requireWritableBillBatch(batchId)
                         val now = clock.instant().truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC)
                         val updated =
-                            connection.prepareStatement(
-                                """
-                                UPDATE order_batches
-                                SET status = ?, updated_at = ?
-                                WHERE id = ?
-                                  AND status = ?
-                                """.trimIndent(),
-                            ).use { statement ->
-                                statement.setString(1, nextStatus.dbValue)
-                                statement.setObject(2, now)
-                                statement.setLong(3, batchId)
-                                statement.setString(4, expectedCurrentStatus.dbValue)
-                                statement.executeUpdate()
+                            if (rejection != null) {
+                                check(nextStatus == OrderBatchStatus.REJECTED)
+                                check(batchRow.status == OrderBatchStatus.NEW)
+                                if (actor.role == VenueRole.STAFF) throw ForbiddenException()
+                                updateLatestBatchRejected(
+                                    connection,
+                                    batchId,
+                                    rejection.reasonCode,
+                                    rejection.reasonText,
+                                    now,
+                                )
+                            } else {
+                                connection.prepareStatement(
+                                    """
+                                    UPDATE order_batches
+                                    SET status = ?, updated_at = ?
+                                    WHERE id = ? AND status = ? AND order_id = ?
+                                    """.trimIndent(),
+                                ).use { statement ->
+                                    statement.setString(1, nextStatus.dbValue)
+                                    statement.setObject(2, now)
+                                    statement.setLong(3, batchId)
+                                    statement.setString(4, expectedCurrentStatus.dbValue)
+                                    statement.setLong(5, batchRow.orderId)
+                                    statement.executeUpdate()
+                                }
                             }
                         if (updated != 1) {
                             runCatching { connection.rollback() }
@@ -1333,11 +1384,11 @@ class VenueOrdersRepository(
                             connection = connection,
                             orderId = batchRow.orderId,
                             actor = actor,
-                            action = "BATCH_STATUS_CHANGE",
+                            action = if (rejection == null) "BATCH_STATUS_CHANGE" else "REJECT_BATCH",
                             fromStatus = currentWorkflow,
                             toStatus = nextStatus.toWorkflow(),
-                            reasonCode = null,
-                            reasonText = null,
+                            reasonCode = rejection?.reasonCode,
+                            reasonText = rejection?.reasonText,
                         )
                         recordOrderBatchTransition(
                             connection,
@@ -3161,6 +3212,7 @@ class VenueOrdersRepository(
 
     private data class BatchRow(
         val orderId: Long,
+        val tabId: Long?,
         val orderStatus: String,
         val status: OrderBatchStatus,
         val updatedAt: Instant,
@@ -3197,6 +3249,7 @@ class VenueOrdersRepository(
         connection.prepareStatement(
             """
             SELECT ob.order_id,
+                   ob.tab_id,
                    ob.status AS batch_status,
                    ob.updated_at,
                    o.status AS order_status
@@ -3216,6 +3269,7 @@ class VenueOrdersRepository(
                 val status = OrderBatchStatus.fromDb(rs.getString("batch_status")) ?: return@use null
                 BatchRow(
                     orderId = rs.getLong("order_id"),
+                    tabId = (rs.getObject("tab_id") as? Number)?.toLong(),
                     orderStatus = rs.getString("order_status"),
                     status = status,
                     updatedAt = rs.getTimestamp("updated_at").toInstant(),

@@ -26,7 +26,7 @@ test('opens visit bills, creates an anonymous bill and settles only the selected
   const payments: AccountingPayment[] = []
   const settlements: AccountingTabSettlement[] = []
   const batches = [
-    { batchId: 81, tabId: 31, source: 'MINIAPP', status: 'delivered', createdAt: seating.startedAt, items: [], promotionDiscounts: [] }
+    { batchId: 81, tabId: 31, tabDisplayLabel: 'Личный счёт 1', source: 'MINIAPP', status: 'delivered', createdAt: seating.startedAt, items: [], promotionDiscounts: [] }
   ]
   const lines = [
     { ...accounting.created.sales[0].lines[0], id: 'line:81', name: 'Чай', source: 'MINIAPP', tabId: 31,
@@ -80,7 +80,7 @@ test('opens visit bills, creates an anonymous bill and settles only the selected
     if (pathname === '/api/venue/visits/42/order-submissions') {
       submissions.push(request.postDataJSON())
       if (submissions.length === 1) return route.abort()
-      batches.push({ ...batches[0], batchId: 85, tabId: 34, source: 'STAFF' })
+      batches.push({ ...batches[0], batchId: 85, tabId: 34, tabDisplayLabel: 'Анна · без Telegram', source: 'STAFF' })
       lines.push({ ...lines[0], id: 'line:85', source: 'STAFF', tabId: 34, unitPriceMinor: 45000 })
       return route.fulfill({ json: { orderId: 71, batchId: 85 } })
     }
@@ -147,10 +147,16 @@ test('opens visit bills, creates an anonymous bill and settles only the selected
   await expect(legacyCheckout).toHaveAttribute('href', /#\/orders\/71\?.*&settlement=1$/)
   await expect(legacyCheckout).toBeVisible()
   legacyOrder = false
+  // An approved extension remains payable even when the only item submission was rejected.
+  batches[0].status = 'closed'
+  lines[0].source = 'SERVICE_CHARGE'
   await bills.getByRole('button', { name: 'Обновить счета' }).click()
   await expect(legacyCheckout).toBeHidden()
   await expect(page.getByRole('link', { name: 'Подробности заказа' })).toBeVisible()
   await expect(personal.getByRole('heading', { name: 'Личный счёт 1' })).toBeVisible()
+  await expect(personal.getByRole('button', { name: 'Начать расчёт' })).toBeEnabled()
+  batches[0].status = 'delivered'
+  lines[0].source = 'MINIAPP'
   await page.getByRole('link', { name: 'Добавить позиции', exact: true }).first().click()
   await expect(page.getByText('Счёт: Личный счёт 1')).toBeVisible()
   await expect(page.getByRole('combobox', { name: 'Счёт для отправки' })).toHaveCount(0)
@@ -226,7 +232,7 @@ test('opens visit bills, creates an anonymous bill and settles only the selected
   await page.getByRole('button', { name: 'Отправить дозаказ' }).click()
   await page.getByRole('button', { name: 'Проверить отправку' }).click()
   await expect(page).toHaveURL(/#\/hall\?work=table&.*savedOrderId=71/)
-  await expect(page.locator('.venue-work-order-summary').getByRole('link', { name: /^Дозаказ ·/ })).toHaveAttribute('href', /#\/orders\/71\?.*batchId=85$/)
+  await expect(page.locator('.venue-work-order-summary').getByRole('link', { name: /^Первая отправка ·.*Анна · без Telegram/ })).toHaveAttribute('href', /#\/orders\/71\?.*batchId=85$/)
   expect(submissions).toHaveLength(2)
   expect(submissions[0]).toEqual(submissions[1])
   expect(submissions[0]).toMatchObject({ tabId: 34, items: [{ itemId: 21, qty: 1 }] })

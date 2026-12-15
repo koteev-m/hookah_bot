@@ -24,6 +24,7 @@ import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.venue.VenueStaffCallActionResponse
 import com.hookah.platform.backend.miniapp.venue.VenueStaffCallsResponse
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingCommand
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingReport
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingState
 import com.hookah.platform.backend.miniapp.venue.dashboard.VenueDashboardSnapshot
 import com.hookah.platform.backend.miniapp.venue.orders.OrderDetailResponse
@@ -133,6 +134,13 @@ class QrVisitAcceptancePostgresTest {
 
     @Test
     fun `QR provisions personal before preview and isolates two bills within one unseated order`() =
+        qrCheckout(confirmSeating = true)
+
+    @Test
+    fun `staff finish an expired QR order without recording a fictional seating and the next guest starts fresh`() =
+        qrCheckout(confirmSeating = false)
+
+    private fun qrCheckout(confirmSeating: Boolean) =
         testApplication {
             val database = PostgresTestEnv.createDatabase()
             val config = PostgresTestEnv.buildConfig(database)
@@ -226,6 +234,9 @@ class QrVisitAcceptancePostgresTest {
                 assertEquals("RECONCILE", hall().state)
                 val calls = "venue/$venue/staff-calls"
                 request(calls, guest, expected = HttpStatusCode.Forbidden)
+                val hallCommands = "venue/$venue/hall/commands"
+                val endOld = cmd("END_QR").copy(tableId = table, id = old.id)
+                request(hallCommands, STAFF, seatingJson.encodeToString(endOld), HttpStatusCode.Conflict)
                 val oldCall = Json.decodeFromString<VenueStaffCallsResponse>(request(calls, STAFF)).items.single()
                 assertEquals(ack, oldCall.id)
                 assertEquals("ACK", oldCall.status)
@@ -435,66 +446,144 @@ class QrVisitAcceptancePostgresTest {
                 assertNull(Json.decodeFromString<TableRestoreResponse>(request(restore, STAFF)).context)
                 assertEquals("RECONCILE", hall().state)
 
-                // Expiry denies passive guest access, but staff can still serve the same order and bill.
-                val call = Json.decodeFromString<VenueStaffCallsResponse>(request(calls, STAFF)).items.single()
-                assertEquals(sent.staffCallId, call.id)
-                assertEquals(shared.id, call.tabId)
-                assertEquals(one.orderId, call.orderId)
-                assertEquals("CARD", call.paymentMethod)
-                for (step in listOf("ack", "done")) {
-                    val action = request("$calls/${call.id}/$step", STAFF, "{}")
-                    assertTrue(Json.decodeFromString<VenueStaffCallActionResponse>(action).applied)
-                }
-                val pending =
-                    Json.decodeFromString<OrdersQueueResponse>(request("venue/orders/queue?venueId=$venue", STAFF))
-                assertEquals(setOf(one.orderId), pending.items.map { it.orderId }.toSet())
-                val path = "venue/orders/${one.orderId}"
-                val detail = Json.decodeFromString<OrderDetailResponse>(request("$path?venueId=$venue", STAFF)).order
-                assertEquals(setOf(personal.id, shared.id), detail.batches.map { it.tabId }.toSet())
-                for (status in listOf("accepted", "delivered")) {
-                    val result = request("$path/status?venueId=$venue", STAFF, """{"nextStatus":"$status"}""")
-                    assertEquals(status, Json.decodeFromString<OrderStatusResponse>(result).status)
-                }
-                assertNull(Json.decodeFromString<TableRestoreResponse>(request(restore, STAFF)).context)
-                assertNull(hall().seating)
-                val seat = cmd("SEAT").copy(tableId = table, partySize = 2, reconcileLegacySession = true)
-                request("venue/$venue/hall/commands", STAFF, seatingJson.encodeToString(seat))
-                assertEquals(session, hall().seating?.tableSessionId)
+                suspend fun finishExpiredOrder() {
+                    // Expiry denies passive guest access, but staff can still serve the same order and bill.
+                    val call = Json.decodeFromString<VenueStaffCallsResponse>(request(calls, STAFF)).items.single()
+                    assertEquals(sent.staffCallId, call.id)
+                    assertEquals(shared.id, call.tabId)
+                    assertEquals(one.orderId, call.orderId)
+                    assertEquals("CARD", call.paymentMethod)
+                    for (step in listOf("ack", "done")) {
+                        val action = request("$calls/${call.id}/$step", STAFF, "{}")
+                        assertTrue(Json.decodeFromString<VenueStaffCallActionResponse>(action).applied)
+                    }
+                    val pending =
+                        Json.decodeFromString<OrdersQueueResponse>(request("venue/orders/queue?venueId=$venue", STAFF))
+                    assertEquals(setOf(one.orderId), pending.items.map { it.orderId }.toSet())
+                    val path = "venue/orders/${one.orderId}"
+                    val orderJson = request("$path?venueId=$venue", STAFF)
+                    val detail = Json.decodeFromString<OrderDetailResponse>(orderJson).order
+                    assertEquals(setOf(personal.id, shared.id), detail.batches.map { it.tabId }.toSet())
+                    val overview = request("venue/$venue/hall", STAFF)
+                    val work = seatingJson.decodeFromString<HallState>(overview).unseatedWork.single()
+                    assertEquals(session, work.sessionId)
+                    assertEquals(listOf(one.orderId), work.activeOrderIds)
+                    val tabPath = "venue/table-sessions/$session/tabs?venueId=$venue"
+                    request(tabPath, guest, expected = HttpStatusCode.Forbidden)
+                    val accountsJson = request(tabPath, STAFF)
+                    assertTrue(accountsJson.contains("\"tabId\":${personal.id}"))
+                    assertTrue(accountsJson.contains("\"tabId\":${shared.id}"))
+                    val endCurrent = seatingJson.encodeToString(cmd("END_QR").copy(tableId = table, id = session))
+                    request(hallCommands, STAFF, endCurrent, HttpStatusCode.Conflict)
+                    for (batch in detail.batches) {
+                        for ((before, status) in listOf("new" to "accepted", "accepted" to "delivered")) {
+                            val change =
+                                """{"batchId":${batch.batchId},"expectedTabId":${batch.tabId},""" +
+                                    """"expectedStatus":"$before","nextStatus":"$status"}"""
+                            val result = request("$path/status?venueId=$venue", STAFF, change)
+                            val updated = Json.decodeFromString<OrderStatusResponse>(result)
+                            assertEquals(batch.batchId, updated.batchId)
+                            assertEquals(status, updated.status)
+                        }
+                    }
+                    assertNull(Json.decodeFromString<TableRestoreResponse>(request(restore, STAFF)).context)
+                    assertNull(hall().seating)
+                    if (confirmSeating) {
+                        val seat =
+                            cmd("SEAT").copy(
+                                tableId = table,
+                                partySize = 2,
+                                reconcileLegacySession = true,
+                                expectedSessionId = session,
+                            )
+                        val stale = seat.copy(expectedSessionId = old.id)
+                        request(hallCommands, STAFF, seatingJson.encodeToString(stale), HttpStatusCode.Conflict)
+                        request(hallCommands, STAFF, seatingJson.encodeToString(seat))
+                        request(hallCommands, STAFF, endCurrent, HttpStatusCode.Conflict)
+                        val seated = assertNotNull(hall().seating)
+                        assertEquals(session, seated.tableSessionId)
+                        val change =
+                            cmd("PARTY_SIZE").copy(
+                                id = seated.id,
+                                revision = seated.revision,
+                                tableId = table,
+                                partySize = 4,
+                            )
+                        request(hallCommands, guest, seatingJson.encodeToString(change), HttpStatusCode.Forbidden)
+                        val tooMany = seatingJson.encodeToString(change.copy(partySize = 5))
+                        request(hallCommands, STAFF, tooMany, HttpStatusCode.Conflict)
+                        val saved = request(hallCommands, STAFF, seatingJson.encodeToString(change))
+                        assertEquals(saved, request(hallCommands, STAFF, seatingJson.encodeToString(change)))
+                        val staleParty = change.copy(requestId = cmd("PARTY_SIZE").requestId, partySize = 1)
+                        request(hallCommands, STAFF, seatingJson.encodeToString(staleParty), HttpStatusCode.Conflict)
+                        assertEquals(seated.copy(partySize = 4, revision = seated.revision + 1), hall().seating)
+                    }
 
-                suspend fun shift() =
-                    seatingJson.decodeFromString<AccountingState>(request("venue/$venue/accounting", OWNER)).current!!
+                    suspend fun shift(): AccountingReport {
+                        val state = request("venue/$venue/accounting", OWNER)
+                        return seatingJson.decodeFromString<AccountingState>(state).current!!
+                    }
 
-                val report = shift()
-                val sale = report.sales.single()
-                assertEquals("order:${one.orderId}", sale.id)
-                assertEquals(300L, sale.payable)
-                val freeze =
-                    AccountingCommand(
-                        requestId = "qr-freeze-shared-after-expiry",
-                        action = "FREEZE_TAB",
-                        shiftId = report.shiftId,
-                        saleId = sale.id,
-                        tabId = shared.id,
-                        expectedTabVersion = 0,
-                        expectedTabPayableMinor = 200,
-                    )
-                val commands = "venue/$venue/accounting/commands"
-                request(commands, OWNER, seatingJson.encodeToString(freeze))
-                val payment =
-                    freeze.copy(
-                        requestId = "qr-pay-shared-after-expiry",
-                        action = "PAY",
-                        expectedTabVersion = 1,
-                        expectedTabPayableMinor = null,
-                        paymentMethod = "CARD",
-                        amountMinor = 200,
-                    )
-                request(commands, OWNER, seatingJson.encodeToString(payment))
-                val settled = shift().sales.single()
-                assertEquals(200L, settled.paid)
-                assertEquals(shared.id, settled.tabSettlements.single().tabId)
-                assertTrue(settled.tabSettlements.single().closed && !settled.orderClosed)
-                assertEquals(session, hall().seating?.tableSessionId)
+                    val report = shift()
+                    val sale = report.sales.single()
+                    assertEquals("order:${one.orderId}", sale.id)
+                    assertEquals(300L, sale.payable)
+                    val freeze =
+                        AccountingCommand(
+                            requestId = "qr-freeze-shared-after-expiry",
+                            action = "FREEZE_TAB",
+                            shiftId = report.shiftId,
+                            saleId = sale.id,
+                            tabId = shared.id,
+                            expectedTabVersion = 0,
+                            expectedTabPayableMinor = 200,
+                        )
+                    val commands = "venue/$venue/accounting/commands"
+                    request(commands, OWNER, seatingJson.encodeToString(freeze))
+                    val payment =
+                        freeze.copy(
+                            requestId = "qr-pay-shared-after-expiry",
+                            action = "PAY",
+                            expectedTabVersion = 1,
+                            expectedTabPayableMinor = null,
+                            paymentMethod = "CARD",
+                            amountMinor = 200,
+                        )
+                    request(commands, OWNER, seatingJson.encodeToString(payment))
+                    val settled = shift().sales.single()
+                    assertEquals(200L, settled.paid)
+                    assertEquals(shared.id, settled.tabSettlements.single().tabId)
+                    assertTrue(settled.tabSettlements.single().closed && !settled.orderClosed)
+                    if (confirmSeating) {
+                        assertEquals(session, hall().seating?.tableSessionId)
+                    } else {
+                        assertNull(hall().seating)
+                        request(hallCommands, STAFF, endCurrent, HttpStatusCode.Conflict)
+                        val freezeOther =
+                            freeze.copy(
+                                requestId = "personal-freeze-qr-expired",
+                                tabId = personal.id,
+                                expectedTabPayableMinor = 100,
+                            )
+                        val payOther =
+                            payment.copy(requestId = "personal-pay-qr-expired", tabId = personal.id, amountMinor = 100)
+                        request(commands, OWNER, seatingJson.encodeToString(freezeOther))
+                        request(commands, OWNER, seatingJson.encodeToString(payOther))
+                        val close = """{"expectedBatchIds":[${one.batchId},${two.batchId}]}"""
+                        request("$path/close?venueId=$venue", STAFF, close)
+                        request(hallCommands, STAFF, endCurrent)
+                        assertEquals("FREE", hall().state)
+                        assertEquals(300L, shift().sales.single().paid)
+                        request(tabPath, STAFF, expected = HttpStatusCode.NotFound)
+                        val next = Json.decodeFromString<TableResolveResponse>(request(scan, other))
+                        assertNotEquals(session, next.tableSessionId)
+                        assertNull(Json.decodeFromString<ActiveOrderResponse>(request(implicit, other)).order)
+                        request(hallCommands, STAFF, endCurrent)
+                        val fresh = Json.decodeFromString<TableRestoreResponse>(request(restore, other))
+                        assertEquals(next.tableSessionId, fresh.context?.tableSessionId)
+                    }
+                }
+                finishExpiredOrder()
             }
         }
 }

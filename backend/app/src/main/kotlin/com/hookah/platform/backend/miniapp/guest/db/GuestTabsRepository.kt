@@ -36,6 +36,7 @@ data class GuestTabModel(
     val status: String,
     val label: String? = null,
     val canAddItems: Boolean = true,
+    val hasPersonalItems: Boolean = false,
 )
 
 data class RestorableTableContext(
@@ -470,7 +471,18 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
         connection.prepareStatement(
             """
             SELECT t.id, t.venue_id, t.table_session_id, t.type, t.owner_user_id, t.status, t.split_bill_label,
-                   $splitBillWritableProjection
+                   $splitBillWritableProjection,
+                   (t.type='PERSONAL' AND tm.role='OWNER' AND EXISTS (
+                       SELECT 1 FROM orders o
+                       WHERE o.venue_id=t.venue_id AND o.table_session_id=t.table_session_id AND o.status='ACTIVE'
+                         AND (EXISTS (
+                             SELECT 1 FROM order_batches b JOIN order_batch_items i ON i.order_batch_id=b.id
+                             WHERE b.order_id=o.id AND b.tab_id=t.id AND b.status NOT IN ('CLOSED','REJECTED')
+                               AND i.item_status='ACTIVE' AND i.is_excluded=FALSE
+                         ) OR EXISTS (
+                             SELECT 1 FROM order_service_charges c WHERE c.order_id=o.id AND c.tab_id=t.id
+                         ))
+                   )) AS has_personal_items
             FROM tab t
             JOIN tab_member tm ON tm.tab_id = t.id
             WHERE t.venue_id = ?
@@ -487,7 +499,7 @@ class GuestTabsRepository(private val dataSource: DataSource?) {
             statement.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) {
-                        add(mapTab(rs))
+                        add(mapTab(rs).copy(hasPersonalItems = rs.getBoolean("has_personal_items")))
                     }
                 }
             }

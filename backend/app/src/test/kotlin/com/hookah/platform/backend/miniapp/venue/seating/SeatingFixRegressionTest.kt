@@ -176,6 +176,7 @@ class SeatingFixRegressionTest {
                         bookingId = booking.id,
                         revision = repo.state(venue, STAFF).bookings.single().revision,
                         reconcileLegacySession = true,
+                        expectedSessionId = session.id,
                     )
                 assertFailsWith<SeatingConflictException> { at20.command(venue, STAFF, request) }
                 assertEquals("RECONCILE", at20.state(venue, STAFF).tables.first().state)
@@ -212,6 +213,7 @@ class SeatingFixRegressionTest {
                         bookingId = booking.id,
                         revision = repo.state(venue, STAFF).bookings.single().revision,
                         reconcileLegacySession = true,
+                        expectedSessionId = session.id,
                     )
                 assertFailsWith<SeatingConflictException> { at20.command(venue, STAFF, request) }
                 assertNull(fullRow(ds, "visits", visit)["booking_id"])
@@ -233,7 +235,12 @@ class SeatingFixRegressionTest {
                     at20.command(
                         venue,
                         STAFF,
-                        cmd("SEAT").copy(tableId = tables[1], partySize = 2, reconcileLegacySession = true),
+                        cmd("SEAT").copy(
+                            tableId = tables[1],
+                            partySize = 2,
+                            reconcileLegacySession = true,
+                            expectedSessionId = otherSession.id,
+                        ),
                     )
                 }
                 assertEquals("RECONCILE", at20.state(venue, STAFF).tables[1].state)
@@ -259,7 +266,12 @@ class SeatingFixRegressionTest {
                     repo.command(
                         venue,
                         STAFF,
-                        cmd("SEAT").copy(tableId = tables[0], partySize = 2, reconcileLegacySession = true),
+                        cmd("SEAT").copy(
+                            tableId = tables[0],
+                            partySize = 2,
+                            reconcileLegacySession = true,
+                            expectedSessionId = session.id,
+                        ),
                     )
                 }
                 assertEquals(old, fullRow(ds, "table_sessions", session.id))

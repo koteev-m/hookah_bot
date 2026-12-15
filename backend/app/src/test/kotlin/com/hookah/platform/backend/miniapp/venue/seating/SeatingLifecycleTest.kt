@@ -442,7 +442,9 @@ class SeatingLifecycleTest {
                 assertEquals("RECONCILE", repo.state(venue, STAFF).tables.first().state)
                 val seat = cmd("SEAT").copy(tableId = tables[0], partySize = 2)
                 assertFailsWith<SeatingConflictException> { repo.command(venue, STAFF, seat) }
-                repo.command(venue, STAFF, seat.copy(reconcileLegacySession = true))
+                val unbound = seat.copy(reconcileLegacySession = true)
+                assertFailsWith<SeatingConflictException> { repo.command(venue, STAFF, unbound) }
+                repo.command(venue, STAFF, unbound.copy(expectedSessionId = session.id))
                 assertEquals(session.id, repo.state(venue, STAFF).tables.first().seating!!.tableSessionId)
                 val manual =
                     cmd(

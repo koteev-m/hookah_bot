@@ -11,6 +11,7 @@ import com.hookah.platform.backend.miniapp.guest.api.CreateTabInviteResponse
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabDto
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabInviteTarget
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabResponse
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabShareRequest
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabsResponse
 import com.hookah.platform.backend.miniapp.guest.api.JoinTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.CreateInviteResult
@@ -20,7 +21,8 @@ import com.hookah.platform.backend.miniapp.guest.db.GuestVenueRepository
 import com.hookah.platform.backend.miniapp.guest.db.SplitBillTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionContext
 import com.hookah.platform.backend.miniapp.guest.db.createSplitBillTab
-import com.hookah.platform.backend.miniapp.guest.db.requireSeatedBillSession
+import com.hookah.platform.backend.miniapp.guest.db.previewTabShare
+import com.hookah.platform.backend.miniapp.guest.db.sharePersonalTab
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import io.ktor.server.application.call
@@ -81,6 +83,7 @@ fun Route.guestTabsRoutes(
         generation: String?,
         userId: Long,
         readOnly: Boolean = false,
+        preparePersonal: Boolean = true,
         action: (Connection, TableSessionContext) -> T,
     ): T {
         val expected = requiredVisitGeneration(sessionId, generation)
@@ -94,7 +97,7 @@ fun Route.guestTabsRoutes(
             tableSessionConfig?.ttl,
             touchOnSuccess = !readOnly,
         ) { connection ->
-            if (!readOnly && userId == platformOwnerUserId) {
+            if (!readOnly && preparePersonal && userId == platformOwnerUserId) {
                 guestTabsRepository.ensurePersonalTab(
                     connection,
                     session.venueId,
@@ -125,7 +128,6 @@ fun Route.guestTabsRoutes(
                 if (creation == null) {
                     guestTabsRepository.createSharedTab(connection, session.venueId, session.id, userId)
                 } else {
-                    connection.requireSeatedBillSession(session.venueId, session.id)
                     connection.createSplitBillTab(
                         session.venueId,
                         session.id,
@@ -135,6 +137,29 @@ fun Route.guestTabsRoutes(
                         creation,
                     )
                 }
+            }
+        call.respond(GuestTabResponse(tab.toDto()))
+    }
+    post("/tabs/share-preview") {
+        val request = call.receive<GuestTabShareRequest>()
+        val actor = call.requireUserId()
+        val preview =
+            mutate(request.tableSessionId, request.expectedVisitGeneration, actor, readOnly = true) { c, session ->
+                c.previewTabShare(session, actor, request)
+            }
+        call.respond(preview)
+    }
+    post("/tabs/share") {
+        val request = call.receive<GuestTabShareRequest>()
+        val actor = call.requireUserId()
+        val tab =
+            mutate(
+                request.tableSessionId,
+                request.expectedVisitGeneration,
+                actor,
+                preparePersonal = false,
+            ) { c, session ->
+                c.sharePersonalTab(session, actor, request)
             }
         call.respond(GuestTabResponse(tab.toDto()))
     }
@@ -244,4 +269,5 @@ private fun com.hookah.platform.backend.miniapp.guest.db.GuestTabModel.toDto(): 
         status = status,
         label = label,
         canAddItems = canAddItems,
+        hasPersonalItems = hasPersonalItems,
     )

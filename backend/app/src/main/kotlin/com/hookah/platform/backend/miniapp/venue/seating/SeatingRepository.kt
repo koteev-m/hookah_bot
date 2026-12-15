@@ -73,10 +73,11 @@ class SeatingRepository(
         val seatings = currentSeatings(c, venue).associateBy { it.tableId }
         val visits = operationalVisits(c, venue, seatings.values.associateBy { it.visitId })
         val waiting = visits.filter { it.seating == null }.mapNotNull { it.bookingId }.toSet()
+        val unseatedWork = unseatedWork(c, venue)
         val tables =
             tables(c, venue).map { table ->
                 val seat = seatings[table.id]
-                val reconciliation = seat == null && needsReconciliation(c, table.id)
+                val reconciliation = seat == null && unseatedWork.any { it.tableId == table.id }
                 val next =
                     bookings
                         .filter { it.tableId == table.id && (it.status != "SEATED" || it.id in waiting) }
@@ -116,7 +117,66 @@ class SeatingRepository(
             bookings,
             bookings.count { it.tableId == null && it.status in reservingStatuses },
             visits = visits,
+            unseatedWork = unseatedWork,
         )
+    }
+
+    // Staff only. No seating or guest identity is inferred from a QR scan.
+    private fun unseatedWork(
+        c: Connection,
+        venue: Long,
+    ): List<TableWork> {
+        val sessions =
+            c.rows(
+                """
+                SELECT s.id, s.table_id, s.status, s.ended_at FROM table_sessions s
+                JOIN venue_tables t ON t.id=s.table_id AND t.venue_id=s.venue_id
+                WHERE s.venue_id=? AND NOT EXISTS (SELECT 1 FROM table_seatings x WHERE x.table_session_id=s.id)
+                AND ((s.status='ACTIVE' AND s.ended_at IS NULL AND (s.expires_at > ? OR ($pendingQrWork)))
+                    OR EXISTS (SELECT 1 FROM orders o WHERE o.table_session_id=s.id AND o.status='ACTIVE'))
+                ORDER BY s.id
+                """.trimIndent(),
+                venue,
+                clock.instant(),
+            ) { rs ->
+                val session = rs.getLong("id")
+                val table = rs.getLong("table_id")
+                val orders =
+                    c.rows(
+                        """
+                        SELECT o.id, o.status FROM orders o WHERE o.venue_id=? AND o.table_session_id=?
+                          AND (o.status='ACTIVE' OR o.id=(SELECT MAX(id) FROM orders
+                              WHERE table_session_id=o.table_session_id AND status='CLOSED')
+                            OR EXISTS (SELECT 1 FROM order_tab_settlement_locks l
+                              WHERE l.order_id=o.id AND l.fully_paid=FALSE))
+                        ORDER BY o.id
+                        """.trimIndent(),
+                        venue,
+                        session,
+                    ) { it.getLong(1) to it.getString(2) }
+                val calls =
+                    c.rows(
+                        "SELECT id FROM staff_calls WHERE venue_id=? AND table_session_id=? " +
+                            "AND status IN ('NEW','ACK') ORDER BY id",
+                        venue,
+                        session,
+                    ) { it.getLong(1) }
+                TableWork(
+                    table,
+                    session,
+                    rs.getString("status") == "ACTIVE" && rs.getObject("ended_at") == null,
+                    orders.filter { it.second == "ACTIVE" }.map { it.first },
+                    orders.filter { it.second == "CLOSED" }.map { it.first },
+                    calls,
+                )
+            }
+        val standalone =
+            c.rows(
+                "SELECT id, table_id FROM orders WHERE venue_id=? AND table_id IS NOT NULL " +
+                    "AND table_session_id IS NULL AND status='ACTIVE' ORDER BY id",
+                venue,
+            ) { TableWork(it.getLong(2), null, false, listOf(it.getLong(1)), emptyList(), emptyList()) }
+        return sessions + standalone
     }
 
     private fun operationalVisits(
@@ -391,6 +451,8 @@ class SeatingRepository(
                         }
                         "EXTEND" -> extend(c, venue, command, rules)
                         "MOVE" -> move(c, venue, actor, command, rules)
+                        "PARTY_SIZE" -> changePartySize(c, venue, command)
+                        "END_QR" -> endQr(c, venue, command)
                         "RELEASE" -> release(c, venue, command)
                         "PLAN" -> savePlan(c, venue, command)
                         else -> invalid("Неизвестная операция.")
@@ -1017,9 +1079,8 @@ class SeatingRepository(
                 c.rows(
                     """
                     SELECT s.id FROM table_sessions s WHERE s.venue_id = ? AND s.table_id = ? AND NOT EXISTS (SELECT 1
-                    FROM table_seatings x WHERE x.table_session_id = s.id) AND ((s.status = 'ACTIVE' AND s.ended_at IS
-                    NULL AND s.expires_at > ?) OR EXISTS (SELECT 1 FROM orders o WHERE o.table_session_id = s.id AND
-                    o.status = 'ACTIVE')) ORDER BY s.id FOR UPDATE
+                    FROM table_seatings x WHERE x.table_session_id = s.id) AND s.status='ACTIVE' AND s.ended_at IS NULL
+                    AND (s.expires_at > ? OR ($pendingQrWork)) ORDER BY s.id FOR UPDATE
                     """.trimIndent(),
                     venue,
                     table,
@@ -1032,9 +1093,13 @@ class SeatingRepository(
                                 "заказы штатным действием.",
                         )
                     }
+                    if (cmd.expectedSessionId != ids.single()) {
+                        conflict("Обслуживание за столом изменилось. Откройте стол заново.")
+                    }
                     ids.single()
                 }
             } else {
+                if (cmd.expectedSessionId != null) conflict("Сначала подтвердите, что это та же компания.")
                 null
             }
         if (legacy != null && c.rows(
@@ -1323,18 +1388,70 @@ class SeatingRepository(
         return SeatingResult(seat.id, seat.revision + 1)
     }
 
-    private fun release(
+    private fun changePartySize(
         c: Connection,
         venue: Long,
         cmd: SeatingCommand,
     ): SeatingResult {
         val seat = requireSeating(c, venue, cmd)
-        lockTables(c, venue, listOf(seat.tableId))
-        lockSeatingContext(c, seat.tableSessionId)
+        if (cmd.tableId != seat.tableId) conflict("Гости уже пересели. Проверьте стол.")
+        val table = lockTables(c, venue, listOf(seat.tableId)).single()
+        val count = party(cmd.partySize)
+        if (!table.active || table.hallId != null && halls(c, venue).none { it.id == table.hallId && it.active }) {
+            conflict("Стол или зал отключён.")
+        }
+        if (table.capacity != null && count > table.capacity) {
+            conflict("За столом мест: ${table.capacity}. Выберите более вместительный стол.")
+        }
+        val changed =
+            c.write(
+                "UPDATE table_seatings SET party_size=?, revision=revision+1 " +
+                    "WHERE id=? AND venue_id=? AND released_at IS NULL AND revision=?",
+                count,
+                seat.id,
+                venue,
+                seat.revision,
+            )
+        if (changed != 1) conflict("Посадка изменилась. Проверьте число гостей.")
+        return SeatingResult(seat.id, seat.revision + 1)
+    }
+
+    private fun endQr(
+        c: Connection,
+        venue: Long,
+        cmd: SeatingCommand,
+    ): SeatingResult {
+        val table = cmd.tableId ?: throw NotFoundException()
+        val session = cmd.id ?: throw NotFoundException()
+        lockTables(c, venue, listOf(table))
+        if (c.rows(
+                """
+                SELECT s.id FROM table_sessions s WHERE s.id=? AND s.table_id=? AND s.venue_id=?
+                AND s.status='ACTIVE' AND s.ended_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM table_seatings x WHERE x.table_session_id=s.id)
+                FOR UPDATE
+                """.trimIndent(),
+                session,
+                table,
+                venue,
+            ) { it.getLong(1) }.isEmpty()
+        ) {
+            conflict("Посещение уже завершено или отмечена посадка. Обновите стол.")
+        }
+        lockSeatingContext(c, session)
+        finishSession(c, venue, session)
+        return SeatingResult(session)
+    }
+
+    private fun finishSession(
+        c: Connection,
+        venue: Long,
+        session: Long,
+    ) {
         val orders =
             c.rows(
                 "SELECT status FROM orders WHERE table_session_id = ? ORDER BY id FOR UPDATE",
-                seat.tableSessionId,
+                session,
             ) {
                 it.getString(1)
             }
@@ -1356,27 +1473,39 @@ class SeatingRepository(
                 LIMIT 1
                 """.trimIndent(),
                 venue,
-                seat.tableSessionId,
+                session,
             ) { it.getInt(1) }.isNotEmpty()
         if (hasSplitDebt) conflict("Сначала оплатите остаток по отдельным счетам посещения.")
         val calls =
             c.rows(
                 "SELECT COUNT(*) FROM staff_calls WHERE table_session_id = ? AND status IN ('NEW','ACK')",
-                seat.tableSessionId,
+                session,
             ) {
                 it.getInt(1)
             }.single()
         if (calls > 0) conflict("Сначала завершите активные вызовы сотрудника.")
         val now = clock.instant()
-        c.write("UPDATE table_sessions SET status = 'ENDED', ended_at = ? WHERE id = ?", now, seat.tableSessionId)
+        c.write("UPDATE table_sessions SET status = 'ENDED', ended_at = ? WHERE id = ?", now, session)
         c.write(
             "UPDATE tab SET status = 'CLOSED' WHERE table_session_id = ? AND status = 'ACTIVE'",
-            seat.tableSessionId,
+            session,
         )
         c.write(
             "DELETE FROM tab_invite WHERE tab_id IN (SELECT id FROM tab WHERE table_session_id = ?)",
-            seat.tableSessionId,
+            session,
         )
+    }
+
+    private fun release(
+        c: Connection,
+        venue: Long,
+        cmd: SeatingCommand,
+    ): SeatingResult {
+        val seat = requireSeating(c, venue, cmd)
+        lockTables(c, venue, listOf(seat.tableId))
+        lockSeatingContext(c, seat.tableSessionId)
+        finishSession(c, venue, seat.tableSessionId)
+        val now = clock.instant()
         c.write("UPDATE table_seatings SET released_at = ?, revision = revision + 1 WHERE id = ?", now, seat.id)
         c.write(
             """

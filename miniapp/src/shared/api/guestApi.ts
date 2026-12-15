@@ -29,6 +29,9 @@ import type {
   GuestVisitRepeatPlanRequest,
   GuestVisitRepeatPlanResponse,
   GuestTabResponse,
+  GuestTabShareConfirmation,
+  GuestTabSharePreview,
+  GuestTabShareRequest,
   GuestTabInviteTarget,
   GuestTabsResponse,
   GuestVisitDetailResponse,
@@ -889,6 +892,32 @@ export async function guestCreateSharedTab(
       body: JSON.stringify(payload),
       signal
     },
+    deps
+  )
+}
+
+export async function guestPreviewTabShare(
+  backendUrl: string,
+  payload: GuestTabShareRequest,
+  deps: RequestDependencies,
+  signal?: AbortSignal
+): Promise<ApiResult<GuestTabSharePreview>> {
+  return requestApi<GuestTabSharePreview>(
+    backendUrl, '/api/guest/tabs/share-preview',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal },
+    deps
+  )
+}
+
+export async function guestSharePersonalTab(
+  backendUrl: string,
+  payload: GuestTabShareConfirmation,
+  deps: RequestDependencies,
+  signal?: AbortSignal
+): Promise<ApiResult<GuestTabResponse>> {
+  return requestApi<GuestTabResponse>(
+    backendUrl, '/api/guest/tabs/share',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal },
     deps
   )
 }

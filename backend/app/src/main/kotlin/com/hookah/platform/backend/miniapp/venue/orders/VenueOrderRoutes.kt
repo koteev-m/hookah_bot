@@ -4,6 +4,7 @@ import com.hookah.platform.backend.analytics.AnalyticsChannel
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.api.OrderBatchConflictException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.STAFF_CALL_AUDIT_SOURCE_VENUE_MINIAPP
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
@@ -26,6 +27,7 @@ import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.sanitizeTelegramForLog
 import com.hookah.platform.backend.telegram.toStaffOrderBatchLiveBlocks
 import io.ktor.http.HttpHeaders
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
@@ -163,7 +165,7 @@ fun Route.venueOrderRoutes(
                 call.parameters["orderId"]?.toLongOrNull()
                     ?: throw InvalidInputException("orderId must be a number")
             val detail =
-                venueOrdersRepository.loadOrderDetail(venueId, orderId)
+                venueOrdersRepository.loadOrderDetail(venueId, orderId, includeServiceState = true)
                     ?: throw NotFoundException()
             call.respond(
                 OrderDetailResponse(
@@ -318,162 +320,118 @@ fun Route.venueOrderRoutes(
             )
         }
 
-        post("/orders/{orderId}/status") {
-            val userId = call.requireUserId()
-            val venueId = call.requireVenueId()
+        suspend fun ApplicationCall.applyOrderAction(action: String) {
+            val userId = requireUserId()
+            val venueId = requireVenueId()
             val role = resolveVenueRole(venueAccessRepository, userId, venueId)
-            val permissions = VenuePermissions.forRole(role)
-            if (!permissions.contains(VenuePermission.ORDER_STATUS_UPDATE)) {
+            if (VenuePermission.ORDER_STATUS_UPDATE !in VenuePermissions.forRole(role) ||
+                (action == "reject" && role == VenueRole.STAFF)
+            ) {
                 throw ForbiddenException()
             }
-            val orderId =
-                call.parameters["orderId"]?.toLongOrNull()
-                    ?: throw InvalidInputException("orderId must be a number")
-            val request = call.receive<OrderStatusRequest>()
-            val nextStatus =
-                OrderWorkflowStatus.fromApi(request.nextStatus)
-                    ?: throw InvalidInputException(
-                        "nextStatus must be one of: new, accepted, cooking, delivering, delivered, closed",
+            val orderId = parameters["orderId"]?.toLongOrNull() ?: throw InvalidInputException("Выберите заказ.")
+            val actor = OrderActionActor(userId, role, AnalyticsChannel.MINIAPP)
+            val status = if (action == "status") receive<OrderStatusRequest>() else null
+            val reject = if (action == "reject") receive<OrderRejectRequest>().validated() else null
+            val detail = venueOrdersRepository.loadOrderDetail(venueId, orderId) ?: throw NotFoundException()
+            val closing =
+                action == "close" || OrderWorkflowStatus.fromApi(status?.nextStatus) == OrderWorkflowStatus.CLOSED
+            val response =
+                if (closing) {
+                    if (status?.batchId != null || status?.expectedStatus != null || status?.expectedTabId != null) {
+                        throw InvalidInputException("Завершение относится ко всему заказу.")
+                    }
+                    val expected =
+                        if (action == "close" && request.headers[HttpHeaders.ContentType] != null) {
+                            receive<OrderCloseRequest>().expectedBatchIds
+                        } else {
+                            null
+                        }
+                    val ids = expected ?: listOf(detail.onlyBatch().batchId)
+                    if (ids.isEmpty() || ids.size != ids.toSet().size || ids.any { it <= 0 }) {
+                        throw InvalidInputException("Проверьте список отправок заказа.")
+                    }
+                    val result =
+                        venueOrdersRepository.updateOrderStatus(
+                            venueId,
+                            orderId,
+                            OrderWorkflowStatus.CLOSED,
+                            actor,
+                            expectedBatchIds = ids.toSet(),
+                        ) ?: throw NotFoundException()
+                    if (!result.applied) {
+                        throw OrderBatchConflictException(
+                            "Заказ не завершён. Обновите его, проверьте выдачу и расчёт по всем счетам.",
+                        )
+                    }
+                    resolveActiveStaffCallsForClosedOrder(
+                        staffCallRepository,
+                        auditLogRepository,
+                        venueId,
+                        orderId,
+                        userId,
                     )
-            if (role == VenueRole.STAFF) {
-                val allowedForStaff =
-                    setOf(
-                        OrderWorkflowStatus.ACCEPTED,
-                        OrderWorkflowStatus.COOKING,
-                        OrderWorkflowStatus.DELIVERING,
-                        OrderWorkflowStatus.DELIVERED,
-                        OrderWorkflowStatus.CLOSED,
+                    notifyGuestsAboutOrderClosed(outboxEnqueuer, detail)
+                    OrderStatusResponse(result.orderId, result.status.toApi(), formatInstant(result.updatedAt))
+                } else {
+                    val batchId = status?.batchId ?: reject?.batchId
+                    val expected = status?.expectedStatus ?: reject?.expectedStatus
+                    val expectedTabId = status?.expectedTabId ?: reject?.expectedTabId
+                    if ((batchId == null) != (expected == null) || (batchId == null && expectedTabId != null)) {
+                        throw InvalidInputException("Укажите отправку и её текущий статус.")
+                    }
+                    val batch =
+                        if (batchId == null) {
+                            detail.onlyBatch()
+                        } else {
+                            detail.batches.singleOrNull { it.batchId == batchId } ?: throw NotFoundException()
+                        }
+                    val previous = if (expected == null) batch.status else OrderWorkflowStatus.fromApi(expected)
+                    val next =
+                        if (reject != null) {
+                            OrderBatchStatus.REJECTED
+                        } else {
+                            OrderWorkflowStatus.fromApi(status?.nextStatus)?.let { OrderBatchStatus.fromWorkflow(it) }
+                        }
+                    if (previous == null || next == null || !previous.canChangeBatchTo(next)) {
+                        throw InvalidInputException("Недопустимая смена статуса отправки. Обновите заказ.")
+                    }
+                    val result =
+                        venueOrdersRepository.updateBatchStatus(
+                            venueId,
+                            batch.batchId,
+                            checkNotNull(OrderBatchStatus.fromWorkflow(previous)),
+                            next,
+                            actor,
+                            expectedOrderId = orderId,
+                            expectedTabId = expectedTabId,
+                            requireSingleBatch = batchId == null,
+                            rejection = reject,
+                        ) ?: throw NotFoundException()
+                    if (!result.applied) throw OrderBatchConflictException()
+                    if (reject == null) {
+                        notifyGuestAboutOrderStatusChange(outboxEnqueuer, detail, batch, result.status)
+                    }
+                    OrderStatusResponse(
+                        result.orderId,
+                        if (reject == null) result.status.toApi() else "rejected",
+                        formatInstant(result.updatedAt),
+                        result.batchId,
                     )
-                if (!allowedForStaff.contains(nextStatus)) {
-                    throw ForbiddenException()
                 }
-            }
-            val detailBeforeUpdate =
-                venueOrdersRepository.loadOrderDetail(venueId, orderId)
-                    ?: throw NotFoundException()
-            val result =
-                applyVenueOrderStatusTransition(
-                    venueOrdersRepository = venueOrdersRepository,
-                    venueId = venueId,
-                    orderId = orderId,
-                    nextStatus = nextStatus,
-                    actor = OrderActionActor(userId, role, AnalyticsChannel.MINIAPP),
-                ) ?: throw NotFoundException()
-            if (!result.applied) {
-                throw InvalidInputException("Invalid status transition")
-            }
-            if (nextStatus == OrderWorkflowStatus.CLOSED) {
-                resolveActiveStaffCallsForClosedOrder(
-                    staffCallRepository = staffCallRepository,
-                    auditLogRepository = auditLogRepository,
-                    venueId = venueId,
-                    orderId = orderId,
-                    actorUserId = userId,
-                )
-                notifyGuestsAboutOrderClosed(outboxEnqueuer, detailBeforeUpdate)
-            } else {
-                notifyGuestAboutOrderStatusChange(outboxEnqueuer, detailBeforeUpdate, nextStatus)
-            }
             notifyStaffChatOrderLiveMessage(
-                staffBillUpdateNotifier = staffBillUpdateNotifier,
-                venueOrdersRepository = venueOrdersRepository,
-                venueId = venueId,
-                orderId = orderId,
-                change = StaffBillUpdateChange.STATUS_UPDATED,
+                staffBillUpdateNotifier,
+                venueOrdersRepository,
+                venueId,
+                orderId,
+                StaffBillUpdateChange.STATUS_UPDATED,
             )
-            call.respond(
-                OrderStatusResponse(
-                    orderId = result.orderId,
-                    status = result.status.toApi(),
-                    updatedAt = formatInstant(result.updatedAt),
-                ),
-            )
+            respond(response)
         }
 
-        post("/orders/{orderId}/reject") {
-            val userId = call.requireUserId()
-            val venueId = call.requireVenueId()
-            val role = resolveVenueRole(venueAccessRepository, userId, venueId)
-            if (role == VenueRole.STAFF) {
-                throw ForbiddenException()
-            }
-            val orderId =
-                call.parameters["orderId"]?.toLongOrNull()
-                    ?: throw InvalidInputException("orderId must be a number")
-            val request = call.receive<OrderRejectRequest>()
-            val reasonCode = request.reasonCode.trim()
-            if (reasonCode.isBlank()) {
-                throw InvalidInputException("reasonCode must not be blank")
-            }
-            val reasonText = request.reasonText?.trim()?.takeIf { it.isNotBlank() }
-            val result =
-                venueOrdersRepository.rejectOrder(
-                    venueId = venueId,
-                    orderId = orderId,
-                    reasonCode = reasonCode,
-                    reasonText = reasonText,
-                    actor = OrderActionActor(userId, role, AnalyticsChannel.MINIAPP),
-                ) ?: throw NotFoundException()
-            if (!result.applied) {
-                throw InvalidInputException("Order already closed")
-            }
-            call.respond(
-                OrderStatusResponse(
-                    orderId = result.orderId,
-                    status = result.status.toApi(),
-                    updatedAt = formatInstant(result.updatedAt),
-                ),
-            )
-        }
-
-        post("/orders/{orderId}/close") {
-            val userId = call.requireUserId()
-            val venueId = call.requireVenueId()
-            val role = resolveVenueRole(venueAccessRepository, userId, venueId)
-            val permissions = VenuePermissions.forRole(role)
-            if (!permissions.contains(VenuePermission.ORDER_STATUS_UPDATE)) {
-                throw ForbiddenException()
-            }
-            val orderId =
-                call.parameters["orderId"]?.toLongOrNull()
-                    ?: throw InvalidInputException("orderId must be a number")
-            val detailBeforeUpdate =
-                venueOrdersRepository.loadOrderDetail(venueId, orderId)
-                    ?: throw NotFoundException()
-            val result =
-                applyVenueOrderStatusTransition(
-                    venueOrdersRepository = venueOrdersRepository,
-                    venueId = venueId,
-                    orderId = orderId,
-                    nextStatus = OrderWorkflowStatus.CLOSED,
-                    actor = OrderActionActor(userId, role, AnalyticsChannel.MINIAPP),
-                ) ?: throw NotFoundException()
-            if (!result.applied) {
-                throw InvalidInputException("Invalid status transition")
-            }
-            resolveActiveStaffCallsForClosedOrder(
-                staffCallRepository = staffCallRepository,
-                auditLogRepository = auditLogRepository,
-                venueId = venueId,
-                orderId = orderId,
-                actorUserId = userId,
-            )
-            notifyGuestsAboutOrderClosed(outboxEnqueuer, detailBeforeUpdate)
-            notifyStaffChatOrderLiveMessage(
-                staffBillUpdateNotifier = staffBillUpdateNotifier,
-                venueOrdersRepository = venueOrdersRepository,
-                venueId = venueId,
-                orderId = orderId,
-                change = StaffBillUpdateChange.STATUS_UPDATED,
-            )
-            call.respond(
-                OrderStatusResponse(
-                    orderId = result.orderId,
-                    status = result.status.toApi(),
-                    updatedAt = formatInstant(result.updatedAt),
-                ),
-            )
-        }
+        post("/orders/{orderId}/status") { call.applyOrderAction("status") }
+        post("/orders/{orderId}/reject") { call.applyOrderAction("reject") }
+        post("/orders/{orderId}/close") { call.applyOrderAction("close") }
 
         post("/orders/{orderId}/items/{batchItemId}/exclude") {
             val userId = call.requireUserId()
@@ -670,66 +628,43 @@ private fun staffChatActionBatchId(detail: OrderDetail): Long =
             detail.batches.lastOrNull()
     }?.batchId ?: detail.batches.lastOrNull()?.batchId ?: detail.orderId
 
-private suspend fun applyVenueOrderStatusTransition(
-    venueOrdersRepository: VenueOrdersRepository,
-    venueId: Long,
-    orderId: Long,
-    nextStatus: OrderWorkflowStatus,
-    actor: OrderActionActor,
-): OrderStatusUpdateResult? {
-    if (nextStatus != OrderWorkflowStatus.DELIVERED) {
-        return venueOrdersRepository.updateOrderStatus(
-            venueId = venueId,
-            orderId = orderId,
-            nextStatus = nextStatus,
-            actor = actor,
-        )
+private fun OrderDetail.onlyBatch(): OrderBatchDetail =
+    batches.singleOrNull() ?: throw OrderBatchConflictException("Обновите заказ и выберите конкретную отправку.")
+
+private fun OrderWorkflowStatus.canChangeBatchTo(next: OrderBatchStatus): Boolean =
+    when (next) {
+        OrderBatchStatus.REJECTED -> this == OrderWorkflowStatus.NEW
+        OrderBatchStatus.DELIVERED ->
+            this == OrderWorkflowStatus.ACCEPTED ||
+                this == OrderWorkflowStatus.COOKING ||
+                this == OrderWorkflowStatus.DELIVERING
+        else -> next.toWorkflow() in allowedNextStatuses(this)
     }
-    val detail = venueOrdersRepository.loadOrderDetail(venueId = venueId, orderId = orderId) ?: return null
-    val transitions =
-        when (detail.status) {
-            OrderWorkflowStatus.ACCEPTED ->
-                listOf(
-                    OrderWorkflowStatus.COOKING,
-                    OrderWorkflowStatus.DELIVERING,
-                    OrderWorkflowStatus.DELIVERED,
-                )
-            OrderWorkflowStatus.COOKING ->
-                listOf(
-                    OrderWorkflowStatus.DELIVERING,
-                    OrderWorkflowStatus.DELIVERED,
-                )
-            OrderWorkflowStatus.DELIVERING -> listOf(OrderWorkflowStatus.DELIVERED)
-            else -> listOf(OrderWorkflowStatus.DELIVERED)
-        }
-    var lastResult: OrderStatusUpdateResult? = null
-    for (transition in transitions) {
-        val stepResult =
-            venueOrdersRepository.updateOrderStatus(
-                venueId = venueId,
-                orderId = orderId,
-                nextStatus = transition,
-                actor = actor,
-            ) ?: return null
-        if (!stepResult.applied) {
-            return stepResult
-        }
-        lastResult = stepResult
+
+private fun OrderRejectRequest.validated(): OrderRejectRequest {
+    val code = reasonCode.trim()
+    val text = reasonText?.trim()?.takeIf(String::isNotEmpty)
+    if (code.isBlank() || code.length > 255 || (text?.length ?: 0) > 1000) {
+        throw InvalidInputException("Укажите причину отказа и комментарий до 1000 знаков.")
     }
-    return lastResult
+    return copy(reasonCode = code, reasonText = text)
 }
 
 private suspend fun notifyGuestAboutOrderStatusChange(
     outboxEnqueuer: TelegramOutboxEnqueuer?,
     detail: OrderDetail,
+    currentBatch: OrderBatchDetail,
     nextStatus: OrderWorkflowStatus,
 ) {
-    val currentBatch = currentVenueOrderBatch(detail) ?: return
     val guestUserId = currentBatch.authorUserId ?: return
     val message =
         guestOrderStatusNotificationMessage(
             nextStatus = nextStatus,
-            isReorder = !isCurrentBatchFirstInOrder(detail, currentBatch),
+            isReorder =
+                detail.batches.any {
+                    it.batchId < currentBatch.batchId && it.tabId == currentBatch.tabId &&
+                        (it.tabId != null || it.authorUserId == guestUserId)
+                },
         ) ?: return
     outboxEnqueuer?.enqueueSendMessage(guestUserId, message)
 }
@@ -772,34 +707,10 @@ private fun guestOrderStatusNotificationMessage(
         else -> null
     }
 
-private fun currentVenueOrderBatch(detail: OrderDetail): OrderBatchDetail? =
-    detail.batches
-        .asSequence()
-        .filter { batch -> batch.status != OrderWorkflowStatus.CLOSED }
-        .maxWithOrNull(compareBy({ batch -> batch.createdAt }, { batch -> batch.batchId }))
-
-private fun firstVenueOrderBatch(detail: OrderDetail): OrderBatchDetail? =
-    detail.batches
-        .asSequence()
-        .filter { batch -> batch.status != OrderWorkflowStatus.CLOSED }
-        .minWithOrNull(compareBy({ batch -> batch.createdAt }, { batch -> batch.batchId }))
-
-private fun isCurrentBatchFirstInOrder(
-    detail: OrderDetail,
-    currentBatch: OrderBatchDetail?,
-): Boolean {
-    if (currentBatch == null) {
-        return true
-    }
-    val firstBatch = firstVenueOrderBatch(detail) ?: return true
-    return firstBatch.batchId == currentBatch.batchId
-}
-
 private fun OrderDetail.toDto(
     includePendingShiftExtension: Boolean = true,
     includeLoyaltyExpenses: Boolean = false,
 ): OrderDetailDto {
-    val tabLabels = tabDisplayLabelsById(batches)
     return OrderDetailDto(
         orderId = orderId,
         displayNumber = displayNumber,
@@ -814,13 +725,16 @@ private fun OrderDetail.toDto(
         createdAt = formatInstant(createdAt),
         updatedAt = formatInstant(updatedAt),
         bill = buildBillDto(),
+        supportsBatchActions = true,
+        timezone = timezone,
+        hasUnsettledSplitBill = hasUnsettledSplitBill,
         batches =
             batches.map { batch ->
                 OrderBatchDto(
                     batchId = batch.batchId,
                     tabId = batch.tabId,
                     tabType = batch.tabType,
-                    tabDisplayLabel = batch.tabId?.let { tabLabels[it] } ?: batch.fallbackTabDisplayLabel(),
+                    tabDisplayLabel = batch.tabDisplayLabel ?: batch.fallbackTabDisplayLabel(),
                     status = batch.status.toApi(),
                     source = batch.source,
                     comment = batch.comment,
@@ -895,7 +809,6 @@ private fun OrderBatchItemDetail.toDto(batch: OrderBatchDetail): OrderBatchItemD
 
 private fun OrderDetail.buildBillDto(): OrderBillDto {
     val snapshot = toOrderBillSnapshot(DEFAULT_CURRENCY)
-    val tabLabels = tabDisplayLabelsById(batches)
     val tabsByBatchId = batches.associateBy { it.batchId }
     return OrderBillDto(
         grossTotalMinor = snapshot.grossTotalMinor,
@@ -914,7 +827,7 @@ private fun OrderDetail.buildBillDto(): OrderBillDto {
                 val batch = tabsByBatchId[item.batchId]
                 item.toDto(
                     batch = batch,
-                    tabDisplayLabel = batch?.tabId?.let { tabLabels[it] },
+                    tabDisplayLabel = batch?.tabDisplayLabel ?: batch?.fallbackTabDisplayLabel(),
                 )
             },
         serviceCharges =
@@ -985,34 +898,6 @@ private fun OrderBillExcludedItemSnapshot.toDto(
         status = status,
         reason = reason,
     )
-
-private fun tabDisplayLabelsById(batches: List<OrderBatchDetail>): Map<Long, String> {
-    val sharedTabIds =
-        batches
-            .asSequence()
-            .filter { batch -> batch.tabType.equals("SHARED", ignoreCase = true) }
-            .mapNotNull { it.tabId }
-            .distinct()
-            .toList()
-    return batches
-        .asSequence()
-        .mapNotNull { batch ->
-            val tabId = batch.tabId ?: return@mapNotNull null
-            val label =
-                when (batch.tabType?.uppercase()) {
-                    "PERSONAL" -> "Личный счёт гостя"
-                    "SHARED" ->
-                        if (sharedTabIds.size <= 1) {
-                            "Общий счёт"
-                        } else {
-                            "Общий счёт ${sharedTabIds.indexOf(tabId) + 1}"
-                        }
-                    else -> return@mapNotNull null
-                }
-            tabId to label
-        }
-        .toMap()
-}
 
 private fun OrderBatchDetail.fallbackTabDisplayLabel(): String? =
     when {

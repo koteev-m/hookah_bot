@@ -6,6 +6,7 @@ import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingCommand
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingReport
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingState
+import com.hookah.platform.backend.miniapp.venue.orders.OrderDetailResponse
 import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.test.PostgresTestEnv
 import io.ktor.client.HttpClient
@@ -227,10 +228,16 @@ class StaffVisitOrdersHttpPostgresTest {
                 assertEquals(tables[2], sale.tableId)
                 assertEquals(listOf("MINIAPP", "STAFF", "STAFF", "STAFF"), sale.lines.map { it.source }.sorted())
                 assertEquals(500L, sale.payable)
-                for (status in listOf("accepted", "cooking", "delivering", "delivered")) {
-                    request("/api/venue/orders/$orderId/status?venueId=$venue", """{"nextStatus":"$status"}""")
+                val orderPath = "/api/venue/orders/$orderId"
+                val detail = Json.decodeFromString<OrderDetailResponse>(request("$orderPath?venueId=$venue")).order
+                val ids = detail.batches.map { it.batchId }
+                assertEquals(4, ids.size)
+                for (batch in detail.batches) {
+                    val statusPath = "$orderPath/status?venueId=$venue"
+                    request(statusPath, transition(batch.batchId, batch.tabId, "new", "accepted"))
+                    request(statusPath, transition(batch.batchId, batch.tabId, "accepted", "delivered"))
                 }
-                request("/api/venue/orders/$orderId/close?venueId=$venue", "{}")
+                request("$orderPath/close?venueId=$venue", """{"expectedBatchIds":$ids}""")
                 val settledVisit =
                     seatingJson.decodeFromString<HallState>(request("/api/venue/$venue/hall")).visits.single()
                 assertNull(settledVisit.activeOrderId)
@@ -336,6 +343,13 @@ class StaffVisitOrdersHttpPostgresTest {
             }
         }
 
+    private fun transition(
+        batchId: Long,
+        tabId: Long?,
+        from: String,
+        to: String,
+    ) = """{"batchId":$batchId,"expectedTabId":$tabId,"expectedStatus":"$from","nextStatus":"$to"}"""
+
     private suspend fun verifySplitVisit(
         client: HttpClient,
         tokens: SessionTokenService,
@@ -373,11 +387,68 @@ class StaffVisitOrdersHttpPostgresTest {
                 }
             }
         val splitPath = "/api/venue/visits/${splitVisit.id}/order-submissions?venueId=$venue"
-        val splitOrder = id(request(splitPath, payload("split-first", 2, accounts[0])), "orderId")
+        val first = request(splitPath, payload("split-first", 2, accounts[0]))
+        val splitOrder = id(first, "orderId")
+        val firstBatch = id(first, "batchId")
         val splitOrderPath = "/api/venue/orders/$splitOrder"
-        for (status in listOf("accepted", "cooking", "delivering", "delivered")) {
-            request("$splitOrderPath/status?venueId=$venue", """{"nextStatus":"$status"}""")
+        val statusPath = "$splitOrderPath/status?venueId=$venue"
+        val closePath = "$splitOrderPath/close?venueId=$venue"
+
+        suspend fun detail() =
+            Json.decodeFromString<OrderDetailResponse>(request("$splitOrderPath?venueId=$venue")).order
+
+        val before = detail()
+        assertTrue(before.supportsBatchActions)
+        assertEquals("Europe/Moscow", before.timezone)
+        val original = before.batches.single()
+        assertEquals("Гость 1", original.tabDisplayLabel)
+        val later = id(request(splitPath, payload("later", 1, accounts[1])), "batchId")
+        request(
+            statusPath,
+            transition(original.batchId, accounts[1], "new", "accepted"),
+            expected = HttpStatusCode.Conflict,
+        )
+        val accept = transition(original.batchId, original.tabId, "new", "accepted")
+        val outcomes =
+            coroutineScope {
+                List(2) {
+                    async {
+                        client.post(statusPath) {
+                            bearerAuth(tokens.issueToken(STAFF).token)
+                            contentType(ContentType.Application.Json)
+                            setBody(accept)
+                        }.status
+                    }
+                }.map { it.await() }
+            }
+        assertEquals(setOf(HttpStatusCode.OK, HttpStatusCode.Conflict), outcomes.toSet())
+        request(statusPath, transition(firstBatch, accounts[0], "accepted", "delivered"))
+        val served = detail()
+        assertEquals(listOf("delivered", "new"), served.batches.map { it.status })
+        assertEquals(listOf("Гость 1", "Гость 2"), served.batches.map { it.tabDisplayLabel })
+        assertTrue(served.hasUnsettledSplitBill)
+        request(statusPath, """{"nextStatus":"accepted"}""", expected = HttpStatusCode.Conflict)
+        request(closePath, """{"expectedBatchIds":[$firstBatch]}""", expected = HttpStatusCode.Conflict)
+        val rejectPath = "$splitOrderPath/reject?venueId=$venue"
+        val refusal =
+            """{"batchId":$later,"expectedTabId":${accounts[1]},"expectedStatus":"new","reasonCode":"NO_STOCK"}"""
+        request(rejectPath, refusal, expected = HttpStatusCode.Forbidden)
+        request(rejectPath, refusal, user = OWNER)
+        request(rejectPath, refusal, user = OWNER, expected = HttpStatusCode.Conflict)
+        val rejected = detail()
+        assertEquals("delivered", rejected.status)
+        assertEquals(200L, rejected.bill.finalPayableTotalMinor)
+        assertEquals("NO_STOCK", rejected.batches.single { it.batchId == later }.rejectedReasonCode)
+        ds.connection.use { c ->
+            val facts =
+                c.rows(
+                    "SELECT batch_id,to_status FROM order_batch_status_facts WHERE order_id=? ORDER BY batch_id," +
+                        "transition_sequence",
+                    splitOrder,
+                ) { it.getLong(1) to it.getString(2) }
+            assertEquals(listOf(firstBatch to "ACCEPTED", firstBatch to "DELIVERED", later to "REJECTED"), facts)
         }
+        request(closePath, """{"expectedBatchIds":[$firstBatch,$later]}""", expected = HttpStatusCode.Conflict)
         val splitSaleId = "order:$splitOrder"
         val freeze =
             AccountingCommand(
@@ -440,14 +511,15 @@ class StaffVisitOrdersHttpPostgresTest {
         val paidTab = accounting().sales.single { it.id == splitSaleId }.tabSettlements.single()
         assertTrue(paidTab.closed)
         assertEquals(0L, paidTab.remainingMinor)
-        assertEquals(splitOrder, id(request(splitPath, payload("split-other", 1, accounts[1])), "orderId"))
+        val other = request(splitPath, payload("split-other", 1, accounts[1]))
+        assertEquals(splitOrder, id(other, "orderId"))
+        val otherBatch = id(other, "batchId")
         val splitSale = accounting().sales.single { it.id == splitSaleId }
         assertEquals(300L, splitSale.payable)
         assertEquals(200L, splitSale.paid)
         assertTrue(!splitSale.orderClosed)
-        for (status in listOf("accepted", "cooking", "delivering", "delivered")) {
-            request("$splitOrderPath/status?venueId=$venue", """{"nextStatus":"$status"}""")
-        }
+        request(statusPath, transition(otherBatch, accounts[1], "new", "accepted"))
+        request(statusPath, transition(otherBatch, accounts[1], "accepted", "delivered"))
         settle(
             freeze.copy(requestId = "freeze-other-account", tabId = accounts[1], expectedTabPayableMinor = 100),
         )
@@ -477,7 +549,9 @@ class StaffVisitOrdersHttpPostgresTest {
         assertEquals(300L, fullyPaid.paid)
         assertTrue(fullyPaid.tabSettlements.all { it.closed && it.remainingMinor == 0L })
         assertTrue(!fullyPaid.orderClosed)
-        request("$splitOrderPath/close?venueId=$venue", "{}")
+        assertTrue(!detail().hasUnsettledSplitBill)
+        request(closePath, """{"expectedBatchIds":[$firstBatch,$later]}""", expected = HttpStatusCode.Conflict)
+        request(closePath, """{"expectedBatchIds":[$firstBatch,$later,$otherBatch]}""")
         val paidVisit =
             seatingJson.decodeFromString<HallState>(request(hallPath)).visits.single { it.id == splitVisit.id }
         val paidSeating = requireNotNull(paidVisit.seating)

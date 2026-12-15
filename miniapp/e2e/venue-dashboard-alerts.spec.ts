@@ -1024,6 +1024,148 @@ for (const width of [320, 360, 390, 430]) for (const theme of ['light', 'dark'] 
   })
 }
 
+test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch and changes only actual seats', async ({ page, browserName }) => {
+  const width = browserName === 'webkit' ? 390 : 360
+  await page.setViewportSize({ width, height: 844 })
+  await page.emulateMedia({ colorScheme: browserName === 'webkit' ? 'dark' : 'light' })
+  const table = homeTable(12, 1, 100, 'RECONCILE')
+  const hall: HallState = { ...homeHall, tables: [table], bookings: [], visits: [], unresolvedBookings: 0,
+    unseatedWork: [{ tableId: 12, sessionId: 98, active: true, activeOrderIds: [10], closedOrderIds: [], activeCallIds: [8] }] }
+  const snapshot = { ...freeTableOverview, permissions: [...permissions, 'SEATING_OPERATE'], activeOrders: 1,
+    attention: homeSnapshot.attention.slice(0, 2).map(item => ({ ...item, tableNumber: 100 })) }
+  const api = await fixture(page, snapshot, hall, 0, true)
+  const tabs = ['Личный счёт 1', 'Общий счёт 1'].map((label, i) => ({
+    tabId: i + 31, label, status: 'ACTIVE', type: i ? 'SHARED' : 'PERSONAL', canAddItems: true
+  }))
+  const batches = tabs.map((tab, i) => ({
+    batchId: 21 + i, tabId: tab.tabId, tabType: tab.type, tabDisplayLabel: tab.label,
+    source: 'MINIAPP', createdAt: `2030-08-10T16:0${i}:00Z`, updatedAt: '2030-08-10T16:01:00Z',
+    status: 'new', promotionDiscounts: [], items: [{ batchItemId: 101 + i, itemId: i + 1, name: i ? 'Лимонад' : 'Чай',
+      qty: 1, itemStatus: 'active', currency: 'RUB', priceMinor: 45000, lineGrossMinor: 45000, linePayableMinor: 45000,
+      manualDiscountMinor: 0, promoDiscountMinor: 0, isExcluded: false }]
+  }))
+  await page.route('**/api/venue/*/*/tabs?venueId=1', route => {
+    expect(route.request().url()).toMatch(/venue\/(table-sessions\/98|visits\/42)\/tabs/)
+    return route.fulfill({ json: { tabs } })
+  })
+  await page.route('**/api/venue/orders/10?venueId=1', route => route.fulfill({ json: { order: {
+    supportsBatchActions: true, orderId: 10, venueId: 1, tableId: 12, tableNumber: '100', tableLabel: 'Стол 100', timezone: 'Europe/Moscow', status: 'new', accountingShiftId: 11,
+    createdAt: batches[0].createdAt, updatedAt: batches.at(-1)!.createdAt, batches,
+    bill: { currency: 'RUB', grossTotalMinor: batches.length * 45000, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
+      loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: batches.length * 45000, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
+  } } }))
+  await page.route('**/api/venue/1/accounting/11', route => route.fulfill({ json: {
+    ...accountingWire.created, shiftId: 11, sales: [{ ...accountingWire.created.sales[0], id: 'order:10', orderId: 10, tableId: 12,
+      source: 'MINIAPP', version: 0, orderClosed: false, issue: null, payments: [], tabSettlements: [],
+      lines: batches.map(b => ({ ...accountingWire.created.sales[0].lines[0], id: 'line:' + b.batchId, name: b.items[0].name,
+        tabId: b.tabId, source: 'MINIAPP', qty: 1, unitPriceMinor: 45000, baseGiftMinor: 0, baseDiscountMinor: 0, discountMinor: 0 })) }]
+  } }))
+  const commands: SeatingCommand[] = []
+  await page.route('**/api/venue/1/hall/commands', route => {
+    const command = route.request().postDataJSON() as SeatingCommand
+    commands.push(command)
+    if (command.action === 'SEAT') {
+      expect(command).toMatchObject({ tableId: 12, partySize: 2, reconcileLegacySession: true, expectedSessionId: 98 })
+      table.seating = { id: 16, tableId: 12, visitId: 42, tableSessionId: 98, bookingId: null, partySize: 2,
+        startedAt: '2030-08-10T16:03:00Z', agreedEndAt: null, revision: 0 }
+      table.state = 'OCCUPIED'
+      hall.unseatedWork = []
+      hall.visits = [{ id: 42, bookingId: null, bookingNumber: null, guestName: null, partySize: 2, reservedTableId: null,
+        arrivedAt: table.seating.startedAt, seating: table.seating, activeOrderId: 10, activeCallIds: [8] }]
+    } else {
+      expect(command).toMatchObject({ action: 'PARTY_SIZE', tableId: 12, id: 16, revision: 0, partySize: 4 })
+      table.seating!.partySize = 4
+      table.seating!.revision++
+      hall.visits![0].partySize = 4
+    }
+    return route.fulfill({ json: { id: 16, revision: table.seating!.revision } })
+  })
+  const card = page.locator('[data-work-table="12"]')
+  const capture = async (name: string) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    if (process.env.HT_TABLE_SHOTS) await page.screenshot({ path: `${process.env.HT_TABLE_SHOTS}/${name}-${browserName}.png`, scale: 'css' })
+  }
+  await page.locator('[data-home-table="12"]').getByRole('link', { name: 'Открыть стол' }).click()
+  await expect(card).toContainText('Посадка не отмечена')
+  await expect(card).not.toContainText('посажены')
+  await expect(card.locator('[data-visit-bill="31"]')).toContainText('450,00')
+  await expect(card.locator('[data-visit-bill="32"]')).toContainText('450,00')
+  await expect(card.getByRole('link', { name: 'Открыть вызов №8' })).toHaveAttribute('href', /callId=8.*hallTableId=12/)
+  await expect(card.getByRole('button', { name: 'Гости ушли', exact: true })).toHaveCount(0)
+  expect(commands).toEqual([])
+  expect(api.mutations()).toBe(0)
+  await expect(card.getByRole('link', { name: /Первая отправка.*Общий счёт 1.*Лимонад/ })).toHaveCount(1)
+  await capture('qr-table')
+  await card.getByRole('link', { name: /Первая отправка.*Чай/ }).click()
+  const target = page.locator('[data-batch-id="21"]')
+  await expect(target).toHaveClass(/order-send-highlight/)
+  await expect(target).toContainText('Личный счёт 1')
+  await expect(page.locator('[data-batch-id="22"]')).toContainText('Общий счёт 1')
+  await capture('work-order')
+  const sent: unknown[] = []
+  await page.route('**/api/venue/orders/10/status?venueId=1', route => {
+    sent.push(route.request().postDataJSON())
+    batches[0].status = 'accepted'
+    return route.fulfill({ json: { orderId: 10, batchId: 21, status: 'accepted', updatedAt: '2030-08-10T16:02:00Z' } })
+  })
+  batches.push({ ...batches[1], batchId: 23, createdAt: '2030-08-10T16:02:00Z' })
+  await target.getByRole('button', { name: 'Принять позиции', exact: true }).click()
+  await expect(page.locator('[data-batch-id="23"]')).toBeVisible()
+  expect(sent).toEqual([{ batchId: 21, expectedTabId: 31, expectedStatus: 'new', nextStatus: 'accepted' }])
+  await page.getByRole('button', { name: 'К столу', exact: true }).click()
+  await expect(card.locator('[data-visit-bill="32"]')).toContainText('900,00')
+  await expect(card.getByRole('link', { name: /Дозаказ.*Общий счёт 1.*Лимонад/ })).toHaveCount(1)
+  await card.getByRole('link', { name: /Гости здесь/ }).click()
+  const seat = page.getByRole('button', { name: 'Подтвердить посадку', exact: true })
+  await expect(seat).toBeDisabled()
+  await page.getByRole('checkbox', { name: /За столом те же гости/ }).check()
+  await seat.click()
+  await expect(card).toContainText('Гостей: 2')
+  await card.getByText('Добавить или изменить число гостей').click()
+  await card.getByRole('button', { name: '+1 гость' }).click()
+  await expect(card.getByLabel('Гостей сейчас')).toHaveValue('3')
+  await card.getByLabel('Гостей сейчас').fill('5')
+  await card.getByRole('button', { name: 'Сохранить количество' }).click()
+  expect(commands).toHaveLength(1)
+  await card.getByLabel('Гостей сейчас').fill('4')
+  await expect(page.getByText('Позиции приняты', { exact: true })).toHaveCSS('opacity', '0')
+  await expect(page.getByText('Проверил изменения, продолжить')).toHaveCount(0)
+  await capture('guest-count')
+  await card.getByRole('button', { name: 'Сохранить количество' }).click()
+  await expect(card).toContainText('Гостей: 4')
+  await expect(card.locator('[data-visit-bill="32"]')).toContainText('900,00')
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  await capture('table-bills')
+  expect(commands).toHaveLength(2)
+})
+
+test('HT-SPLIT-BILLS-001 finishing unseated service requires consent and addresses only the displayed session', async ({ page }) => {
+  const table = homeTable(12, 1, 100, 'RECONCILE')
+  const hall: HallState = { ...homeHall, tables: [table], bookings: [], visits: [], unresolvedBookings: 0,
+    unseatedWork: [{ tableId: 12, sessionId: 98, active: true, activeOrderIds: [], closedOrderIds: [], activeCallIds: [] }] }
+  await fixture(page, { ...freeTableOverview, permissions: [...permissions, 'SEATING_OPERATE'] }, hall, 0, true)
+  const commands: SeatingCommand[] = []
+  await page.route('**/api/venue/table-sessions/98/tabs?venueId=1', route => route.fulfill({ json: { tabs: [] } }))
+  await page.route('**/api/venue/1/hall/commands', route => {
+    commands.push(route.request().postDataJSON())
+    table.state = 'FREE'
+    table.reason = null
+    hall.unseatedWork = []
+    return route.fulfill({ json: { id: 98, revision: 0 } })
+  })
+  await page.locator('[data-home-table="12"]').getByRole('link', { name: 'Открыть стол' }).click()
+  const finish = page.getByRole('button', { name: 'Завершить обслуживание без посадки' })
+  page.once('dialog', dialog => dialog.dismiss())
+  await finish.click()
+  expect(commands).toHaveLength(0)
+  page.once('dialog', dialog => dialog.accept())
+  await finish.click()
+  await expect(finish).toHaveCount(0)
+  await expect.poll(() => commands.length).toBe(1)
+  expect(commands[0]).toMatchObject({ action: 'END_QR', tableId: 12, id: 98 })
+  await expect(page.getByText('Посадка не отмечена.')).toHaveCount(0)
+})
+
 test('V156 hall shows work without seating and never advertises a conflicting free table', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const hall: HallState = { ...homeHall, bookings: [], unresolvedBookings: 0, tables: [
@@ -1575,10 +1717,10 @@ test('venue home shows separate table facts and returns to the same overview aft
   }
   await plan(false)
   await page.route('**/api/venue/orders/10?*', route => route.fulfill({ json: { order: {
-    orderId: 10, tableNumber: 3, createdAt: homeSnapshot.refreshedAt, status: 'new',
+    supportsBatchActions: true, orderId: 10, venueId: 1, tableNumber: 3, createdAt: homeSnapshot.refreshedAt, status: 'new',
     bill: { currency: 'RUB', grossTotalMinor: 0, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
       loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: 0, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] },
-    batches: [21, 22].map(batchId => ({ batchId, status: 'new', tabId: batchId + 100,
+    batches: [21, 22].map(batchId => ({ batchId, createdAt: homeSnapshot.refreshedAt, status: 'new', tabId: batchId + 100,
       tabDisplayLabel: `Личный счёт №${batchId + 100}`, items: [], promotionDiscounts: [] }))
   } } }))
   await page.route('**/api/venue/1/staff-calls?*', route => route.fulfill({ json: { items: [{
@@ -2229,7 +2371,7 @@ for (const startsWithBooking of [false, true]) test(
     await route.fulfill({ json: { orderId: 71, batchId: 70 + submissions.length } })
   })
   await page.route('**/api/venue/orders/71?*', route => route.fulfill({ json: { order: {
-    orderId: 71, venueId: 1, tableId: 12, tableNumber: '3', tableLabel: '3', displayNumber: 45,
+    supportsBatchActions: true, orderId: 71, venueId: 1, tableId: 12, tableNumber: '3', tableLabel: '3', displayNumber: 45,
     accountingShiftId: 11, status: closed ? 'closed' : 'delivered',
     createdAt: '2030-08-10T16:00:00Z', updatedAt: '2030-08-10T16:00:00Z',
     batches: submissions.map((_, index) => ({ batchId: 71 + index, source: 'STAFF', status: 'delivered',
@@ -2354,7 +2496,7 @@ for (const startsWithBooking of [false, true]) test(
   expect(submissions).toHaveLength(2)
   await expect(table.locator('.venue-work-order-summary').getByRole('link', { name: /^(Первая отправка|Дозаказ)/ })).toHaveCount(2)
   await table.getByRole('link', { name: 'К расчёту' }).click()
-  const close = page.getByRole('button', { name: 'Закрыть счёт', exact: true })
+  const close = page.getByRole('button', { name: 'Завершить весь заказ', exact: true })
   await expect(close).toBeFocused()
   await expect(page.getByRole('link', { name: 'Открыть расчёт в смене' })).toHaveCount(0)
   page.once('dialog', dialog => void dialog.accept())
