@@ -19,6 +19,7 @@ export type BinaryResponse = {
   blob: Blob
   contentType: string | null
   fileName: string | null
+  etag?: string
 }
 
 export async function requestApi<T>(
@@ -131,7 +132,8 @@ export async function requestBinary(
   backendUrl: string,
   path: string,
   init: RequestInit | undefined,
-  deps: RequestDependencies
+  deps: RequestDependencies,
+  previous?: BinaryResponse
 ): Promise<ApiResult<BinaryResponse>> {
   try {
     let token: string | undefined
@@ -147,13 +149,22 @@ export async function requestBinary(
     }
 
     try {
+      if (previous?.etag) {
+        const headers = new Headers(init?.headers)
+        headers.set('If-None-Match', previous.etag)
+        init = { ...init, headers }
+      }
       const response = await fetch(`${backendUrl}${path}`, { ...init, redirect: 'error' })
+      const etag = response.headers.get('ETag') ?? undefined
+      if (response.status === 304 && previous?.etag && etag === previous.etag) {
+        return { ok: true, data: previous }
+      }
       if (response.ok) {
         const blob = await response.blob()
         const contentType = response.headers.get('Content-Type')
         const contentDisposition = response.headers.get('Content-Disposition')
         const fileName = parseContentDispositionFileName(contentDisposition)
-        return { ok: true, data: { blob, contentType, fileName } }
+        return { ok: true, data: { blob, contentType, fileName, etag } }
       }
 
       const headerRequestId = response.headers.get(REQUEST_ID_HEADER)

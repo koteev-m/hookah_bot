@@ -29,12 +29,32 @@ cleanup waits seven days, retries unacknowledged deletes, and rechecks tombstone
 uploads are never published. A photo detached by a cascading item/venue deletion is discovered by
 the same maintenance writer and scheduled for physical cleanup.
 
-Guest Mini App fetches the normalized image through its authenticated venue-scoped endpoint. The
-menu reserves a square for a lazy thumbnail to the right of the name, excerpt and price. The
-item dialog shows one bounded, uncropped photo and reuses the loaded thumbnail bytes when
-available. Bot sends the current photo in the private visit chat. Guest delivery rechecks publication,
-subscription, active category, available item and current photo after storage read, and verifies
-the SHA-256 and byte length. An absent or unavailable photo leaves menu ordering usable.
+Guest Mini App and favorite items request `GET /api/guest/venue/{id}/menu/items/{itemId}/photo/{photoId}/thumbnail`
+only for visible rows. The original authenticated route without the suffix still returns the full
+normalized image. Details reuse the visible preview while the full image decodes. Bot delivery and
+owner editing use the full image. A photo failure must not prevent ordering.
+
+The server derives a proportional thumbnail of at most 320 px per side on demand, without
+enlargement. PNG retains transparency and JPEG uses quality 0.85. Two generation permits bound
+source reads and decoding. Concurrent requests share work by scope and immutable photo reference.
+Only encoded thumbnails are retained in the process, up to 16 MiB and 256 entries. No derived R2
+objects, migrations, backup entries or backfill are required. Existing normalized objects and the
+V149 restore and cleanup contracts remain authoritative. A cold process regenerates on first use.
+
+Both guest variants remain `private, no-store`. A matching `If-None-Match` permits a bodyless 304
+only after checking access. The validator binds the exact photo, scope and representation. Bump
+the thumbnail version when changing its encoding. Every read, including a memory hit or 304,
+checks publication, subscription, active category, item availability and current photo before and
+after resolving the representation. Storage reads verify SHA-256 and length.
+
+The guest UI limits concurrent work to three loads per screen and releases decoded previews and
+object URLs as rows leave the viewport. Only the active guest context can retain compressed bytes
+in RAM (4 MiB, 64 entries). Remounts require an authorized conditional response before reuse.
+No private photos are persisted in browser storage. Temporary network and server failures get one
+retry. A denial or a changed identity invalidates the affected view. The UI suspends images
+when the page goes into the background and checks visible resources again on return. During
+a fast scroll, new rows wait for scrolling to settle. A temporary menu refresh failure keeps
+permitted images visible but disables stale item actions until the menu is refreshed.
 
 `HT-MENU-ITEM-CARD-UX-01` follows the owner's preliminary iPhone observation that the photo
 loaded on staging at reported revision `80c8ee79` (Flyway V149). The observation covered the

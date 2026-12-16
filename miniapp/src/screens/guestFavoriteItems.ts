@@ -1,9 +1,10 @@
 import { clearSession, getAccessToken } from '../shared/api/auth'
-import { guestGetFavoriteItems, guestGetMenuItemPhoto, guestRemoveFavoriteItem } from '../shared/api/guestApi'
+import { guestGetFavoriteItems, guestRemoveFavoriteItem } from '../shared/api/guestApi'
 import type { GuestFavoriteItemDto } from '../shared/api/guestDtos'
 import { guestBookingScope, matchesGuestBookingScope } from '../shared/guestBookingScope'
 import { append, el } from '../shared/ui/dom'
-import { loadMenuPhoto, menuPhotoId, menuPhotoImage } from '../shared/ui/menuPhoto'
+import { guestMenuPhotos } from '../shared/ui/guestMenuPhotos'
+import { menuPhotoId, menuPhotoImage } from '../shared/ui/menuPhoto'
 import { formatPrice } from '../shared/ui/price'
 
 export function mountGuestFavoriteItems(
@@ -30,6 +31,7 @@ export function mountGuestFavoriteItems(
   root.append(section)
 
   const items = new Map<number, GuestFavoriteItemDto>()
+  const photos = guestMenuPhotos(backendUrl, isDebug)
   const photoLoaders = new Map<number, () => void>()
   let cursor: string | null = null
   let busy = false
@@ -51,8 +53,7 @@ export function mountGuestFavoriteItems(
     const photo = photoId ? menuPhotoImage(item.name, 'thumbnail') : null
     if (photo && photoId) {
       photo.alt = `Фото позиции «${item.name}»`
-      photoLoaders.set(item.itemId, loadMenuPhoto(card, [photo],
-        photoSignal => guestGetMenuItemPhoto(backendUrl, item.venueId, item.itemId, photoId, deps, photoSignal), () => undefined))
+      photoLoaders.set(item.itemId, photos.bind(card, photo, item.venueId, item.itemId, photoId, 'thumbnail', () => undefined))
     }
     const details = append(el('div', { className: 'guest-favorite-menu-item-details' }),
       el('h3', { text: item.name }),
@@ -128,5 +129,5 @@ export function mountGuestFavoriteItems(
   heading.tabIndex = -1
   more.onclick = () => void loadPage()
   void loadPage()
-  return () => { controller.abort(); clearList() }
+  return () => { controller.abort(); clearList(); photos.dispose(true) }
 }

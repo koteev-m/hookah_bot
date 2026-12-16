@@ -9,6 +9,7 @@ import com.hookah.platform.backend.api.VenueInfoMediaInvalidException
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.zip.CRC32
@@ -39,6 +40,8 @@ internal data class VenueInfoImageLimits(
 
 private val DEFAULT_IMAGE_LIMITS = VenueInfoImageLimits(8192, 32_000_000, VENUE_INFO_MEDIA_MAX_BYTES)
 
+internal typealias VenueImageEncoder = (BufferedImage, Int, Int, OutputStream) -> Unit
+
 private class BoundedImageOutput(private val limit: Int) : ByteArrayOutputStream() {
     override fun write(value: Int) {
         if (count == limit) throw VenueInfoMediaInvalidException()
@@ -65,7 +68,8 @@ object VenueInfoMediaValidation {
         bytes: ByteArray,
         declared: String?,
         limits: VenueInfoImageLimits,
-    ): ValidatedVenueInfoMedia = validate(bytes, declared, allowPdf = false, limits = limits)
+        encoder: VenueImageEncoder? = null,
+    ): ValidatedVenueInfoMedia = validate(bytes, declared, allowPdf = false, limits = limits, encoder = encoder)
 
     fun validate(
         bytes: ByteArray,
@@ -83,6 +87,7 @@ object VenueInfoMediaValidation {
             ByteArray,
         ) -> Unit = com.hookah.platform.backend.miniapp.venue.media.pdf.PdfWorkerClient()::validate,
         limits: VenueInfoImageLimits = DEFAULT_IMAGE_LIMITS,
+        encoder: VenueImageEncoder? = null,
     ): ValidatedVenueInfoMedia {
         if (bytes.isEmpty() || bytes.size > VENUE_INFO_MEDIA_MAX_BYTES) {
             throw VenueInfoMediaInvalidException(
@@ -205,7 +210,14 @@ object VenueInfoMediaValidation {
                                 BoundedImageOutput(limits.maxOutputBytes)
                             }
                         try {
-                            check(ImageIO.write(normalized, if (mime == "image/png") "png" else "jpeg", output))
+                            if (encoder == null) {
+                                check(ImageIO.write(normalized, if (mime == "image/png") "png" else "jpeg", output))
+                            } else {
+                                // Subsampling rounds both axes up. Size derivatives from the oriented source instead.
+                                val w = if (orientation >= 5) sourceHeight else sourceWidth
+                                val h = if (orientation >= 5) sourceWidth else sourceHeight
+                                encoder(normalized, w, h, output)
+                            }
                         } finally {
                             if (normalized !== decoded) normalized.flush()
                         }

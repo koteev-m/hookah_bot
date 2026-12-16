@@ -32919,7 +32919,7 @@ test('menu content staff has no description or featured management', async ({ pa
   await expect(page.getByText('Фото позиции', { exact: true })).toHaveCount(0)
 })
 
-test('structured menu photos reuse the authorized thumbnail bytes in item details', async ({ page }) => {
+test('structured menu photos show the authorized thumbnail until the full image is ready', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 })
   await installTelegramWebApp(page, 123456789)
   const categories = buildDefaultGuestMenu()
@@ -32931,10 +32931,15 @@ test('structured menu photos reuse the authorized thumbnail bytes in item detail
   categories[0].items.push(withoutPhoto)
   const api = await mockGuestApi(page, { menuCategories: categories })
   let served = true
-  let photoRequests = 0
-  await page.route(`**/api/guest/venue/1/menu/items/${item.id}/photo/${photoId}`, async route => {
+  const photoRequests: string[] = []
+  let release!: () => void
+  const pendingFull = new Promise<void>(resolve => { release = resolve })
+  await page.route(`**/api/guest/venue/1/menu/items/${item.id}/photo/**`, async route => {
     expect(route.request().headers().authorization).toMatch(/^Bearer /)
-    photoRequests++
+    const path = new URL(route.request().url()).pathname
+    const variant = path.endsWith('/thumbnail') ? 'thumbnail' : 'full'
+    photoRequests.push(variant)
+    if (variant === 'full') await pendingFull
     if (served) await route.fulfill({ contentType: 'image/png', body: syntheticStaffPng })
     else await route.fulfill(jsonResponse({ error: { code: 'NOT_FOUND' } }, 404))
   })
@@ -32947,8 +32952,14 @@ test('structured menu photos reuse the authorized thumbnail bytes in item detail
   const box = await photo.boundingBox()
   await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
   const details = page.getByRole('dialog', { name: item.name, exact: true })
-  await expect(details.getByRole('img', { name: `Фото позиции «${item.name}»` })).toBeVisible()
-  expect(photoRequests).toBe(1)
+  const hero = details.getByRole('img', { name: `Фото позиции «${item.name}»` })
+  await expect(hero).toBeVisible()
+  await expect(hero).toHaveAttribute('src', (await photo.getAttribute('src'))!)
+  const bounds = await hero.boundingBox()
+  release()
+  await expect(hero).toHaveAttribute('data-quality', 'full')
+  expect(await hero.boundingBox()).toEqual(bounds)
+  expect(photoRequests).toEqual(['thumbnail', 'full'])
   await details.getByRole('button', { name: 'Закрыть' }).click()
   const plainCard = featured.locator('.menu-item').filter({ hasText: withoutPhoto.name })
   await expect(plainCard.locator('img')).toHaveCount(0)
@@ -32958,6 +32969,8 @@ test('structured menu photos reuse the authorized thumbnail bytes in item detail
 
   served = false
   await page.getByRole('button', { name: 'Обновить', exact: true }).click()
+  // The refresh control is below the viewport. Off-screen thumbnails have no live request.
+  await card.scrollIntoViewIfNeeded()
   await expect(card.locator('.menu-item-photo-thumbnail')).toHaveAttribute('data-unavailable', 'true')
   await card.getByRole('button', { name: `Открыть позицию «${item.name}»` }).click()
   await expect(details.getByText('Фото недоступно.')).toBeVisible()
@@ -32968,7 +32981,7 @@ test('structured menu photos reuse the authorized thumbnail bytes in item detail
   await page.getByRole('button', { name: 'Обновить', exact: true }).click()
   await expect(card.getByText('Подробнее', { exact: true })).toHaveCount(0)
   await expect(card.getByRole('button', { name: 'Добавить' })).toBeEnabled()
-  expect(photoRequests).toBe(3)
+  expect(photoRequests).toEqual(['thumbnail', 'full', 'thumbnail', 'full'])
 })
 
 test('structured menu photos can be added, retried with the same identity, replaced and removed', async ({ page, browserName }) => {
@@ -38677,7 +38690,7 @@ test('venue branding local candidate keeps guest actions and menu scoped to one 
   const tea = process.env.BRANDING_REFERENCE_HTML
     ? readFileSync(process.env.BRANDING_REFERENCE_HTML, 'utf8').match(/const teaAsset = "data:image\/jpeg;base64,([^"]+)"/)?.[1]
     : undefined
-  await page.route('**/api/guest/venue/1/menu/items/200/photo/*', route => route.fulfill({
+  await page.route('**/api/guest/venue/1/menu/items/200/photo/**', route => route.fulfill({
     contentType: tea ? 'image/jpeg' : 'image/png', body: tea ? Buffer.from(tea, 'base64') : syntheticStaffPng
   }))
   await page.goto('?mode=guest#/venue/1?browseMenu=0')

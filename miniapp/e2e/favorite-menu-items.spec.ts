@@ -83,7 +83,8 @@ async function setup(page: Page, options: {
       }
       return route.fulfill({ json: { categories: [{ id: 201, name: 'Чай', categoryType: 'TEA', items }] } })
     }
-    if (pathname === `/api/guest/venue/101/menu/items/301/photo/${photoId}`) {
+    const photo = `/api/guest/venue/101/menu/items/301/photo/${photoId}`
+    if (pathname === photo || pathname === photo + '/thumbnail') {
       photoReads.push(request.headers().authorization)
       return route.fulfill({ body: image, contentType: 'image/png' })
     }
@@ -477,4 +478,233 @@ test('compact menu item details keep category, scroll and focus and stay read-on
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
   expect(api.commerceWrites).toEqual([])
   expect(api.writes).toEqual([])
+})
+
+test('guest photos survive a transient refresh and recover in the list after opening details', async ({ page }) => {
+  await setup(page)
+  let mode: 'fail' | 'available' | 'transient' | 'denied' = 'fail'
+  const reads: string[] = []
+  await page.route('**/menu/items/301/photo/**', async route => {
+    const thumbnail = route.request().url().endsWith('/thumbnail')
+    reads.push(thumbnail ? 'small' : 'full')
+    if (mode === 'denied') return route.fulfill({ status: 403 })
+    if (mode === 'transient' || (thumbnail && mode === 'fail')) return route.fulfill({ status: 503 })
+    return route.fulfill({ body: image, contentType: 'image/png', headers: { ETag: '"menu-image"' } })
+  })
+  await page.goto(menu)
+  await page.getByRole('button', { name: /^Чай ·/ }).click()
+  const card = page.locator('[data-menu-item-id="301"]')
+  const thumb = card.locator('img')
+  const open = card.locator('.menu-item-open')
+  await expect(card.locator('.menu-item-photo-thumbnail')).toHaveAttribute('data-unavailable', 'true')
+  expect(reads).toEqual(['small', 'small'])
+  await open.click()
+  await expect(page.locator('.menu-photo-full')).toHaveAttribute('data-quality', 'full')
+  await expect(thumb).toBeVisible()
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await expect(thumb).toBeVisible()
+  expect(reads).toEqual(['small', 'small', 'full'])
+
+  mode = 'transient'
+  const original = await thumb.elementHandle()
+  const previous = await thumb.getAttribute('src')
+  const refresh = page.getByRole('button', { name: 'Обновить', exact: true })
+  await refresh.click()
+  await expect.poll(() => reads.length).toBe(5)
+  await expect(thumb).toHaveAttribute('src', previous!)
+  expect(await original!.evaluate(el => el.isConnected)).toBe(true)
+  await open.click()
+  const hero = page.locator('.menu-photo-full')
+  await expect.poll(() => reads.filter(value => value === 'full').length).toBe(3)
+  await expect(hero).toHaveAttribute('src', previous!)
+  await expect(hero).toBeVisible()
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  mode = 'denied'
+  await open.click()
+  await expect(page.getByText('Фото недоступно.')).toBeVisible()
+  await expect(thumb).toBeHidden()
+  await expect(hero).toBeHidden()
+  expect(reads).toEqual(['small', 'small', 'full', 'small', 'small', 'full', 'full', 'full'])
+})
+
+test('guest photos share a pending list read and isolate dialog cancellation and account changes', async ({ page }) => {
+  await setup(page)
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const reads: string[] = []
+  await page.route('**/menu/items/301/photo/**', async route => {
+    reads.push(route.request().url().endsWith('/thumbnail') ? 'small' : 'full')
+    await pending
+    await route.fulfill({ body: image, contentType: 'image/png' })
+  })
+  await page.goto(menu)
+  await page.getByRole('button', { name: /^Чай ·/ }).click()
+  await expect.poll(() => reads).toEqual(['small'])
+  const card = page.locator('[data-menu-item-id="301"]')
+  await card.locator('.menu-item-open').click()
+  await expect.poll(() => reads).toEqual(['small', 'full'])
+  await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  release()
+  await expect(card.locator('img')).toBeVisible()
+  expect(reads).toEqual(['small', 'full'])
+  await page.evaluate(() => {
+    const tg = (window as any).Telegram.WebApp
+    tg.initDataUnsafe.user.id += 1
+    tg.initData = 'different-launch'
+    window.dispatchEvent(new Event('focus'))
+  })
+  await expect(page.locator('.menu-photo-thumbnail[src]')).toHaveCount(0)
+})
+
+test('guest photos revalidate returns and discard replaced or removed IDs', async ({ page }) => {
+  const api = await setup(page)
+  const replacement = 'd99eb5a3-6bb8-4a83-aa7c-3ae36e2bdf31'
+  let id: string | null = photoId
+  const reads: Array<[string, string | undefined]> = []
+  await page.route('**/venue/101/menu', async route => {
+    const first = { id: 301, name: favorite.name, priceMinor: 15000, currency: 'RUB', isAvailable: true, photoId: id }
+    await route.fulfill({ json: { venueId: 101, categories: [{ id: 201, name: 'Чай', items: [first] }] } })
+  })
+  await page.route('**/menu/items/301/photo/**', async route => {
+    const request = route.request()
+    const uuid = request.url().split('/').at(-2)!
+    const tag = '"' + uuid + '"'
+    const conditional = request.headers()['if-none-match']
+    reads.push([uuid, conditional])
+    // WebKit routing cannot fulfill 304. The real Ktor fixture covers a bodyless response.
+    await route.fulfill({ body: image, contentType: 'image/png', headers: { ETag: tag } })
+  })
+  await page.goto(menu)
+  const category = page.getByRole('button', { name: /^Чай ·/ })
+  await category.click()
+  const thumb = page.locator('.menu-photo-thumbnail')
+  await expect(thumb).toBeVisible()
+  await page.locator('.menu-category-back').click()
+  await category.click()
+  await expect(thumb).toBeVisible()
+  expect(reads).toEqual([[photoId, undefined], [photoId, '"' + photoId + '"']])
+  const refresh = page.getByRole('button', { name: 'Обновить', exact: true })
+  const previous = await thumb.getAttribute('src')
+  id = replacement
+  await refresh.click()
+  await expect.poll(() => reads.at(-1)).toEqual([replacement, undefined])
+  await expect(thumb).toBeVisible()
+  await expect(thumb).not.toHaveAttribute('src', previous!)
+  id = null
+  await refresh.click()
+  await expect(thumb).toHaveCount(0)
+  expect(reads.length).toBe(3)
+  expect(api.commerceWrites).toEqual([])
+})
+
+test('guest photos revalidate once on resume and stay hidden until access is confirmed', async ({ page }) => {
+  await setup(page)
+  let reads = 0
+  let release!: () => void
+  const permission = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/menu/items/301/photo/**', async route => {
+    if (++reads === 1) return route.fulfill({ contentType: 'image/png', body: image, headers: { ETag: '"first"' } })
+    await permission
+    await route.fulfill({ status: 403 })
+  })
+  await page.goto(menu)
+  await page.getByRole('button', { name: /^Чай ·/ }).click()
+  const thumb = page.locator('.menu-photo-thumbnail')
+  await expect(thumb).toBeVisible()
+  await page.evaluate(() => {
+    for (const event of ['pagehide', 'pageshow', 'focus']) window.dispatchEvent(new Event(event))
+  })
+  await expect.poll(() => reads).toBe(2)
+  await expect(thumb).not.toHaveAttribute('src')
+  release()
+  await expect(page.locator('.menu-item-photo-thumbnail')).toHaveAttribute('data-unavailable', 'true')
+  await expect(thumb).not.toHaveAttribute('src')
+  expect(reads).toBe(2)
+})
+
+test('guest photos survive temporary menu failure but disappear on venue denial before menu resolves', async ({ page }) => {
+  await setup(page)
+  await page.goto(menu)
+  await page.getByRole('button', { name: /^Чай ·/ }).click()
+  const thumb = page.locator('.menu-photo-thumbnail')
+  const refresh = page.locator('.guest-venue-refresh')
+  await expect(thumb).toBeVisible()
+  const original = await thumb.getAttribute('src')
+  await page.route('**/venue/101/menu', route => route.fulfill({ status: 503 }), { times: 1 })
+  await refresh.click()
+  await expect(page.getByText(/^Меню не обновилось/)).toBeVisible()
+  await expect(thumb).toHaveAttribute('src', original!)
+  await expect(page.locator('.menu-body')).toHaveAttribute('inert')
+  await refresh.click()
+  await expect(page.locator('.menu-body')).not.toHaveAttribute('inert')
+  await expect(thumb).toBeVisible()
+
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/venue/101/menu', async route => { await pending; await route.fallback() })
+  await page.route('**/venue/101', route => route.fulfill({ status: 404 }))
+  try {
+    await refresh.click()
+    await expect(thumb).toHaveCount(0)
+  } finally {
+    release()
+  }
+})
+
+test('guest photos load only visible rows on a long menu and release them on navigation', async ({ page }) => {
+  await setup(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const items = Array.from({ length: 100 }, (_, index) => ({
+    id: 301 + index, name: 'Чай ' + index, priceMinor: 19000, currency: 'RUB',
+    isAvailable: true, photoId: photoId.slice(0, -3) + String(100 + index)
+  }))
+  await page.route('**/venue/101/menu', route =>
+    route.fulfill({ json: { categories: [{ id: 201, name: 'Чай', items }] } }))
+  const reads: string[] = []
+  await page.route('**/menu/items/*/photo/**', route => {
+    reads.push(route.request().url())
+    return route.fulfill({ contentType: 'image/png', body: image })
+  })
+  await page.goto(menu)
+  await page.getByRole('button', { name: /^Чай ·/ }).click()
+  const images = page.locator('.menu-photo-thumbnail')
+  await expect(images).toHaveCount(100)
+  await expect(images.first()).toBeVisible()
+  await page.locator('.menu-item-photo-thumbnail').last().scrollIntoViewIfNeeded()
+  await expect(images.last()).toBeVisible()
+  await expect(images.first()).not.toHaveAttribute('src')
+  expect(reads.every(path => path.endsWith('/thumbnail'))).toBe(true)
+  expect(reads.length).toBeLessThan(20)
+  await page.locator('.menu-category-back').click()
+  await expect(images).toHaveCount(0)
+})
+
+test('guest photos keep a persistent retry explanation after a menu timeout', async ({ page }) => {
+  await setup(page)
+  await page.clock.install()
+  await page.goto(menu)
+  await page.getByRole('button', { name: /^Чай ·/ }).click()
+  const thumb = page.locator('.menu-photo-thumbnail')
+  await expect(thumb).toBeVisible()
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/venue/101/menu', async route => { await pending; await route.fallback() }, { times: 1 })
+  const started = page.waitForRequest('**/venue/101/menu')
+  const retry = page.locator('.guest-venue-refresh')
+  try {
+    await retry.click()
+    await started
+    await page.clock.fastForward(15_001)
+    const explanation = page.getByText(/^Меню не обновилось/)
+    await expect(explanation).toBeVisible()
+    await page.clock.fastForward(3_000)
+    await expect(explanation).toBeVisible()
+    await expect(thumb).toBeVisible()
+    await expect(page.locator('.menu-body')).toHaveAttribute('inert')
+  } finally {
+    release()
+  }
+  await retry.click()
+  await expect(page.locator('.menu-body')).not.toHaveAttribute('inert')
+  await expect(page.getByText(/^Меню не обновилось/)).toHaveCount(0)
 })
