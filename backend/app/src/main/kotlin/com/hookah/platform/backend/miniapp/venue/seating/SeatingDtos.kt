@@ -104,6 +104,7 @@ data class TableWork(
     val closedOrderIds: List<Long>,
     val activeCallIds: List<Long>,
     val billCallIds: List<Long> = emptyList(),
+    val currentQrOrder: Boolean = false,
 )
 
 @Serializable

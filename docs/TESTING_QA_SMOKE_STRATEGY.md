@@ -82,8 +82,12 @@ real HTTP routes. The test uploads through Venue Mini App, replaces and deletes 
 and verifies the Guest thumbnail and full image, an item without a photo, stale URLs, scope,
 menu shift-check, stop-list and subscription restrictions. The repository test exercises
 concurrent upload, stale delivery, failed replacement and seven-day cleanup with a test clock.
-Run `VenueInfoMediaStorageTest` for signed loopback S3 requests and the optional Bot read
-deadline. For restore, the existing production media restore fixture includes exact V147/V148
+Run `MenuPhotoThumbnailsTest` for bounded decoding, alpha, cache limits and concurrent readers.
+Check authenticated thumbnail and full GETs, bodyless conditional reads and denial after replacement
+or revocation in `MenuItemPhotoPostgresTest`. Run `favorite-menu-items.spec.ts` and the structured
+menu photo and guest branding cases in Chromium and WebKit, including a slow full image, transient
+failure, return to a category, account change and deletion. Run `VenueInfoMediaStorageTest` for
+signed loopback S3 requests and the optional Bot read deadline. For restore, the existing production media restore fixture includes exact V147/V148
 compatibility plus V149 photo inventory, archive checksums, later metadata and guarded repair.
 
 ## Portable Mini App release — HT-PORTABLE-RELEASE-SAME-ORIGIN-01

@@ -11,6 +11,7 @@ import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import com.hookah.platform.backend.telegram.TelegramDownloadedFile
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.response.header
@@ -60,11 +61,15 @@ internal fun ApplicationCall.menuPhotoScope(venue: Long = requireVenueId()) =
 
 internal fun ApplicationCall.photoId() = menuPhotoUuid(parameters["photoId"] ?: throw InvalidInputException())
 
-internal suspend fun ApplicationCall.respondMenuPhoto(photo: TelegramDownloadedFile) {
-    val type = photo.contentType ?: ContentType.Application.OctetStream
-    val suffix = if (type == ContentType.Image.PNG) "png" else "jpg"
+internal suspend fun ApplicationCall.respondMenuPhoto(photo: TelegramDownloadedFile?) {
     response.header(HttpHeaders.CacheControl, "no-store, private")
     response.header("X-Content-Type-Options", "nosniff")
+    if (photo == null) {
+        respond(HttpStatusCode.NotModified)
+        return
+    }
+    val type = photo.contentType ?: ContentType.Application.OctetStream
+    val suffix = if (type == ContentType.Image.PNG) "png" else "jpg"
     response.header(HttpHeaders.ContentDisposition, "inline; filename=menu-item.$suffix")
     respondBytes(photo.bytes, type)
 }

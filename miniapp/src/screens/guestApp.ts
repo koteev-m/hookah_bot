@@ -1,4 +1,5 @@
 import './guestExperience.css'
+import { GuestPhotoMemory } from '../shared/ui/guestMenuPhotos'
 import { clearVenueBrowse, getVenueBrowseId, getVenueBrowsePayload, isPersonalVenueBrowse, rememberVenueBrowse } from '../shared/state/venueBrowseContext'
 import { requestApi } from '../shared/api/request'
 import { getBackendBaseUrl } from '../shared/api/backend'
@@ -222,7 +223,8 @@ function renderRouteContent(
   navigate: (hash: string, options?: { replace?: boolean; focusVenue?: number; parent?: string }) => void,
   startVenueChat: boolean,
   bindMenuItemRoute: (sync: () => void) => void,
-  visitActions: HTMLElement
+  visitActions: HTMLElement,
+  photoMemory: GuestPhotoMemory
 ): () => void {
   const screenRoot = document.createElement('div')
   screenRoot.className = 'screen-root'
@@ -251,6 +253,7 @@ function renderRouteContent(
         navigate,
         bindMenuItemRoute,
         bookingSummary: summary?.section,
+        photoMemory,
         visitActions
       })
       return () => {
@@ -492,6 +495,7 @@ function mountGuestScreens(options: GuestAppOptions) {
   const isDebug = isDebugEnabled()
 
   const refs = buildGuestShell(root)
+  const photoMemory = new GuestPhotoMemory()
   let ownsVisit = captureTelegramAccount()
   let tableSnapshot = getTableContext()
   let currentRoute: Route = resolveRoute()
@@ -677,6 +681,11 @@ function mountGuestScreens(options: GuestAppOptions) {
     if (rerenderForTableChange && !checkVisitOwner()) return
     const previousCanOpenOrder = canOpenActiveOrder(tableSnapshot)
     const previousMode = resolveTableMode(tableSnapshot)
+    if (snapshot.status !== tableSnapshot.status || snapshot.tableSessionId !== tableSnapshot.tableSessionId ||
+      snapshot.tableSessionActive !== tableSnapshot.tableSessionActive || snapshot.tableToken !== tableSnapshot.tableToken ||
+      snapshot.visitGeneration !== tableSnapshot.visitGeneration || snapshot.available !== tableSnapshot.available) {
+      photoMemory.clear()
+    }
     const nextCanOpenOrder = canOpenActiveOrder(snapshot)
     tableSnapshot = snapshot
     const nextMode = resolveTableMode(snapshot)
@@ -1136,6 +1145,8 @@ function mountGuestScreens(options: GuestAppOptions) {
     currentRoute = route
     refs.statusCard.append(refs.primaryActions)
     const { telegramUserId: guestId, initData } = getTelegramContext()
+    if (guestId !== draftOwner || initData !== profileLaunch ||
+      (route.name !== 'cart' && (route.name !== 'venue' || route.venueId !== selectedVenue))) photoMemory.clear()
     if (guestId !== draftOwner || initData !== profileLaunch) {
       profileLaunch = initData
       delete profileDraft.name
@@ -1231,7 +1242,8 @@ function mountGuestScreens(options: GuestAppOptions) {
       navigate,
       startVenueChat,
       (sync) => { syncMenuItemRoute = sync },
-      refs.primaryActions
+      refs.primaryActions,
+      photoMemory
     )
   }
   rerenderForTableChange = render
@@ -1261,6 +1273,7 @@ function mountGuestScreens(options: GuestAppOptions) {
     navigation.dispose()
     exitCheckAbort?.abort()
     currentDispose?.()
+    photoMemory.clear()
     unbindBackButton()
     disposables.forEach((dispose) => dispose())
     cartSubscription()

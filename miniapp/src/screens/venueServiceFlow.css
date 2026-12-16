@@ -91,7 +91,7 @@
 .service-payment small { color: var(--app-muted); }
 .service-departure { border: 0; min-width: 0; padding: 0; margin: 0; }
 .service-departure legend { font-size: 1.1rem; font-weight: 700; padding: 0; }
-.service-departure label { display: flex; align-items: center; gap: .5rem; border: 1px solid var(--app-border); border-radius: .65rem; margin-top: .4rem; min-height: 44px; padding: .25rem .55rem; }
+.service-departure label { display: flex; align-items: center; border: 1px solid var(--app-border); border-radius: .65rem; margin-top: .4rem; min-height: 44px; padding: .25rem .4rem; font-size: .93rem; gap: .35rem; line-height: 1.18; cursor: pointer; }
 .service-departure label:has(:checked) { background: var(--service-tint); font-weight: 650; }
 .table-receipt { text-align: center; padding-block: 1rem; gap: 1rem; }
 .service-check { border-radius: 50%; display: grid; place-items: center; background: var(--service-tint); color: var(--app-success); font-size: 2.7rem; font-weight: 700; width: 5rem; height: 5rem; margin: .6rem auto; }
@@ -111,3 +111,37 @@
 .venue-work-table-card :is(a, button, input, summary) { scroll-margin-bottom: calc(var(--venue-bottom-nav-height, 65px) + 4rem); }
 .venue-work-table-card .table-add.button-secondary { background: var(--app-surface); border: 1px solid var(--app-border); color: var(--app-text); }
 .venue-table-party > div { align-items: center; }
+
+.service-seat-prompt {
+  display: grid; gap: .45rem; padding: .8rem; background: var(--service-tint);
+  border-radius: var(--app-radius);
+}
+.service-seat-prompt strong { font-size: 1.1rem; }
+.service-seat-prompt p, .service-departure p { font-size: .9rem; line-height: 1.35; }
+.venue-work-table-card .service-seat-prompt .button { color: var(--app-on-accent); background: var(--app-accent); font-weight: 650; }
+.service-payment .accounting-payment-components { display: grid; gap: .35rem; }
+.service-payment .accounting-payment-components .accounting-field {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  align-items: center; margin: 0; gap: .35rem;
+}
+.service-payment .accounting-payment-components input {
+  box-sizing: border-box; padding-inline: .6rem;
+  text-align: right; font-size: 1rem; font-variant-numeric: tabular-nums;
+}
+.service-payment .accounting-payment-components .accounting-field-error { grid-column: 1 / -1; }
+.service-payment .accounting-payment-total { margin: 0; }
+.service-payment .accounting-totals { margin: 0; font-size: .92rem; }
+.service-payment .accounting-totals dt { font-weight: 400; }
+.service-payment .accounting-totals dd { text-align: right; }
+.service-payment .service-departure > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+.service-departure label input { margin: 0; flex: none; accent-color: var(--app-accent); }
+.service-departure label:has(:disabled:not(:checked)) { color: var(--app-muted); cursor: default; }
+.service-payment .service-departure p { margin-top: .4rem; }
+.service-payment .service-departure .service-link { display: flex; }
+.service-payment .accounting-field:has([type="checkbox"]) label { font-size: .9rem; }
+.service-checkout .service-selected .accounting-payment-form { gap: .375rem; }
+.service-checkout .service-items > div { padding-block: .35rem; }
+.service-checkout .service-due { padding-block: .5rem; }
+.service-payment .service-departure label { box-sizing: border-box; }
+.service-checkout .service-payment > p.muted { margin: 0; }
+.service-checkout .service-payment > button[type="submit"] { white-space: normal; line-height: 1.24; padding-block: .55rem; }

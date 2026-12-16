@@ -17,9 +17,11 @@ type PlanActivity = {
 export function renderHallPlan(root: HTMLElement, options: {
   base: string; venue: number; hall: Hall; tables: HallTable[]; guest?: boolean
   selected?: number; onSelect: (table: HallTable) => void; editor?: PlanEditor
+  statusLabel?: (table: HallTable) => string
   activity?: (table: HallTable) => PlanActivity
 }) {
   const { hall, tables } = options
+  const statusLabel = options.statusLabel ?? ((table: HallTable) => tableStateLabel(table.state))
   const controller = new AbortController()
   let disposed = false
   let url: string | null = null
@@ -46,10 +48,10 @@ export function renderHallPlan(root: HTMLElement, options: {
     const marker = el('button', { className: `hall-marker hall-marker-${table.state.toLowerCase()}` })
     marker.type = 'button'
     const label = el('span', { text: editor ? String(table.number) : `${table.number}
-${tableStateLabel(table.state)}` })
+${statusLabel(table)}` })
     label.className = 'hall-marker-label'
     marker.append(label)
-    marker.setAttribute('aria-label', `Стол №${table.number}, ${table.capacity ?? 'неизвестно'} мест, ${tableStateLabel(table.state)}`)
+    marker.setAttribute('aria-label', `Стол №${table.number}, ${table.capacity ?? 'неизвестно'} мест, ${statusLabel(table)}`)
     marker.disabled = Boolean(options.guest && table.state !== 'AVAILABLE')
     let drag: { id: number; x: number; y: number; offsetX: number; offsetY: number; moved: boolean } | undefined
     let suppressClick = false
@@ -116,7 +118,7 @@ ${tableStateLabel(table.state)}` })
       marker.style.transform = `translate(-50%, -50%) rotate(${layout.rotation}deg)`
       const label = marker.firstElementChild as HTMLElement
       if (options.activity) {
-        const status = tableStateLabel(table.state)
+        const status = statusLabel(table)
         const { marks, sampled } = options.activity(table)
         marker.className = `hall-marker hall-marker-${table.state.toLowerCase()}`
         const accessible = [`Стол №${table.number}`, status, ...marks.map(mark => `${mark.label}: ${mark.count}`)]

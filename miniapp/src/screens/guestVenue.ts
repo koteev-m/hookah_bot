@@ -10,7 +10,6 @@ import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import {
   guestAddFavoriteVenue,
-  guestGetMenuItemPhoto,
   guestGetStaffCallStatus,
   guestGetVenue,
   guestGetVenueInfoSections,
@@ -56,7 +55,8 @@ import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { guestRouteHash } from '../shared/guestNavigation'
-import { loadMenuPhoto, menuPhotoId, menuPhotoImage } from '../shared/ui/menuPhoto'
+import { guestMenuPhotos, type GuestPhotoMemory } from '../shared/ui/guestMenuPhotos'
+import { menuPhotoId, menuPhotoImage } from '../shared/ui/menuPhoto'
 import { formatPrice } from '../shared/ui/price'
 import { formatGuestCartEstimate } from '../shared/utils/guestCartPricing'
 import { showToast } from '../shared/ui/toast'
@@ -86,6 +86,7 @@ type VenueScreenOptions = {
   navigate?: (hash: string, options?: { replace?: boolean; parent?: string }) => void
   bindMenuItemRoute?: (sync: () => void) => void
   readOnlyPreview?: boolean
+  photoMemory?: GuestPhotoMemory
   bookingSummary?: HTMLElement
   visitActions?: HTMLElement
   onPreviewLoaded?: (
@@ -1648,36 +1649,40 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   const findMenuItem = (itemId: number) =>
     latestCategories.flatMap((category) => category.items).find((item) => item.id === itemId) ?? null
 
+  const photos = guestMenuPhotos(backendUrl, isDebug, options.photoMemory)
   const createItemPhoto = (item: MenuItemDto, size: 'thumbnail' | 'full') => {
     const photoId = menuPhotoId(item.photoId)
-    if (!photoId || !venueId) return null
+    if (!photoId || !venueId || !item.isAvailable) return null
     const frame = el(size === 'thumbnail' ? 'span' : 'div', { className: `menu-item-photo-frame menu-item-photo-${size}` })
     const image = menuPhotoImage(item.name, size)
     frame.appendChild(image)
-    const unavailable = () => {
+    const dispose = photos.bind(frame, image, venueId, item.id, photoId, size, () => {
       frame.dataset.unavailable = 'true'
-      if (size === 'full') frame.appendChild(el('p', { className: 'status', text: 'Фото недоступно.' }))
-    }
-    const thumbnail = size === 'full'
-      ? itemRefs.get(item.id)?.row.querySelector<HTMLImageElement>('.menu-photo-thumbnail:not([hidden])')
-      : null
-    if (thumbnail?.src.startsWith('blob:')) {
-      image.addEventListener('load', () => { image.hidden = false }, { once: true })
-      image.addEventListener('error', unavailable, { once: true })
-      image.src = thumbnail.src
-      return { frame, dispose: () => { image.removeAttribute('src') } }
-    }
-    const dispose = loadMenuPhoto(frame, [image],
-      signal => guestGetMenuItemPhoto(backendUrl, venueId, item.id, photoId, buildApiDeps(isDebug), signal),
-      unavailable)
-    return { frame, dispose }
+      if (size === 'full' && !frame.querySelector('p')) {
+        frame.appendChild(el('p', { className: 'status', text: 'Фото недоступно.' }))
+      }
+    })
+    return { frame, dispose, photoId }
   }
 
+  // Retain the actual image node across a synchronous rebuild of the same rows.
+  const thumbnails = new Map<number, NonNullable<ReturnType<typeof createItemPhoto>>>()
   const renderThumbnail = (item: MenuItemDto) => {
+    const existing = thumbnails.get(item.id)
+    if (existing && item.isAvailable && existing.photoId === item.photoId) return existing.frame
+    existing?.dispose()
+    thumbnails.delete(item.id)
     const photo = createItemPhoto(item, 'thumbnail')
-    if (!photo) return null
-    itemDisposables.push(photo.dispose)
-    return photo.frame
+    if (photo) thumbnails.set(item.id, photo)
+    return photo?.frame ?? null
+  }
+  const releaseRemovedPhotos = () => {
+    for (const [id, photo] of thumbnails) {
+      if (!refs.menuBody.contains(photo.frame)) {
+        photo.dispose()
+        thumbnails.delete(id)
+      }
+    }
   }
 
   const renderOptionPicker = (item: MenuItemDto, categories: MenuCategoryDto[]) => {
@@ -1851,13 +1856,18 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     }
     selectedOptionItemId = item.id
     itemTitle.textContent = item.name
-    itemPhotoDispose?.()
-    itemPhotoDispose = null
-    itemHero.replaceChildren()
-    const photo = createItemPhoto(item, 'full')
-    if (photo) {
-      itemHero.appendChild(photo.frame)
-      itemPhotoDispose = photo.dispose
+    const existingPhoto = itemHero.querySelector<HTMLElement>('.menu-item-photo-full')
+    const retained = item.isAvailable && existingPhoto?.dataset.photoKey === item.id + '/' + item.photoId
+    if (retained && existingPhoto) itemHero.replaceChildren(existingPhoto)
+    else {
+      itemPhotoDispose?.()
+      itemHero.replaceChildren()
+      const photo = createItemPhoto(item, 'full')
+      itemPhotoDispose = photo?.dispose ?? null
+      if (photo) {
+        photo.frame.dataset.photoKey = item.id + '/' + photo.photoId
+        itemHero.appendChild(photo.frame)
+      }
     }
     if (item.description) itemHero.appendChild(el('p', { className: 'menu-item-description-full', text: item.description }))
     renderItemOptions(item)
@@ -1876,6 +1886,9 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   options.bindMenuItemRoute?.(syncItemRoute)
 
   const renderMenu = (categories: MenuCategoryDto[]) => {
+    try { renderMenuBody(categories) } finally { releaseRemovedPhotos() }
+  }
+  const renderMenuBody = (categories: MenuCategoryDto[]) => {
     if (!visitInfo.isConnected) clearInfoMedia()
     refs.menuBody.replaceChildren()
     itemRefs.clear()
@@ -2084,12 +2097,24 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     showToast('Вызов отправлен')
   }
 
+  function clearMenuRows() {
+    latestCategories = []
+    itemDisposables.forEach(dispose => dispose())
+    itemDisposables = []
+    itemRefs.clear()
+    refs.menuBody.replaceChildren()
+    releaseRemovedPhotos()
+    if (itemDialog.open) closeItemDialog()
+  }
+
   async function loadVenue() {
     if (disposed) return
     clearInfoMedia()
-    itemDisposables.forEach((dispose) => dispose())
-    itemDisposables = []
-    itemRefs.clear()
+    const keepMenu = renderedOrderMenuMode === true && shouldShowOrderMenu() &&
+      (thumbnails.size > 0 || itemPhotoDispose !== null)
+    refs.menuBody.inert = keepMenu
+    itemControls.inert = keepMenu
+    if (!keepMenu) clearMenuRows()
     refs.venueTitle.textContent = ''
     refs.venueLocation.textContent = ''
     refs.venueSchedule.textContent = ''
@@ -2101,7 +2126,6 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     refs.promotionsSlot.hidden = true
     refs.todayStaffSlot.replaceChildren()
     refs.todayStaffSlot.hidden = true
-    refs.menuBody.replaceChildren()
     favoriteItemStatus.hidden = true
     favoriteTargetNotice.hidden = true
     if (readOnlyPreview) {
@@ -2203,23 +2227,56 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     const infoForVisit = inVisitMenu
       ? guestGetVenueInfoSections(backendUrl, venueId, deps, controller.signal)
       : null
+    // An access denial or a changed photo is authoritative even while the sibling request is pending.
+    const checkAccess = <T extends { ok: true } | { ok: false; error: ApiErrorInfo }>(result: T) => {
+      if (!disposed && menuAbort === controller && !result.ok &&
+        result.error.status !== 0 && result.error.status < 500) {
+        clearMenuRows()
+        options.photoMemory?.clear()
+      }
+      return result
+    }
     const [venueResult, detailsResult] = await Promise.all([
-      guestGetVenue(backendUrl, venueId, deps, controller.signal),
+      guestGetVenue(backendUrl, venueId, deps, controller.signal).then(checkAccess),
       orderMenuMode
-        ? guestGetVenueMenu(backendUrl, venueId, deps, controller.signal)
-        : guestGetVenueInfoSections(backendUrl, venueId, deps, controller.signal)
+        ? guestGetVenueMenu(backendUrl, venueId, deps, controller.signal).then(checkAccess).then(result => {
+            if (keepMenu && !disposed && menuAbort === controller && result.ok) {
+              const current = new Map((result.data.categories ?? []).flatMap(category =>
+                category.items.map(item => [item.id, item.isAvailable ? item.photoId : null] as const)))
+              for (const [id, photo] of thumbnails) {
+                if (current.get(id) !== photo.photoId) {
+                  photo.dispose()
+                  thumbnails.delete(id)
+                }
+              }
+              const hero = itemHero.querySelector<HTMLElement>('.menu-item-photo-full')
+              if (hero && selectedOptionItemId !== null &&
+                hero.dataset.photoKey !== selectedOptionItemId + '/' + current.get(selectedOptionItemId)) {
+                itemPhotoDispose?.()
+                itemPhotoDispose = null
+                hero.remove()
+              }
+            }
+            return result
+          })
+        : guestGetVenueInfoSections(backendUrl, venueId, deps, controller.signal).then(checkAccess)
     ])
     window.clearTimeout(timeoutId)
 
     if (disposed || menuAbort !== controller) {
       return
     }
+    const stale = keepMenu && latestCategories.length > 0 && (!venueResult.ok || !detailsResult.ok)
+    refs.menuBody.inert = stale
+    itemControls.inert = stale
+    const staleMessage = stale ? 'Меню не обновилось. Нажмите «Обновить», чтобы выбрать позиции.' : ''
     if (
       (!venueResult.ok && venueResult.error.code === REQUEST_ABORTED_CODE) ||
       (!detailsResult.ok && detailsResult.error.code === REQUEST_ABORTED_CODE)
     ) {
       if (didTimeout && menuAbort === controller) {
-        setStatus('')
+        setStatus(staleMessage)
+        if (stale) return
         refs.menuBody.replaceChildren(
           el('p', {
             className: 'status',
@@ -2232,7 +2289,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       return
     }
     if (!venueResult.ok) {
-      setStatus('')
+      setStatus(staleMessage)
       showError(venueResult.error)
       if (venueResult.error.status === 404) {
         refs.errorTitle.textContent = 'Заведение недоступно'
@@ -2241,7 +2298,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       return
     }
     if (!detailsResult.ok) {
-      setStatus('')
+      setStatus(staleMessage)
       renderVenueInfo(venueResult.data.venue)
       updateBookingButtonVisibility()
       if (!orderMenuMode) renderPreQrInfo(venueResult.data.venue, [])
@@ -2304,6 +2361,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
           })
         }
         syncItemRoute()
+        if (keepMenu) photos.refresh()
         void itemFavorites?.load()
 
         const itemsToCache: MenuItemDto[] = categories.flatMap((category) => category.items)
@@ -2409,6 +2467,8 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     disposed = true
     clearBranding()
     closeItemDialog()
+    thumbnails.forEach(photo => photo.dispose())
+    photos.dispose()
     clearStaffPhotos()
     clearInfoMedia()
     latestStaffCall = null

@@ -93,17 +93,21 @@ class MenuItemPhotoPostgresTest {
 
                 val readEntered = CompletableDeferred<Unit>()
                 val readRelease = CompletableDeferred<Unit>()
+                val reads = AtomicInteger()
                 storage.beforeGet = {
-                    readEntered.complete(Unit)
+                    if (reads.incrementAndGet() == 2) readEntered.complete(Unit)
                     readRelease.await()
                 }
                 val staleDelivery = async { runCatching { photos.guestBytes(item, first) } }
+                val staleThumbnail = async { runCatching { photos.guestPhoto(item, first, thumbnail = true) } }
                 withTimeout(5_000) { readEntered.await() }
 
                 val second = photos.upload(item, MANAGER, UUID.randomUUID(), first, "image/png") { replacementPng }
                 assertNotEquals(first, second)
                 readRelease.complete(Unit)
                 assertTrue(staleDelivery.await().exceptionOrNull() is NotFoundException)
+                assertTrue(staleThumbnail.await().exceptionOrNull() is NotFoundException)
+                assertFailsWith<NotFoundException> { photos.guestPhoto(item, first, thumbnail = true) }
                 storage.beforeGet = {}
                 val oldKey = "venue-info/$first.png"
                 val activeKey = "venue-info/$second.png"
@@ -166,6 +170,43 @@ class MenuItemPhotoPostgresTest {
                 assertNull(photos.guestId(item))
                 val audits = ds.scalar("SELECT count(*)::text FROM audit_log WHERE action LIKE 'MENU_ITEM_PHOTO_%'")
                 assertEquals("5", audits)
+            }
+        }
+
+    @Test
+    fun `thumbnail checks the original and rechecks visibility on cache hits and conditional reads`() =
+        runBlocking {
+            PostgresTestEnv.createDataSource(database()).use { ds ->
+                seed(ds)
+                val storage = FakeInfoStorage()
+                val repository = MenuItemPhotoRepository(ds, AuditLogRepository(ds), MediaClock())
+                val photos = MenuItemPhotoService(repository, storage, MiniAppAbuseProtection())
+                val item = MenuPhotoScope(101, 301)
+                val id = photos.upload(item, OWNER, UUID.randomUUID(), null, "image/png") { replacementPng }
+                val key = storage.objects.keys.single()
+                val source = storage.objects.getValue(key)
+                val reads = AtomicInteger()
+                storage.beforeGet = { reads.incrementAndGet() }
+                storage.objects[key] = source.copyOf(source.size - 1)
+                assertFailsWith<VenueInfoMediaUnavailableException> { photos.guestPhoto(item, id, thumbnail = true) }
+                storage.objects[key] = source.copyOf().apply { this[0] = 0 }
+                assertFailsWith<VenueInfoMediaUnavailableException> { photos.guestPhoto(item, id, thumbnail = true) }
+                storage.objects[key] = source
+                val thumb = photos.guestPhoto(item, id, thumbnail = true)
+                assertEquals(3, reads.get())
+                for (match in listOf(false, true)) {
+                    assertFailsWith<NotFoundException> {
+                        photos.guestPhoto(item, id, thumbnail = true) { etag ->
+                            assertEquals(thumb.etag, etag)
+                            ds.execute("UPDATE menu_categories SET is_active=false WHERE id=201")
+                            match
+                        }
+                    }
+                    ds.execute("UPDATE menu_categories SET is_active=true WHERE id=201")
+                }
+                assertNull(photos.guestPhoto(item, id, thumbnail = true) { it == thumb.etag }.file)
+                assertEquals(3, reads.get())
+                assertEquals(1, storage.puts)
             }
         }
 
@@ -237,11 +278,26 @@ class MenuItemPhotoPostgresTest {
                             """{"items":[],"options":[]}""",
                         )
                     assertTrue("\"photoId\":\"$first\"" in shiftCheck.body().decodeToString())
-                    val headers = http.request(200, firstGuest, GUEST).headers()
-                    assertTrue(headers.firstValue("Cache-Control").orElse("").contains("no-store"))
+                    val reads = AtomicInteger()
+                    fixtureStorage.beforeGet = { reads.incrementAndGet() }
+                    val thumbnail = "$firstGuest/thumbnail"
+                    val fullTag = http.request(200, firstGuest, GUEST).photoTag()
+                    val smallTag = http.request(200, thumbnail, GUEST).photoTag()
+                    assertNotEquals(fullTag, smallTag)
+                    assertEquals(smallTag, http.request(200, thumbnail, GUEST, ifNoneMatch = fullTag).photoTag())
+                    for ((path, tag) in listOf(firstGuest to fullTag, thumbnail to smallTag)) {
+                        val response = http.request(304, path, GUEST, ifNoneMatch = tag)
+                        assertEquals(tag, response.photoTag())
+                        assertTrue(response.body().isEmpty())
+                    }
+                    http.request(304, thumbnail, GUEST, ifNoneMatch = "\"other\", W/$smallTag")
+                    assertEquals(2, reads.get())
+                    fixtureStorage.beforeGet = {}
                     http.request(401, firstGuest)
+                    http.request(401, thumbnail, ifNoneMatch = smallTag)
                     val wrongVenue = "/api/guest/venue/102/menu/items/301/photo/$first"
                     http.request(404, wrongVenue, GUEST)
+                    http.request(404, "$wrongVenue/thumbnail", GUEST, ifNoneMatch = smallTag)
                     http.request(404, "$wrongVenue?venueId=101", GUEST)
                     http.request(404, "/api/guest/venue/101/menu/items/302/photo/$first", GUEST)
                     http.request(403, "/api/venue/menu/items/301/photo/$first?venueId=101", STAFF)
@@ -249,9 +305,12 @@ class MenuItemPhotoPostgresTest {
                     http.request(404, "/api/venue/menu/items/301/photo/$first?venueId=102", OTHER_OWNER)
                     ds.execute("UPDATE menu_items SET is_available=false WHERE id=301")
                     http.request(404, firstGuest, GUEST)
+                    http.request(404, firstGuest, GUEST, ifNoneMatch = fullTag)
+                    http.request(404, thumbnail, GUEST, ifNoneMatch = smallTag)
                     ds.execute("UPDATE menu_items SET is_available=true WHERE id=301")
                     ds.execute("UPDATE venue_subscriptions SET status='SUSPENDED_BY_PLATFORM' WHERE venue_id=101")
                     http.request(404, firstGuest, GUEST)
+                    http.request(404, thumbnail, GUEST, ifNoneMatch = "*")
                     ds.execute("UPDATE venue_subscriptions SET status='PAST_DUE' WHERE venue_id=101")
                     runBrowser(miniapp, port, "guest")
 
@@ -262,6 +321,10 @@ class MenuItemPhotoPostgresTest {
                     val second = ds.scalar("SELECT id::text FROM menu_item_photos WHERE current_slot=1")
                     assertNotEquals(first, second)
                     http.request(404, firstGuest, GUEST)
+                    http.request(404, thumbnail, GUEST, ifNoneMatch = smallTag)
+                    val secondThumbnail = "$GUEST_ITEM/$second/thumbnail"
+                    val secondTag = http.request(200, secondThumbnail, GUEST, ifNoneMatch = smallTag).photoTag()
+                    assertNotEquals(smallTag, secondTag)
                     runBrowser(miniapp, port, "replaced", "219,102,31")
 
                     http.sendMessage(GUEST, "/start $TABLE_TOKEN")
@@ -276,6 +339,7 @@ class MenuItemPhotoPostgresTest {
                     val confirmation = http.callback("mip_d:101:301", OWNER, "Оно сразу исчезнет")
                     http.callback(confirmation.callbackContaining("Удалить фото"), OWNER, "Фото удалено из меню")
                     http.request(404, "$GUEST_ITEM/$second", GUEST)
+                    http.request(404, secondThumbnail, GUEST, ifNoneMatch = secondTag)
                     runBrowser(miniapp, port, "absent")
                     assertEquals(
                         "15000:Чай с фото:1",
@@ -357,9 +421,11 @@ class MenuItemPhotoPostgresTest {
             actor: Long? = null,
             method: String = "GET",
             body: String? = null,
+            ifNoneMatch: String? = null,
         ): HttpResponse<ByteArray> {
             val request = HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path"))
             actor?.let { request.header("Authorization", "Bearer ${sessions.issueToken(it).token}") }
+            ifNoneMatch?.let { request.header("If-None-Match", it) }
             body?.let { request.header("Content-Type", "application/json") }
             if (path == "/telegram/webhook") request.header("X-Telegram-Bot-Api-Secret-Token", WEBHOOK_SECRET)
             val payload = body?.let(HttpRequest.BodyPublishers::ofString) ?: HttpRequest.BodyPublishers.noBody()
@@ -436,6 +502,15 @@ class MenuItemPhotoPostgresTest {
         const val WEBHOOK_SECRET = "menu-photo-fixture"
         const val VENUE_MENU = "/api/venue/menu?venueId=101"
         const val GUEST_ITEM = "/api/guest/venue/101/menu/items/301/photo"
+
+        fun HttpResponse<ByteArray>.photoTag(): String {
+            val cache = headers().firstValue("Cache-Control").orElse("")
+            assertTrue("no-store" in cache && "private" in cache)
+            assertEquals("nosniff", headers().firstValue("X-Content-Type-Options").orElse(""))
+            val tag = headers().firstValue("ETag").orElse("")
+            assertTrue(tag.matches(Regex("\"[a-f0-9]{64}\"")))
+            return tag
+        }
 
         fun database(): PostgresTestDatabase {
             val port = System.getenv("MENU_PHOTO_POSTGRES_PORT")?.toInt() ?: return PostgresTestEnv.createDatabase()

@@ -74,7 +74,9 @@ class SeatingRepository(
         val seatings = currentSeatings(c, venue).associateBy { it.tableId }
         val visits = operationalVisits(c, venue, seatings.values.associateBy { it.visitId })
         val waiting = visits.filter { it.seating == null }.mapNotNull { it.bookingId }.toSet()
-        val unseatedWork = unseatedWork(c, venue)
+        val zone = seatingZone(c, venue)
+        val now = clock.instant()
+        val unseatedWork = unseatedWork(c, venue, now, now.atZone(zone).toLocalDate().atStartOfDay(zone).toInstant())
         val tables =
             tables(c, venue).map { table ->
                 val seat = seatings[table.id]
@@ -111,7 +113,7 @@ class SeatingRepository(
             }
         return HallState(
             venue,
-            seatingZone(c, venue).id,
+            zone.id,
             readSeatingRules(c, venue),
             halls(c, venue),
             tables,
@@ -126,11 +128,13 @@ class SeatingRepository(
     private fun unseatedWork(
         c: Connection,
         venue: Long,
+        now: Instant,
+        today: Instant,
     ): List<TableWork> {
         val sessions =
             c.rows(
                 """
-                SELECT s.id, s.table_id, s.status, s.ended_at FROM table_sessions s
+                SELECT s.id, s.table_id, s.status, s.ended_at, s.expires_at FROM table_sessions s
                 JOIN venue_tables t ON t.id=s.table_id AND t.venue_id=s.venue_id
                 WHERE s.venue_id=? AND NOT EXISTS (SELECT 1 FROM table_seatings x WHERE x.table_session_id=s.id)
                 AND ((s.status='ACTIVE' AND s.ended_at IS NULL AND (s.expires_at > ? OR ($pendingQrWork)))
@@ -138,33 +142,44 @@ class SeatingRepository(
                 ORDER BY s.id
                 """.trimIndent(),
                 venue,
-                clock.instant(),
+                now,
             ) { rs ->
                 val session = rs.getLong("id")
                 val table = rs.getLong("table_id")
                 val orders =
                     c.rows(
                         """
-                        SELECT o.id, o.status FROM orders o WHERE o.venue_id=? AND o.table_session_id=?
+                        SELECT o.id, o.status, (o.table_id=? AND o.created_at BETWEEN ? AND ?
+                            AND EXISTS (SELECT 1 FROM order_batches b WHERE b.order_id=o.id AND b.source='MINIAPP'
+                              AND b.status IN ('NEW','ACCEPTED','PREPARING','DELIVERING'))) AS current_qr
+                        FROM orders o WHERE o.venue_id=? AND o.table_session_id=?
                           AND (o.status='ACTIVE' OR o.id=(SELECT MAX(id) FROM orders
                               WHERE table_session_id=o.table_session_id AND status='CLOSED')
                             OR EXISTS (SELECT 1 FROM order_tab_settlement_locks l
                               WHERE l.order_id=o.id AND l.fully_paid=FALSE))
                         ORDER BY o.id
                         """.trimIndent(),
+                        table,
+                        today,
+                        now,
                         venue,
                         session,
-                    ) { it.getLong(1) to it.getString(2) }
+                    ) { Triple(it.getLong(1), it.getString(2), it.getBoolean("current_qr")) }
+                val active = rs.getString("status") == "ACTIVE" && rs.getObject("ended_at") == null
                 val activeOrders = orders.filter { it.second == "ACTIVE" }.map { it.first }
                 val calls = activeCalls(c, venue, session, activeOrders.singleOrNull())
                 TableWork(
                     table,
                     session,
-                    rs.getString("status") == "ACTIVE" && rs.getObject("ended_at") == null,
+                    active,
                     activeOrders,
                     orders.filter { it.second == "CLOSED" }.map { it.first },
                     activeCallIds = calls.map { it.first },
                     billCallIds = calls.filter { it.second }.map { it.first },
+                    // A protected expired session still needs service. Only label an unambiguous fresh QR submission.
+                    currentQrOrder =
+                        active && rs.instant("expires_at")?.isAfter(now) == true &&
+                            activeOrders.size == 1 && orders.singleOrNull()?.third == true,
                 )
             }
         val standalone =

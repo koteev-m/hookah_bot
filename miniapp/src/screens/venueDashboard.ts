@@ -13,6 +13,7 @@ export type VenueDashboardOptions = {
   access: VenueAccessDto
   monitor?: VenueMonitor | null
   position?: VenueHomePosition
+  refreshFirst?: boolean
   canAccessRoute: (route: 'hall' | 'settings' | 'menu' | 'tables' | 'staff' | 'guest-preview' | 'orders' | 'bookings' | 'calls' | 'messages' | 'extensions' | 'shifts' | 'chat' | 'accounting' | 'subscription') => boolean
 }
 
@@ -111,6 +112,7 @@ export function renderVenueDashboardScreen(options: VenueDashboardOptions) {
     if (queueHadFocus && tables.queue.hidden) refresh.focus({ preventScroll: true })
   }
   update(null, false)
-  const unsubscribe = monitor.subscribe(update)
+  // Returning from service, the cached queue may predate someone else's acceptance or seating.
+  const unsubscribe = monitor.subscribe(update, { refreshFirst: Boolean(options.refreshFirst) })
   return () => { unsubscribe(); tables.dispose() }
 }

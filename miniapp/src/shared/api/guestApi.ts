@@ -1,4 +1,4 @@
-import { requestApi, requestBinary, type RequestDependencies } from './request'
+import { requestApi, requestBinary, type BinaryResponse, type RequestDependencies } from './request'
 import type {
   ActiveOrderResponse,
   AddBatchRequest,
@@ -132,14 +132,18 @@ export function guestGetMenuItemPhoto(
   venueId: number,
   itemId: number,
   photoId: string,
+  size: 'thumbnail' | 'full',
   deps: RequestDependencies,
-  signal: AbortSignal
+  signal: AbortSignal,
+  previous?: BinaryResponse
 ) {
+  const suffix = size === 'thumbnail' ? '/thumbnail' : ''
   return requestBinary(
     backendUrl,
-    `/api/guest/venue/${venueId}/menu/items/${itemId}/photo/${encodeURIComponent(photoId)}`,
+    `/api/guest/venue/${venueId}/menu/items/${itemId}/photo/${encodeURIComponent(photoId)}${suffix}`,
     { signal, cache: 'no-store' },
-    deps
+    deps,
+    previous
   )
 }
 

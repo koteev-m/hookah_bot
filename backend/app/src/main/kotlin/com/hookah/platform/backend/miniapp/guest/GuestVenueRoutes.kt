@@ -40,6 +40,8 @@ import com.hookah.platform.backend.telegram.db.VenueInfoSectionMediaRepository
 import com.hookah.platform.backend.telegram.db.VenueInfoSectionsRepository
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.parseHeaderValue
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -129,13 +131,26 @@ fun Route.guestVenueRoutes(
         call.respond(menu.toResponse(photoIds))
     }
 
-    get("/venue/{id}/menu/items/{itemId}/photo/{photoId}") {
-        call.requireUserId()
-        if (maintenancePolicy.active) throw MaintenanceUnavailableException()
-        val scope = call.menuPhotoScope(call.requireLongParameter("id"))
-        val photo = photos?.guestBytes(scope, call.photoId()) ?: throw NotFoundException()
-        call.respondMenuPhoto(photo)
-    }
+    val photoPath = "/venue/{id}/menu/items/{itemId}/photo/{photoId}"
+    get(photoPath) { call.respondGuestMenuPhoto(photos, maintenancePolicy, thumbnail = false) }
+    get("$photoPath/thumbnail") { call.respondGuestMenuPhoto(photos, maintenancePolicy, thumbnail = true) }
+}
+
+private suspend fun ApplicationCall.respondGuestMenuPhoto(
+    photos: MenuItemPhotoService?,
+    maintenancePolicy: StagingMaintenancePolicy,
+    thumbnail: Boolean,
+) {
+    requireUserId()
+    if (maintenancePolicy.active) throw MaintenanceUnavailableException()
+    val scope = menuPhotoScope(requireLongParameter("id"))
+    val validators = request.headers.getAll(HttpHeaders.IfNoneMatch).orEmpty().flatMap { parseHeaderValue(it) }
+    val photo =
+        photos?.guestPhoto(scope, photoId(), thumbnail) { etag ->
+            validators.any { it.value == "*" || it.value.removePrefix("W/") == etag }
+        } ?: throw NotFoundException()
+    response.header(HttpHeaders.ETag, photo.etag)
+    respondMenuPhoto(photo.file)
 }
 
 private fun normalizeCatalogFilter(
@@ -248,7 +263,7 @@ private fun ContentType?.toGuestMediaContentType(mediaType: String): ContentType
         else -> this ?: ContentType.Application.OctetStream
     }
 
-private fun io.ktor.server.application.ApplicationCall.requireLongParameter(name: String): Long {
+private fun ApplicationCall.requireLongParameter(name: String): Long {
     val raw = parameters[name] ?: throw InvalidInputException("$name is required")
     return raw.toLongOrNull() ?: throw InvalidInputException("$name must be a number")
 }

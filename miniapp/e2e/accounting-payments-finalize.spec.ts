@@ -403,7 +403,7 @@ for (const width of [390, 1440]) {
     await cash.fill('400'); await card.fill('580'); await expect(footer).not.toContainText('не превышать'); await expect(partial).toHaveAttribute('aria-invalid', 'true'); await pay(page).click(); expect(api.commands).toHaveLength(0)
     await partial.check(); await expect(ack).toHaveAttribute('aria-invalid', 'true'); await ack.press('Space'); await expect(footer).toBeHidden(); await expect(pay(page)).toBeEnabled()
     // G: empty components are omitted; TRANSFER participates in the same calculation.
-    await card.fill(''); await page.getByRole('button', { name: 'Добавить перевод', exact: true }).click(); await transfer.fill('900'); await expect(total).toHaveAttribute('aria-invalid', 'true'); await ack.check(); await expect(total).toHaveAttribute('aria-invalid', 'true')
+    await card.fill(''); await expect(transfer).toBeVisible(); await transfer.fill('900'); await expect(total).toHaveAttribute('aria-invalid', 'true'); await ack.check(); await expect(total).toHaveAttribute('aria-invalid', 'true')
     await transfer.fill('590'); await expect(footer).toBeHidden(); await expect(pay(page)).toBeEnabled(); expect(api.commands).toHaveLength(0)
     const release = api.hold(); await pay(page).press('Enter'); await expect(pay(page)).toBeDisabled()
     await page.locator('.accounting-payment-form').evaluate(node => node.dispatchEvent(new Event('submit', { cancelable: true }))); release()
@@ -425,7 +425,7 @@ for (const width of [390, 1440]) {
     await card.fill('590'); await expect(cash).toHaveAttribute('aria-invalid', 'true'); await cash.fill('400'); await expect(footer).toBeHidden()
     await page.reload(); await expect(cash).toHaveValue('400'); await expect(card).toHaveValue('590'); await expect(partial).toBeChecked()
     api.fail(400); await pay(page).click(); await expect(footer).toContainText('Продажа изменилась')
-    await page.getByRole('button', { name: 'Добавить перевод', exact: true }).click(); await transfer.fill('10'); await expect(footer).toContainText('не превышать'); await ack.check(); await expect(footer).toContainText('не превышать'); await expect(footer).toContainText('Продажа изменилась')
+    await expect(transfer).toBeVisible(); await transfer.fill('10'); await expect(footer).toContainText('не превышать'); await ack.check(); await expect(footer).toContainText('не превышать'); await expect(footer).toContainText('Продажа изменилась')
     await transfer.fill(''); await expect(footer).not.toContainText('не превышать'); await expect(footer).toContainText('Продажа изменилась'); await expect(pay(page)).toBeEnabled()
     await page.getByRole('radio', { name: 'Картой', exact: true }).check(); await expect(footer).toContainText('Продажа изменилась'); await expect(pay(page)).toBeEnabled()
     await partial.uncheck(); await page.getByRole('radio', { name: 'Смешанная', exact: true }).check(); await card.fill(''); await expect(footer).toContainText('минимум два'); await expect(pay(page)).toBeDisabled()

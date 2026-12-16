@@ -1024,15 +1024,18 @@ for (const width of [320, 360, 390, 430]) for (const theme of ['light', 'dark'] 
   })
 }
 
-test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch and changes only actual seats', async ({ page, browserName }) => {
-  const width = browserName === 'webkit' ? 390 : 360
+async function qrTableService(page: Page, browserName: string, accepted = false) {
+  const width = browserName === 'webkit' ? 390 : accepted ? 320 : 360
   await page.setViewportSize({ width, height: 844 })
   await page.emulateMedia({ colorScheme: browserName === 'webkit' ? 'dark' : 'light' })
   const table = homeTable(12, 1, 100, 'RECONCILE')
+  const activeCallIds = accepted ? [] : [8]
   const hall: HallState = { ...homeHall, tables: [table], bookings: [], visits: [], unresolvedBookings: 0,
-    unseatedWork: [{ tableId: 12, sessionId: 98, active: true, activeOrderIds: [10], closedOrderIds: [], activeCallIds: [8] }] }
+    unseatedWork: [{ tableId: 12, sessionId: 98, active: true, currentQrOrder: true, activeOrderIds: [10], closedOrderIds: [], activeCallIds }] }
   const snapshot = { ...freeTableOverview, permissions: [...permissions, 'SEATING_OPERATE'], activeOrders: 1,
-    attention: homeSnapshot.attention.slice(0, 2).map(item => ({ ...item, tableNumber: 100 })) }
+    attention: accepted ? [] : homeSnapshot.attention.slice(0, 2).map((item, i) => ({
+      ...item, tableNumber: 100, orderId: 10, createdAt: `2030-08-10T16:0${i}:00Z`
+    })) }
   const api = await fixture(page, snapshot, hall, 0, true)
   const tabs = ['Личный счёт 1', 'Общий счёт 1'].map((label, i) => ({
     tabId: i + 31, label, status: 'ACTIVE', type: i ? 'SHARED' : 'PERSONAL', canAddItems: true
@@ -1044,34 +1047,40 @@ test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch 
       qty: 1, itemStatus: 'active', currency: 'RUB', priceMinor: 45000, lineGrossMinor: 45000, linePayableMinor: 45000,
       manualDiscountMinor: 0, promoDiscountMinor: 0, isExcluded: false }]
   }))
+  if (accepted) batches.forEach(batch => { batch.status = 'accepted' })
   await page.route('**/api/venue/*/*/tabs?venueId=1', route => {
     expect(route.request().url()).toMatch(/venue\/(table-sessions\/98|visits\/42)\/tabs/)
     return route.fulfill({ json: { tabs } })
   })
-  await page.route('**/api/venue/orders/10?venueId=1', route => route.fulfill({ json: { order: {
-    supportsBatchActions: true, orderId: 10, venueId: 1, tableId: 12, tableNumber: '100', tableLabel: 'Стол 100', timezone: 'Europe/Moscow', status: 'new', accountingShiftId: 11,
+  const readOrder = () => ({ order: {
+    supportsBatchActions: true, orderId: 10, venueId: 1, tableId: 12, tableNumber: '100', tableLabel: 'Стол 100', timezone: 'Europe/Moscow',
+    status: batches.some(batch => batch.status === 'new') ? 'new' : 'accepted', accountingShiftId: 11,
     createdAt: batches[0].createdAt, updatedAt: batches.at(-1)!.createdAt, batches,
     bill: { currency: 'RUB', grossTotalMinor: batches.length * 45000, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
       loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: batches.length * 45000, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
-  } } }))
+  } })
+  await page.route('**/api/venue/orders/10?venueId=1', route => route.fulfill({ json: readOrder() }))
   await page.route('**/api/venue/1/accounting/11', route => route.fulfill({ json: {
     ...accountingWire.created, shiftId: 11, sales: [{ ...accountingWire.created.sales[0], id: 'order:10', orderId: 10, tableId: 12,
       source: 'MINIAPP', version: 0, orderClosed: false, issue: null, payments: [], tabSettlements: [],
       lines: batches.map(b => ({ ...accountingWire.created.sales[0].lines[0], id: 'line:' + b.batchId, name: b.items[0].name,
         tabId: b.tabId, source: 'MINIAPP', qty: 1, unitPriceMinor: 45000, baseGiftMinor: 0, baseDiscountMinor: 0, discountMinor: 0 })) }]
   } }))
+  const seated = () => {
+    table.seating = { id: 16, tableId: 12, visitId: 42, tableSessionId: 98, bookingId: null, partySize: 2,
+      startedAt: '2030-08-10T16:03:00Z', agreedEndAt: null, revision: 0 }
+    table.state = 'OCCUPIED'
+    hall.unseatedWork = []
+    hall.visits = [{ id: 42, bookingId: null, bookingNumber: null, guestName: null, partySize: 2, reservedTableId: null,
+      arrivedAt: table.seating.startedAt, seating: table.seating, activeOrderId: 10, activeCallIds }]
+  }
   const commands: SeatingCommand[] = []
   await page.route('**/api/venue/1/hall/commands', route => {
     const command = route.request().postDataJSON() as SeatingCommand
     commands.push(command)
     if (command.action === 'SEAT') {
       expect(command).toMatchObject({ tableId: 12, partySize: 2, reconcileLegacySession: true, expectedSessionId: 98 })
-      table.seating = { id: 16, tableId: 12, visitId: 42, tableSessionId: 98, bookingId: null, partySize: 2,
-        startedAt: '2030-08-10T16:03:00Z', agreedEndAt: null, revision: 0 }
-      table.state = 'OCCUPIED'
-      hall.unseatedWork = []
-      hall.visits = [{ id: 42, bookingId: null, bookingNumber: null, guestName: null, partySize: 2, reservedTableId: null,
-        arrivedAt: table.seating.startedAt, seating: table.seating, activeOrderId: 10, activeCallIds: [8] }]
+      seated()
     } else {
       expect(command).toMatchObject({ action: 'PARTY_SIZE', tableId: 12, id: 16, revision: 0, partySize: 4 })
       table.seating!.partySize = 4
@@ -1085,8 +1094,19 @@ test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch 
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     if (process.env.HT_TABLE_SHOTS) await page.screenshot({ path: `${process.env.HT_TABLE_SHOTS}/${name}-${browserName}.png`, scale: 'css' })
   }
-  await page.locator('[data-home-table="12"]').getByRole('link', { name: 'Открыть стол' }).click()
-  await expect(card).toContainText('Посадка не отмечена')
+  const homeQr = page.locator('[data-home-table="12"]')
+  return { api, commands, batches, capture, card, homeQr, hall, snapshot, seated, readOrder }
+}
+
+test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch and changes only actual seats', async ({ page, browserName }) => {
+  const { api, commands, batches, capture, card, homeQr } = await qrTableService(page, browserName)
+  await expect(homeQr).toContainText('Заказ по QR')
+  await expect(homeQr).toContainText('Посадка не отмечена')
+  await expect(homeQr).not.toContainText('Требует сверки')
+  await homeQr.getByRole('link', { name: 'Открыть стол' }).click()
+  await expect(card).toContainText('Получен заказ по QR-коду')
+  await expect(card).toContainText('Если гости уже за столом, отметьте их количество')
+  await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toBeInViewport()
   await expect(card).not.toContainText('посажены')
   await expect(card.locator('[data-visit-bill="31"] dd').last()).toHaveText('450 ₽')
   await expect(card.locator('[data-visit-bill="32"] dd').last()).toHaveText('450 ₽')
@@ -1115,13 +1135,15 @@ test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch 
   await page.getByRole('button', { name: 'К столу', exact: true }).click()
   await expect(card.locator('[data-visit-bill="32"] dd').last()).toHaveText('900 ₽')
   await expect(card.getByRole('link', { name: /Дозаказ.*Общий счёт 1.*Лимонад/ })).toHaveCount(1)
-  await card.getByRole('link', { name: 'Гости за столом', exact: true }).click()
+  await card.getByRole('link', { name: 'Подтвердить посадку', exact: true }).click()
   const seat = page.getByRole('button', { name: 'Подтвердить', exact: true })
   await expect(seat).toBeEnabled()
   await expect(page.getByRole('checkbox', { name: /За столом те же гости/ })).toHaveCount(0)
   await seat.click()
   await expect(card).toContainText('2 гостя · с 19:03')
-  await expect(card.getByRole('link', { name: 'Гости за столом' })).toHaveCount(0)
+  await expect(card.locator('.service-seat-prompt')).toHaveCount(0)
+  await capture('two-seated')
+  await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
   await card.locator('.venue-table-party summary').click()
   await card.getByRole('button', { name: '+1 гость' }).click()
   await expect(card.getByLabel('Гостей сейчас')).toHaveValue('3')
@@ -1138,12 +1160,135 @@ test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch 
   await page.getByRole('link', { name: 'Открыть стол и расчёт' }).click()
   await expect(card.locator('[data-batch-id="23"]')).toHaveClass(/order-send-highlight/)
   await expect(card).toContainText('4 гостя · с 19:03')
-  await expect(card.getByRole('link', { name: 'Гости за столом' })).toHaveCount(0)
+  await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
   await expect(card.locator('[data-visit-bill="32"] dd').last()).toHaveText('900 ₽')
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await capture('table-bills')
   expect(commands).toHaveLength(2)
 })
+
+test('HT-SPLIT-BILLS-001 accepted before opening home stays current through hall, table and order', async ({ page, browserName }) => {
+  const { api, commands, homeQr, card, capture, snapshot } = await qrTableService(page, browserName, true)
+  await expect(homeQr).toContainText('Заказ по QR')
+  await expect(homeQr).not.toContainText('Требует сверки')
+  await page.getByRole('link', { name: 'Открыть зал', exact: true }).click()
+  const row = page.locator('[data-hall-table-id="12"]')
+  await expect(row).toContainText('Заказ по QR · посадка не отмечена')
+  await row.getByRole('link', { name: 'Открыть стол' }).click()
+  await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(1)
+  await expect(card.getByRole('button', { name: 'Выдать позиции' })).toHaveCount(2)
+  await expect(card.getByText(/Требует сверки/)).toBeHidden()
+  await expect(card.getByRole('button', { name: /^Принять/ })).toHaveCount(0)
+  await expect(card.locator('[data-visit-bill="31"]')).toContainText('Для расчёта выдайте позиции')
+  await capture('accepted-before-home')
+  await card.getByRole('link', { name: /Первая отправка.*Чай/ }).click()
+  const batch = page.locator('[data-batch-id="21"]')
+  await expect(batch).toHaveClass(/order-send-highlight/)
+  await expect(batch.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+  await expect(batch.getByRole('button', { name: /^Принять/ })).toHaveCount(0)
+  // A genuinely different order must still require reconciliation, even after acceptance.
+  api.set({ ...snapshot, attention: [{ ...homeSnapshot.attention[0], orderId: 11, tableNumber: 100 }] })
+  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await expect(homeQr).toContainText('Требует сверки')
+  await homeQr.getByRole('link', { name: 'Открыть стол' }).click()
+  const verifyConflict = async () => {
+    await expect(card).toContainText('На главной был указан другой заказ')
+    await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
+    await expect(card.getByRole('button', { name: 'Выдать позиции' })).toHaveCount(2)
+  }
+  await verifyConflict()
+  await card.getByRole('link', { name: 'Подробности заказа' }).click()
+  await page.getByRole('button', { name: 'К столу', exact: true }).click()
+  await verifyConflict()
+  await card.getByRole('link', { name: /Первая отправка.*Чай/ }).click()
+  await page.getByRole('link', { name: 'Открыть стол и расчёт' }).click()
+  await verifyConflict()
+  await expect(card.locator('[data-batch-id="21"]')).toHaveClass(/order-send-highlight/)
+  api.set(snapshot)
+  await page.getByRole('link', { name: 'К главной', exact: true }).click()
+  await expect(homeQr).toContainText('Заказ по QR')
+  await homeQr.getByRole('link', { name: 'Открыть стол' }).click()
+  await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toBeVisible()
+  await expect(card).not.toContainText('На главной был указан другой заказ')
+  expect(commands).toEqual([])
+  expect(api.mutations()).toBe(0)
+})
+
+for (const late of ['hall', 'order'] as const) test(
+  `HT-SPLIT-BILLS-001 fresh acceptance, seating and add-on survive late ${late} and home return`, async ({ page, browserName }) => {
+    const { api, commands, homeQr, card, hall, readOrder, seated, batches, snapshot, capture } = await qrTableService(page, browserName)
+    let releaseQueue: (() => void) | undefined
+    if (late === 'order') {
+      const before = api.requests()
+      api.hold(new Promise(resolve => { releaseQueue = resolve }))
+      await page.getByRole('button', { name: 'Обновить обзор' }).click()
+      await expect.poll(api.requests).toBe(before + 1)
+    }
+    await homeQr.getByRole('link', { name: 'Открыть стол' }).click()
+    const original = card.locator('[data-batch-id="21"]')
+    await expect(original.getByRole('button', { name: 'Принять', exact: true })).toBeVisible()
+    const refresh = page.getByRole('button', { name: 'Обновить стол', exact: true })
+    const path = late === 'hall' ? '/api/venue/1/hall' : '/api/venue/orders/10?venueId=1'
+    let release!: () => void
+    const delay = new Promise<void>(resolve => { release = resolve })
+    let captured!: () => void
+    const snapshotTaken = new Promise<void>(resolve => { captured = resolve })
+    let finished!: () => void
+    const sent = new Promise<void>(resolve => { finished = resolve })
+    await page.route('**' + path, async route => {
+      const json = structuredClone(late === 'hall' ? hall : readOrder())
+      captured()
+      await delay
+      await route.fulfill({ json })
+      finished()
+    }, { times: 1 })
+    const added = card.locator('[data-batch-id="23"]')
+    const assertFresh = async () => {
+      await expect(card).toContainText('2 гостя · с 19:03')
+      await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
+      await expect(card.getByText(/Требует сверки/)).toBeHidden()
+      await expect(original.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+      await expect(added.getByRole('button', { name: 'Принять', exact: true })).toBeVisible()
+      await expect(card.getByRole('button', { name: 'Принять', exact: true })).toHaveCount(1)
+    }
+    try {
+      await refresh.click()
+      await snapshotTaken
+      seated()
+      batches.forEach(batch => { batch.status = 'accepted' })
+      const createdAt = '2030-08-10T16:04:00Z'
+      batches.push({ ...batches[1], batchId: 23, status: 'new', createdAt, updatedAt: createdAt,
+        items: [{ ...batches[1].items[0], batchItemId: 103 }] })
+      api.set({ ...snapshot, refreshedAt: createdAt, attention: [{ ...snapshot.attention[0], id: 'batch:23', batchId: 23, createdAt }] })
+      await refresh.click()
+      await assertFresh()
+    } finally { release() }
+    await sent
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await assertFresh()
+    const beforeReturn = api.requests()
+    await page.getByRole('link', { name: 'К главной', exact: true }).click()
+    if (releaseQueue) {
+      await expect(page.getByRole('button', { name: 'Обновить обзор' })).toBeVisible()
+      await expect(page.locator('[data-work-event="batch:21"]')).toHaveCount(0)
+      api.hold(null)
+      releaseQueue()
+    }
+    await expect(homeQr).toContainText('2 гостя')
+    expect(api.requests()).toBe(beforeReturn + 1)
+    await expect(homeQr).not.toContainText(/Требует сверки|Посадка не отмечена/)
+    await expect(page.locator('[data-work-event="batch:23"]')).toHaveAttribute('href', '#/orders/10?batchId=23&homeVenue=1')
+    await expect(page.locator('[data-work-event="batch:21"]')).toHaveCount(0)
+    if (late === 'order') await capture('home-after-acceptance')
+    await homeQr.getByRole('link', { name: 'Открыть стол' }).click()
+    await assertFresh()
+    await added.getByRole('link', { name: /Дозаказ/ }).click()
+    await expect(page.locator('[data-batch-id="23"]')).toHaveClass(/order-send-highlight/)
+    await expect(page.locator('[data-batch-id="21"]').getByRole('button', { name: /^Принять/ })).toHaveCount(0)
+    await expect(page.locator('[data-batch-id="23"]').getByRole('button', { name: 'Принять позиции' })).toBeVisible()
+    expect(commands).toEqual([])
+    expect(api.mutations()).toBe(0)
+  })
 
 for (const boundary of ['late hall', 'saved edit', 'session changed', 'lost seat'] as const) test(
   `HT-SPLIT-BILLS-001 QR seat · ${boundary}`, async ({ page }) => {
@@ -1182,7 +1327,7 @@ for (const boundary of ['late hall', 'saved edit', 'session changed', 'lost seat
     })
     const open = page.locator('[data-home-table="12"]').getByRole('link', { name: 'Открыть стол' })
     await open.click()
-    const offer = page.getByRole('link', { name: 'Гости за столом' })
+    const offer = page.getByRole('link', { name: 'Подтвердить посадку' })
     await offer.click()
     if (boundary === 'saved edit') await page.evaluate(() => {
       const key = Object.keys(sessionStorage).find(k => k.startsWith('hookah:hall:') && k.endsWith(':work:table:12'))
@@ -1252,6 +1397,43 @@ test('HT-SPLIT-BILLS-001 finishing unseated service requires consent and address
   expect(commands[0]).toMatchObject({ action: 'END_QR', tableId: 12, id: 98 })
   await expect(page.getByText('Посадка не отмечена.')).toHaveCount(0)
 })
+
+for (const reason of ['old', 'ambiguous', 'conflicting event', 'partial conflict'] as const) test(
+  `HT-SPLIT-BILLS-001 keeps reconciliation for ${reason} QR work`, async ({ page }) => {
+    const table = homeTable(12, 1, 100, 'RECONCILE')
+    const work = { tableId: 12, sessionId: 98, active: true, currentQrOrder: reason !== 'old',
+      activeOrderIds: [10], closedOrderIds: [], activeCallIds: [] }
+    const hall = { ...homeHall, tables: [table], visits: [], bookings: [],
+      unseatedWork: reason === 'ambiguous' ? [work, { ...work, sessionId: 99, activeOrderIds: [11] }] : [work] }
+    const snapshot = { ...freeTableOverview, permissions: [...permissions, 'SEATING_OPERATE'],
+      attention: reason.includes('conflict') ? [{ ...homeSnapshot.attention[0], orderId: 11 }] : [] }
+    const api = await fixture(page, snapshot, hall, 0, true)
+    if (reason === 'partial conflict') {
+      const attention = Array.from({ length: 256 }, (_, i) => ({
+        ...event(`batch:${i + 22}`, 'BATCH_ADDED'), batchId: i + 22, tableId: 12, orderId: 11
+      }))
+      api.set({ ...snapshot, attentionComplete: false, attention })
+      await page.getByRole('button', { name: 'Обновить обзор' }).click()
+      await expect(page.getByText('Список событий неполный.', { exact: false })).toBeVisible()
+      // The original batch has been delivered, but the event still points to a different order.
+      api.setHall({ ...hall, unseatedWork: [{ ...work, currentQrOrder: false }] })
+    }
+    const tile = page.locator('[data-home-table="12"]')
+    await expect(tile).toContainText('Требует сверки')
+    await expect(tile).not.toContainText('Заказ по QR')
+    await tile.getByRole('link', { name: 'Открыть стол' }).click()
+    const card = page.locator('[data-work-table="12"]')
+    await expect(card).toContainText('Требует сверки')
+    await expect(card).not.toContainText('Получен заказ по QR-коду')
+    if (reason.includes('conflict')) {
+      await expect(card).toContainText('На главной был указан другой заказ')
+      const more = page.locator('[data-work-table="12"] + .venue-work-table-actions')
+      await more.getByText('Ещё по этому столу', { exact: true }).click()
+      await expect(more).toContainText('Требует сверки')
+      await expect(more).not.toContainText('Заказ по QR')
+    }
+    if (reason !== 'old') await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
+  })
 
 test('V156 hall shows work without seating and never advertises a conflicting free table', async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 844 })
