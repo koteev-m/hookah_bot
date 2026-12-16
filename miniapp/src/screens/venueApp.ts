@@ -87,6 +87,7 @@ type Route = {
   homeVenue?: number
   hallVisit?: number
   hallTable?: number
+  checkOrder?: number
   hallVenue?: number
   hallScroll?: number
   hallView?: 'list' | 'plan'
@@ -182,6 +183,7 @@ function resolveRoute(): Route {
   }
   const query = new URLSearchParams(queryPart)
   const homeVenue = parsePositiveInt(query.get('homeVenue')) ?? undefined
+  const checkOrder = parsePositiveInt(query.get('checkOrder')) ?? undefined
   if (route === 'order' || route === 'orders' && segments.length === 2 && parsePositiveInt(segments[1])) {
     const orderId = parsePositiveInt(segments[1])
     const venueId = parsePositiveInt(query.get('accountingVenue'))
@@ -194,7 +196,7 @@ function resolveRoute(): Route {
       })
     } : undefined
     return {
-      name: 'order', orderId: orderId ?? null, threadId: null, homeVenue, accountingReturn,
+      name: 'order', orderId: orderId ?? null, threadId: null, homeVenue, checkOrder, accountingReturn,
       hallVisit: parsePositiveInt(query.get('hallVisitId')) ?? undefined,
       hallTable: parsePositiveInt(query.get('hallTableId')) ?? undefined,
       hallVenue: parsePositiveInt(query.get('hallVenue')) ?? undefined,
@@ -215,7 +217,7 @@ function resolveRoute(): Route {
     linkedBookingId: parsePositiveInt(query.get('bookingId')) ?? undefined,
     bookingVenue: parsePositiveInt(query.get('bookingVenue')) ?? undefined,
     bookingQueue: query.get('queue') ?? undefined,
-    homeVenue,
+    homeVenue, checkOrder,
     hallVisit: parsePositiveInt(query.get('hallVisitId')) ?? undefined,
     hallTable: parsePositiveInt(query.get('hallTableId')) ?? undefined,
     hallVenue: parsePositiveInt(query.get('hallVenue')) ?? undefined,
@@ -1014,7 +1016,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (route.homeVenue === venueId) context.set('homeVenue', String(venueId))
     const hash = hallWorkspaceHref(context, venueId, 'table', route.hallTable)
     const visit = route.hallVisit ? `&workVisitId=${route.hallVisit}` : ''
-    return { hash: hash + visit, label: 'К столу' }
+    const check = route.checkOrder ? `&checkOrder=${route.checkOrder}` : ''
+    return { hash: hash + visit + check, label: 'К столу' }
   }
 
   const orderBackTarget = (route: Route): { hash: string; label?: string } => {
@@ -1060,7 +1063,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     return { hash: `#/orders/${orderId}?${context}`, label: '← К заказу посещения' }
   }
 
-  const renderRouteContent = (route: Route) => {
+  const renderRouteContent = (route: Route, previous: Route) => {
     const screenRoot = document.createElement('div')
     screenRoot.className = 'screen-root'
     refs.content.replaceChildren(screenRoot)
@@ -1183,7 +1186,10 @@ export function mountVenueApp(options: VenueAppOptions) {
         const key = accessContextKey(currentUserId ?? 0, access)
         const position = homePositions.get(key) ?? {}
         homePositions.set(key, position)
-        return renderVenueDashboardScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, canAccessRoute, monitor: eventMonitor, position })
+        return renderVenueDashboardScreen({
+          root: screenRoot, backendUrl, isDebug, venueId, access, canAccessRoute, monitor: eventMonitor, position,
+          refreshFirst: previous.name === 'hall' || previous.name === 'order'
+        })
       }
       case 'orders':
         return renderVenueOrdersScreen({
@@ -1672,7 +1678,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     } else currentDispose?.()
     currentSettings = null
     canLeaveScreen = null
-    currentDispose = renderRouteContent(route)
+    currentDispose = renderRouteContent(route, previousRoute)
     // Keep draft feedback below the hours editor so its first appearance cannot move the time input.
     if (route.name === 'settings' && route.settingsSection === 'hours') {
       if (draftNotice.previousElementSibling !== refs.content) refs.content.after(draftNotice)

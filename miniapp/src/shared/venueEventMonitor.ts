@@ -8,7 +8,7 @@ import { EVENT_CAPACITY, VenueEventLedger, VenueLedgerBusyError, VenueLedgerCapa
 const POLL_MS = 15000
 const AUDIO_RESUME_MS = 2000
 export type VenueMonitor = {
-  subscribe: (listener: (snapshot: DashboardSnapshot | null, stale: boolean) => void) => () => void
+  subscribe: (listener: (snapshot: DashboardSnapshot | null, stale: boolean) => void, options?: { refreshFirst: boolean }) => () => void
   setCompact: (compact: boolean) => void
   refresh: () => void
   refreshAfterChange: () => void
@@ -520,7 +520,12 @@ export function mountVenueEventMonitor(options: {
   }
   activeDispose = dispose
   return {
-    subscribe(listener) { listeners.add(listener); listener(snapshot, uncertain); return () => { listeners.delete(listener) } },
+    subscribe(listener, options) {
+      listeners.add(listener)
+      if (options?.refreshFirst && !denied && foreground()) refreshAfterChange()
+      else listener(snapshot, uncertain)
+      return () => { listeners.delete(listener) }
+    },
     setCompact(value) { compact = value; paintHeading() },
     refresh: refreshNow, refreshAfterChange, dispose
   }

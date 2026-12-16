@@ -1,6 +1,7 @@
 import { staffBatches } from '../shared/utils/venueTabLabels'
 import { changeBatch, confirmReward, renderBatchActions, REJECT_REASONS, type BatchAction, type BatchActions } from './venueBatchActions'
 import { hallOrderContextKeys } from './venueHallWorkspace'
+import { parsePositiveInt } from '../shared/parse'
 import { getTelegramContext } from '../shared/telegram'
 import { requestApi } from '../shared/api/request'
 import { venueDate } from '../shared/api/seating'
@@ -1022,6 +1023,10 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       const target = new URLSearchParams({ work: 'table', tableVenue: String(venueId), tableId: String(order.tableId), focusOrder: String(order.orderId) })
       if (context.get('homeVenue') === String(venueId)) target.set('homeVenue', String(venueId))
       if (context.has('batchId')) target.set('focusBatch', context.get('batchId')!)
+      const checkOrder = parsePositiveInt(context.get('checkOrder'))
+      if (checkOrder && context.get('hallVenue') === String(venueId) && context.get('hallTableId') === String(order.tableId)) {
+        target.set('checkOrder', String(checkOrder))
+      }
       const link = el('a', { text: 'Открыть стол и расчёт', className: 'service-link' })
       link.href = `#/hall?${target}`
       refs.meta.append(' · ', link)

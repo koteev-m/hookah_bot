@@ -47,6 +47,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import java.time.Clock
 import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -459,7 +460,19 @@ class QrVisitAcceptancePostgresTest {
                     assertNull(Json.decodeFromString<TableRestoreResponse>(request(restore, STAFF)).context)
                     assertEquals("RECONCILE", hall().state)
                 }
-                if (!keepActive) expireSession()
+                // Evaluate freshness at the actual order instant, even across venue midnight.
+                val submitted =
+                    ds.connection.use { c ->
+                        c.rows("SELECT created_at FROM orders WHERE id=?", one.orderId) {
+                            it.getTimestamp(1).toInstant()
+                        }.single()
+                    }
+                val liveHall = SeatingRepository(ds, clock = Clock.fixed(submitted, seatingClock.zone))
+                assertTrue(liveHall.state(venue, STAFF).unseatedWork.single().currentQrOrder)
+                if (!keepActive) {
+                    expireSession()
+                    assertEquals(false, SeatingRepository(ds).state(venue, STAFF).unseatedWork.single().currentQrOrder)
+                }
 
                 suspend fun finishOrder() {
                     val call = Json.decodeFromString<VenueStaffCallsResponse>(request(calls, STAFF)).items.single()
@@ -503,6 +516,13 @@ class QrVisitAcceptancePostgresTest {
                             val updated = Json.decodeFromString<OrderStatusResponse>(result)
                             assertEquals(batch.batchId, updated.batchId)
                             assertEquals(status, updated.status)
+                            if (batch == detail.batches.last()) {
+                                val reader = if (keepActive) liveHall else SeatingRepository(ds)
+                                val after = reader.state(venue, STAFF).unseatedWork.single()
+                                assertEquals(session, after.sessionId)
+                                assertEquals(listOf(one.orderId), after.activeOrderIds)
+                                assertEquals(keepActive && status == "accepted", after.currentQrOrder)
+                            }
                         }
                     }
                     if (!keepActive) {

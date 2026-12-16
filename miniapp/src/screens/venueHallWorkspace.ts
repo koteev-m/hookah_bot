@@ -46,4 +46,4 @@ export function hallWorkspaceBack(query: URLSearchParams, venueId: number) {
   return { hash: `#/hall?${base}`, label: 'К столам' }
 }
 
-export const hallOrderContextKeys = ['hallVenue', 'hallTableId', 'hallVisitId', 'hallView', 'hallScroll', 'hallQueue', 'hallBookingId', 'homeVenue'] as const
+export const hallOrderContextKeys = ['hallVenue', 'hallTableId', 'hallVisitId', 'hallView', 'hallScroll', 'hallQueue', 'hallBookingId', 'homeVenue', 'checkOrder'] as const

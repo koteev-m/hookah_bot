@@ -7,8 +7,10 @@ import type { VenueVisitTabDto } from '../src/shared/api/venueDtos'
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 
-for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'unresolved call', 'two bills', 'late batch', 'lost payment',
-  'lost release', 'moved', 'same names', 'staff first'] as const) test(
+for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'unresolved call', 'two bills', 'one ready', 'late batch', 'lost payment',
+  'lost release', 'moved', 'same names', 'staff first', 'split cash card', 'split cash transfer', 'split card transfer',
+  'split three', 'split partial', 'split retry', 'split invalid', 'split edited elsewhere', 'split late order',
+  'prior balance', 'late balance', 'other visit'] as const) test(
   scenario === 'accounts' ? 'opens visit bills, creates an anonymous bill and settles only the selected bill'
     : `HT-SPLIT-BILLS-001 table checkout · ${scenario}`, async ({ page }, info) => {
   const tabs: VenueVisitTabDto[] = [
@@ -42,7 +44,8 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   let orderTableId: number | null = 12
   const sameNames = scenario === 'same names'
   const staff = scenario === 'staff first'
-  const multiple = scenario === 'two bills' || sameNames
+  const oneReady = scenario === 'one ready'
+  const multiple = scenario === 'two bills' || sameNames || oneReady
   const leaving = scenario === 'departure' || scenario === 'lost release'
   let released = false
   let releaseAttempts = 0
@@ -61,6 +64,12 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     Object.assign(tabs[0], { type: 'SHARED', label })
     Object.assign(batches[0], { tabDisplayLabel: label, createdAt: '2030-08-10T16:10:00Z',
       items: [item(21, 'Облепиховый чай с мёдом и розмарином', 120000)] })
+    if (scenario.startsWith('split ')) {
+      lines[0].unitPriceMinor = 100000
+      batches[0].items = [item(21, 'Чай', 100000)]
+      if (scenario === 'split retry') interruptPayment = true
+      if (scenario === 'split invalid' || scenario === 'split card transfer') await page.setViewportSize({ width: 320, height: 700 })
+    }
     lines[0].name = batches[0].items[0].name
     if (multiple) {
       addSecond('delivered')
@@ -72,11 +81,25 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       }
       await page.setViewportSize({ width: 320, height: 690 })
     }
-    if (scenario === 'departure' || scenario === 'late batch') batches[0].status = 'new'
+    if (scenario === 'departure' || scenario === 'late batch' || oneReady) batches[0].status = 'new'
     if (scenario === 'lost payment') interruptPayment = true
     if (staff) {
       tabs.length = 0
       visit.activeOrderId = null
+    }
+  }
+  const prior = scenario === 'prior balance' || scenario === 'late balance'
+  if (prior) visit.latestClosedOrderId = 65
+  const previousSale = () => {
+    const corrected = scenario !== 'late balance' || payments.length > 0
+    return {
+      ...accounting.created.sales[0], id: 'order:65', orderId: 65, tableId: 12, orderClosed: true,
+      source: 'MINIAPP', issue: null, version: corrected ? 3 : 2,
+      lines: [{ ...lines[0], id: 'line:65', tabId: 20, unitPriceMinor: 30000 }],
+      payments: [{ id: 'old', method: 'CARD', amountMinor: 30000, recordedAt: seating.startedAt,
+        tabId: 20, voidReason: corrected ? 'Исправление' : null }],
+      tabSettlements: [{ tabId: 20, payableMinor: 30000, paidMinor: corrected ? 0 : 30000,
+        closed: !corrected, version: corrected ? 3 : 2, lineIds: ['line:65'] }]
     }
   }
   const report = () => ({
@@ -84,7 +107,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       ...accounting.created.sales[0], id: 'order:71', orderId: 71, displayNumber: 1, tableId: 12,
       source: 'MINIAPP', orderClosed: visit.activeOrderId == null, issue: null, version: 0,
       lines: legacyOrder ? lines.map(line => ({ ...line, tabId: null })) : lines, payments, tabSettlements: settlements
-    }]
+    }, ...(prior || scenario === 'other visit' ? [previousSale()] : [])]
   })
   await page.addInitScript(({ userId, dark }) => {
     Object.assign(window, { Telegram: { WebApp: {
@@ -189,6 +212,11 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       expect(command).toMatchObject({ saleId: 'order:71', shiftId: 11 })
       if (paymentReceipts.has(command.requestId)) return route.fulfill({ json: report() })
       const tab = tabs.find(item => item.tabId === command.tabId)!
+      if (scenario === 'split edited elsewhere' && command.action === 'FREEZE_TAB') {
+        lines[0].unitPriceMinor = 90000
+        batches[0].items = [item(21, 'Чай', 90000)]
+        return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: 'Состав изменился' } } })
+      }
       if (command.action === 'FREEZE_TAB') {
         const target = lines.find(line => line.tabId === tab.tabId)!
         expect(batches.filter(b => b.tabId === tab.tabId).every(b => ['delivered', 'closed'].includes(b.status))).toBe(true)
@@ -208,7 +236,8 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
           tabId: tab.tabId, recordedAt: seating.startedAt, voidReason: null })))
       }
       paymentReceipts.add(command.requestId)
-      if (interruptPayment && command.action === 'PAY') { interruptPayment = false; return route.abort() }
+      if (scenario === 'split late order' && command.action === 'PAY_SPLIT') addSecond('new')
+      if (interruptPayment && (command.action === 'PAY' || command.action === 'PAY_SPLIT')) { interruptPayment = false; return route.abort() }
       return route.fulfill({ json: report() })
     }
     return route.fulfill({ json: { items: [], unreadCount: 0 } })
@@ -237,18 +266,24 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   if (scenario !== 'accounts') {
     const calculate = bills.getByRole('button', { name: 'Рассчитать', exact: true })
     const shared = bills.getByRole('article', { name: staff ? 'Стол' : sameNames ? '№31 · Компания' : 'Общий счёт 1', exact: true })
-    const total = staff ? '450 ₽' : '1 200 ₽'
+    const total = staff ? '450 ₽' : scenario.startsWith('split ') ? '1 000 ₽' : '1 200 ₽'
     const batch = page.locator('[data-batch-id="81"]')
     if (staff || scenario === 'departure' || scenario === 'late batch') {
       await expect(batch).toContainText('Новые позиции')
-      await expect(calculate).toBeInViewport({ ratio: 0.98 })
+      await expect(shared).toContainText('Для расчёта примите и выдайте позиции.')
+      await expect(calculate).toHaveCount(0)
+      await expect(batch.getByRole('button', { name: 'Принять', exact: true })).toBeInViewport({ ratio: 0.98 })
       if (scenario === 'departure') await screenshot('new')
       if (scenario === 'late batch') addSecond('new')
       await batch.getByRole('button', { name: 'Принять', exact: true }).click()
       await expect(batch).toContainText('К выдаче')
+      await expect(shared).toContainText('Для расчёта выдайте позиции.')
+      await expect(calculate).toHaveCount(0)
+      expect(commands).toEqual([])
       if (scenario === 'departure') await screenshot('issue')
       await batch.getByRole('button', { name: 'Выдать позиции' }).click()
       await expect(batch).toContainText('Выдано')
+      await expect(calculate).toBeInViewport({ ratio: 0.98 })
       expect(actions).toEqual([
         { batchId: 81, expectedTabId: 31, expectedStatus: 'new', nextStatus: 'accepted' },
         { batchId: 81, expectedTabId: 31, expectedStatus: 'accepted', nextStatus: 'delivered' }
@@ -275,13 +310,20 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       if (sameNames) {
         await expect(bills.getByRole('article')).toHaveCount(3)
         await expect(bills.getByRole('article', { name: '№33 · Компания · №31', exact: true })).toBeVisible()
+      } else if (oneReady) {
+        await expect(shared).toContainText('Для расчёта примите и выдайте позиции.')
+        await expect(shared.getByRole('button', { name: 'Рассчитать' })).toHaveCount(0)
+        await expect(bills.getByRole('button', { name: 'Рассчитать' })).toHaveCount(1)
+        await screenshot('one-ready')
       } else await screenshot('choice')
       await bills.getByRole('article', { name: sameNames ? '№32 · Компания' : 'Анна · без Telegram' }).getByRole('button', { name: 'Рассчитать' }).click()
       await expect(title).toBeVisible()
       await expect(bills.getByText('Выберите счёт', { exact: true })).toHaveCount(0)
       await expect(bills.locator('.service-due')).toContainText(sameNames ? '1 200 ₽' : '450 ₽')
       await expect(bills).toContainText('Лимонад')
-      await expect(bills.getByRole('radio', { name: 'Гости уходят' })).toHaveCount(0)
+      await expect(bills.getByRole('radio', { name: 'Гости уходят' })).toBeDisabled()
+      await expect(bills).toContainText(oneReady ? 'Обработайте и выдайте оставшиеся позиции.' : 'Другие счета останутся открыты')
+      if (!sameNames && !oneReady) await screenshot('another-unpaid')
       expect(commands).toEqual([])
       await bills.getByRole('button', { name: 'Записать оплату' }).click()
       await expect(shared).toContainText(total)
@@ -294,13 +336,192 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     await expect(shared).toContainText(lines[0].name)
     expect(commands).toEqual([])
     const leave = bills.getByRole('radio', { name: 'Гости уходят' })
+    if (prior || scenario === 'other visit') {
+      if (scenario === 'prior balance') {
+        await expect(leave).toBeDisabled()
+        await expect(shared).toContainText('другой заказ с незавершённым расчётом')
+        await shared.getByRole('button', { name: 'Записать оплату', exact: true }).click()
+      } else {
+        await expect(leave).toBeChecked()
+        await shared.getByRole('button', { name: 'Записать оплату и освободить стол' }).click()
+      }
+      if (prior) {
+        await expect(shared).toContainText('Оплачен · закрыт')
+        const link = bills.getByRole('link', { name: 'Проверить расчёт в учёте смены' })
+        await expect(link).toHaveAttribute('href', /#\/accounting\?.*hallVisitId=42.*av=1&shift=11&sale=order%3A65/)
+        await expect(bills).not.toContainText('Все счета оплачены')
+        await expect(bills.getByRole('button', { name: 'Гости ушли' })).toHaveCount(0)
+      } else await expect(page.getByRole('heading', { name: 'Обслуживание завершено' })).toBeVisible()
+      expect(commands.map(command => command.action)).toEqual(['FREEZE_TAB', 'PAY'])
+      expect(payments).toHaveLength(1)
+      expect(closes).toHaveLength(prior ? 0 : 1)
+      expect(releaseAttempts).toBe(prior ? 0 : 1)
+      return
+    }
+    if (scenario.startsWith('split ')) {
+      const radio = (name: string) => shared.getByRole('radio', { name, exact: true })
+      const stay = radio('Гости остаются')
+      const field = (name: string) => shared.getByLabel(name + ', ₽', { exact: true })
+      const cash = field('Наличные'), card = field('Карта'), transfer = field('Перевод')
+      const send = shared.getByRole('button', { name: /^Записать оплату/ })
+      const finish = 'Записать оплату и освободить стол'
+      await expect(leave).toBeChecked()
+      await expect(send).toHaveText(finish)
+      await stay.check()
+      await radio('Карта').check()
+      await expect(stay).toBeChecked()
+      await radio('Перевод').check()
+      await expect(stay).toBeChecked()
+      await leave.check()
+      await radio('Смешанная').check()
+      for (const input of [cash, card, transfer]) await expect(input).toBeVisible()
+      await expect(shared.getByRole('group', { name: 'После оплаты' })).toBeVisible()
+      await expect(leave).toBeDisabled()
+      await expect(send).toBeDisabled()
+      if (scenario === 'split invalid' || scenario === 'split cash card') {
+        for (const input of [cash, card, transfer]) {
+          await input.fill('9999999999,99')
+          await expect(input).toHaveAttribute('inputmode', 'decimal')
+          await expect(input).toHaveValue('9999999999,99')
+          const field = await input.evaluate(el => ({
+            inset: parseFloat(getComputedStyle(el).paddingRight), overflow: el.scrollWidth - el.clientWidth
+          }))
+          expect(field.inset).toBeGreaterThanOrEqual(8)
+          expect(field.overflow).toBeLessThanOrEqual(1)
+          await input.fill('')
+        }
+      }
+      await cash.fill('500')
+      await card.fill('500')
+      await transfer.fill('0')
+      await expect(leave).toBeChecked()
+      await expect(send).toHaveText(finish)
+      if (scenario === 'split invalid') {
+        for (const text of ['-100', '0,009', '3.', 'abc']) {
+          await transfer.fill(text)
+          await expect(transfer).toHaveAttribute('aria-invalid', 'true')
+          await expect(send).toBeDisabled()
+          await expect(leave).toBeDisabled()
+        }
+        await transfer.fill('0,01')
+        await expect(shared).toContainText('Превышение')
+        await expect(shared.locator('.accounting-payment-total')).toContainText('0,01 ₽')
+        await expect(send).toBeDisabled()
+        await transfer.fill('0.00')
+        await card.fill('')
+        await cash.fill('1000')
+        await expect(shared).toContainText('минимум два')
+        await expect(send).toBeDisabled()
+        await screenshot('one-method-320')
+        expect(commands).toEqual([])
+        return
+      }
+      if (scenario === 'split cash transfer') {
+        await card.fill('')
+        await transfer.fill('500')
+      } else if (scenario === 'split card transfer') {
+        await cash.fill('0.00')
+        await card.fill('499,99')
+        await transfer.fill('500.01')
+      } else if (scenario === 'split three') {
+        await card.fill('300')
+        await transfer.fill('200')
+      } else if (scenario === 'split partial') {
+        await card.fill('250')
+        await expect(shared.locator('.accounting-payment-preview dd').last()).toContainText('250,00')
+        await expect(send).toHaveText('Записать оплату')
+        await expect(leave).toBeDisabled()
+        await send.click()
+        expect(commands).toHaveLength(0)
+        await shared.getByRole('checkbox', { name: /Подтверждаю частичную оплату/ }).check()
+      } else if (scenario === 'split cash card') {
+        await stay.check()
+        await radio('Наличные').check()
+        await shared.getByRole('button', { name: 'Другая сумма' }).click()
+        await shared.getByLabel('Получено, ₽').fill('345')
+        await radio('Смешанная').check()
+        await expect(stay).toBeChecked()
+        await expect(card).toHaveValue('500')
+        await radio('Наличные').check()
+        await expect(shared.getByLabel('Получено, ₽')).toHaveValue('345')
+        await radio('Смешанная').check()
+        await shared.getByRole('button', { name: 'Назад к столу' }).click()
+        await calculate.click()
+        await expect(stay).toBeChecked()
+        await expect(cash).toHaveValue('500')
+        await expect(card).toHaveValue('500')
+        await expect(transfer).toHaveValue('0')
+        await leave.check()
+      }
+      const partial = scenario === 'split partial'
+      if (!partial) {
+        await expect(leave).toBeChecked()
+        await expect(send).toHaveText(finish)
+      }
+      await transfer.blur()
+      await bills.evaluate(node => node.scrollIntoView({ block: 'start' }))
+      await screenshot(scenario.replaceAll(' ', '-'))
+      await send.click()
+      if (scenario === 'split edited elsewhere') {
+        await expect(bills).toContainText('Состав изменился')
+        await calculate.click()
+        await expect(shared.locator('.service-due')).toContainText('900 ₽')
+        await radio('Смешанная').check()
+        await expect(cash).toHaveValue('')
+        expect(commands.map(c => c.action)).toEqual(['FREEZE_TAB'])
+        expect(payments).toEqual([])
+        return
+      }
+      if (scenario === 'split retry') {
+        await expect(bills).toContainText('Результат операции неизвестен')
+        await bills.getByRole('button', { name: 'Проверить результат операции' }).click()
+        await expect(shared).toContainText('Оплачен · закрыт')
+        expect(commands[2]).toEqual(commands[1])
+        expect(commands).toHaveLength(3)
+        await expect(send).toHaveCount(0)
+      } else if (partial || scenario === 'split late order') {
+        await expect(bills).toContainText(partial ? 'Осталось 250 ₽' : 'Проверьте другие счета')
+        await expect(shared).toContainText(partial ? 'Расчёт начат' : 'Оплачен · закрыт')
+        if (partial) expect(commands[1].acknowledgePartial).toBe(true)
+      } else {
+        await expect(page.getByRole('heading', { name: 'Обслуживание завершено' })).toBeVisible()
+        await expect(page.locator('.table-receipt')).toContainText('Свободен сейчас')
+        await screenshot('finished-' + scenario.split(' ').slice(1).join('-'))
+      }
+      const expected = scenario === 'split cash transfer' ? { CASH: 50000, TRANSFER: 50000 }
+        : scenario === 'split card transfer' ? { CARD: 49999, TRANSFER: 50001 }
+          : scenario === 'split three' ? { CASH: 50000, CARD: 30000, TRANSFER: 20000 }
+            : { CASH: 50000, CARD: partial ? 25000 : 50000 }
+      const parts = Object.entries(expected).map(([method, amountMinor]) => ({ method, amountMinor }))
+      expect(commands[1]).toMatchObject({ action: 'PAY_SPLIT', tabId: 31, expectedTabVersion: 1 })
+      expect(commands[1].paymentComponents).toEqual(parts)
+      expect(commands[1].paymentMethod).toBeUndefined()
+      expect(commands[1].amountMinor).toBeUndefined()
+      expect(payments).toMatchObject(parts)
+      expect(new Set(commands.map(c => c.requestId)).size).toBe(2)
+      const departed = !partial && scenario !== 'split late order' && scenario !== 'split retry'
+      expect(closes).toHaveLength(departed ? 1 : 0)
+      expect(releaseAttempts).toBe(departed ? 1 : 0)
+      return
+    }
     if (scenario === 'unresolved call') {
-      await expect(leave).toBeHidden()
+      await expect(leave).toBeDisabled()
+      await expect(shared.getByRole('link', { name: 'Открыть вызов №8' })).toHaveAttribute('href', /callId=8/)
       await expect(bills.getByRole('radio', { name: 'Гости остаются', includeHidden: true })).toBeChecked()
       await expect(shared.getByRole('button', { name: 'Записать оплату', exact: true })).toBeVisible()
       await expect(shared).toContainText('Сначала закройте вызов')
     } else {
-      await expect(bills.getByRole('radio', { name: 'Гости остаются' })).toBeChecked()
+      await expect(leave).toBeChecked()
+      if (scenario === 'stay') {
+        await shared.getByRole('radio', { name: 'Смешанная' }).check()
+        await shared.getByLabel('Карта, ₽').fill('700')
+        await shared.getByLabel('Перевод, ₽').fill('500')
+        await shared.getByRole('radio', { name: 'Наличные', exact: true }).check()
+      }
+      if (!leaving && scenario !== 'release conflict') {
+        await bills.getByRole('radio', { name: 'Гости остаются' }).check()
+        await expect(shared.getByRole('button', { name: 'Записать оплату', exact: true })).toBeVisible()
+      }
       if (leaving || scenario === 'release conflict') {
         await leave.check()
         await expect(shared.getByRole('button', { name: 'Записать оплату и освободить стол' })).toBeVisible()
@@ -355,6 +576,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     expect(closes).toEqual(scenario === 'moved' ? [] : [{ expectedBatchIds: [81], expectedSessionId: 98 }])
     expect(releaseAttempts).toBe(scenario === 'release conflict' ? 2 : 1)
     expect(commands.map(c => c.action)).toEqual(['FREEZE_TAB','PAY'])
+    expect(commands[1].paymentComponents).toBeUndefined()
     expect(payments).toMatchObject([{ tabId: 31, amountMinor: staff ? 45000 : 120000, method: 'CASH' }])
     return
   }
@@ -370,7 +592,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await expect(page.getByRole('link', { name: 'Подробности заказа' })).toBeVisible()
   await expect(personal.getByRole('heading', { name: 'Личный счёт 1' })).toBeVisible()
   const checkout = bills.getByRole('button', { name: 'Рассчитать', exact: true })
-  const more = bills.getByRole('button', { name: 'Другая сумма или способ' })
+  const more = bills.getByRole('button', { name: 'Другая сумма' })
   await expect(checkout).toBeEnabled()
   await checkout.click()
   await expect(personal.getByRole('button', { name: 'Записать оплату' })).toBeEnabled()
@@ -432,7 +654,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await recordPayment.click()
   await expect(partialAck).toHaveAttribute('aria-invalid', 'true')
   expect(commands).toHaveLength(0)
-  await expect(bills.getByRole('radio', { name: 'Гости уходят' })).toBeHidden()
+  await expect(bills.getByRole('radio', { name: 'Гости уходят' })).toBeDisabled()
   await partialAck.check()
   await received.fill('700')
   await expect(partialAck).not.toBeChecked()
@@ -444,10 +666,10 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await expect(personal).toContainText('500')
   await expect(anonymous.getByRole('link', { name: 'Добавить на этот счёт' })).toBeVisible()
   await checkout.click()
-  await more.click()
   await personal.getByRole('radio', { name: 'Смешанная' }).check()
   await personal.getByRole('textbox', { name: 'Наличные, ₽' }).fill('200')
   await personal.getByRole('textbox', { name: 'Карта, ₽' }).fill('300')
+  await personal.getByRole('radio', { name: 'Гости остаются' }).check()
   await personal.getByRole('button', { name: 'Записать оплату' }).click()
   await expect(personal).toContainText('Оплачен · закрыт')
   await expect(anonymous.getByRole('link', { name: 'Добавить на этот счёт' })).toBeVisible()
@@ -485,6 +707,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await bills.getByRole('button', { name: 'Обновить счета' }).click()
   await checkout.click()
   await anonymous.getByRole('radio', { name: 'Карта' }).check()
+  await anonymous.getByRole('radio', { name: 'Гости остаются' }).check()
   await anonymous.getByRole('button', { name: 'Записать оплату' }).click()
   await expect(anonymous).toContainText('Оплачен · закрыт')
   await expect(legacyCheckout).toBeHidden()

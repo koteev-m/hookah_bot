@@ -1,5 +1,5 @@
 import { guestCount } from '../shared/ui/guestCount'
-import { hallRead, tableStateLabel, venueDate, type HallState, type HallTable, type TableBooking } from '../shared/api/seating'
+import { hallRead, currentQrOrder, tableStateLabel, venueDate, type HallState, type HallTable, type TableBooking } from '../shared/api/seating'
 import type { AttentionEvent, DashboardSnapshot } from '../shared/api/venueDashboardApi'
 import { venueAttentionHref } from '../shared/venueEventMonitor'
 import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/bookingLabel'
@@ -253,6 +253,8 @@ export function buildVenueHomeTables(options: Options) {
   let disposed = false
   let hallStatus = ''
   let hallNeedsRefresh = false
+  const currentQrTables = new Set<number>()
+  const conflictingOrders = new Map<number, number>()
   let disposePlan: ReturnType<typeof renderHallPlan> | null = null
   let planKey = ''
   let selectorKey = ''
@@ -394,6 +396,8 @@ export function buildVenueHomeTables(options: Options) {
     let hasPlan = false
     const unassignedBookings: TableBooking[] = []
     byTable = new Map()
+    currentQrTables.clear()
+    conflictingOrders.clear()
     const looseEvents: AttentionEvent[] = []
     const known = new Set(state?.tables.map(table => table.id))
     const hallBookings = new Map<number, TableBooking>()
@@ -460,6 +464,15 @@ export function buildVenueHomeTables(options: Options) {
       const hallTables = state.tables.filter(table => selected ? table.hallId === selected.id : withoutHall(table))
         .map(table => table.state === 'FREE' && (availabilityStale || !table.active || table.seating !== null || needsAttention.has(table.id))
           ? { ...table, state: 'RECONCILE' } : table)
+      if (options.canViewOrders) {
+        for (const table of hallTables) {
+          const qr = currentQrOrder(state, table)
+          if (!qr) continue
+          const other = byTable.get(table.id)?.find(event => positiveId(event.orderId) && event.orderId !== qr)
+          if (other?.orderId) conflictingOrders.set(table.id, other.orderId)
+          else if (!availabilityStale && !partial) currentQrTables.add(table.id)
+        }
+      }
       switch (position.tableFilter) {
         case 'occupied':
           displayed = hallTables.filter(table => table.seating != null || needsAttention.has(table.id))
@@ -496,6 +509,7 @@ export function buildVenueHomeTables(options: Options) {
           map.append(legend)
           disposePlan = renderHallPlan(map, {
             base, venue: venueId, hall: planned, tables: planTables,
+            statusLabel: table => currentQrTables.has(table.id) ? 'Заказ по QR' : tableStateLabel(table.state),
             activity(table) {
               return { marks: activityMarks(byTable.get(table.id) ?? []), sampled: snapshotStale || !snapshot?.attentionComplete || Boolean(hallStatus) }
             },
@@ -536,16 +550,19 @@ export function buildVenueHomeTables(options: Options) {
         ? visit.activeOrderId ? 'Заказ открыт' : visit.latestClosedOrderId ? 'Заказ закрыт' : 'Пока без заказа'
         : ''
       const booking = nearest.get(table.id)
+      const qr = currentQrTables.has(table.id)
+      const conflicting = conflictingOrders.get(table.id)
       return {
         key: String(table.id),
-        signature: JSON.stringify([table.number, table.state, needsAttention.has(table.id), orderStatus, table.seating, table.capacity, table.reason, hasPlan && !table.layout, partial, stale, timezone, today, rows, booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
+        signature: JSON.stringify([table.number, table.state, qr, conflicting, needsAttention.has(table.id), orderStatus, table.seating, table.capacity, table.reason, hasPlan && !table.layout, partial, stale, timezone, today, rows, booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
         build() {
           const card = el('article', { className: 'card venue-home-table' })
           card.dataset.homeTable = String(table.id)
           card.tabIndex = -1
           const tableName = `Стол №${table.number}`
           const targetVisit = positiveId(table.seating?.visitId) ? `&workVisitId=${table.seating.visitId}` : ''
-          const tableRoute = `#/hall?work=table&tableId=${table.id}&tableVenue=${venueId}${targetVisit}`
+          const check = conflicting ? `&checkOrder=${conflicting}` : ''
+          const tableRoute = `#/hall?work=table&tableId=${table.id}&tableVenue=${venueId}${targetVisit}${check}`
           const canSeat = options.canSeat && table.active && table.state === 'FREE'
           const action = el('a', { className: 'button-secondary venue-home-table-action', text: canSeat ? 'Посадить' : 'Открыть стол' })
           action.href = venueHomeHref(canSeat ? tableRoute.replace('work=table', 'work=seat') : tableRoute, venueId)
@@ -557,7 +574,7 @@ export function buildVenueHomeTables(options: Options) {
           open.href = venueHomeHref(tableRoute, venueId)
           heading.append(open)
           const title = el('div', { className: 'venue-home-table-title' })
-          append(title, heading, el('p', { className: 'venue-home-table-state', text: tableStateLabel(table.state) }))
+          append(title, heading, el('p', { className: 'venue-home-table-state', text: qr ? 'Заказ по QR' : tableStateLabel(table.state) }))
           card.append(title)
           if (table.seating) {
             const start = new Date(table.seating.startedAt)
@@ -566,10 +583,10 @@ export function buildVenueHomeTables(options: Options) {
             card.append(el('p', { text: `${guestCount(table.seating.partySize)} · с ${seatedAt}` }))
             if (orderStatus) card.append(el('p', { className: 'venue-home-table-order', text: orderStatus }))
           } else if (needsAttention.has(table.id)) {
-            card.append(el('p', { className: 'venue-order-sub', text: 'Посадка не подтверждена' }))
+            card.append(el('p', { className: 'venue-order-sub', text: qr ? 'Посадка не отмечена' : 'Посадка не подтверждена' }))
           } else if (table.capacity != null) card.append(el('p', { text: `Мест: ${table.capacity}` }))
           card.append(action)
-          if (table.reason) card.append(el('p', { className: 'venue-order-sub', text: table.reason }))
+          if (table.reason && !qr) card.append(el('p', { className: 'venue-order-sub', text: table.reason }))
           if (hasPlan && !table.layout) card.append(el('p', { className: 'venue-order-sub', text: 'Стол не размещён на схеме' }))
           if (rows.length) {
             const details = el('details', { className: 'venue-home-table-activity' })

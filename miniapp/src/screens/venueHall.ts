@@ -1,4 +1,4 @@
-import { bookingTableAvailability, hallRead, hallCommand, seatingDeps, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type OperationalVisit, type TableWork, type Layout } from '../shared/api/seating'
+import { bookingTableAvailability, hallRead, hallCommand, seatingDeps, currentQrOrder, qrOrderLabel, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type OperationalVisit, type TableWork, type Layout } from '../shared/api/seating'
 import { venueCloseOrder, venueConfirmBooking, venueGetOrderDetail } from '../shared/api/venueApi'
 import { requestApi } from '../shared/api/request'
 import type { ApiErrorInfo } from '../shared/api/types'
@@ -526,7 +526,9 @@ export function renderVenueHall(options: Options) {
       const disposers: Array<() => void> = []
       for (const hall of state.halls.filter(h => h.active && h.planId)) {
         const panel = el('section', { className: 'card' }); panel.append(el('h3', { text: hall.name })); content.append(panel)
-        disposers.push(renderHallPlan(panel, { base: backendUrl, venue: venueId, hall, tables: state.tables, onSelect: table => {
+        disposers.push(renderHallPlan(panel, { base: backendUrl, venue: venueId, hall, tables: state.tables,
+          statusLabel: table => currentQrOrder(state, table) ? 'Заказ по QR' : tableStateLabel(table.state),
+          onSelect: table => {
           const context = new URLSearchParams(query)
           context.set('view', view)
           context.set('scroll', String(Math.round(window.scrollY)))
@@ -538,9 +540,10 @@ export function renderVenueHall(options: Options) {
     // Always retain a reachable list for unplaced, inactive and nonvisual obligations.
     for (const table of state.tables) {
       const hall = state.halls.find(h => h.id === table.hallId)?.name ?? 'Без зала'
-      const row = el('section', { className: 'card hall-table' }); append(row, el('h3', { text: `Стол №${table.number} · ${hall}` }), el('p', { text: `Мест: ${table.capacity ?? 'неизвестно'} · ${tableStateLabel(table.state)}` }))
+      const freshQr = currentQrOrder(state, table)
+      const row = el('section', { className: 'card hall-table' }); append(row, el('h3', { text: `Стол №${table.number} · ${hall}` }), el('p', { text: `Мест: ${table.capacity ?? 'неизвестно'} · ${freshQr ? qrOrderLabel : tableStateLabel(table.state)}` }))
       row.dataset.hallTableId = String(table.id)
-      if (table.reason) row.append(el('p', { text: table.reason }))
+      if (table.reason && !freshQr) row.append(el('p', { text: table.reason }))
       if (table.seating) row.append(el('p', { text: `Посадка: ${venueDate(table.seating.startedAt, state.timezone)}. До: ${venueDate(table.seating.agreedEndAt, state.timezone)}` }))
       if (table.nextBooking) row.append(el('p', { text: `Ближайшая бронь: ${venueDate(table.nextBooking.scheduledAt, state.timezone)} — ${venueDate(table.nextBooking.agreedEndAt, state.timezone)}` }))
       const open = el('a', { className: 'button-secondary', text: 'Открыть стол' })
@@ -1142,6 +1145,10 @@ export function renderVenueHall(options: Options) {
     context.set('hallView', view)
     if (table) {
       context.set('hallTableId', String(table.id))
+      const checkOrder = parsePositiveInt(query.get('checkOrder'))
+      if (checkOrder && workspace?.work === 'table' && workspace.tableId === table.id && state && qrConflict(state, table)) {
+        context.set('checkOrder', String(checkOrder))
+      }
       const savedView = query.get('view')
       if (savedView) context.set('hallView', savedView)
     }
@@ -1238,11 +1245,15 @@ export function renderVenueHall(options: Options) {
     card.dataset.workTable = String(table.id)
     const heading = append(el('div', { className: 'table-heading' }), el('h3', { text: `Стол №${table.number}` }))
     const badge = el('p', { className: 'table-occupancy' })
+    const conflict = qrConflict(current, table)
+    const freshQr = !conflict && currentQrOrder(current, table)
     const party = table.seating?.partySize
     const seatedAt = table.seating?.startedAt
     badge.textContent = party && seatedAt
       ? `${party} ${plural(party, 'гость', 'гостя', 'гостей')} · с ${venueDate(seatedAt, current.timezone).split(', ').pop()} · ${tableStateLabel(table.state)}`
-      : table.state === 'RECONCILE' ? 'Посадка не отмечена.' : tableStateLabel(table.state)
+      : table.state === 'RECONCILE' && !freshQr ? 'Требует сверки · посадка не отмечена' : tableStateLabel(table.state)
+    badge.hidden = Boolean(freshQr && access.permissions.includes('SEATING_OPERATE'))
+    if (freshQr && !badge.hidden) badge.textContent = qrOrderLabel
     append(card, heading, badge)
     const qr = current.unseatedWork?.filter(work => work.tableId === table.id) ?? []
     const requestedOrder = parsePositiveInt(query.get('focusOrder'))
@@ -1259,15 +1270,20 @@ export function renderVenueHall(options: Options) {
     if (table.seating && !visit) card.append(el('p', { text: 'Посещение не загружено. Обновите стол перед расчётом.' }))
     if (table.reason && !qr.length) card.append(el('p', { text: table.reason }))
     if (qr.length && !table.seating) {
-
       const session = qr[0].sessionId
-      if (table.active && canSeat && singleQr(current, table, session)) {
-        const confirm = el('a', { className: 'service-link', text: 'Гости за столом' })
+      if (conflict) {
+        card.append(el('p', { text: 'На главной был указан другой заказ. Вернитесь на главную и обновите данные перед посадкой.' }))
+      } else if (table.active && canSeat && singleQr(current, table, session)) {
+        const confirm = el('a', { className: freshQr ? 'button' : 'button-secondary', text: 'Подтвердить посадку' })
         confirm.href = `${hallWorkspaceHref(query, venueId, 'seat', table.id)}&fromTable=1&qrSession=${session}`
-        heading.append(confirm)
+        const prompt = el('section', { className: 'service-seat-prompt' })
+        if (freshQr) prompt.append(el('strong', { text: 'Получен заказ по QR-коду' }))
+        append(prompt, el('p', { text: freshQr ? 'Если гости уже за столом, отметьте их количество.'
+          : 'Проверьте, что это та же компания. Прежний заказ можно завершить без посадки.' }), confirm)
+        card.append(prompt)
       } else if (!qr.some(work => work.active)) {
         card.append(el('p', { className: 'muted', text: 'Вход по QR завершён. Проверьте оставшийся заказ без новой посадки.' }))
-      } else if (qr.length > 1) {
+      } else if (qr.length > 1 || qr[0].activeOrderIds.length > 1) {
         card.append(el('p', { text: 'За столом несколько обслуживаний. Проверьте заказы по отдельности перед посадкой.' }))
       }
     } else if (!table.seating && table.state === 'RECONCILE') {
@@ -1326,6 +1342,12 @@ export function renderVenueHall(options: Options) {
     if (draft.conflict && table.seating) more.open = true
     content.append(card, more)
     if (serviceMessage) status.scrollIntoView({ block: 'nearest' })
+  }
+
+  function qrConflict(current: HallState, table: HallTable) {
+    const eventOrder = parsePositiveInt(query.get('checkOrder'))
+    return Boolean(eventOrder && !table.seating && table.state === 'RECONCILE' &&
+      !current.unseatedWork?.some(work => work.tableId === table.id && work.activeOrderIds.includes(eventOrder)))
   }
 
   function singleQr(current: HallState, table: HallTable, session?: number | null) {
@@ -1464,7 +1486,7 @@ export function renderVenueHall(options: Options) {
     const canSeat = access.permissions.includes('SEATING_OPERATE')
     const calls = (visit ?? work)?.activeCallIds ?? []
     const billCalls = (visit ?? work)?.billCallIds ?? []
-    const blocked = calls.some(id => !activeOrderId || !billCalls.includes(id))
+    const blocking = calls.find(id => !activeOrderId || !billCalls.includes(id))
     const summary = el('section', { className: 'venue-work-order-summary' })
     const legacy = el('a', { className: 'button-secondary', text: 'К расчёту' })
     const url = orderId ? orderHref(orderId, visit, table) : ''
@@ -1499,25 +1521,34 @@ export function renderVenueHall(options: Options) {
       }
     }
     if (session && userId != null && canSeat) {
-      const single = !work || current.unseatedWork?.filter(it => it.tableId === table.id).length === 1 && !table.seating
+      const otherWork = current.unseatedWork?.some(it => it.tableId === table.id && it !== work)
+      const single = !otherWork && (!work || (!table.seating && work.activeOrderIds.length <= 1 &&
+        (work.activeOrderIds.length === 0 || work.activeOrderIds[0] === orderId)))
       cleanups.push(renderVenueVisitBills(card, { backendUrl, venueId, userId, visitId: visit?.id ?? null,
         tableSessionId: session, orderId, activeOrderId, tableId: table.id, tableNumber: table.number,
+        closedOrderIds: work?.closedOrderIds ?? (visit?.latestClosedOrderId ? [visit.latestClosedOrderId] : []),
+        hallContext: orderContext(visit, table).toString(),
         canReadAccounting: ['OWNER', 'MANAGER', 'STAFF'].includes(access.role) && canRead,
         setSeparateCheckout: separate => { legacy.hidden = separate },
-        showOrder: display, blocked, canFinish: Boolean(single && (!activeOrderId || canUpdate)),
+        showOrder: display,
+        blockingCall: blocking == null ? undefined : { id: blocking, href: callHref(blocking, table, visit) },
+        canFinish: Boolean(single && (!activeOrderId || canUpdate)),
         finish: (order, recorded) => depart(table, session, order, recorded),
         current: () => currentActor() && !finishing && !busy && !draft.attempt,
         addHref: visit && canUpdate ? tabId => composerHref(visit, table, tabId) : null }))
     }
+  }
+  function callHref(id: number, table?: HallTable, visit?: OperationalVisit) {
+    const context = orderContext(visit, table)
+    if (!table && visit?.seating) context.set('hallTableId', String(visit.seating.tableId))
+    return `#/calls?callId=${id}&callVenue=${venueId}&${context}`
   }
   function appendCalls(container: HTMLElement, ids: number[], table?: HallTable, visit?: OperationalVisit) {
     if (!access.permissions.includes('ORDER_QUEUE_VIEW')) return
     for (const id of ids) {
       const link = el('a', { className: 'button-secondary', text: `Открыть вызов №${id}` })
       const target = () => {
-        const context = orderContext(visit, table)
-        if (!table && visit?.seating) context.set('hallTableId', String(visit.seating.tableId))
-        link.href = `#/calls?callId=${id}&callVenue=${venueId}&${context}`
+        link.href = callHref(id, table, visit)
       }
       target()
       link.addEventListener('click', target)
@@ -1854,9 +1885,10 @@ export function renderVenueHall(options: Options) {
   }
   function tableCard(table: HallTable, compact = false) {
     if (!state || !begin('operation', table.id, table.seating ? `${table.seating.id}:${table.seating.revision}` : 'empty')) return
-    form.append(el('h3', { text: `Стол №${table.number} · ${tableStateLabel(table.state)}` }))
+    const freshQr = !qrConflict(state, table) && currentQrOrder(state, table)
+    form.append(el('h3', { text: `Стол №${table.number} · ${freshQr ? qrOrderLabel : tableStateLabel(table.state)}` }))
     if (!compact) form.append(button('К списку столов', () => cancelWorkForm(table)))
-    if (table.reason) form.append(el('p', { text: table.reason }))
+    if (table.reason && !freshQr) form.append(el('p', { text: table.reason }))
     if (access.permissions.includes('BOOKING_MANUAL_CREATE')) {
       form.append(button('Добавить бронь этого стола', () => revealWorkForm(() => bookingForm(table))))
     }
