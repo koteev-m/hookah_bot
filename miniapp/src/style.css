@@ -4468,10 +4468,6 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 .venue-work-table-actions { margin-block: 1rem; }
 .venue-staff-products article { padding-block: .7rem; }
 .venue-staff-products article + article { border-top: 1px solid var(--app-border); }
-.venue-staff-products article > button { margin-top: .4rem; min-height: 44px; }
-.venue-staff-basket { padding-block: .8rem; }
-.venue-staff-basket li { margin-block: .35rem; }
-.venue-staff-basket li > span { display: block; }
 @media (max-width: 540px) {
   .venue-home-table-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .venue-home-table { min-width: 0; overflow-wrap: anywhere; }

@@ -1219,7 +1219,7 @@ test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and 
     await taskAction(page, 'Обновить события')
     await expect.poll(api.requests).toBe(before + 1)
     await selected.getByRole('button', { name: 'Принять', exact: true }).click()
-    await expect(selected.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+    await expect(selected.getByRole('button', { name: 'Выдать', exact: true })).toBeVisible()
     await expect(card.locator('[data-batch-id="23"]').getByRole('button', { name: 'Принять', exact: true })).toBeVisible()
   } finally { api.hold(null); release() }
   await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 1')
@@ -1244,7 +1244,7 @@ test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and 
   await laterRow.getByRole('button', { name: 'Отклонить', exact: true }).click()
   await laterRow.getByRole('button', { name: 'Подтвердить отказ' }).click()
   await expect(laterRow).toContainText('Отклонено')
-  await expect(selected.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+  await expect(selected.getByRole('button', { name: 'Выдать', exact: true })).toBeVisible()
   await expect(card.locator('[data-batch-id="24"]').getByRole('button', { name: 'Принять', exact: true })).toBeVisible()
   expect(sent).toEqual([
     { batchId: 22, expectedTabId: 32, expectedStatus: 'new', nextStatus: 'accepted' },
@@ -1370,7 +1370,7 @@ test('HT-SPLIT-BILLS-001 accepted before opening home stays current through hall
   await expect(row).toContainText('Заказ по QR · посадка не отмечена')
   await row.getByRole('link', { name: 'Открыть стол' }).click()
   await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(1)
-  await expect(card.getByRole('button', { name: 'Выдать позиции' })).toHaveCount(2)
+  await expect(card.getByRole('button', { name: 'Выдать', exact: true })).toHaveCount(2)
   await expect(card.getByText(/Требует сверки/)).toBeHidden()
   await expect(card.getByRole('button', { name: /^Принять/ })).toHaveCount(0)
   await expect(card.locator('[data-visit-bill="31"]')).toContainText('Для расчёта выдайте позиции')
@@ -1378,7 +1378,7 @@ test('HT-SPLIT-BILLS-001 accepted before opening home stays current through hall
   await card.getByRole('link', { name: /Первая отправка.*Чай/ }).click()
   const batch = page.locator('[data-batch-id="21"]')
   await expect(batch).toHaveClass(/order-send-highlight/)
-  await expect(batch.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+  await expect(batch.getByRole('button', { name: 'Выдать', exact: true })).toBeVisible()
   await expect(batch.getByRole('button', { name: /^Принять/ })).toHaveCount(0)
   // A genuinely different order must still require reconciliation, even after acceptance.
   api.set({ ...snapshot, attention: [{ ...homeSnapshot.attention[0], orderId: 11, tableNumber: 100 }] })
@@ -1388,7 +1388,7 @@ test('HT-SPLIT-BILLS-001 accepted before opening home stays current through hall
   const verifyConflict = async () => {
     await expect(card).toContainText('На главной был указан другой заказ')
     await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
-    await expect(card.getByRole('button', { name: 'Выдать позиции' })).toHaveCount(2)
+    await expect(card.getByRole('button', { name: 'Выдать', exact: true })).toHaveCount(2)
   }
   await verifyConflict()
   await card.getByRole('link', { name: 'Подробности заказа' }).click()
@@ -1441,7 +1441,7 @@ for (const late of ['hall', 'order'] as const) test(
       await expect(card).toContainText('2 гостя · с 19:03')
       await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
       await expect(card.getByText(/Требует сверки/)).toBeHidden()
-      await expect(original.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+      await expect(original.getByRole('button', { name: 'Выдать', exact: true })).toBeVisible()
       await expect(added.getByRole('button', { name: 'Принять', exact: true })).toBeVisible()
       await expect(card.getByRole('button', { name: 'Принять', exact: true })).toHaveCount(1)
     }
@@ -2916,7 +2916,17 @@ for (const startsWithBooking of [false, true]) test(
   await page.getByLabel('Вариант: Чай', { exact: true }).selectOption('8')
   await page.getByLabel('Пожелание: Чай', { exact: true }).fill('Без сахара')
   await page.getByRole('button', { name: 'Добавить: Чай', exact: true }).click()
-  await page.getByRole('button', { name: 'Отправить заказ', exact: true }).click()
+  await page.getByLabel('Найти в меню').fill('Чизкейк')
+  await expect(page.getByText('Стоп-лист', { exact: true })).toBeVisible()
+  await page.getByLabel('Найти в меню').fill('Ассам')
+  await expect(page.getByLabel('Вариант: Чай', { exact: true })).toHaveValue('8')
+  const note = page.getByLabel('Пожелание: Чай', { exact: true })
+  await expect(note).toHaveValue('Без сахара')
+  await note.fill('С мятой')
+  await expect(page.getByRole('button', { name: 'Добавить: Чай', exact: true })).toBeVisible()
+  await note.fill('Без сахара')
+  await expect(page.getByRole('button', { name: 'Увеличить количество: Чай · Большой чайник · Без сахара', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Добавить в заказ · 460 ₽', exact: true }).click()
   await expect(table.getByRole('heading', { name: 'Заказ №45' })).toBeVisible()
   await snapshot('03-Стол')
   await table.getByRole('link', { name: 'Добавить позиции' }).click()
@@ -2929,7 +2939,7 @@ for (const startsWithBooking of [false, true]) test(
   await page.getByRole('link', { name: 'К столу', exact: true }).click()
   await table.getByRole('link', { name: 'Добавить позиции' }).click()
   await expect(page.locator('.venue-staff-basket')).toContainText('Чай × 1')
-  const send = page.getByRole('button', { name: 'Отправить дозаказ', exact: true })
+  const send = page.getByRole('button', { name: 'Добавить в заказ · 450 ₽', exact: true })
   await send.scrollIntoViewIfNeeded()
   await expect(send).toBeInViewport()
   await snapshot('04-Дозаказ')
@@ -2947,7 +2957,7 @@ for (const startsWithBooking of [false, true]) test(
   hall.visits![0].id = 43
   await composer.click()
   await expect(page.getByText('Рабочий заказ недоступен для этого посещения.', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Отправить дозаказ' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^Добавить в заказ/ })).toHaveCount(0)
   expect(submissions).toHaveLength(2)
   hall.visits![0] = originalVisit
   hall.tables[1].seating = originalSeating
@@ -2956,9 +2966,9 @@ for (const startsWithBooking of [false, true]) test(
   await page.getByRole('button', { name: 'Напитки', exact: true }).click()
   await page.getByRole('button', { name: 'Добавить: Чай', exact: true }).click()
   unavailable = true
-  await page.getByRole('button', { name: 'Отправить дозаказ' }).click()
+  await page.getByRole('button', { name: /^Добавить в заказ/ }).click()
   await expect(page.getByRole('button', { name: 'Обновить меню' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Отправить дозаказ' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: /^Добавить в заказ/ })).toBeDisabled()
   await expect(page.locator('.venue-staff-basket')).toContainText('Чай × 1')
   await page.getByRole('link', { name: 'К столу', exact: true }).click()
   expect(submissions).toHaveLength(2)

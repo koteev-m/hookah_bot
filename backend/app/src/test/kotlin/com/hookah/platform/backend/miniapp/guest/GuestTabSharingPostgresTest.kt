@@ -119,7 +119,8 @@ class GuestTabSharingPostgresTest {
                                 setBody(body)
                             }
                         }
-                    return response.bodyAsText().also { assertEquals(expected, response.status, "$path: $it") }
+                    assertEquals(expected, response.status, path.substringBefore('?'))
+                    return response.bodyAsText()
                 }
 
                 val scan = "table/resolve?tableToken=sharing-qr&resolveMode=create"
@@ -300,25 +301,116 @@ class GuestTabSharingPostgresTest {
                 assertEquals(shared.id, Json.decodeFromString<GuestTabResponse>(opened).tab.id)
                 val untouched = Json.decodeFromString<ActiveOrderResponse>(request(exact + next.id)).order
                 assertEquals(100L, untouched?.finalPayableTotalMinor)
-                val invite =
-                    Json.decodeFromString<CreateTabInviteResponse>(
-                        request(
-                            "tabs/${shared.id}/invite",
-                            Json.encodeToString(CreateTabInviteRequest(session, expectedVisitGeneration = "0")),
-                        ),
-                    )
-                val join = JoinTabRequest(session, invite.token, expectedVisitGeneration = "0")
-                val target =
-                    Json.decodeFromString<GuestTabInviteTarget>(
-                        request("tabs/join-target", Json.encodeToString(join), other),
-                    )
-                request(
-                    "tabs/join",
-                    Json.encodeToString(
-                        join.copy(consent = true, inviteId = target.inviteId, expectedTabId = shared.id),
-                    ),
-                    other,
-                )
+
+                suspend fun verifySeparateVisits(invite: JoinTabRequest) {
+                    val neighbor = 1005L
+                    ds.connection.use { c ->
+                        c.write("INSERT INTO users(telegram_user_id) VALUES (?)", neighbor)
+                        c.write(
+                            "UPDATE table_tokens SET token='other-qr' WHERE table_id=? AND is_active",
+                            tables.last(),
+                        )
+                    }
+
+                    suspend fun scanNeighbor(): Long =
+                        Json.decodeFromString<TableResolveResponse>(
+                            request("table/resolve?tableToken=other-qr&resolveMode=create", actor = neighbor),
+                        ).tableSessionId
+
+                    suspend fun rejectAt(
+                        otherSession: Long,
+                        invitation: JoinTabRequest,
+                    ) {
+                        val body = Json.encodeToString(invitation.copy(tableSessionId = otherSession))
+                        for (route in listOf("tabs/join-target", "tabs/join")) {
+                            request(route, body, neighbor, HttpStatusCode.NotFound)
+                        }
+                    }
+
+                    val firstVisit = scanNeighbor()
+                    rejectAt(firstVisit, invite)
+                    val group =
+                        Json.decodeFromString<GuestTabResponse>(
+                            request(
+                                "tabs/shared",
+                                Json.encodeToString(CreateSharedTabRequest(firstVisit, "0")),
+                                neighbor,
+                            ),
+                        ).tab
+                    val ownInvite =
+                        Json.decodeFromString<CreateTabInviteResponse>(
+                            request(
+                                "tabs/${group.id}/invite",
+                                Json.encodeToString(CreateTabInviteRequest(firstVisit, expectedVisitGeneration = "0")),
+                                neighbor,
+                            ),
+                        )
+                    val old = JoinTabRequest(firstVisit, ownInvite.token, expectedVisitGeneration = "0")
+                    val prior =
+                        Json.decodeFromString<GuestTabInviteTarget>(
+                            request("tabs/join-target", Json.encodeToString(old), neighbor),
+                        )
+                    ds.connection.use { c ->
+                        c.write("UPDATE table_sessions SET status='CLOSED', ended_at=now() WHERE id=?", firstVisit)
+                    }
+                    val newVisit = scanNeighbor()
+                    assertNotEquals(firstVisit, newVisit)
+                    rejectAt(newVisit, old.copy(consent = true, inviteId = prior.inviteId, expectedTabId = group.id))
+                }
+
+                suspend fun verifyInvitation() {
+                    val invite =
+                        Json.decodeFromString<CreateTabInviteResponse>(
+                            request(
+                                "tabs/${shared.id}/invite",
+                                Json.encodeToString(CreateTabInviteRequest(session, expectedVisitGeneration = "0")),
+                            ),
+                        )
+                    val join = JoinTabRequest(session, invite.token, expectedVisitGeneration = "0")
+                    val target =
+                        Json.decodeFromString<GuestTabInviteTarget>(
+                            request("tabs/join-target", Json.encodeToString(join), other),
+                        )
+                    val accepted = join.copy(consent = true, inviteId = target.inviteId, expectedTabId = shared.id)
+                    verifySeparateVisits(accepted)
+                    val consent = Json.encodeToString(accepted)
+                    val before = Json.decodeFromString<GuestTabsResponse>(request(tabs, actor = other)).tabs
+                    val wrongTarget = join.copy(consent = true, inviteId = target.inviteId, expectedTabId = next.id)
+                    request("tabs/join", Json.encodeToString(wrongTarget), other, HttpStatusCode.NotFound)
+                    assertEquals(before, Json.decodeFromString<GuestTabsResponse>(request(tabs, actor = other)).tabs)
+                    coroutineScope {
+                        val simultaneous = List(2) { async { request("tabs/join", consent, other) } }
+                        simultaneous.forEach { it.await() }
+                    }
+                    repeat(2) {
+                        request("tabs/join", consent, other)
+                        val available = Json.decodeFromString<GuestTabsResponse>(request(tabs, actor = other)).tabs
+                        assertEquals(
+                            before.map { it.id }.sorted(),
+                            available.filterNot { it.id == shared.id }.map { it.id }.sorted(),
+                        )
+                        assertEquals(2, available.single { it.id == shared.id }.memberCount)
+                        val visible = request(exact + shared.id, actor = other)
+                        val group = assertNotNull(Json.decodeFromString<ActiveOrderResponse>(visible).order)
+                        assertEquals(280L, group.finalPayableTotalMinor)
+                        assertEquals(setOf(first.batchId, staffBatch), group.batches.map { it.batchId }.toSet())
+                        request(exact + next.id, actor = other, expected = forbidden)
+                        request(exact + foreign, expected = forbidden)
+                        val own = request(exact + next.id)
+                        assertEquals(untouched, Json.decodeFromString<ActiveOrderResponse>(own).order)
+                    }
+                    ds.connection.use { c ->
+                        c.write(
+                            "UPDATE tab_invite SET expires_at=now() - interval '1 hour' WHERE id=?",
+                            target.inviteId.toLong(),
+                        )
+                    }
+                    request("tabs/join-target", Json.encodeToString(join), other, HttpStatusCode.NotFound)
+                    request("tabs/join", consent, other, HttpStatusCode.NotFound)
+                    request(exact + shared.id, actor = other)
+                }
+
+                verifyInvitation()
                 confirm(beforeJoin, conflict)
                 request(
                     "tabs/share-preview",

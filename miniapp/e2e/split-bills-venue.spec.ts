@@ -8,9 +8,9 @@ import type { VenueVisitTabDto } from '../src/shared/api/venueDtos'
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 
 for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'unresolved call', 'two bills', 'one ready', 'late batch', 'lost payment',
-  'lost release', 'moved', 'same names', 'staff first', 'split cash card', 'split cash transfer', 'split card transfer',
-  'split three', 'split partial', 'split retry', 'split invalid', 'split edited elsewhere', 'split late order',
-  'prior balance', 'late balance', 'other visit', 'staff catalog phone', 'staff catalog wide', 'staff catalog late tabs', 'other partially paid', 'card beside empty bill'] as const) test(
+  'lost release', 'moved', 'same names', 'staff first', 'staff draft before QR', 'split cash card', 'split cash transfer', 'split card transfer',
+  'split three', 'split previous', 'split partial', 'split retry', 'split invalid', 'split edited elsewhere', 'split late order',
+  'prior balance', 'late balance', 'other visit', 'staff catalog phone', 'staff catalog 360', 'staff catalog narrow', 'staff catalog wide', 'staff catalog late tabs', 'other partially paid', 'card beside empty bill'] as const) test(
   scenario === 'accounts' ? 'opens visit bills, creates an anonymous bill and settles only the selected bill'
     : `HT-SPLIT-BILLS-001 table checkout · ${scenario}`, async ({ page }, info) => {
   const tabs: VenueVisitTabDto[] = [
@@ -43,7 +43,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   ]
   let orderTableId: number | null = 12
   const sameNames = scenario === 'same names'
-  const staff = scenario === 'staff first'
+  const staff = scenario === 'staff first' || scenario === 'staff draft before QR'
   const oneReady = scenario === 'one ready'
   const catalog = scenario.startsWith('staff catalog')
   const otherPartial = scenario === 'other partially paid'
@@ -64,7 +64,9 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   }
   if (catalog) {
     tabs.push({ tabId: 32, type: 'ANONYMOUS', label: 'Анна', status: 'ACTIVE', canAddItems: true })
-    await page.setViewportSize(scenario.endsWith('wide') ? { width: 780, height: 910 } : { width: 360, height: 800 })
+    if (scenario.endsWith('wide')) await page.setViewportSize({ width: 780, height: 910 })
+    if (scenario.endsWith('narrow')) await page.setViewportSize({ width: 320, height: 690 })
+    if (scenario.endsWith('360')) await page.setViewportSize({ width: 360, height: 800 })
   } else if (!legacyOrder) {
     const label = sameNames ? 'Компания' : 'Общий счёт 1'
     Object.assign(tabs[0], { type: 'SHARED', label })
@@ -73,6 +75,16 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     if (scenario.startsWith('split ')) {
       lines[0].unitPriceMinor = 100000
       batches[0].items = [item(21, 'Чай', 100000)]
+      if (scenario === 'split previous') {
+        lines[0].unitPriceMinor = 145000
+        batches[0].items = [item(21, 'Чай', 145000)]
+        tabs[0].canAddItems = false
+        settlements.push({ tabId: 31, payableMinor: 145000, paidMinor: 45000, closed: false, version: 4, lineIds: ['line:81'] })
+        payments.push(
+          { method: 'CARD', id: 'void', amountMinor: 15000, tabId: 31, recordedAt: seating.startedAt, voidReason: 'Ошибка' },
+          { method: 'CASH', id: 'paid', amountMinor: 45000, tabId: 31, recordedAt: seating.startedAt, voidReason: null }
+        )
+      }
       if (scenario === 'split retry') interruptPayment = true
       if (scenario === 'split invalid' || scenario === 'split card transfer') await page.setViewportSize({ width: 320, height: 700 })
     }
@@ -121,13 +133,14 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       lines: legacyOrder ? lines.map(line => ({ ...line, tabId: null })) : lines, payments, tabSettlements: settlements
     }, ...(prior || scenario === 'other visit' ? [previousSale()] : [])]
   })
-  await page.addInitScript(({ userId, dark }) => {
+  await page.addInitScript(({ userId, dark, desktop }) => {
     Object.assign(window, { Telegram: { WebApp: {
+      ...(desktop ? { platform: 'tdesktop' } : {}),
       initData: 'synthetic', initDataUnsafe: { user: { id: userId } }, colorScheme: dark ? 'dark' : 'light',
       themeParams: {}, ready() {}, expand() {}, BackButton: { show() {}, hide() {}, onClick() {}, offClick() {} },
       onEvent() {}, offEvent() {}
     } } })
-  }, { userId: dashboard.userId, dark: info.project.name === 'webkit' })
+  }, { userId: dashboard.userId, dark: info.project.name === 'webkit', desktop: scenario.endsWith('wide') })
   await page.route('https://telegram.org/js/telegram-web-app.js', route => route.fulfill({ body: '' }))
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
@@ -184,11 +197,12 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       return route.fulfill({ json: { tabs } })
     }
     if (pathname === '/api/venue/menu' && catalog) {
-      const names = ['Чай', 'Кофе', 'Холодные напитки', 'Десерты', 'Закуски']
+      const names = ['Чай', 'Кофе', 'Напитки', 'Десерты', 'Закуски']
+      const drinks = ['Морс', 'Чай', 'Лимонад', 'Вода', 'Зелёный чай', 'Эспрессо', 'Какао', 'Матча', 'Сок', 'Капучино', 'Латте', 'Американо', 'Эрл Грей', 'Масала']
       return route.fulfill({ json: { categories: names.map((name, i) => ({
         id: i + 1, name, items: Array.from({ length: 20 }, (_, n) => ({
-          id: 101 + i * 20 + n, name: i === 0 && n === 0 ? 'Ассам' : i === 2 && n === 0 ? 'Морс' : `${name} №${n + 1}`,
-          priceMinor: 20000, currency: 'RUB', isAvailable: true, options: []
+          id: 101 + i * 20 + n, name: i === 0 && n === 0 ? 'Ассам' : i === 2 && drinks[n] ? drinks[n] : `${name} №${n + 1}`,
+          priceMinor: i === 2 && n === 1 ? 45000 : 20000, currency: 'RUB', isAvailable: true, options: []
         }))
       })) } })
     }
@@ -284,7 +298,24 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     await page.getByRole('link', { name: 'Принять заказ' }).click()
     await expect(page.getByText('Счёт «Стол» откроется при отправке.')).toBeVisible()
     await page.getByRole('button', { name: 'Добавить: Чай', exact: true }).click()
-    await page.getByRole('button', { name: 'Отправить заказ', exact: true }).click()
+    const send = page.getByRole('button', { name: 'Добавить в заказ · 450 ₽', exact: true })
+    await expect(send).toBeEnabled()
+    if (scenario === 'staff draft before QR') {
+      await page.reload()
+      await expect(page.getByText('Счёт «Стол» откроется при отправке.')).toBeVisible()
+      await expect(send).toBeEnabled()
+      tabs.push({ tabId: 31, type: 'PERSONAL', label: 'Личный счёт 1', status: 'ACTIVE', canAddItems: true })
+      await page.reload()
+      const select = page.getByLabel('Счёт для отправки')
+      await expect(select).toHaveValue('')
+      await expect(send).toBeDisabled()
+      await select.selectOption('31')
+      await expect(page.locator('.venue-staff-basket')).toContainText('Личный счёт 1')
+      await expect(send).toBeEnabled()
+      expect(submissions).toEqual([])
+      return
+    }
+    await send.click()
   }
   const bills = page.getByRole('region', { name: 'Счета посещения' })
   const personal = bills.getByRole('article', { name: 'Личный счёт 1' })
@@ -297,7 +328,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     const add = page.getByRole('link', { name: 'Добавить позиции', exact: true })
     const item = (name: string) => page.getByRole('button', { name, exact: true })
     const basket = page.locator('.venue-staff-basket')
-    const send = item('Отправить дозаказ')
+    const send = basket.locator('button.button')
     const search = page.getByLabel('Найти в меню')
     const products = page.locator('.venue-staff-products article')
     if (scenario === 'staff catalog late tabs') {
@@ -343,7 +374,9 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     await expect(basket).toContainText('Ассам × 1')
     await expect(select).toHaveValue('')
     await expect(send).toBeDisabled()
+    await item('Состав · 1').click()
     await item('Убрать').click()
+    await expect(basket).toBeHidden()
     await select.selectOption('32')
     const recover = scenario.endsWith('wide')
     if (recover) {
@@ -357,29 +390,95 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     await expect(select).toHaveCount(0)
     await expect(item('Всё меню')).toBeVisible()
     await expect(products).toHaveCount(0)
-    await screenshot(scenario.endsWith('wide') ? 'sections-wide' : 'sections-phone')
+    const size = scenario.replaceAll(' ', '-')
+    await screenshot(size + '-sections')
+    await item('Напитки').click()
+    await screenshot(size + '-before')
+    await item('Добавить: Чай').click()
+    await expect(item('Добавить: Чай')).toHaveCount(0)
+    await expect(item('Увеличить количество: Чай')).toBeVisible()
+    await expect(send).toHaveText('Добавить в заказ · 450 ₽')
+    await expect(send).toBeInViewport()
+    await expect(page.getByRole('button', { name: /^К отправке/ })).toHaveCount(0)
+    await expect(page.locator('.venue-staff-basket .button')).toHaveCount(1)
+    await screenshot(size + '-after')
+    await item('Уменьшить количество: Чай').click()
+    await expect(basket).toBeHidden()
+    await item('К разделам меню').click()
     await item('Всё меню').click()
     await expect(products).toHaveCount(100)
+    const middle = products.nth(49)
+    await middle.evaluate(row => row.scrollIntoView({ block: 'center' }))
+    const y = await page.evaluate(() => scrollY)
+    expect(y).toBeGreaterThan(500)
+    await middle.getByRole('button', { name: /^Добавить:/ }).click()
+    await expect(send).toBeInViewport()
+    await expect(send).toHaveText('Добавить в заказ · 200 ₽')
+    await middle.getByRole('button', { name: /^Увеличить/ }).click()
+    await expect(send).toHaveText('Добавить в заказ · 400 ₽')
+    expect(Math.abs(await page.evaluate(() => scrollY) - y)).toBeLessThan(3)
+    await screenshot(size + '-long')
+    if (recover) {
+      await page.setViewportSize({ width: 844, height: 390 })
+      await middle.evaluate(row => row.scrollIntoView({ block: 'center' }))
+      await expect(send).toBeInViewport({ ratio: .99 })
+      await item('Состав · 2').click()
+      await expect(send).toBeInViewport({ ratio: .99 })
+      await screenshot(size + '-landscape')
+      await item('Состав · 2').click()
+      await page.setViewportSize({ width: 780, height: 910 })
+    }
+    await middle.getByRole('button', { name: /^Уменьшить/ }).click()
+    await middle.getByRole('button', { name: /^Уменьшить/ }).click()
+    await expect(basket).toBeHidden()
     await item('К разделам меню').click()
     await item('Чай').click()
     await expect(products).toHaveCount(20)
     await item('Добавить: Ассам').click()
+    await expect(item('Добавить: Ассам')).toHaveCount(0)
+    await expect(item('Увеличить количество: Ассам')).toBeVisible()
+    await expect(send).toBeInViewport()
     await search.fill('морс')
+    if (scenario.endsWith('narrow')) {
+      await page.evaluate(() => {
+        document.documentElement.style.setProperty('--tg-content-safe-area-inset-bottom', '26px')
+        Object.defineProperty(visualViewport!, 'height', { configurable: true, value: innerHeight - 240 })
+        visualViewport!.dispatchEvent(new Event('resize'))
+      })
+      await expect(basket).toHaveCSS('position', 'static')
+      await expect(search).toBeInViewport()
+      await search.blur()
+      await page.evaluate(() => {
+        Reflect.deleteProperty(visualViewport!, 'height')
+        visualViewport!.dispatchEvent(new Event('resize'))
+      })
+      await expect(basket).toHaveCSS('position', 'sticky')
+      expect(await send.evaluate(button => innerHeight - button.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(26)
+    }
     await expect(products).toHaveCount(1)
     await item('Добавить: Морс').click()
     await expect(basket).toContainText('Морс × 1')
     await expect(basket).toContainText('Ассам × 1')
     await expect(basket).toContainText('Стол №104 · Личный счёт 1')
-    await expect(basket).toContainText(/400,00\s*₽/)
+    await expect(send).toHaveText('Добавить в заказ · 400 ₽')
+    await expect(search).toHaveValue('морс')
+    await expect(products).toHaveCount(1)
     await item('К разделам меню').click()
     await item('Десерты').click()
-    await item('К отправке · 2').click()
+    await item('Состав · 2').click()
+    await basket.getByRole('button', { name: 'Увеличить количество: Ассам' }).click()
+    await expect(send).toHaveText('Добавить в заказ · 600 ₽')
+    await basket.getByRole('button', { name: 'Уменьшить количество: Ассам' }).click()
+    await expect(send).toHaveText('Добавить в заказ · 400 ₽')
+    expect(submissions).toHaveLength(0)
     await expect(send).toBeInViewport()
-    await screenshot(recover ? 'review-wide' : 'review-phone')
+    await screenshot(size + '-review')
     await page.reload()
     await expect(basket).toContainText('Личный счёт 1')
     await expect(basket).toContainText('Морс × 1')
-    await send.click()
+    await expect(send).toBeEnabled()
+    if (recover) await send.evaluate((button: HTMLButtonElement) => { button.click(); button.click() })
+    else await send.click()
     if (recover) {
       await expect(item('Проверить отправку')).toBeEnabled()
       await page.getByRole('link', { name: 'К столу' }).click()
@@ -431,7 +530,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       await expect(calculate).toHaveCount(0)
       expect(commands).toEqual([])
       if (scenario === 'departure') await screenshot('issue')
-      await batch.getByRole('button', { name: 'Выдать позиции' }).click()
+      await batch.getByRole('button', { name: 'Выдать', exact: true }).click()
       await expect(batch).toContainText('Выдано')
       await expect(calculate).toBeInViewport({ ratio: 0.98 })
       expect(actions).toEqual([
@@ -484,6 +583,8 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       expect(commands).toEqual([])
       await bills.getByRole('button', { name: 'Записать оплату' }).click()
       await expect(shared).toContainText(total)
+      await expect(bills).toContainText(sameNames ? 'Оплата записана · 1 200 ₽ · №32 · Компания'
+        : 'Оплата записана · 450 ₽ · Анна · без Telegram')
       expect(payments.filter(p => p.tabId === 32)).toMatchObject([{ tabId: 32, method: 'CARD', amountMinor: sameNames ? 120000 : 45000 }])
       expect(payments.filter(p => p.tabId === 31)).toHaveLength(otherPartial ? 1 : 0)
       expect(releaseAttempts).toBe(0)
@@ -659,6 +760,16 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
           : scenario === 'split three' ? { CASH: 50000, CARD: 30000, TRANSFER: 20000 }
             : { CASH: 50000, CARD: partial ? 25000 : 50000 }
       const parts = Object.entries(expected).map(([method, amountMinor]) => ({ method, amountMinor }))
+      if (scenario === 'split previous') {
+        const amounts = page.locator('.receipt-amounts')
+        await expect(amounts.locator('dt')).toHaveText(['Оплачено сейчас', 'Оплачено ранее по этому счёту', 'Всего оплачено по счёту', 'Остаток'])
+        await expect(amounts.locator('dd')).toHaveText(['1 000 ₽', '450 ₽', '1 450 ₽', '0 ₽'])
+        expect(commands).toMatchObject([{ action: 'PAY_SPLIT', tabId: 31, expectedTabVersion: 4, paymentComponents: parts }])
+        expect(payments.slice(2)).toMatchObject(parts)
+        expect(releaseAttempts).toBe(1)
+        expect(closes).toHaveLength(1)
+        return
+      }
       expect(commands[1]).toMatchObject({ action: 'PAY_SPLIT', tabId: 31, expectedTabVersion: 1 })
       expect(commands[1].paymentComponents).toEqual(parts)
       expect(commands[1].paymentMethod).toBeUndefined()
@@ -733,7 +844,16 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     await expect(page.getByRole('heading', { name: 'Обслуживание завершено' })).toBeVisible()
     await expect(page.locator('.table-receipt')).toContainText('Свободен сейчас')
     await expect(page.getByRole('link', { name: 'История обслуживания' })).toHaveAttribute('href', /orders\/71/)
-    if (scenario === 'departure') await screenshot('done')
+    if (emptyNeighbour) {
+      await expect(page.locator('.receipt-tab')).toHaveText('Общий счёт 1')
+      await screenshot('named-tab')
+    } else await expect(page.locator('.receipt-tab')).toHaveCount(0)
+    if (scenario === 'departure') {
+      await expect(page.locator('.table-receipt')).toContainText('Оплата записана · 1 200 ₽')
+      await expect(page.locator('.receipt-amounts')).toHaveCount(0)
+      await screenshot('done')
+    }
+    if (scenario === 'stay') await expect(page.locator('.receipt-facts')).not.toContainText(/Оплат[аы]|Оплачено/)
     if (scenario === 'lost release' || staff) {
       await expect(page).not.toHaveURL(/confirmedSeat=|savedOrderId=|workVisitId=/)
       await page.reload()
@@ -853,9 +973,9 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await anonymous.getByRole('link', { name: 'Добавить на этот счёт' }).click()
   await page.getByRole('button', { name: 'Добавить: Чай', exact: true }).click()
   await expect(page.getByText('Счёт: Анна · без Telegram')).toBeVisible()
-  await page.getByRole('button', { name: 'Отправить дозаказ' }).scrollIntoViewIfNeeded()
+  await page.getByRole('button', { name: /^Добавить в заказ/ }).scrollIntoViewIfNeeded()
   await screenshot('send')
-  await page.getByRole('button', { name: 'Отправить дозаказ' }).click()
+  await page.getByRole('button', { name: /^Добавить в заказ/ }).click()
   await expect(page.getByRole('button', { name: 'Проверить отправку' })).toBeEnabled()
   // Simulate a reload after upgrading from #353 with its pending command and retained draft array.
   await page.evaluate(key => {
@@ -873,9 +993,9 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await page.getByRole('link', { name: 'Добавить позиции', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Добавить: Чай', exact: true })).toBeVisible()
   await expect(page.locator('.venue-staff-basket')).toBeHidden()
-  await expect(page.getByRole('button', { name: 'Отправить дозаказ' })).toBeDisabled()
+  await expect(page.locator('.venue-staff-basket button.button')).toBeDisabled()
   await page.getByRole('link', { name: 'К столу', exact: true }).click()
-  await manual.getByRole('button', { name: 'Выдать позиции' }).click()
+  await manual.getByRole('button', { name: 'Выдать', exact: true }).click()
   await expect(manual).toContainText('Выдано')
   await page.getByText('Обработанные позиции', { exact: true }).click()
   await expect(page.locator('.venue-work-order-summary').getByRole('link', { name: /^Первая отправка ·.*Анна · без Telegram/ })).toHaveAttribute('href', /#\/orders\/71\?.*batchId=85$/)

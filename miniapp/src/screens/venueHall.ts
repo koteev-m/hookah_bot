@@ -10,7 +10,7 @@ import { parsePositiveInt } from '../shared/parse'
 import { tableEventKeys, hallWorkspaceBack, hallWorkspaceHref, readHallWorkspace } from './venueHallWorkspace'
 import { bookingVisitHref } from './venueBookingQueue'
 import { renderVenueStaffOrder } from './venueStaffOrder'
-import { renderVenueVisitBills } from './venueVisitBills'
+import { renderVenueVisitBills, type ServicePaymentReceipt } from './venueVisitBills'
 import { renderTableOrder } from './venueTableOrder'
 import { getTelegramContext } from '../shared/telegram'
 import type { VenueMonitor } from '../shared/venueEventMonitor'
@@ -1445,7 +1445,7 @@ export function renderVenueHall(options: Options) {
     }))
   }
 
-  async function depart(table: HallTable, session: number, order: OrderDetailDto | null, recorded?: string) {
+  async function depart(table: HallTable, session: number, order: OrderDetailDto | null, recorded?: ServicePaymentReceipt) {
     if (busy || finishing || !currentActor() || draft.attempt || !state) {
       status.textContent = 'Проверьте предыдущее действие перед освобождением стола.'
       return
@@ -1453,7 +1453,7 @@ export function renderVenueHall(options: Options) {
     const scope = state
     const seat = table.seating
     const history = order && orderHref(order.orderId, undefined, table)
-    const before = recorded ? `Оплата записана · ${recorded}. ` : ''
+    const before = recorded ? `Оплата записана · ${recorded.now}${recorded.tabLabel ? ' · ' + recorded.tabLabel : ''}. ` : ''
     const unfinished = async (message: string) => {
       if (!currentActor()) return
       serviceMessage = before + message
@@ -1516,7 +1516,17 @@ export function renderVenueHall(options: Options) {
       seat ? el('p', { text: `Посадка · ${venueDate(seat.startedAt, scope.timezone)}` }) : null,
       badge, el('h3', { text: 'Обслуживание завершено' }))
     const facts = el('div', { className: 'receipt-facts' })
-    if (recorded) facts.append(el('p', { text: `Оплата записана · ${recorded}` }))
+    if (recorded?.tabLabel) facts.append(el('strong', { className: 'receipt-tab', text: recorded.tabLabel }))
+    if (recorded?.earlier) {
+      const amounts = el('dl', { className: 'receipt-amounts' })
+      for (const [label, value] of [
+        ['Оплачено сейчас', recorded.now],
+        ['Оплачено ранее по этому счёту', recorded.earlier],
+        ['Всего оплачено по счёту', recorded.total],
+        ['Остаток', recorded.remaining]
+      ]) amounts.append(el('dt', { text: label }), el('dd', { text: value }))
+      facts.append(amounts)
+    } else if (recorded) facts.append(el('p', { text: `Оплата записана · ${recorded.now}` }))
     if (order) facts.append(el('p', { text: 'Заказ завершён' }))
     facts.append(el('p', { text: seat ? 'Гости ушли' : 'Обслуживание по QR завершено' }))
     const hallLink = el('a', { className: 'button', text: 'К залу' })

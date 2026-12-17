@@ -5,7 +5,7 @@ import { requestApi } from '../shared/api/request'
 import { seatingDeps, type HallTable, type OperationalVisit } from '../shared/api/seating'
 import type { VenueMenuCategoryDto, VenueVisitTabDto } from '../shared/api/venueDtos'
 import { append, el } from '../shared/ui/dom'
-import { formatPrice } from '../shared/ui/price'
+import { serviceMoney } from './venueTableOrder'
 
 type Line = { itemId: number; qty: number; selectedOptionId?: number; preferenceNote?: string }
 type Submission = { requestId: string; items: Line[]; tabId?: number; openTableBillForSession?: number }
@@ -37,7 +37,7 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     attempt = command
   }
   // Keep the same command across entry points, without moving an unsent draft to a different bill.
-  const saved = read<Line[] | { items: Line[]; tabId: number | null }>(draftKey)
+  const saved = read<Line[] | { items: Line[]; tabId: number | null; openTableBillForSession?: number }>(draftKey)
   const draft = attempt?.items ?? (Array.isArray(saved) ? saved : saved?.items) ?? []
   const conflictingAttempt = attempt && requestedTabId != null && requestedTabId !== attempt.tabId
   let sending = false
@@ -48,7 +48,10 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   let tabs: VenueVisitTabDto[] = []
   const previousTab = Array.isArray(saved) ? read<number>(tabKey) : saved?.tabId
   let selectedTab = directTabId ?? attempt?.tabId ?? (draft.length ? previousTab ?? null : null)
-  let mustSelect = selectedTab != null
+  const restoredWithoutTab = !attempt && draft.length > 0 && selectedTab == null
+  const savedSession = Array.isArray(saved) ? undefined : saved?.openTableBillForSession
+  let mustSelect = selectedTab != null || (restoredWithoutTab && savedSession != null &&
+    (visit.activeOrderId != null || savedSession !== visit.seating?.tableSessionId))
   const firstTableSession = () => tabsReady && !mustSelect && !tabs.length && !visit.activeOrderId
     ? visit.seating?.tableSessionId : undefined
   const writableTabs = () => tabs.filter(tab => tab.canAddItems)
@@ -64,25 +67,34 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   const products = el('div', { className: 'venue-staff-products' })
   const basket = el('section', { className: 'venue-staff-basket' })
   const lines = el('ul')
-  const totals = el('p')
-  const submitLabel = visit.activeOrderId ? 'Отправить дозаказ' : 'Отправить заказ'
-  const send = button(submitLabel, () => void submit())
+  const refreshCounts: Array<() => void> = []
+  // Only the current editor remembers unsubmitted option controls across catalog redraws.
+  const choices = new Map<number, Pick<Line, 'selectedOptionId' | 'preferenceNote'>>(
+    draft.map(line => [line.itemId, line])
+  )
+  const send = button('Добавить в заказ', () => void submit())
   send.className = 'button'
   const retryMenu = button('Обновить меню', () => void loadCatalog())
   retryMenu.hidden = true
   const target = el('div', { className: 'venue-staff-order-target' })
   const retryTabs = button('Обновить счета', () => void loadTabs())
   retryTabs.hidden = true
-  const destination = el('p', { className: 'muted' })
-  const jump = button('', () => { basket.scrollIntoView({ block: 'start' }); basket.focus({ preventScroll: true }) })
-  jump.className = 'button venue-staff-review'
-  basket.tabIndex = -1
-  append(editor, target, search, filters, append(el('div'), products, jump), basket)
-  append(basket, el('h4', { text: 'Выбранные позиции' }), destination, lines, totals)
-  append(root, heading, summary, status, retryMenu, retryTabs, editor, send)
+  const destination = el('strong')
+  const review = button('', () => {
+    lines.hidden = !lines.hidden
+    review.setAttribute('aria-expanded', String(!lines.hidden))
+  })
+  review.className = 'service-link'
+  review.setAttribute('aria-expanded', 'false')
+  lines.hidden = true
+  const hint = el('p', { className: 'muted' })
+  const tools = append(el('div', { className: 'venue-staff-tools' }), search, filters)
+  append(editor, target, tools, products)
+  append(basket, append(el('div', { className: 'venue-staff-summary' }), destination, review), lines, hint, send)
+  append(root, heading, summary, status, retryMenu, retryTabs, editor, basket)
 
   if (conflictingAttempt) {
-    editor.hidden = send.hidden = true
+    editor.hidden = basket.hidden = true
     status.textContent = 'Сначала проверьте предыдущую отправку через «Добавить позиции» в карточке стола.'
     return () => controller.abort()
   }
@@ -104,16 +116,36 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   function saveDraft() {
     // Keep the recipient and the lines in one storage entry, including an explicit missing choice.
     const tabId = selectedTab ?? (mustSelect || tabs.length ? -1 : null)
-    write(draftKey, draft.length ? { items: draft, tabId } : null)
+    const openTableBillForSession = tabId == null ? firstTableSession() ?? savedSession : undefined
+    write(draftKey, draft.length ? { items: draft, tabId, openTableBillForSession } : null)
+  }
+
+  function adjust(line: Line, delta: number) {
+    const index = draft.indexOf(line)
+    if (index < 0 || attempt || line.qty + delta > 100) return
+    line.qty += delta
+    if (line.qty <= 0) draft.splice(index, 1)
+    saveDraft()
+    paintBasket()
+  }
+
+  function quantityButtons(line: Line, label: string) {
+    const minus = button('−', () => adjust(line, -1))
+    const plus = button('+', () => adjust(line, 1))
+    minus.setAttribute('aria-label', `Уменьшить количество: ${label}`)
+    plus.setAttribute('aria-label', `Увеличить количество: ${label}`)
+    plus.disabled = line.qty >= 100
+    return append(el('div', { className: 'venue-staff-count' }), minus, el('strong', { text: String(line.qty) }), plus)
   }
 
   function paintBasket() {
+    const scroll = lines.scrollTop
     lines.replaceChildren()
     let subtotal = 0
     let currency = ''
     let known = true
     const items = categories.flatMap(category => category.items)
-    draft.forEach((line, index) => {
+    draft.forEach(line => {
       const item = items.find(entry => entry.id === line.itemId)
       const option = item?.options.find(entry => entry.id === line.selectedOptionId)
       const label = [item?.name ?? `Позиция №${line.itemId}`, option?.name].filter(Boolean).join(' · ')
@@ -126,29 +158,29 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
       } else {
         if (currency && currency !== item.currency) known = false
         currency = item.currency
-        subtotal += (item.priceMinor + (option?.priceDeltaMinor ?? 0)) * line.qty
+        const price = (item.priceMinor + (option?.priceDeltaMinor ?? 0)) * line.qty
+        subtotal += price
+        row.append(el('span', { text: serviceMoney(price, currency) }))
       }
-      const change = (delta: number) => {
-        if (delta > 0 && line.qty >= 100) return
-        line.qty += delta
-        if (!line.qty) draft.splice(index, 1)
-        saveDraft(); paintBasket()
-      }
-      const controls = el('div', { className: 'venue-work-filters' })
-      append(controls, button('−', () => change(-1)), button('+', () => change(1)),
-        button('Убрать', () => { draft.splice(index, 1); saveDraft(); paintBasket() }))
-      controls.children[0].setAttribute('aria-label', `Уменьшить количество: ${label}`)
-      controls.children[1].setAttribute('aria-label', `Увеличить количество: ${label}`)
-      row.append(controls); lines.append(row)
+      const remove = button('Убрать', () => adjust(line, -line.qty))
+      remove.className = 'service-link'
+      const description = [label, line.preferenceNote].filter(Boolean).join(' · ')
+      row.append(append(el('div', { className: 'venue-staff-summary' }), quantityButtons(line, description), remove))
+      lines.append(row)
     })
+    lines.scrollTop = scroll
     const quantity = draft.reduce((sum, line) => sum + line.qty, 0)
-    totals.textContent = known && currency ? `Позиций: ${quantity} · ${formatPrice(subtotal, currency)}` : `Позиций: ${quantity}`
     const bill = targetTab()
     const needsTab = mustSelect || Boolean(visit.seating && tabs.length)
-    destination.textContent = [table ? `Стол №${table.number}` : 'Без стола', bill?.label].filter(Boolean).join(' · ')
-    jump.textContent = `К отправке · ${quantity}`
-    jump.hidden = !quantity || !products.childElementCount
-    basket.hidden = !quantity
+    destination.textContent = [table ? `Стол №${table.number}` : 'Без стола', bill?.label ?? (firstTableSession() ? 'Счёт «Стол»' : '')].filter(Boolean).join(' · ')
+    review.textContent = `Состав · ${quantity}`
+    review.setAttribute('aria-label', review.textContent)
+    if (!quantity) {
+      lines.hidden = true
+      review.setAttribute('aria-expanded', 'false')
+    }
+    basket.hidden = !quantity || Boolean(attempt) || !editor.childElementCount
+    refreshCounts.forEach(refresh => refresh())
     const hasNotes = Boolean(bill && draft.some(line => line.preferenceNote))
     target.replaceChildren()
     if (visit.seating && !tabsReady) target.append(el('p', { text: 'Проверяем доступные счета…' }))
@@ -179,29 +211,39 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     }
     send.disabled = sending || (!attempt && (!loaded || !known || !tabsReady || quantity === 0 || needsTab && !bill || hasNotes))
     editor.hidden = Boolean(attempt)
-    send.textContent = attempt ? 'Проверить отправку' : submitLabel
+    hint.textContent = !loaded || !tabsReady ? 'Проверьте меню и счета выше.'
+      : !known ? 'Откройте состав и проверьте позиции.'
+      : needsTab && !bill ? (directTabId == null && writableTabs().length ? 'Выберите счёт в начале меню.' : 'Проверьте счета в карточке стола.')
+      : hasNotes ? 'Уберите позиции с заметками из состава.'
+      : draft.length >= 100 ? 'В одной отправке до 100 позиций.' : ''
+    // A pending command can only be retried with its original request and recipient.
+    if (attempt) root.append(send)
+    else if (send.parentElement !== basket) basket.append(send)
+    send.textContent = attempt ? 'Проверить отправку'
+      : known && currency ? `Добавить в заказ · ${serviceMoney(subtotal, currency)}` : 'Добавить в заказ'
   }
 
   function paintCatalog() {
+    refreshCounts.length = 0
     products.replaceChildren()
     const term = search.value.trim().toLocaleLowerCase('ru')
     filters.replaceChildren()
     const sections = categories.filter(category => category.items.length)
     const overview = !term && categoryId == null && sections.length > 1
-    jump.hidden = !draft.length || overview
+    tools.classList.toggle('is-browsing', !overview)
     if (overview) {
       for (const category of sections) {
-        const section = button('', () => { categoryId = category.id; paintCatalog() })
+        const section = button('', () => { categoryId = category.id; browse() })
         section.className = 'menu-category-button'
         section.setAttribute('aria-label', category.name)
         append(section, el('strong', { text: category.name }), el('span', { className: 'muted', text: `${category.items.length} ›` }))
         filters.append(section)
       }
-      filters.append(button('Всё меню', () => { categoryId = 'all'; paintCatalog() }))
+      filters.append(button('Всё меню', () => { categoryId = 'all'; browse() }))
       return
     }
     if (sections.length > 1) {
-      filters.append(button('К разделам меню', () => { categoryId = null; search.value = ''; paintCatalog() }))
+      filters.append(button('К разделам меню', () => { categoryId = null; search.value = ''; browse() }))
     }
     for (const category of sections) {
       if (!term && typeof categoryId === 'number' && category.id !== categoryId) continue
@@ -212,9 +254,12 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
       group.append(el('h4', { text: category.name }))
       for (const item of matches) {
         const product = el('article')
-        append(product, el('strong', { text: item.name }), el('p', { text: formatPrice(item.priceMinor, item.currency) }))
-        if (item.description) product.append(el('p', { text: item.description }))
+        const price = el('span')
+        const details = append(el('div'), el('strong', { text: item.name }), price)
+        product.append(details)
+        if (item.description) details.append(el('p', { text: item.description }))
         if (!item.isAvailable) {
+          price.textContent = serviceMoney(item.priceMinor, item.currency)
           product.append(el('p', { text: 'Стоп-лист' }))
           group.append(product)
           continue
@@ -223,7 +268,7 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
         variant.setAttribute('aria-label', `Вариант: ${item.name}`)
         variant.add(new Option('Без варианта', ''))
         for (const option of item.options) {
-          const choice = new Option(`${option.name} · ${formatPrice(item.priceMinor + option.priceDeltaMinor, item.currency)}`, String(option.id))
+          const choice = new Option(`${option.name} · ${serviceMoney(item.priceMinor + option.priceDeltaMinor, item.currency)}`, String(option.id))
           choice.disabled = !option.isAvailable
           variant.add(choice)
         }
@@ -236,24 +281,53 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
         note.id = `staff-note-${item.id}`
         const noteLabel = settings.querySelector('label')
         if (noteLabel) noteLabel.htmlFor = note.id
+        const choice = choices.get(item.id)
+        if (choice?.selectedOptionId && item.options.some(option => option.isAvailable && option.id === choice.selectedOptionId)) {
+          variant.value = String(choice.selectedOptionId)
+        }
+        if (noteLabel && choice?.preferenceNote) note.value = choice.preferenceNote
+        settings.open = Boolean(variant.value || note.value)
+        const controls = el('div', { className: 'venue-staff-quantity' })
+        const selection = () => ({
+          itemId: item.id, selectedOptionId: variant.value ? Number(variant.value) : undefined,
+          preferenceNote: note.value.trim() || undefined
+        })
         const add = button('Добавить', () => {
-          const selectedOptionId = variant.value ? Number(variant.value) : undefined
-          const preferenceNote = note.value.trim() || undefined
-          const existing = draft.find(line => line.itemId === item.id && line.selectedOptionId === selectedOptionId && line.preferenceNote === preferenceNote)
-          if (existing && existing.qty < 100) existing.qty++
-          else if (!existing && draft.length < 100) draft.push({ itemId: item.id, qty: 1, selectedOptionId, preferenceNote })
-          else { status.textContent = 'Достигнут предел количества в одной отправке.'; return }
+          if (attempt || draft.length >= 100) return
+          const selected = selection()
+          choices.set(item.id, selected)
+          draft.push({ ...selected, qty: 1 })
           // Pin even an implicit single recipient when the draft is started.
           const bill = targetTab()
           if (bill && directTabId == null) {
             selectedTab = bill.tabId
             mustSelect = true
           }
-          saveDraft(); paintBasket()
-          status.textContent = `Добавлено: ${item.name}.`
+          saveDraft()
+          paintBasket()
         })
         add.setAttribute('aria-label', `Добавить: ${item.name}`)
-        append(product, item.options.length || !targetTab() ? settings : null, add)
+        let rendered = ''
+        const refresh = () => {
+          const { selectedOptionId, preferenceNote } = selection()
+          const option = item.options.find(entry => entry.id === selectedOptionId)
+          const line = draft.find(entry => entry.itemId === item.id &&
+            entry.selectedOptionId === selectedOptionId && entry.preferenceNote === preferenceNote)
+          const key = JSON.stringify([selectedOptionId, preferenceNote, line?.qty, draft.length >= 100])
+          if (key === rendered) return
+          rendered = key
+          price.textContent = serviceMoney(item.priceMinor + (option?.priceDeltaMinor ?? 0), item.currency)
+          const label = [item.name, option?.name, preferenceNote].filter(Boolean).join(' · ')
+          add.disabled = draft.length >= 100
+          controls.replaceChildren(line ? quantityButtons(line, label) : add)
+        }
+        variant.onchange = note.oninput = () => {
+          choices.set(item.id, selection())
+          refresh()
+        }
+        refreshCounts.push(refresh)
+        refresh()
+        append(product, controls, item.options.length || !targetTab() ? settings : null)
         group.append(product)
       }
       products.append(group)
@@ -278,7 +352,8 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     // Lines can be added while this read is pending. Persist the first displayed
     // recipient (or the need for a choice) before a reload can change the options.
     if (!attempt && draft.length && !mustSelect && tabs.length) {
-      selectedTab = targetTab()?.tabId ?? null
+      // A restored draft for a future table bill must not follow a newly arrived QR guest.
+      selectedTab = restoredWithoutTab ? null : targetTab()?.tabId ?? null
       mustSelect = true
       saveDraft()
     }
@@ -362,7 +437,11 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
       : response.error.message || 'Не удалось отправить позиции.'
   }
 
-  search.oninput = paintCatalog
+  function browse() {
+    paintCatalog()
+    if (editor.getBoundingClientRect().top < 0) editor.scrollIntoView({ block: 'start' })
+  }
+  search.oninput = browse
   paintBasket()
   if (attempt) status.textContent = 'Проверьте результат предыдущей отправки.'
   else void loadCatalog()

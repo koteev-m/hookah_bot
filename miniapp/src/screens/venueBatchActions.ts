@@ -24,7 +24,14 @@ export function renderBatchActions(card: HTMLElement, batch: OrderBatchDto, labe
   const fresh = batch.status === 'new'
   if (!fresh && !['accepted', 'cooking', 'delivering'].includes(batch.status)) return
   const controls = el('div', { className: 'order-actions' })
-  const submit = el('button', { className: 'button-small', text: fresh ? compact ? 'Принять' : 'Принять позиции' : 'Выдать позиции' })
+  const units = batch.items.reduce((count, item) =>
+    item.itemStatus === 'active' && !item.isExcluded ? count + item.qty : count, 0)
+  const issue = units === 1 ? 'Выдать' : units > 1 ? 'Выдать всё' : 'Подтвердить выдачу отправки'
+  const text = fresh ? (compact ? 'Принять' : 'Принять позиции') : issue
+  if (!fresh && !units && batch.items.length) {
+    card.append(el('p', { className: 'order-batch-comment', text: 'В счёте нет действующих позиций этой отправки. Проверьте фактическую выдачу.' }))
+  }
+  const submit = el('button', { className: 'button-small', text })
   submit.addEventListener('click', () => handlers.onBatch(batch, { nextStatus: fresh ? 'accepted' : 'delivered' }))
   controls.append(submit)
   if (compact) card.append(controls)

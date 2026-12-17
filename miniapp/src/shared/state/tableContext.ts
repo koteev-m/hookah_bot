@@ -352,11 +352,11 @@ export function subscribe(listener: (snapshot: TableContextSnapshot) => void): (
 
 // Invalidate every consumer of this visit, including reads started by the guest shell.
 // Retain the exact pointer and draft until the server confirms what changed.
-export function verifyRejectedBillVisit() {
+export function verifyRejectedBillVisit(blockReasonText = 'Запрос счёта не отправлен. Проверяем посещение…') {
   if (currentSnapshot.status !== 'resolved' || !currentSnapshot.orderAllowed) return
   updateSnapshot({
     ...currentSnapshot, orderAllowed: false, billVerificationPending: true,
-    blockReasonText: 'Проверяем посещение после отказа в запросе счёта.'
+    blockReasonText
   })
   return refresh({ verifyOnly: true })
 }

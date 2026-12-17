@@ -12,13 +12,21 @@ import './venueVisitBills.css'
 
 type AddBill = { requestId: string; label?: string }
 type Pending = { kind: 'create'; body: AddBill } | { kind: 'accounting'; orderId: number; body: AccountingCommand }
+export type ServicePaymentReceipt = {
+  tabLabel?: string
+  now: string
+  earlier: string | null
+  total: string
+  remaining: string
+}
+
 type Options = {
   backendUrl: string; venueId: number; visitId: number | null; tableSessionId: number; orderId: number | null; userId: number
   canReadAccounting: boolean
   closedOrderIds: number[]; hallContext: string
   tableId: number; tableNumber: number; blockingCall?: { id: number; href: string }; canFinish: boolean
   showOrder: (order: OrderDetailDto | null) => void
-  finish: (order: OrderDetailDto, recorded?: string) => Promise<void>
+  finish: (order: OrderDetailDto, recorded?: ServicePaymentReceipt) => Promise<void>
   current: () => boolean
   activeOrderId: number | null
   addHref: ((tabId: number) => string) | null
@@ -453,6 +461,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
     const snapshot = order
     const shiftId = report.shiftId
     const saleId = `order:${orderId}`
+    const tabLabel = tabs.length > 1 ? tabs.find(tab => tab.tabId === tabId)?.label.trim() : undefined
     const find = (response: AccountingReport) => response.sales.find(s => s.id === saleId)?.tabSettlements?.find(t => t.tabId === tabId)
     const changed = async () => {
       paymentTab = null
@@ -477,15 +486,23 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
             current.version !== frozen.version + 1 ||
             current.paidMinor !== frozen.paidMinor + amount || current.payableMinor !== subtotal) return changed()
         paymentTab = null
-        const value = serviceMoney(amount, response.currency)
-        message = `Оплата записана · ${value}` + (current.closed ? '' : `. Осталось ${serviceMoney(subtotal - current.paidMinor, response.currency)}`)
+        const money = (minor: number) => serviceMoney(minor, response.currency)
+        const value = money(recorded)
+        message = `Оплата записана · ${value}` + (tabLabel ? ` · ${tabLabel}` : '')
+        if (!current.closed) message += `. Осталось ${money(subtotal - current.paidMinor)}`
         if (leaving && current.closed && current.paidMinor === subtotal && context()) {
           const settledTabs = new Set(updated.tabSettlements?.filter(t => t.closed && t.paidMinor === t.payableMinor).map(t => t.tabId))
           if (otherBalance(response) || updated.tabSettlements?.some(t => !t.closed) ||
               updated.lines.some(l => !l.tabId || !settledTabs.has(l.tabId))) {
             message += '. Проверьте другие счета перед освобождением стола.'
             await load()
-          } else await options.finish(snapshot, value)
+          } else await options.finish(snapshot, {
+            tabLabel,
+            now: value,
+            earlier: frozen.paidMinor > 0 ? money(frozen.paidMinor) : null,
+            total: money(current.paidMinor),
+            remaining: money(current.payableMinor - current.paidMinor)
+          })
         } else await load()
       })
     }

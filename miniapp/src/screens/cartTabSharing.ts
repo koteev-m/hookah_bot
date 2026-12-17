@@ -82,7 +82,7 @@ export function renderTabSharing(root: HTMLElement, view: ShareView) {
       root.appendChild(el('p', { text: 'Общий счёт уже в расчёте. Для переноса обратитесь к сотруднику.' }))
     } else {
       append(root, action('Сделать счёт общим', () => view.check(owned[0])),
-        el('span', { className: 'guest-bill-caption', text: owned.length ? 'Перенести позиции в свой общий счёт' : 'Чтобы заказать вместе' }))
+        el('span', { className: 'guest-bill-caption', text: owned.length ? 'Перенести позиции в свой общий счёт' : 'Чтобы пригласить друзей' }))
     }
     return
   }
