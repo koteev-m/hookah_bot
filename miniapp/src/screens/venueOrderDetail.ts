@@ -779,7 +779,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       refs.loyalty.appendChild(el('strong', { text: `Позиция ${reward.batchItemId}: ${state}` }))
       if (reward.venueFunded && reward.status !== 'CANCELED') refs.loyalty.appendChild(el('p', { className: 'status', text: 'Бонус предоставляется за счёт заведения. Сумма счёта гостя не меняется.' }))
       if (reward.origin === 'PAYMENT_POLICY' && reward.status === 'RESERVED' && canUpdate) {
-        refs.loyalty.appendChild(el('p', { className: 'status', text: 'Подтверждайте только фактическую выдачу. «Выдать позиции» подтверждает все действующие позиции этой отправки. После выдачи автоматического возврата награды нет.' }))
+        refs.loyalty.appendChild(el('p', { className: 'status', text: 'Подтверждайте только фактическую выдачу. Кнопка выдачи подтверждает все действующие позиции этой отправки. После выдачи автоматического возврата награды нет.' }))
         const issue = el('button', { className: 'button-secondary', text: 'Подтвердить выдачу наградного кальяна' }) as HTMLButtonElement
         const resultText = el('p', { className: 'status' }); resultText.setAttribute('role', 'status')
         issue.disabled = isUpdating

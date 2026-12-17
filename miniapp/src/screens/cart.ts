@@ -1,7 +1,8 @@
+import { createTabJoin, invitationFrom, joinedTabMessage } from './guestTabJoin'
 import { renderTabSharing, requestTabShare } from './cartTabSharing'
-import { clearSession, getAccessToken } from '../shared/api/auth'
+import { clearSession, getAccessToken, scopedApiDeps } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
-import { guestAddBatch, guestCreateTabInvite, guestGetTabs, guestInspectTabInvite, guestJoinTab, guestOpenPersonalTab, guestPreviewCart } from '../shared/api/guestApi'
+import { guestAddBatch, guestCreateTabInvite, guestGetTabs, guestOpenPersonalTab, guestPreviewCart } from '../shared/api/guestApi'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import type {
   CartMenuSelectionIssue,
@@ -52,7 +53,6 @@ import { guestCartLinePrice, isLoyaltyDiscount } from '../shared/utils/guestCart
 const MAX_ITEMS = 50
 const MAX_ITEM_QTY = 50
 const MAX_COMMENT_LENGTH = 500
-const MAX_TAB_TOKEN_LENGTH = 128
 const GIFT_DECISION_STALE_MESSAGE = 'Корзина изменилась. Проверьте подарок ещё раз.'
 const CART_CHANGED_DURING_SUBMIT_MESSAGE =
   'Заказ отправлен. Изменения, внесённые во время отправки, сохранены в корзине. ' +
@@ -93,8 +93,6 @@ type CartRefs = {
   checkoutAccount: HTMLElement
   tabMessage: HTMLParagraphElement
   personalButton: HTMLButtonElement
-  joinTokenInput: HTMLInputElement
-  joinButton: HTMLButtonElement
   inviteSummary: HTMLParagraphElement
   inviteToken: HTMLParagraphElement
 }
@@ -104,7 +102,6 @@ type TabSelectionState = {
   selectedTabId: number | null
   loading: boolean
   creatingTab: boolean
-  joining: boolean
 }
 
 type SharedInviteState = {
@@ -173,20 +170,12 @@ function buildCartDom(root: HTMLDivElement): CartRefs {
   tabMessage.hidden = true
   tabMessage.setAttribute('role', 'status')
   const personalButton = el('button', { className: 'button-secondary', text: 'Открыть личный счёт' }) as HTMLButtonElement
-  const joinRow = el('div', { className: 'cart-join-row' })
-  const joinTokenInput = document.createElement('input')
-  joinTokenInput.type = 'text'
-  joinTokenInput.placeholder = 'Код приглашения'
-  joinTokenInput.className = 'qty-input cart-join-input'
-  joinTokenInput.hidden = true
-  const joinButton = el('button', { className: 'button-secondary', text: 'Присоединиться к общему счёту' }) as HTMLButtonElement
-  append(joinRow, joinTokenInput, joinButton)
   const inviteSummary = el('p', { className: 'cart-summary', text: 'Отправьте код тем, с кем хотите заказать вместе.' })
   const inviteToken = el('p', { className: 'cart-summary', text: '' })
   inviteSummary.hidden = true
   inviteToken.hidden = true
   const tabActions = el('div', { className: 'cart-account-actions' })
-  append(tabActions, tabSelector, personalButton, joinRow, inviteSummary, inviteToken)
+  append(tabActions, tabSelector, personalButton, inviteSummary, inviteToken)
   append(tabDisclosure, tabHeader, tabActions)
   append(tabCard, tabDisclosure, tabMessage)
 
@@ -252,8 +241,6 @@ function buildCartDom(root: HTMLDivElement): CartRefs {
     checkoutAccount,
     tabMessage,
     personalButton,
-    joinTokenInput,
-    joinButton,
     inviteSummary,
     inviteToken
   }
@@ -568,11 +555,8 @@ export function renderCartScreen(options: CartScreenOptions) {
     tabs: [],
     selectedTabId: null,
     loading: false,
-    creatingTab: false,
-    joining: false
+    creatingTab: false
   }
-  let joinTarget: { token: string; sessionId: number; generation: string; userId: number; inviteId: string; tabId: number } | undefined
-  let isJoinMode = false
   let sharedInvite: SharedInviteState | null = null
   let inviteRestoreAbort: AbortController | null = null
   let inviteRestoreTabId: number | null = null
@@ -618,42 +602,6 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     pendingItemMenuRecovery = null
     onNavigateMenu(true)
-  }
-
-  const parseJoinTokenFromLocation = () => {
-    const search = new URLSearchParams(window.location.search)
-    const hashQueryRaw = window.location.hash.split('?')[1] ?? ''
-    const hashQuery = new URLSearchParams(hashQueryRaw)
-    return (
-      search.get('tabInviteToken') ??
-      search.get('splitToken') ??
-      hashQuery.get('tabInviteToken') ??
-      hashQuery.get('splitToken') ??
-      ''
-    ).trim()
-  }
-
-  const extractJoinToken = (value: string) => {
-    const trimmed = value.trim()
-    if (!trimmed) {
-      return ''
-    }
-    try {
-      const parsedUrl = new URL(trimmed, window.location.origin)
-      const hashQueryRaw = parsedUrl.hash.split('?')[1] ?? ''
-      const hashQuery = new URLSearchParams(hashQueryRaw)
-      const tokenFromUrl =
-        parsedUrl.searchParams.get('tabInviteToken') ??
-        parsedUrl.searchParams.get('splitToken') ??
-        hashQuery.get('tabInviteToken') ??
-        hashQuery.get('splitToken')
-      if (tokenFromUrl) {
-        return tokenFromUrl.trim()
-      }
-    } catch {
-      return trimmed
-    }
-    return trimmed
   }
 
   const setMessage = (text: string) => {
@@ -843,9 +791,9 @@ export function renderCartScreen(options: CartScreenOptions) {
     refs.checkoutAccount.textContent = selectedTab ? `Счёт: ${formatGuestTabLabel(selectedTab, readableTabs)}` : ''
     refs.checkoutAccount.hidden = !selectedTab || !cartSnapshot.items.size
     refs.tabSelector.hidden = !needsChoice && activeTabs.length <= 1
-    refs.tabSelector.disabled = tabState.loading || tabState.creatingTab || tabState.joining || !activeTabs.length
+    refs.tabSelector.disabled = tabState.loading || tabState.creatingTab || !activeTabs.length
     refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || readableTabs.some(tab => tab.type === 'PERSONAL')
-    const changingTabs = !!tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining
+    const changingTabs = !!tabsAbort || tabState.loading || tabState.creatingTab
     const personal = activeTabs.find(tab => tab.type === 'PERSONAL' && tab.ownerUserId === currentTelegramUserId)
     const owned = readableTabs.filter(tab => tab.type === 'SHARED' && tab.ownerUserId === currentTelegramUserId)
     if (!isTableReady() || !currentTelegramUserId || currentTelegramUserId !== getTelegramContext().telegramUserId ||
@@ -865,21 +813,14 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     refs.tabSelector.disabled ||= !!sharePreview
     refs.personalButton.disabled = changingTabs
-    refs.joinTokenInput.hidden = !isJoinMode
-    refs.joinTokenInput.disabled =
-      tabState.loading || tabState.creatingTab || tabState.joining || !isTableReady()
-    refs.joinButton.textContent = joinTarget ? 'Вступить' : isJoinMode ? 'Проверить код' : 'Присоединиться к общему счёту'
-    refs.joinButton.disabled = changingTabs || !isTableReady()
-    if (isJoinMode && !refs.joinTokenInput.value.trim()) {
-      refs.joinButton.disabled = true
-    }
+    join.update(isTableReady() && !sharePreview && loadedTabsSession === tableSnapshot.tableSessionId, busy)
     const showInvite = sharedInvite != null && isCurrentSharedOwner && sharedInvite.tabId === selectedTab?.id
     refs.inviteSummary.hidden = !showInvite
     refs.inviteToken.hidden = !showInvite
     inviteButton.hidden = !(isCurrentSharedOwner && !showInvite)
     inviteButton.disabled = !!inviteRestoreAbort || !isTableReady()
     if (sharePreview) {
-      refs.joinButton.disabled = refs.joinTokenInput.disabled = inviteButton.disabled = true
+      inviteButton.disabled = true
     }
   }
 
@@ -914,9 +855,10 @@ export function renderCartScreen(options: CartScreenOptions) {
       refs.chatButton.disabled = true
       updateTabsUi()
     }
-    const deps = buildApiDeps(isDebug)
-    const result = await guestGetTabs(backendUrl, tableSessionId, deps, controller.signal)
-    if (disposed || controller.signal.aborted || tabsAbort !== controller) {
+    const current = () => !disposed && !controller.signal.aborted && tabsAbort === controller &&
+      currentTelegramUserId === getTelegramContext().telegramUserId
+    const result = await guestGetTabs(backendUrl, tableSessionId, scopedApiDeps(isDebug, current), controller.signal)
+    if (!current()) {
       return
     }
     tabsAbort = null
@@ -952,7 +894,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       initialTabsLoadedForSession.add(tableSessionId)
       const token = pendingJoinToken
       pendingJoinToken = null
-      void handleJoinTab(token)
+      join.start(token)
       return
     }
     initialTabsLoadedForSession.add(tableSessionId)
@@ -2004,7 +1946,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       return
     }
     updateSubmitState()
-    showToast(wasRecalculated ? 'Условия акции изменились. Итог корзины пересчитан.' : 'Отправлено в заказ')
+    showToast(wasRecalculated ? 'Условия акции изменились. Итог корзины пересчитан.' : 'Заказ отправлен в заведение')
     onNavigateOrder()
   }
 
@@ -2050,7 +1992,7 @@ export function renderCartScreen(options: CartScreenOptions) {
   }
 
   const handleShare = async (target?: GuestTabDto, confirm = false) => {
-    if (tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining || !isTableReady() ||
+    if (tabsAbort || tabState.loading || tabState.creatingTab || !isTableReady() ||
         isSubmitting || isChatSending || cartSnapshot.checkout) return
     const { tableSessionId, visitGeneration } = tableSnapshot
     const actor = getTelegramContext().telegramUserId
@@ -2101,7 +2043,7 @@ export function renderCartScreen(options: CartScreenOptions) {
   }
 
   const openPersonalTab = async () => {
-    if (tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining) return
+    if (tabsAbort || tabState.loading || tabState.creatingTab) return
     if (!tableSnapshot.tableSessionId) {
       setTabMessage('Сначала дождитесь загрузки стола.', 'error')
       return
@@ -2157,99 +2099,25 @@ export function renderCartScreen(options: CartScreenOptions) {
     updateSubmitState()
   }
 
-  const handleJoinTab = async (tokenOverride?: string) => {
-    if (tabsAbort || tabState.loading || tabState.creatingTab || tabState.joining) return
-    if (!tableSnapshot.tableSessionId) {
-      setTabMessage('Сначала дождитесь загрузки стола.', 'error')
-      return
-    }
-    const token = extractJoinToken(tokenOverride ?? refs.joinTokenInput.value)
-    if (!token) {
-      setTabMessage('Введите код приглашения.', 'error')
-      return
-    }
-    if (token.length > MAX_TAB_TOKEN_LENGTH) {
-      setTabMessage('Код приглашения слишком длинный.', 'error')
-      return
-    }
-    const sessionId = tableSnapshot.tableSessionId
-    const generation = tableSnapshot.visitGeneration
-    if (generation === undefined) return
-    tabActionAbort?.abort()
-    const controller = new AbortController()
-    tabActionAbort = controller
-    tabState.joining = true
-    setTabMessage('')
-    updateSubmitState()
-    const deps = buildApiDeps(isDebug)
-    const userId = getTelegramContext().telegramUserId
-    const target = joinTarget
-    if (!target || target.token !== token || target.sessionId !== sessionId ||
-        target.generation !== generation || target.userId !== userId) {
-      joinTarget = undefined
-      const preview = await guestInspectTabInvite(backendUrl,
-        { tableSessionId: sessionId, expectedVisitGeneration: generation, token }, deps, controller.signal)
-      if (disposed || controller.signal.aborted || tabActionAbort !== controller) return
-      tabState.joining = false
-      tabActionAbort = null
-      if (preview.ok && userId && tableSnapshot.tableSessionId === sessionId &&
-          tableSnapshot.visitGeneration === generation && getTelegramContext().telegramUserId === userId) {
-        joinTarget = { ...preview.data, token, sessionId, generation, userId }
-        refs.tabDisclosure.open = true
-        isJoinMode = true
-        refs.joinTokenInput.value = token
-        setTabMessage(`Вступить в общий счёт №${preview.data.tabId}? Нажмите «Вступить» для подтверждения.`, 'info')
-      } else if (!preview.ok) {
-        setTabMessage(preview.error.message || 'Приглашение недоступно. Проверьте код.', 'error')
-      }
-      updateSubmitState()
-      return
-    }
-    joinTarget = undefined
-    const result = await guestJoinTab(
-      backendUrl,
-      { tableSessionId: sessionId, expectedVisitGeneration: generation, token, consent: true,
-        inviteId: target.inviteId, expectedTabId: target.tabId },
-      deps,
-      controller.signal
-    )
-    if (disposed) {
-      return
-    }
-    if (controller.signal.aborted || tabActionAbort !== controller || (tableSnapshot.tableSessionId !== sessionId || tableSnapshot.visitGeneration !== generation)) {
-      const isCurrent = tabActionAbort === controller
-      if (isCurrent) {
-        tabActionAbort = null
-        tabState.joining = false
-        updateSubmitState()
-      }
-      return
-    }
-    tabState.joining = false
-    tabActionAbort = null
-    if (!result.ok) {
-      const code = normalizeErrorCode(result.error)
-      if (code === ApiErrorCodes.REQUEST_ABORTED) {
-        updateSubmitState()
-        return
-      }
-      setTabMessage('Не удалось присоединиться к общему счёту.', 'error')
-      updateSubmitState()
-      return
-    }
-    setSelectedTabId(result.data.tab.id)
-    isJoinMode = false
-    refs.joinTokenInput.value = ''
-    setTabMessage('Вы присоединились к общему счёту.', 'success')
+  const join = createTabJoin(backendUrl, isDebug, async id => {
+    setSharedInvite(null)
     await reloadTabs()
-    updateSubmitState()
-  }
+    if (disposed || !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId ||
+        currentTelegramUserId !== getTelegramContext().telegramUserId) return false
+    const readable = guestReadableTabs(tabState.tabs, tableSnapshot.tableSessionId)
+    const tab = readable.find(item => item.id === id && item.type === 'SHARED')
+    if (!tab) return false
+    refs.tabDisclosure.open = true
+    setTabMessage(joinedTabMessage(tab, readable), 'success')
+    return true
+  })
+  refs.tabDisclosure.after(join.root)
 
   updateSubmitState()
   renderItems()
 
   const initialTabsLoadedForSession = new Set<number>()
-  let pendingJoinToken: string | null = parseJoinTokenFromLocation() || null
+  let pendingJoinToken: string | null = invitationFrom(window.location.href) || null
 
   disposables.push(
     on(inviteButton, 'click', () => void restoreSharedInviteForOwnerTab()),
@@ -2268,20 +2136,6 @@ export function renderCartScreen(options: CartScreenOptions) {
       updateSubmitState()
     }),
     on(refs.personalButton, 'click', () => void openPersonalTab()),
-    on(refs.joinButton, 'click', () => {
-      if (!isJoinMode) {
-        isJoinMode = true
-        setTabMessage('')
-        updateTabsUi()
-        refs.joinTokenInput.focus()
-        return
-      }
-      void handleJoinTab()
-    }),
-    on(refs.joinTokenInput, 'input', () => {
-      joinTarget = undefined
-      updateTabsUi()
-    }),
     on(refs.commentInput, 'input', () => {
       if (refs.commentInput.value.length > MAX_COMMENT_LENGTH) {
         refs.commentInput.value = refs.commentInput.value.slice(0, MAX_COMMENT_LENGTH)
@@ -2331,7 +2185,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     tableSnapshot = snapshot
     if (rechecked) {
-      if (!tabState.creatingTab && !tabState.joining && !isSubmitting) void reloadTabs(undefined, !tabState.loading)
+      if (!tabState.creatingTab && !isSubmitting) void reloadTabs(undefined, !tabState.loading)
       return
     }
     if (
@@ -2350,11 +2204,9 @@ export function renderCartScreen(options: CartScreenOptions) {
       tabState.tabs = []
       tabState.selectedTabId = null
       tabState.creatingTab = false
-      tabState.joining = false
-      isJoinMode = false
       refs.tabDisclosure.open = false
       setSharedInvite(null)
-      refs.joinTokenInput.value = ''
+      join.reset()
       setTabMessage('')
       updateSubmitState()
     }
@@ -2362,7 +2214,9 @@ export function renderCartScreen(options: CartScreenOptions) {
         (previousStatus !== 'resolved' || generationChanged || snapshot.tableSessionId !== previousTableSessionId)) {
       void reloadTabs()
     }
-    if (snapshot.status !== 'resolved') {
+    if (snapshot.status !== 'resolved' || snapshot.billVerificationPending) {
+      loadedTabsSession = null
+      setTabMessage('')
       tabsAbort?.abort()
       tabsAbort = null
       tabState.loading = false
@@ -2371,9 +2225,8 @@ export function renderCartScreen(options: CartScreenOptions) {
       inviteRestoreTabId = null
       tabState.tabs = []
       tabState.selectedTabId = null
-      isJoinMode = false
       setSharedInvite(null)
-      refs.joinTokenInput.value = ''
+      join.reset()
     }
     updateSubmitState()
   })
@@ -2384,6 +2237,7 @@ export function renderCartScreen(options: CartScreenOptions) {
 
   return () => {
     disposed = true
+    join.reset()
     pendingItemMenuRecovery = null
     submitAbort?.abort()
     tabsAbort?.abort()

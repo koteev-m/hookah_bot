@@ -95,7 +95,19 @@
 .service-departure label:has(:checked) { background: var(--service-tint); font-weight: 650; }
 .table-receipt { text-align: center; padding-block: 1rem; gap: 1rem; }
 .service-check { border-radius: 50%; display: grid; place-items: center; background: var(--service-tint); color: var(--app-success); font-size: 2.7rem; font-weight: 700; width: 5rem; height: 5rem; margin: .6rem auto; }
+.receipt-tab { overflow-wrap: anywhere; }
 .receipt-facts { background: var(--app-surface); border-radius: var(--app-radius); text-align: start; padding: 1rem; }
+.receipt-amounts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: .65rem .5rem;
+  margin: 0;
+  padding-bottom: .8rem;
+  border-bottom: 1px solid var(--app-border);
+  font-variant-numeric: tabular-nums;
+}
+.receipt-amounts dd { margin: 0; text-align: end; font-weight: 650; }
+.receipt-amounts dt:nth-of-type(3) { font-weight: 650; }
 .receipt-facts p::before { content: '✓'; color: var(--app-success); margin-inline-end: .5rem; }
 .table-receipt .table-occupancy { justify-self: center; }
 

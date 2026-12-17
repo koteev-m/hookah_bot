@@ -1,3 +1,4 @@
+import { createTabJoin, joinedTabMessage } from './guestTabJoin'
 import { renderTabSharing, requestTabShare } from './cartTabSharing'
 import { getCartSnapshot, setCartGiftDecision } from '../shared/state/cartStore'
 import { getTelegramContext } from '../shared/telegram'
@@ -52,13 +53,13 @@ type OrderRefs = {
 }
 
 const STATUS_LABELS: Record<string, string> = {
-  active: 'Отправлен',
-  new: 'Отправлен',
+  active: 'Ожидает подтверждения',
+  new: 'Ожидает подтверждения',
   accepted: 'Принят',
   preparing: 'Готовится',
   cooking: 'Готовится',
   delivering: 'Готовится',
-  delivered: 'Доставлен',
+  delivered: 'Выдан',
   closed: 'Счёт закрыт',
   rejected: 'Отклонён'
 }
@@ -391,6 +392,10 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   if (!root) return () => undefined
 
   const refs = buildOrderDom(root)
+  const destination = el('p', { className: 'guest-bill-target' })
+  destination.id = 'order-checkout-target'
+  destination.hidden = true
+  refs.addButton.before(destination)
   // Viewing another account must never retarget a draft or a subsequent send.
   const picker = el('label', { className: 'card order-accounts' })
   const select = document.createElement('select')
@@ -475,14 +480,32 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     }
   }
 
+  const join = createTabJoin(backendUrl, isDebug, async id => {
+    // Only switch the order view. Checkout has its own explicit destination.
+    clearOrder()
+    viewTabId = id
+    await loadOrder()
+    const tab = currentTab()
+    if (!disposed && actor === getTelegramContext().telegramUserId && getTableScope() &&
+        tab?.id === id && tab.type === 'SHARED' && !lastError && lastSuccessfulRefreshAt) {
+      setMessage(destination.hidden ? joinedTabMessage(tab, readable)
+        : `Вы вступили в «${formatGuestTabLabel(tab, readable)}».`, 'success')
+      return true
+    }
+    return false
+  })
+  refs.sharing.after(join.root)
+
   const updateHint = () => {
-    const hintText = resolveTableHint(tableSnapshot)
+    // While verifying a rejected action the header is hidden and the empty state carries the reason.
+    const hintText = tableSnapshot.billVerificationPending ? null : resolveTableHint(tableSnapshot)
     const frozen = currentTab()?.canAddItems === false
     refs.hint.textContent = hintText ?? (frozen ? 'Счёт уже в расчёте. Для новых позиций выберите другой счёт в корзине.' : '')
     refs.hint.hidden = !hintText && !frozen
     const tableScope = getTableScope()
     const blocked = Boolean(hintText) || !tableScope
     const reviewing = !!sharePreview || !!accountAction
+    join.update(!blocked && !reviewing && !billChoiceVisible && !lastError, inFlight || billRequestInFlight)
     select.disabled = billRequestInFlight || reviewing
     refs.sharing.querySelectorAll('button').forEach(button => {
       button.disabled = blocked || inFlight || billRequestInFlight || !!accountAction
@@ -493,6 +516,18 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     })
     refs.refreshButton.disabled = blocked || inFlight || billRequestInFlight || reviewing
     refs.addButton.disabled = blocked || reviewing || frozen
+    const target = tableScope && chooseGuestTab(readable, tableScope.tableSessionId, 'checkout')
+    destination.hidden = !tableScope || refs.addButton.disabled || !currentOrder || currentOrder.tabId !== viewTabId ||
+      isClosedOrderStatus(currentOrder.status) || actor !== getTelegramContext().telegramUserId ||
+      (currentTab()?.type === 'PERSONAL' && target?.id === viewTabId)
+    if (!destination.hidden) {
+      destination.textContent = target ? `Для новых позиций — ${formatGuestTabLabel(target, readable)}`
+        : 'Перед отправкой выберите счёт в корзине.'
+      refs.addButton.setAttribute('aria-describedby', destination.id)
+    } else {
+      destination.textContent = ''
+      refs.addButton.removeAttribute('aria-describedby')
+    }
     refs.billButton.disabled =
       blocked || frozen || reviewing || inFlight || billRequestInFlight || !currentOrder || isClosedOrderStatus(currentOrder.status)
     refs.updatedAt.textContent = lastSuccessfulRefreshAt ? `Обновлено ${formatRefreshTime(lastSuccessfulRefreshAt)}` : ''
@@ -532,7 +567,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       if (review) return
     }
     if (tableSnapshot.billVerificationPending) {
-      refs.content.appendChild(el('p', { className: 'order-empty', text: 'Запрос счёта не отправлен. Проверяем посещение…' }))
+      refs.content.appendChild(el('p', { className: 'order-empty', text: tableSnapshot.blockReasonText ?? 'Проверяем посещение…' }))
       return
     }
     if (inFlight && !lastSuccessfulRefreshAt) {
@@ -545,6 +580,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       return
     }
     if (!currentOrder) {
+      if (viewTabId !== null && !currentTab()) return
       refs.content.appendChild(
         el('p', {
           className: 'order-empty',
@@ -608,7 +644,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       viewTabId = target
       await loadOrder()
       if (!disposed && currentOrder?.tabId === target && actor === getTelegramContext().telegramUserId) {
-        setMessage(sharedTabId ? 'Позиции перенесены в общий счёт' : 'Позиции сохранены. Для заказа выбран общий счёт.', 'success')
+        setMessage(sharedTabId ? 'Позиции перенесены в общий счёт' : 'Позиции сохранены.', 'success')
         refs.billHeading.scrollIntoView({ block: 'nearest' })
       }
       return
@@ -763,7 +799,8 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     else renderState()
 
     // A scope change cancels both requests synchronously in updateTableSnapshot.
-    const stale = () => disposed || orderAbort !== controller || controller.signal.aborted
+    const stale = () => disposed || orderAbort !== controller || controller.signal.aborted ||
+      actor !== getTelegramContext().telegramUserId
     const finish = () => {
       inFlight = false
       orderAbort = null
@@ -789,7 +826,8 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     if (!selectedTab) {
       finish()
       clearOrder()
-      setMessage(tabs.length ? 'Выберите доступный счёт для просмотра.' : 'Нет доступных счетов для просмотра.', 'info')
+      const reason = viewTabId !== null ? 'Этот счёт больше недоступен. ' : ''
+      setMessage(reason + (tabs.length ? 'Выберите доступный счёт для просмотра.' : 'Нет доступных счетов для просмотра.'), 'info')
       renderState()
       return
     }
@@ -877,6 +915,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const changedVisit = previous.visitGeneration !== snapshot.visitGeneration ||
       previous.tableToken !== snapshot.tableToken || previous.tableSessionId !== snapshot.tableSessionId
     if (!next || changedVisit) {
+      join.reset()
       if (changedVisit || !snapshot.billVerificationPending) viewTabId = null
       clearOrder()
       syncPicker([], null)
@@ -920,6 +959,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
 
   return () => {
     disposed = true
+    join.reset()
     accountAction?.abort()
     orderAbort?.abort()
     billAbort?.abort()

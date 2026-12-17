@@ -9,7 +9,7 @@ function batch(batchId: number, tabId: number, tabDisplayLabel: string, name: st
     batchId, tabId, tabDisplayLabel, createdAt, updatedAt: createdAt, status: 'new', source: 'MINIAPP',
     promotionDiscounts: [], rejectedReasonCode: null as string | null,
     items: [{ batchItemId: batchId + 100, itemId: batchId + 200, name, qty: 1,
-      itemStatus: 'active', currency: 'RUB', lineGrossMinor: 25000, linePayableMinor: 25000 }]
+      itemStatus: 'active', isExcluded: false, currency: 'RUB', lineGrossMinor: 25000, linePayableMinor: 25000 }]
   }
 }
 
@@ -98,16 +98,17 @@ test('venue order batches keep event focus and scope across a later submission a
 
   // Arrived on the server while the first two cards were still open on this device.
   const extra = batch(83, 31, 'Личный счёт 1', 'Чёрный чай', '2030-08-10T21:28:00Z')
+  extra.items[0].qty = 2
   order.batches.push(extra)
   order.bill.grossTotalMinor += 25000
   order.bill.finalPayableTotalMinor += 25000
   await first.getByRole('button', { name: 'Принять позиции' }).click()
-  await expect(first.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+  await expect(first.getByRole('button', { name: 'Выдать', exact: true })).toBeVisible()
   await expect(first).toHaveAttribute('data-highlighted', 'true')
   const third = page.locator('[data-batch-id="83"]')
   await expect(third).toContainText('Отправка №83')
   await expect(third.getByRole('button', { name: 'Принять позиции' })).toBeVisible()
-  await first.getByRole('button', { name: 'Выдать позиции' }).click()
+  await first.getByRole('button', { name: 'Выдать', exact: true }).click()
   await expect(first).toContainText('Выдана')
   await second.getByRole('button', { name: 'Отклонить отправку' }).click()
   await expect(second).toContainText('будут исключены из оплаты')
@@ -129,7 +130,11 @@ test('venue order batches keep event focus and scope across a later submission a
     } }
   ])
   await third.getByRole('button', { name: 'Принять позиции' }).click()
-  await third.getByRole('button', { name: 'Выдать позиции' }).click()
+  await third.getByRole('button', { name: 'Выдать всё', exact: true }).click()
+  await expect(third).toContainText('Выдана')
+  expect(requests.at(-1)).toEqual({
+    path: status, venue: '1', body: { batchId: 83, expectedTabId: 31, expectedStatus: 'accepted', nextStatus: 'delivered' }
+  })
   await expect(page.getByText(/Сначала завершите расчёт по отдельным счетам/)).toBeVisible()
   await expect(close).toHaveCount(0)
   order.hasUnsettledSplitBill = false
@@ -141,6 +146,21 @@ test('venue order batches keep event focus and scope across a later submission a
   await expect(close).toHaveCount(0)
 })
 
+test('batch issue distinguishes excluded lines from units still in the bill', async ({ page }) => {
+  const { first, second, order, requests } = await fixture(page, 'OWNER', 81)
+  first.status = second.status = 'accepted'
+  Object.assign(first.items[0], { isExcluded: true, linePayableMinor: 0 })
+  second.items.push({ ...first.items[0], batchItemId: 999, name: 'Вода' })
+  order.bill.finalPayableTotalMinor = 25000
+  order.bill.grossTotalMinor = 75000
+  await page.getByRole('button', { name: '🔄 Обновить' }).click()
+  const empty = page.locator('[data-batch-id="81"]')
+  await expect(empty).toContainText('Проверьте фактическую выдачу')
+  await expect(empty.getByRole('button', { name: 'Подтвердить выдачу отправки' })).toBeVisible()
+  await expect(page.locator('[data-batch-id="82"]').getByRole('button', { name: 'Выдать', exact: true })).toBeVisible()
+  expect(requests).toEqual([])
+})
+
 test('venue order batches refuse stale actions without redirecting staff to newer work', async ({ page }) => {
   const { first, requests } = await fixture(page, 'STAFF', 81)
   await expect(page.getByRole('button', { name: 'Отклонить отправку' })).toHaveCount(0)
@@ -149,7 +169,7 @@ test('venue order batches refuse stale actions without redirecting staff to newe
   await card.getByRole('button', { name: 'Принять позиции' }).click()
   await expect(page.getByText(/Отправка изменилась/)).toBeVisible()
   await page.getByRole('button', { name: 'Обновить заказ' }).click()
-  await expect(card.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Выдать', exact: true })).toBeVisible()
   await expect(page.locator('[data-batch-id="82"]').getByRole('button', { name: 'Принять позиции' })).toBeVisible()
   expect(requests).toHaveLength(1)
 })
