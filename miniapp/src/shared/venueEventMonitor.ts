@@ -2,6 +2,7 @@ import { clearSession, getAccessToken } from './api/auth'
 import { venueGetDashboard, type AttentionEvent, type DashboardSnapshot } from './api/venueDashboardApi'
 import type { VenueAccessDto } from './api/venueDtos'
 import { getTelegramContext } from './telegram'
+import { eventTableHref, tableSend } from './venueTableEvents'
 import { append, el } from './ui/dom'
 import { EVENT_CAPACITY, VenueEventLedger, VenueLedgerBusyError, VenueLedgerCapacityError, type DeliveryLease } from './venueEventLedger'
 
@@ -12,6 +13,8 @@ export type VenueMonitor = {
   setCompact: (compact: boolean) => void
   refresh: () => void
   refreshAfterChange: () => void
+  eventOrigin: () => string
+  reopenEvents: () => void
   dispose: () => void
 }
 
@@ -146,7 +149,15 @@ export function mountVenueEventMonitor(options: {
     el('p', { className: 'venue-alert-help', text: 'Счётчик отражает задачи: дозаказ и вызов одного стола — две задачи. Список показывает рабочие задачи независимо от отправки в чат персонала. Открытие и приглушение не принимают заказ. После действия состояние обновляется при следующей синхронизации, обычно до 15 секунд. Фоновый звук закрытого Mini App не гарантируется.' }))
   dialog.append(dialogBody)
   dialogConnection.textContent = connection.textContent
-  list.addEventListener('click', event => { if ((event.target as Element).closest('a')) dialog.close() })
+  let eventOrigin = '#/dashboard'
+  list.addEventListener('click', event => {
+    const link = (event.target as Element).closest('a')
+    if (!link) return
+    if (link.hasAttribute('data-event-table') && !new URLSearchParams(location.hash.split('?')[1]).has('fromEvents')) {
+      eventOrigin = location.hash.startsWith('#/') ? location.hash : '#/dashboard'
+    }
+    dialog.close()
+  })
   append(panel, heading, soundState, connection, dialog)
   root.replaceChildren(panel)
 
@@ -323,7 +334,10 @@ export function mountVenueEventMonitor(options: {
       const link = el('a', { text: `${event.billRequest ? 'Запрос счёта' : labels[event.kind] ?? 'Операционная задача'} · ${event.scheduledAt ? `${new Date(event.scheduledAt).toLocaleString('ru-RU')} (время устройства)` : event.tableNumber ? `стол ${event.tableNumber}` : 'стол не назначен'} · ожидание ${age} мин` })
       link.dataset.waitSince = event.createdAt
       const href = venueAttentionHref(event)
-      if (href) link.href = event.kind === 'STAFF_CALL_CREATED' ? `${href}&homeVenue=${access.venueId}` : href
+      if (!uncertain && tableSend(event) && access.permissions.includes('TABLE_VIEW')) {
+        link.href = `${eventTableHref(event, access.venueId, snapshot?.attention ?? [])}&fromEvents=1`
+        link.dataset.eventTable = 'true'
+      } else if (href) link.href = event.kind === 'STAFF_CALL_CREATED' ? `${href}&homeVenue=${access.venueId}` : href
       else link.setAttribute('aria-disabled', 'true')
       const mute = el('button', { className: 'button-secondary button-small', text: muted.includes(event.id) ? 'Приглушено' : 'Приглушить' })
       mute.setAttribute('aria-label', muted.includes(event.id) ? 'Приглушено на устройстве' : 'Приглушить на устройстве')
@@ -429,7 +443,8 @@ export function mountVenueEventMonitor(options: {
         if (next.userId !== userId || next.venueId !== access.venueId || next.role !== access.role) {
           denied = true; interruptAudio(true); clearSnapshot(); status('Доступ изменился. Обновляем разрешения.'); options.onAccessChanged('denied'); return
         }
-        await consume(next, isCurrentPoll)
+        if (refreshPending) return
+        await consume(next, () => isCurrentPoll() && !refreshPending)
         if (!isCurrentPoll() || refreshPending) return
         snapshot = next; uncertain = false; lastSuccess = Date.now(); paintList(); notify(); status(monitoringProblem ? `Связь есть. Мониторинг ограничен: ${monitoringProblem}` : 'Связь есть.', !monitoringProblem && next.attentionComplete)
       } catch (error) {
@@ -527,6 +542,8 @@ export function mountVenueEventMonitor(options: {
       return () => { listeners.delete(listener) }
     },
     setCompact(value) { compact = value; paintHeading() },
+    eventOrigin: () => eventOrigin,
+    reopenEvents: () => { if (!disposed && !denied && !dialog.open) dialog.showModal() },
     refresh: refreshNow, refreshAfterChange, dispose
   }
 }

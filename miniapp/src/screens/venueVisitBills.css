@@ -76,3 +76,48 @@
 :is(.venue-visit-bills, .venue-staff-catalog) .venue-work-filters::after {
   content: none;
 }
+
+.venue-staff-catalog {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
+.venue-staff-catalog[hidden], .venue-staff-catalog [hidden],
+.venue-staff-catalog :is(.venue-staff-order-target, .menu-category-list, .venue-staff-products):empty {
+  display: none;
+}
+
+.venue-staff-catalog .menu-category-list {
+  gap: .5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+}
+
+.venue-staff-catalog .menu-category-button {
+  min-height: 44px;
+  font: inherit;
+}
+
+.venue-staff-catalog .menu-category-button:hover {
+  background: var(--app-soft);
+  border-color: var(--app-accent);
+}
+
+.venue-staff-catalog .menu-category-button span {
+  flex: none;
+}
+
+.venue-staff-catalog .venue-staff-review {
+  position: sticky;
+  bottom: max(.4rem, env(safe-area-inset-bottom, 0px));
+  width: 100%;
+  min-height: 44px;
+}
+
+.venue-staff-order-target p, .venue-staff-basket p {
+  margin: .25rem 0;
+}
+
+.venue-staff-basket ul {
+  list-style: none;
+  padding: 0;
+}

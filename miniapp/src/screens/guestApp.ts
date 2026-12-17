@@ -53,6 +53,7 @@ type RouteName = 'catalog' | 'venue' | 'cart' | 'order' | 'bookings' | 'account'
 type GuestActionId =
   | 'catalog'
   | 'qr'
+  | 'menu'
   | 'cart'
   | 'order'
   | 'staff'
@@ -411,11 +412,13 @@ function updateGuestShellActions(
   staffCallActive: boolean,
   canLeaveTable: boolean,
   cartInNav: boolean,
+  canOrder: boolean,
   onAction: (action: GuestActionId) => void
 ) {
   const labels: Record<GuestActionId, string> = {
     catalog: selectedVenue ? 'Заведение' : 'Заведения',
     qr: 'QR',
+    menu: 'К меню',
     messages: 'Чаты',
     account: 'Профиль',
     cart: cartQty > 0 ? `Корзина (${cartQty})` : 'Корзина',
@@ -428,7 +431,7 @@ function updateGuestShellActions(
     messages: 'messages', account: 'account', bookings: 'account', support: 'account'
   }
   const makeButton = (action: GuestActionId) => {
-    const button = el('button', { className: 'button-secondary', text: labels[action] })
+    const button = el('button', { className: action === 'menu' ? 'button-small' : 'button-secondary', text: labels[action] })
     button.type = 'button'
     button.dataset.action = action
     if (selected[route.name] === action) button.setAttribute('aria-current', 'page')
@@ -437,7 +440,10 @@ function updateGuestShellActions(
   }
   const visitActions: GuestActionId[] = activeVisit ? (cartInNav ? ['order', 'staff'] : ['cart', 'order', 'staff']) : []
   if (activeVisit && canLeaveTable) visitActions.push('leave')
-  refs.primaryActions.replaceChildren(...visitActions.map(makeButton))
+  // A restored cart or order may have no menu entry in its Back history.
+  refs.primaryActions.replaceChildren(...visitActions.map(action =>
+    makeButton(canOrder && action === route.name ? 'menu' : action)
+  ))
   refs.nav.classList.toggle('guest-nav-with-cart', cartInNav)
   refs.nav.replaceChildren(...(cartInNav ? [...navigationActions, 'cart' as const] : navigationActions).map(makeButton))
 }
@@ -583,6 +589,7 @@ function mountGuestScreens(options: GuestAppOptions) {
       staffCallActive,
       canLeaveTable && !visitExitPending,
       tableMenu,
+      tableSnapshot.orderAllowed,
       (action) => handleGuestAction(action)
     )
   }
@@ -781,6 +788,15 @@ function mountGuestScreens(options: GuestAppOptions) {
   const openCatalog = () => {
     if (getVenueBrowseId()) clearVenueBrowse()
     navigate('#/catalog', { root: true, catalogChosen: true })
+  }
+  const openMenu = (venueId: number | null, focusHeading?: boolean) => {
+    if (venueId) {
+      navigate(`#/venue/${venueId}${isPersonalVenueBrowse(venueId) ? '?browseMenu=1' : ''}`, {
+        focusVenue: focusHeading ? venueId : undefined
+      })
+      return
+    }
+    openCatalog()
   }
   const openVisit = () => {
     if (!tableSnapshot.venueId) return
@@ -1053,6 +1069,13 @@ function mountGuestScreens(options: GuestAppOptions) {
       case 'qr':
         openQrScanner()
         return
+      case 'menu':
+        if (!resolvingQr && !visitExitPending && checkVisitOwner() &&
+          resolveTableMode(tableSnapshot) === 'active-table' && tableSnapshot.orderAllowed &&
+          (currentRoute.name === 'cart' || currentRoute.name === 'order')) {
+          openMenu(tableSnapshot.venueId)
+        }
+        return
       case 'cart':
         navigate('#/cart')
         return
@@ -1201,15 +1224,7 @@ function mountGuestScreens(options: GuestAppOptions) {
       () => {
         navigate('#/order')
       },
-      (venueId, focusHeading) => {
-        if (venueId) {
-          navigate(`#/venue/${venueId}${isPersonalVenueBrowse(venueId) ? '?browseMenu=1' : ''}`, {
-            focusVenue: focusHeading ? venueId : undefined
-          })
-          return
-        }
-        openCatalog()
-      },
+      openMenu,
       openCatalog,
       router.back,
       () => {

@@ -107,15 +107,18 @@ function isOperationalBatchStatus(status: string | null | undefined): boolean {
   return Boolean(normalized && normalized !== 'closed' && normalized !== 'rejected' && normalized !== 'canceled' && normalized !== 'cancelled')
 }
 
-function resolveGuestOrderStatus(order: ActiveOrderDto): string {
-  if (isClosedOrderStatus(order.status)) {
-    return 'closed'
-  }
-  const activeBatches = (order.batches ?? []).filter((batch) => isOperationalBatchStatus(batch.status))
-  if (activeBatches.length > 0) {
-    return activeBatches[activeBatches.length - 1].status
-  }
-  return order.status
+function guestOrderStatusLabel(order: ActiveOrderDto): string | null {
+  if (isClosedOrderStatus(order.status)) return STATUS_LABELS.closed
+
+  // Only the selected bill's visible batches describe its progress, regardless of arrival order.
+  const statuses = (order.batches ?? [])
+    .filter(batch => isOperationalBatchStatus(batch.status))
+    .map(batch => batch.status.toLowerCase())
+  const waiting = statuses.some(status => status === 'new' || status === 'active')
+  const accepted = statuses.some(status => ['accepted', 'preparing', 'cooking', 'delivering', 'delivered'].includes(status))
+  if (waiting && accepted) return 'Частично принят'
+  const labels = statuses.map(orderStatusLabel)
+  return labels.length && labels.every(label => label === labels[0]) ? labels[0] : null
 }
 
 function formatMoney(amountMinor: number, currency: string | null | undefined): string {
@@ -555,7 +558,8 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     }
     refs.billHeading.textContent = currentAccountType === 'SHARED' ? 'Общий счёт' : 'Мой счёт'
     refs.title.textContent = currentOrder.displayNumber ? `Заказ №${currentOrder.displayNumber}` : 'Мой заказ'
-    refs.statusValue.textContent = `Статус: ${orderStatusLabel(resolveGuestOrderStatus(currentOrder))}`
+    const status = guestOrderStatusLabel(currentOrder)
+    refs.statusValue.textContent = status ? `Статус: ${status}` : ''
     refs.accountValue.hidden = !picker.hidden
     refs.accountValue.textContent = currentAccountLabel ? `Счёт: ${currentAccountLabel}` : ''
     refs.scopeValue.textContent = currentAccountType === 'SHARED' && tab?.memberCount

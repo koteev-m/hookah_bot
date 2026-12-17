@@ -11,7 +11,7 @@ export type PaymentDraft = { version: number; method: string; partial: boolean; 
 export function accountingPaymentEditor(options: {
   remaining: number; draft: PaymentDraft; save: () => void; submit: (body: Partial<AccountingCommand>, leaving: boolean) => void
   inferPartial?: boolean
-  table?: { blocker: string; frozen: boolean; action?: HTMLElement }
+  table?: { blocker: string; hasOtherBills: boolean; frozen: boolean; action?: HTMLElement }
 }) {
   const { remaining, draft, table, inferPartial = false } = options
   const form = el('form', { className: 'card accounting-payment-form' }); form.noValidate = true
@@ -71,7 +71,8 @@ export function accountingPaymentEditor(options: {
     input.onchange = () => { draft.leave = leave.checked; options.save(); updateChoice() }
     choicesAfter.append(append(el('label'), input, el('span', { text: input === stay ? 'Гости остаются' : 'Гости уходят' })))
   }
-  departure.append(choicesAfter, reason)
+  if (!table?.hasOtherBills) departure.append(choicesAfter)
+  departure.append(reason)
   if (table?.action) departure.append(table.action)
   const more = el('button', { className: 'service-link', text: 'Другая сумма' })
   more.type = 'button'
@@ -140,7 +141,7 @@ export function accountingPaymentEditor(options: {
       total.hidden = !split() && !expanded
       // Keep the explicit choice through intermediate edits. Only an eligible full payment may use it.
       const incomplete = sum !== remaining || state.problems.size > 0
-      leave.disabled = Boolean(table.blocker) || incomplete
+      leave.disabled = table.hasOtherBills || Boolean(table.blocker) || incomplete
       stay.disabled = leave.disabled
       leave.checked = !leave.disabled && (draft.leave ?? true)
       stay.checked = !leave.checked

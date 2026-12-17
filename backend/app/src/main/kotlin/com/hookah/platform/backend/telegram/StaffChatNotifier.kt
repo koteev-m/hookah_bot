@@ -134,6 +134,7 @@ data class StaffOrderBatchLiveBlock(
     val status: OrderWorkflowStatus,
     val comment: String?,
     val tabId: Long? = null,
+    val source: String? = null,
 )
 
 internal data class StaffOrderActivityBlock(
@@ -224,6 +225,15 @@ class StaffChatNotifier(
         checkoutChatId: Long? = null,
     ): StaffChatNotificationResult {
         if (event.status != null && event.bill != null && event.updatedAt != null) {
+            val manual = event.batches.firstOrNull { it.batchId == event.batchId && it.source == "STAFF" }
+            val radar =
+                when {
+                    event.isReplacementBeforeAccept -> null
+                    manual?.status == OrderWorkflowStatus.ACCEPTED -> "✅ Позиции приняты · К выдаче"
+                    manual != null && manual.status != OrderWorkflowStatus.NEW -> null
+                    event.isFirstBatch -> "🆕 Первый заказ · новые позиции"
+                    else -> "➕ Дозаказ · новые позиции"
+                }
             return notifyLiveOrderMessageNow(
                 event =
                     StaffOrderLiveMessage(
@@ -240,12 +250,8 @@ class StaffChatNotifier(
                 checkoutChatId = checkoutChatId,
                 notificationKey = event.batchId,
                 radarText =
-                    if (!event.isReplacementBeforeAccept) {
-                        val label = if (event.isFirstBatch) "🆕 Первый заказ" else "➕ Дозаказ"
-                        "$label · новые позиции\nСтол: ${event.tableLabel}\n" +
-                            "Откройте отправку в Mini App или карточке заказа."
-                    } else {
-                        null
+                    radar?.let {
+                        "$it\nСтол: ${event.tableLabel}\nОткройте отправку в Mini App или карточке заказа."
                     },
             )
         }
@@ -697,7 +703,15 @@ class StaffChatNotifier(
                         if (radarText != null && existingMessage?.messageId != null) {
                             json.encodeToString(
                                 SendMessagePayload.serializer(),
-                                buildSendMessagePayload(json, chatId, radarText, replyMarkup),
+                                buildSendMessagePayload(
+                                    json,
+                                    chatId,
+                                    radarText,
+                                    replyMarkup.takeUnless {
+                                        actionTarget.batchId != notificationKey &&
+                                            event.batches.any { it.batchId == notificationKey && it.source == "STAFF" }
+                                    },
+                                ),
                             )
                         } else {
                             null
@@ -1092,6 +1106,7 @@ internal fun OrderDetail.toStaffOrderBatchLiveBlocks(): List<StaffOrderBatchLive
             status = batch.status,
             comment = batch.comment,
             tabId = batch.tabId,
+            source = batch.source,
         )
     }
 

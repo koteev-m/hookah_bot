@@ -33,6 +33,8 @@ import com.hookah.platform.backend.miniapp.venue.accounting.AccountingShiftOpeni
 import com.hookah.platform.backend.miniapp.venue.accounting.isSplitAccount
 import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBill
 import com.hookah.platform.backend.miniapp.venue.menu.MenuSemanticType
+import com.hookah.platform.backend.miniapp.venue.orders.OrderActionActor
+import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
 import com.hookah.platform.backend.miniapp.venue.orders.activeSeatingSession
 import com.hookah.platform.backend.miniapp.venue.orders.createStaffTab
 import com.hookah.platform.backend.miniapp.venue.seating.authorizeSeating
@@ -2142,6 +2144,7 @@ class OrdersRepository(
         requestId: String,
         items: List<OrderBatchItemInput>,
         audit: AuditLogRepository,
+        workflow: VenueOrdersRepository,
         tabId: Long?,
         openTableBillForSession: Long?,
         stageBatch: (Long, Long) -> Unit,
@@ -2158,7 +2161,7 @@ class OrdersRepository(
             throw InvalidInputException("Проверьте счёт и уберите заметки из позиций, доступных гостю.")
         }
         lockSeatingVenue(connection, venueId)
-        authorizeSeating(connection, venueId, actor)
+        val role = authorizeSeating(connection, venueId, actor)
         if (connection.rows("SELECT id FROM venues WHERE id=? AND status <> 'DELETED'", venueId) {
                 it.getLong(1)
             }.isEmpty()
@@ -2316,7 +2319,6 @@ class OrdersRepository(
                 if (bill != null) put("tabId", bill)
             },
         )
-        stageBatch(orderId, batchId)
         analyticsEventRepository?.append(
             connection = connection,
             event =
@@ -2339,6 +2341,14 @@ class OrdersRepository(
                     idempotencyKey = "batch_created:$venueId:$batchId",
                 ),
         )
+        workflow.acceptSubmittedStaffBatch(
+            connection,
+            venueId,
+            orderId,
+            batchId,
+            OrderActionActor(actor, role, AnalyticsChannel.MINIAPP),
+        )
+        stageBatch(orderId, batchId)
         return orderId to batchId
     }
 

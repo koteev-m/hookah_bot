@@ -154,8 +154,14 @@ visit. A walk-in can start without a booking, table, scheme or known Telegram gu
 A submission creates or continues the one active order for that visit. The server
 snapshots available items, options, prices and currency. Submit writes a `STAFF` batch,
 an operation audit naming the employee, and the normal staff handoff in one transaction.
-Retrying the same submission returns the original order and batch. A changed payload
-with the same key conflicts.
+Within that transaction the server checks the locked membership. With
+`ORDER_STATUS_UPDATE`, only this employee's newly created `STAFF` batch moves from
+`NEW` to `ACCEPTED` before the handoff. The normal audit and status facts apply.
+With creation permission alone the batch stays `NEW`. Guest QR, Mini App and Bot
+submissions keep their approval step even when the guest also works at the venue.
+Delivery still requires a separate action. Retrying the same submission returns the
+original order and batch without an additional transition. A changed payload with
+the same key conflicts.
 
 A visit order can precede physical seating. The first physical seating attaches the
 same active order to the verified session. Moving the seating keeps the order and bill
@@ -637,7 +643,10 @@ HTTP-операций указывается отдельно от соглас�
 возвращает исходную отправку. Явный `tabId`
 определяет адресат новой отправки. Повтор с другой целью или составом
 возвращает 409, чужой, закрытый или отсутствующий адресат — 404.
-Поддерживаются активные личные, общие и анонимные счета. Без `tabId`
+Поддерживаются активные личные, общие и анонимные счета. Например, сотрудник
+может добавить напиток друга на личный счёт плательщика. Плательщик увидит
+позицию и новую сумму. Эта операция не меняет тип счёта или состав участников.
+Без `tabId`
 прежняя отправка доступна на прежнем пути. При явном назначении
 текстовые заметки сотрудника пока отклоняются с 400, поскольку гостевая
 проекция показывает заметки позиций. При смене гостевой цели требуется
@@ -733,6 +742,16 @@ HTTP-стык для HT2:
 
 **Гостевая Mini App.** Использовать существующую корзину и её хранилище.
 В активном визите держать видимым действие «Корзина» со счётчиком из меню.
+Если заказ за столом доступен, в корзине и текущем заказе показывать «К меню»
+вместо ссылки на уже открытый экран, в том числе после перезапуска Mini App.
+В самом меню это действие не дублировать. При прерывании текущей загрузки
+дать повтор через «Обновить». Ошибка проверки стола требует повторной
+проверки того же визита. Отказ в доступе и завершение визита не обходить.
+Гостевая сводка учитывает только видимые действующие отправки выбранного
+счёта независимо от их порядка. Если часть уже принята, а другая ещё ждёт
+принятия, показывать «Частично принят». При разных стадиях исполнения
+без ожидающих принятия достаточно статусов самих отправок. Закрытие счёта
+имеет приоритет.
 Показывать цель рядом с суммой и кнопкой отправки. Личный счёт выбран по
 умолчанию для новой корзины, общий выбирается явно из доступных. Возврат
 к той же корзине сохраняет осознанный выбор в пределах той же личности,

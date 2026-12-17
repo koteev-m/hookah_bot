@@ -4,6 +4,8 @@ import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.api.SeatingConflictException
+import com.hookah.platform.backend.miniapp.venue.VenueRole
+import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Statement
@@ -104,12 +106,13 @@ internal fun authorizeSeating(
     venue: Long,
     actor: Long,
     settings: Boolean = false,
-) {
+): VenueRole {
     val role =
         c.rows("SELECT role FROM venue_members WHERE venue_id = ? AND user_id = ? FOR UPDATE", venue, actor) {
             it.getString(1)
         }.singleOrNull()
     if (role !in setOf("OWNER", "MANAGER", "ADMIN", "STAFF") || settings && role == "STAFF") throw ForbiddenException()
+    return VenueRoleMapping.fromDb(role) ?: throw ForbiddenException()
 }
 
 internal fun seatingZone(

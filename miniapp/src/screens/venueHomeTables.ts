@@ -2,6 +2,7 @@ import { guestCount } from '../shared/ui/guestCount'
 import { hallRead, currentQrOrder, tableStateLabel, venueDate, type HallState, type HallTable, type TableBooking } from '../shared/api/seating'
 import type { AttentionEvent, DashboardSnapshot } from '../shared/api/venueDashboardApi'
 import { venueAttentionHref } from '../shared/venueEventMonitor'
+import { currentTableOrder, eventTableHref, newPositions, tableSend } from '../shared/venueTableEvents'
 import { bookingDisplayLabel, venueBookingStatusLabel } from '../shared/ui/bookingLabel'
 import { append, el } from '../shared/ui/dom'
 import { renderHallPlan } from '../shared/ui/hallPlan'
@@ -101,7 +102,9 @@ function stableList(root: HTMLElement) {
           else if (focused === entry.node) node.focus({ preventScroll: true })
           else if (href) {
             const target = node.getAttribute('href') === href ? node
-              : Array.from(node.querySelectorAll('a')).find(link => link.getAttribute('href') === href)
+              : Array.from(node.querySelectorAll('a')).find(link => link.getAttribute('href') === href ||
+                focused instanceof HTMLElement && (link.dataset.homeEvent && link.dataset.homeEvent === focused.dataset.homeEvent ||
+                  link.dataset.workEvent && link.dataset.workEvent === focused.dataset.workEvent))
             const fallback = focused?.closest('.venue-home-table-activity') ? node.querySelector('summary') ?? node : null
             const nextFocus = target ?? fallback
             nextFocus?.focus({ preventScroll: true })
@@ -268,7 +271,15 @@ export function buildVenueHomeTables(options: Options) {
   const bookingIdentity = (booking: TableBooking, date: string, time: string) =>
     bookingDisplayLabel({ bookingId: booking.id, displayNumber: booking.displayNumber, scheduledAtDisplay: `${date}, ${time}` })
 
-  function eventTarget(event: AttentionEvent) {
+  function eventHref(event: AttentionEvent) {
+    if (canViewHall && tableSend(event) && !snapshotStale && !hallStatus && !hallNeedsRefresh) {
+      const table = hall?.tables.find(item => item.id === event.tableId)
+      if (hall && table && currentTableOrder(hall, table) === event.orderId) {
+        return eventTableHref(event, venueId, events, table.seating?.visitId)
+      }
+      // A pending hall read can still point to the previous seating. Verify the order inside the workspace.
+      if (request) return eventTableHref(event, venueId, events)
+    }
     let href = venueAttentionHref(event)
     if (href && event.bookingId && (event.kind === 'BOOKING_PENDING' || event.kind === 'BOOKING_MESSAGE')) {
       const query = new URLSearchParams(href.split('?')[1])
@@ -276,6 +287,11 @@ export function buildVenueHomeTables(options: Options) {
       query.set('bookingVenue', String(venueId))
       href = `${href.split('?')[0]}?${query}`
     }
+    return href
+  }
+
+  function eventTarget(event: AttentionEvent) {
+    const href = eventHref(event)
     if (!href) return el('p')
     const link = el('a')
     link.href = venueHomeHref(href, venueId)
@@ -362,7 +378,7 @@ export function buildVenueHomeTables(options: Options) {
               : event.orderId ? `Заказ №${event.orderId}` : ''
       const detail = [context, reference].filter(Boolean).join(' · ')
       return {
-        key: event.id, signature: JSON.stringify([event, detail, timeText]),
+        key: event.id, signature: JSON.stringify([event, detail, timeText, eventHref(event)]),
         build() {
           const row = el('div', { className: 'venue-work-event' })
           const time = el('time', { text: timeText })
@@ -552,9 +568,11 @@ export function buildVenueHomeTables(options: Options) {
       const booking = nearest.get(table.id)
       const qr = currentQrTables.has(table.id)
       const conflicting = conflictingOrders.get(table.id)
+      const currentOrder = !availabilityStale && state && !conflicting ? currentTableOrder(state, table) : null
+      const positions = newPositions(rows, table.id, currentOrder, partial)
       return {
         key: String(table.id),
-        signature: JSON.stringify([table.number, table.state, qr, conflicting, needsAttention.has(table.id), orderStatus, table.seating, table.capacity, table.reason, hasPlan && !table.layout, partial, stale, timezone, today, rows, booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
+        signature: JSON.stringify([table.number, table.state, qr, conflicting, needsAttention.has(table.id), orderStatus, positions, visit?.activeOrderId, table.seating, table.capacity, table.reason, hasPlan && !table.layout, partial, stale, timezone, today, rows, rows.map(eventHref), booking?.id, booking?.status, booking?.scheduledAt, booking?.displayNumber]),
         build() {
           const card = el('article', { className: 'card venue-home-table' })
           card.dataset.homeTable = String(table.id)
@@ -597,8 +615,10 @@ export function buildVenueHomeTables(options: Options) {
               else expandedTableEvents.delete(table.id)
             }
             const count = hallActions(rows.length, partial, stale, true)
-            const summary = el('summary', { text: count })
-            summary.setAttribute('aria-label', `${count} · ${tableName}`)
+            const otherTasks = rows.some(event => !tableSend(event) || event.orderId !== currentOrder)
+            const label = !positions ? count : otherTasks ? `${positions} · всего ${count}` : positions
+            const summary = el('summary', { text: label })
+            summary.setAttribute('aria-label', `${label} · ${tableName}`)
             const links = el('div', { className: 'venue-home-events' })
             for (const event of rows) links.append(eventLink(event, false))
             append(details, summary, links)

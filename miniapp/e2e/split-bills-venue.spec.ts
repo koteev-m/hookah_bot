@@ -10,7 +10,7 @@ test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'unresolved call', 'two bills', 'one ready', 'late batch', 'lost payment',
   'lost release', 'moved', 'same names', 'staff first', 'split cash card', 'split cash transfer', 'split card transfer',
   'split three', 'split partial', 'split retry', 'split invalid', 'split edited elsewhere', 'split late order',
-  'prior balance', 'late balance', 'other visit'] as const) test(
+  'prior balance', 'late balance', 'other visit', 'staff catalog phone', 'staff catalog wide', 'staff catalog late tabs', 'other partially paid', 'card beside empty bill'] as const) test(
   scenario === 'accounts' ? 'opens visit bills, creates an anonymous bill and settles only the selected bill'
     : `HT-SPLIT-BILLS-001 table checkout · ${scenario}`, async ({ page }, info) => {
   const tabs: VenueVisitTabDto[] = [
@@ -45,8 +45,11 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   const sameNames = scenario === 'same names'
   const staff = scenario === 'staff first'
   const oneReady = scenario === 'one ready'
-  const multiple = scenario === 'two bills' || sameNames || oneReady
-  const leaving = scenario === 'departure' || scenario === 'lost release'
+  const catalog = scenario.startsWith('staff catalog')
+  const otherPartial = scenario === 'other partially paid'
+  const multiple = scenario === 'two bills' || sameNames || oneReady || otherPartial
+  const emptyNeighbour = scenario === 'card beside empty bill'
+  const leaving = scenario === 'departure' || scenario === 'lost release' || emptyNeighbour
   let released = false
   let releaseAttempts = 0
   const closes: unknown[] = []
@@ -59,7 +62,10 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     batches.push({ ...batches[0], batchId: 90, tabId: 32, tabDisplayLabel: label, status,
       source: 'STAFF', items: [item(26, 'Лимонад', secondAmount)] })
   }
-  if (!legacyOrder) {
+  if (catalog) {
+    tabs.push({ tabId: 32, type: 'ANONYMOUS', label: 'Анна', status: 'ACTIVE', canAddItems: true })
+    await page.setViewportSize(scenario.endsWith('wide') ? { width: 780, height: 910 } : { width: 360, height: 800 })
+  } else if (!legacyOrder) {
     const label = sameNames ? 'Компания' : 'Общий счёт 1'
     Object.assign(tabs[0], { type: 'SHARED', label })
     Object.assign(batches[0], { tabDisplayLabel: label, createdAt: '2030-08-10T16:10:00Z',
@@ -71,8 +77,14 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       if (scenario === 'split invalid' || scenario === 'split card transfer') await page.setViewportSize({ width: 320, height: 700 })
     }
     lines[0].name = batches[0].items[0].name
+    if (emptyNeighbour) tabs.push({ tabId: 32, type: 'ANONYMOUS', label: 'Пустой', status: 'ACTIVE', canAddItems: true })
     if (multiple) {
       addSecond('delivered')
+      if (otherPartial) {
+        tabs[0].canAddItems = false
+        settlements.push({ tabId: 31, payableMinor: 120000, paidMinor: 20000, closed: false, version: 2, lineIds: ['line:81'] })
+        payments.push({ method: 'CASH', id: 'paid', amountMinor: 20000, tabId: 31, recordedAt: seating.startedAt, voidReason: null })
+      }
       if (sameNames) {
         const label = 'Компания · №31'
         tabs.push({ tabId: 33, type: 'ANONYMOUS', label, status: 'ACTIVE', canAddItems: true })
@@ -171,22 +183,39 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       }
       return route.fulfill({ json: { tabs } })
     }
+    if (pathname === '/api/venue/menu' && catalog) {
+      const names = ['Чай', 'Кофе', 'Холодные напитки', 'Десерты', 'Закуски']
+      return route.fulfill({ json: { categories: names.map((name, i) => ({
+        id: i + 1, name, items: Array.from({ length: 20 }, (_, n) => ({
+          id: 101 + i * 20 + n, name: i === 0 && n === 0 ? 'Ассам' : i === 2 && n === 0 ? 'Морс' : `${name} №${n + 1}`,
+          priceMinor: 20000, currency: 'RUB', isAvailable: true, options: []
+        }))
+      })) } })
+    }
     if (pathname === '/api/venue/menu') return route.fulfill({ json: { categories: [
       { id: 1, name: 'Напитки', items: [{ id: 21, name: 'Чай', currency: 'RUB', priceMinor: 45000, isAvailable: true, options: [] }] }
     ] } })
     if (pathname === '/api/venue/visits/42/order-submissions') {
       submissions.push(request.postDataJSON())
+      if (catalog) {
+        if (scenario.endsWith('wide') && submissions.length === 1) return route.abort()
+        if (submissions.length === (scenario.endsWith('wide') ? 2 : 1)) {
+          tabs[0].canAddItems = false
+          return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT', message: 'Счёт изменился.' } } })
+        }
+        throw Error('Unexpected retry to a different bill')
+      }
       if (staff) {
         expect(request.postDataJSON()).toEqual({ requestId: expect.any(String), openTableBillForSession: 98, items: [{ itemId: 21, qty: 1 }] })
         expect(tabs).toHaveLength(0)
         visit.activeOrderId = 71
         tabs.push({ tabId: 31, type: 'ANONYMOUS', label: 'Стол', status: 'ACTIVE', canAddItems: true })
-        Object.assign(batches[0], { source: 'STAFF', status: 'new', tabDisplayLabel: 'Стол', items: [item(21, 'Чай', 45000)] })
+        Object.assign(batches[0], { source: 'STAFF', status: 'accepted', tabDisplayLabel: 'Стол', items: [item(21, 'Чай', 45000)] })
         Object.assign(lines[0], { name: 'Чай', source: 'STAFF', unitPriceMinor: 45000 })
         return route.fulfill({ json: { orderId: 71, batchId: 81 } })
       }
       if (submissions.length === 1) return route.abort()
-      batches.push({ ...batches[0], batchId: 85, tabId: 34, tabDisplayLabel: 'Анна · без Telegram', source: 'STAFF', items: [item(21, 'Чай', 45000)] })
+      batches.push({ ...batches[0], batchId: 85, tabId: 34, status: 'accepted', tabDisplayLabel: 'Анна · без Telegram', source: 'STAFF', items: [item(21, 'Чай', 45000)] })
       lines.push({ ...lines[0], id: 'line:85', source: 'STAFF', tabId: 34, unitPriceMinor: 45000 })
       return route.fulfill({ json: { orderId: 71, batchId: 85 } })
     }
@@ -263,19 +292,140 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await expect(page.getByRole('link', { name: 'Подробности заказа' })).toBeVisible()
   await expect(legacyCheckout).toBeHidden()
   releaseInitialAccounting()
+  if (catalog) {
+    const select = page.getByRole('combobox', { name: 'Счёт для отправки' })
+    const add = page.getByRole('link', { name: 'Добавить позиции', exact: true })
+    const item = (name: string) => page.getByRole('button', { name, exact: true })
+    const basket = page.locator('.venue-staff-basket')
+    const send = item('Отправить дозаказ')
+    const search = page.getByLabel('Найти в меню')
+    const products = page.locator('.venue-staff-products article')
+    if (scenario === 'staff catalog late tabs') {
+      tabs[1].canAddItems = false
+      let release!: () => void
+      const delay = new Promise<void>(resolve => { release = resolve })
+      await page.route('**/api/venue/visits/42/tabs?venueId=1', async route => {
+        await delay
+        await route.fallback()
+      }, { times: 1 })
+      try {
+        await add.click()
+        await item('Чай').click()
+        await item('Добавить: Ассам').click()
+        await expect(basket).toContainText('Ассам × 1')
+        await expect(send).toBeDisabled()
+      } finally { release() }
+      await expect(basket).toContainText('Личный счёт 1')
+      await expect(send).toBeEnabled()
+      tabs[0].canAddItems = false
+      tabs[1].canAddItems = true
+      await page.reload()
+      await expect(basket).toContainText('Ассам × 1')
+      await expect(select).toHaveValue('')
+      await expect(basket).not.toContainText('Анна')
+      await expect(send).toBeDisabled()
+      await select.selectOption('32')
+      await expect(basket).toContainText('Анна')
+      await expect(send).toBeEnabled()
+      expect(submissions).toHaveLength(0)
+      return
+    }
+    await add.click()
+    await expect(select).toHaveValue('')
+    await expect(send).toBeDisabled()
+    await select.selectOption('32')
+    await page.getByRole('link', { name: 'К столу' }).click()
+    await add.click()
+    await expect(select).toHaveValue('')
+    await item('Чай').click()
+    await item('Добавить: Ассам').click()
+    await page.reload()
+    await expect(basket).toContainText('Ассам × 1')
+    await expect(select).toHaveValue('')
+    await expect(send).toBeDisabled()
+    await item('Убрать').click()
+    await select.selectOption('32')
+    const recover = scenario.endsWith('wide')
+    if (recover) {
+      await item('Чай').click()
+      await item('Добавить: Ассам').click()
+      await expect(basket).toContainText('Анна')
+    }
+    await page.getByRole('link', { name: 'К столу' }).click()
+    await personal.getByRole('link', { name: 'Добавить на этот счёт' }).click()
+    await expect(page.getByText('Счёт: Личный счёт 1', { exact: true })).toBeVisible()
+    await expect(select).toHaveCount(0)
+    await expect(item('Всё меню')).toBeVisible()
+    await expect(products).toHaveCount(0)
+    await screenshot(scenario.endsWith('wide') ? 'sections-wide' : 'sections-phone')
+    await item('Всё меню').click()
+    await expect(products).toHaveCount(100)
+    await item('К разделам меню').click()
+    await item('Чай').click()
+    await expect(products).toHaveCount(20)
+    await item('Добавить: Ассам').click()
+    await search.fill('морс')
+    await expect(products).toHaveCount(1)
+    await item('Добавить: Морс').click()
+    await expect(basket).toContainText('Морс × 1')
+    await expect(basket).toContainText('Ассам × 1')
+    await expect(basket).toContainText('Стол №104 · Личный счёт 1')
+    await expect(basket).toContainText(/400,00\s*₽/)
+    await item('К разделам меню').click()
+    await item('Десерты').click()
+    await item('К отправке · 2').click()
+    await expect(send).toBeInViewport()
+    await screenshot(recover ? 'review-wide' : 'review-phone')
+    await page.reload()
+    await expect(basket).toContainText('Личный счёт 1')
+    await expect(basket).toContainText('Морс × 1')
+    await send.click()
+    if (recover) {
+      await expect(item('Проверить отправку')).toBeEnabled()
+      await page.getByRole('link', { name: 'К столу' }).click()
+      await add.click()
+      await item('Проверить отправку').click()
+      await expect(item('Всё меню')).toBeVisible()
+      expect(submissions[1]).toEqual(submissions[0])
+    }
+    await expect(page.getByText(/Этот счёт недоступен для добавления/)).toBeVisible()
+    await expect(send).toBeDisabled()
+    await expect(select).toHaveCount(0)
+    await expect(basket).toContainText('Морс × 1')
+    expect(submissions).toHaveLength(recover ? 2 : 1)
+    expect(submissions[0]).toEqual({ requestId: expect.any(String), tabId: 31, items: [{ itemId: 101, qty: 1 }, { itemId: 141, qty: 1 }] })
+    await page.getByRole('link', { name: 'К столу' }).click()
+    await add.click()
+    await expect(page.getByText('Счёт: Анна', { exact: true })).toBeVisible()
+    await expect(basket).not.toContainText('Морс')
+    if (recover) {
+      await expect(basket).toContainText('Ассам × 1')
+      await expect(basket).toContainText('Анна')
+      await expect(send).toBeEnabled()
+    } else await expect(send).toBeDisabled()
+    await page.goto(page.url() + '&tabId=invalid')
+    await expect(page.getByText(/Не удалось определить счёт/)).toBeVisible()
+    await expect(send).toHaveCount(0)
+    return
+  }
   if (scenario !== 'accounts') {
     const calculate = bills.getByRole('button', { name: 'Рассчитать', exact: true })
     const shared = bills.getByRole('article', { name: staff ? 'Стол' : sameNames ? '№31 · Компания' : 'Общий счёт 1', exact: true })
     const total = staff ? '450 ₽' : scenario.startsWith('split ') ? '1 000 ₽' : '1 200 ₽'
     const batch = page.locator('[data-batch-id="81"]')
     if (staff || scenario === 'departure' || scenario === 'late batch') {
-      await expect(batch).toContainText('Новые позиции')
-      await expect(shared).toContainText('Для расчёта примите и выдайте позиции.')
-      await expect(calculate).toHaveCount(0)
-      await expect(batch.getByRole('button', { name: 'Принять', exact: true })).toBeInViewport({ ratio: 0.98 })
-      if (scenario === 'departure') await screenshot('new')
-      if (scenario === 'late batch') addSecond('new')
-      await batch.getByRole('button', { name: 'Принять', exact: true }).click()
+      if (staff) {
+        await expect(batch.getByRole('button', { name: 'Принять', exact: true })).toHaveCount(0)
+        expect(actions).toEqual([])
+      } else {
+        await expect(batch).toContainText('Новые позиции')
+        await expect(shared).toContainText('Для расчёта примите и выдайте позиции.')
+        await expect(calculate).toHaveCount(0)
+        await expect(batch.getByRole('button', { name: 'Принять', exact: true })).toBeInViewport({ ratio: 0.98 })
+        if (scenario === 'departure') await screenshot('new')
+        if (scenario === 'late batch') addSecond('new')
+        await batch.getByRole('button', { name: 'Принять', exact: true }).click()
+      }
       await expect(batch).toContainText('К выдаче')
       await expect(shared).toContainText('Для расчёта выдайте позиции.')
       await expect(calculate).toHaveCount(0)
@@ -285,7 +435,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       await expect(batch).toContainText('Выдано')
       await expect(calculate).toBeInViewport({ ratio: 0.98 })
       expect(actions).toEqual([
-        { batchId: 81, expectedTabId: 31, expectedStatus: 'new', nextStatus: 'accepted' },
+        ...(staff ? [] : [{ batchId: 81, expectedTabId: 31, expectedStatus: 'new', nextStatus: 'accepted' }]),
         { batchId: 81, expectedTabId: 31, expectedStatus: 'accepted', nextStatus: 'delivered' }
       ])
       if (scenario === 'late batch') {
@@ -321,13 +471,22 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       await expect(bills.getByText('Выберите счёт', { exact: true })).toHaveCount(0)
       await expect(bills.locator('.service-due')).toContainText(sameNames ? '1 200 ₽' : '450 ₽')
       await expect(bills).toContainText('Лимонад')
-      await expect(bills.getByRole('radio', { name: 'Гости уходят' })).toBeDisabled()
-      await expect(bills).toContainText(oneReady ? 'Обработайте и выдайте оставшиеся позиции.' : 'Другие счета останутся открыты')
-      if (!sameNames && !oneReady) await screenshot('another-unpaid')
+      await bills.getByRole('radio', { name: 'Карта', exact: true }).check()
+      await expect(bills.getByRole('radio', { name: /Гости (уходят|остаются)/, includeHidden: true })).toHaveCount(0)
+      await expect(bills).toContainText('Стол останется занят.')
+      await expect(bills).toContainText(oneReady ? 'Обработайте и выдайте оставшиеся позиции.'
+        : sameNames ? 'По остальным счетам осталось 2 400 ₽' : otherPartial ? 'По другому счёту осталось 1 000 ₽' : 'По другому счёту осталось 1 200 ₽')
+      if (otherPartial) {
+        await page.setViewportSize({ width: 390, height: 844 })
+        await bills.evaluate(section => section.scrollIntoView({ block: 'start' }))
+        await screenshot('another-unpaid')
+      }
       expect(commands).toEqual([])
       await bills.getByRole('button', { name: 'Записать оплату' }).click()
       await expect(shared).toContainText(total)
-      expect(payments).toMatchObject([{ tabId: 32, amountMinor: sameNames ? 120000 : 45000 }])
+      expect(payments.filter(p => p.tabId === 32)).toMatchObject([{ tabId: 32, method: 'CARD', amountMinor: sameNames ? 120000 : 45000 }])
+      expect(payments.filter(p => p.tabId === 31)).toHaveLength(otherPartial ? 1 : 0)
+      expect(releaseAttempts).toBe(0)
       expect(closes).toEqual([])
       return
     }
@@ -336,6 +495,13 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     await expect(shared).toContainText(lines[0].name)
     expect(commands).toEqual([])
     const leave = bills.getByRole('radio', { name: 'Гости уходят' })
+    if (emptyNeighbour) {
+      await expect(leave).toBeChecked()
+      await shared.getByRole('radio', { name: 'Карта', exact: true }).check()
+      await expect(leave).toBeChecked()
+      await expect(shared).not.toContainText('Стол останется занят.')
+      expect(commands).toEqual([])
+    }
     if (prior || scenario === 'other visit') {
       if (scenario === 'prior balance') {
         await expect(leave).toBeDisabled()
@@ -577,7 +743,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     expect(releaseAttempts).toBe(scenario === 'release conflict' ? 2 : 1)
     expect(commands.map(c => c.action)).toEqual(['FREEZE_TAB','PAY'])
     expect(commands[1].paymentComponents).toBeUndefined()
-    expect(payments).toMatchObject([{ tabId: 31, amountMinor: staff ? 45000 : 120000, method: 'CASH' }])
+    expect(payments).toMatchObject([{ tabId: 31, amountMinor: staff ? 45000 : 120000, method: emptyNeighbour ? 'CARD' : 'CASH' }])
     return
   }
   await expect(bills).toContainText('Раздельный расчёт недоступен.')
@@ -690,8 +856,27 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await page.getByRole('button', { name: 'Отправить дозаказ' }).scrollIntoViewIfNeeded()
   await screenshot('send')
   await page.getByRole('button', { name: 'Отправить дозаказ' }).click()
+  await expect(page.getByRole('button', { name: 'Проверить отправку' })).toBeEnabled()
+  // Simulate a reload after upgrading from #353 with its pending command and retained draft array.
+  await page.evaluate(key => {
+    const pending = JSON.parse(sessionStorage.getItem(key)!)
+    delete pending.directTabId
+    sessionStorage.setItem(key, JSON.stringify(pending))
+    sessionStorage.setItem(key + ':draft', JSON.stringify(pending.items))
+    sessionStorage.setItem(key + ':tab', String(pending.tabId))
+  }, `hookah:staff-order:${dashboard.userId}:1:42`)
+  await page.reload()
   await page.getByRole('button', { name: 'Проверить отправку' }).click()
   await expect(page).toHaveURL(/#\/hall\?work=table&.*savedOrderId=71/)
+  const manual = page.locator('[data-batch-id="85"]')
+  await expect(manual).toContainText('К выдаче')
+  await page.getByRole('link', { name: 'Добавить позиции', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Добавить: Чай', exact: true })).toBeVisible()
+  await expect(page.locator('.venue-staff-basket')).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Отправить дозаказ' })).toBeDisabled()
+  await page.getByRole('link', { name: 'К столу', exact: true }).click()
+  await manual.getByRole('button', { name: 'Выдать позиции' }).click()
+  await expect(manual).toContainText('Выдано')
   await page.getByText('Обработанные позиции', { exact: true }).click()
   await expect(page.locator('.venue-work-order-summary').getByRole('link', { name: /^Первая отправка ·.*Анна · без Telegram/ })).toHaveAttribute('href', /#\/orders\/71\?.*batchId=85$/)
   expect(submissions).toHaveLength(2)

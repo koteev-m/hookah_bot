@@ -244,6 +244,22 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
     const hasDue = (tab: VenueVisitTabDto) => !settledFor(tab.tabId)?.closed &&
       (!!settledFor(tab.tabId) || hasPosition(tab.tabId))
     const due = tabs.filter(hasDue)
+    const otherBills = (selected: number) => {
+      const others = due.filter(t => t.tabId !== selected)
+      if (!others.length) return ''
+      const balances = others.map(({ tabId }) => {
+        const frozen = settledFor(tabId)
+        if (frozen) return frozen.payableMinor - frozen.paidMinor
+        const lines = linesFor(tabId)
+        if (!finished(tabId) || !lines.length) return null
+        return lines.reduce((sum, line) => sum + linePayable(line), 0)
+      })
+      const amount = balances.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+      const details = balances.every(value => value != null && value > 0) && Number.isSafeInteger(amount)
+        ? `${others.length === 1 ? 'По другому счёту' : 'По остальным счетам'} осталось ${money(amount)}.`
+        : others.length === 1 ? 'Есть ещё один незавершённый счёт.' : 'Есть другие незавершённые счета.'
+      return `Стол останется занят. ${details}`
+    }
     const openOrders = order?.batches.some(batch => !canFreezeStatus.has(batch.status))
     const known = Boolean(order && sale && !incident && !hasLegacyLines && !hasLegacyPayment &&
       sale.lines.every(line => tabs.some(t => t.tabId === line.tabId)) &&
@@ -370,12 +386,13 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
             el('span', { text: 'К оплате' }), el('strong', { text: money(balance) })))
           if (settled?.paidMinor) card.append(el('p', { text: `Уже оплачено ${money(settled.paidMinor)} из ${money(subtotal)}` }))
           const finish = due.length === 1 && canLeave
-          const reason = blocker || (due.length > 1 ? 'Другие счета останутся открыты. Рассчитайте их отдельно.'
-            : !canLeave ? 'Проверьте завершение в подробностях заказа.' : '')
+          const other = otherBills(tab.tabId)
+          const reason = [other, blocker].filter(Boolean).join(' ') ||
+            (!canLeave ? 'Проверьте завершение в подробностях заказа.' : '')
           const record = (body: Partial<AccountingCommand>, leaving: boolean) =>
             void settle(tab.tabId, lines, subtotal, settled, body, leaving && finish)
           if (balance === 0) card.append(button('Закрыть нулевой счёт', () => record({}, false), false))
-          else card.append(paymentEditor(tab.tabId, balance, settled?.version ?? 0, reason, paymentLink, record))
+          else card.append(paymentEditor(tab.tabId, balance, settled?.version ?? 0, reason, Boolean(other), paymentLink, record))
           card.append(button('Назад к столу', back))
         } else if (choice) {
           actions.append(button('Рассчитать', () => open(tab.tabId)))
@@ -490,7 +507,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
     return report?.sales.some(s => s.id === `order:${orderId}` && s.orderId === orderId)
   }
 
-  function paymentEditor(tabId: number, remaining: number, version: number, blocker: string, action: HTMLElement | undefined,
+  function paymentEditor(tabId: number, remaining: number, version: number, blocker: string, hasOtherBills: boolean, action: HTMLElement | undefined,
     send: (body: Partial<AccountingCommand>, leaving: boolean) => void) {
     const current = drafts.get(tabId)
     if (current && current.version !== version) {
@@ -501,7 +518,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
       version, method: 'CASH', partial: false, amount: accountingDecimal(remaining), components: {}, acknowledge: false
     }
     return accountingPaymentEditor({ remaining, draft, inferPartial: true, save: () => { drafts.set(tabId, draft) },
-      table: { blocker, action, frozen: version > 0 }, submit: send }).form
+      table: { blocker, hasOtherBills, action, frozen: version > 0 }, submit: send }).form
   }
 
   void load()
