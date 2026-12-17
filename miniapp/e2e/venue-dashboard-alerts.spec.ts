@@ -1109,6 +1109,7 @@ test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and 
   const sends = homeSnapshot.attention.slice(0, 2).map((item, i) => ({
     ...item, id: `batch:${22 + i}`, batchId: 22 + i, tableNumber: 100, createdAt: `2030-08-10T16:0${4 + i}:00Z`
   }))
+  second.createdAt = second.updatedAt = sends[0].createdAt
   const back = () => page.evaluate(() => (window as unknown as { testTelegramBack(): void }).testTelegramBack())
   const update = async () => {
     const before = api.requests()
@@ -1166,17 +1167,39 @@ test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and 
   await page.getByRole('button', { name: 'Главная', exact: true }).click()
   await expect(homeQr).toContainText('Новые позиции · 1 отправка')
   await expect(homeQr).toContainText('2 гостя')
-  batches.push({ ...second, batchId: 23, createdAt: sends[1].createdAt, items: [{ ...second.items[0], batchItemId: 103 }] })
+  const third = { ...second, batchId: 23, createdAt: sends[1].createdAt, updatedAt: sends[1].createdAt,
+    items: [{ ...second.items[0], batchItemId: 103, itemId: 3, name: 'Морс' }] }
+  batches.push(third)
   api.set({ ...snapshot, attention: sends })
   await page.getByRole('button', { name: 'Обновить обзор' }).click()
   await expect(homeQr).toContainText('Новые позиции · 2 отправки')
+  const later = page.locator('[data-work-event="batch:23"]')
+  const laterRow = card.locator('[data-batch-id="23"]')
+  for (const [id, time] of [[22, '19:04'], [23, '19:05']] as const) {
+    const entry = page.locator(`[data-work-event="batch:${id}"]`)
+    await expect(entry).toContainText(time)
+    await expect(entry).toHaveAttribute('href', new RegExp(`tableVenue=1&tableId=12&workVisitId=42&focusOrder=10&focusBatch=${id}&`))
+  }
   await capture('home-new-sends')
+  await later.click()
+  await expect(laterRow).toBeFocused()
+  await expect(laterRow).toContainText('19:05')
+  await expect(laterRow).toContainText('Морс')
+  await expect(card.locator('.order-send-highlight')).toHaveAttribute('data-batch-id', '23')
+  await laterRow.evaluate(node => node.scrollIntoView({ block: 'center' }))
+  await expect(laterRow).toBeFocused()
+  await capture('event-table-later')
+  await page.getByRole('link', { name: 'К главной', exact: true }).click()
+  await expect(homeQr).toContainText('Новые позиции · 2 отправки')
   await expandTableActivity(homeQr)
   const queue = page.locator('[data-work-event="batch:22"]')
   await expect(homeQr.locator('[data-home-event="batch:22"]')).toHaveAttribute('href', (await queue.getAttribute('href'))!)
   await queue.click()
   await expect(selected).toBeFocused()
   await expect(card.locator('[data-batch-id="23"]')).not.toHaveClass(/order-send-highlight/)
+  await expect(selected).toContainText('19:04')
+  await expect(selected).toContainText('Лимонад')
+  await expect(card.locator('.order-send-highlight')).toHaveAttribute('data-batch-id', '22')
   await capture('event-table-focus')
   await card.getByRole('link', { name: 'Подробности заказа' }).click()
   await page.getByRole('button', { name: 'К столу', exact: true }).click()
@@ -1205,8 +1228,28 @@ test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and 
   await expect(homeQr).toContainText('Новые позиции · 1 отправка')
   await expect(homeQr).toContainText('2 гостя')
   await expect(queue).toHaveCount(0)
-  await expect(page.locator('[data-work-event="batch:23"]')).toBeVisible()
-  expect(sent).toEqual([{ batchId: 22, expectedTabId: 32, expectedStatus: 'new', nextStatus: 'accepted' }])
+  await later.click()
+  await expect(laterRow).toBeFocused()
+  // Another send arrives after the card opens. Reject only the displayed send.
+  const late = { ...sends[1], batchId: 24, id: 'batch:24', createdAt: '2030-08-10T16:07:00Z' }
+  batches.push({ ...second, status: 'new', batchId: 24, createdAt: late.createdAt, updatedAt: late.createdAt,
+    items: [{ ...second.items[0], batchItemId: 104 }] })
+  api.set({ ...snapshot, attention: [sends[1], late] })
+  await page.route('**/api/venue/orders/10/reject?venueId=1', route => {
+    sent.push(route.request().postDataJSON())
+    third.status = 'closed'
+    api.set({ ...snapshot, attention: [late] })
+    return route.fulfill({ json: { orderId: 10, batchId: 23, status: 'closed', updatedAt: '2030-08-10T16:08:00Z' } })
+  })
+  await laterRow.getByRole('button', { name: 'Отклонить', exact: true }).click()
+  await laterRow.getByRole('button', { name: 'Подтвердить отказ' }).click()
+  await expect(laterRow).toContainText('Отклонено')
+  await expect(selected.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+  await expect(card.locator('[data-batch-id="24"]').getByRole('button', { name: 'Принять', exact: true })).toBeVisible()
+  expect(sent).toEqual([
+    { batchId: 22, expectedTabId: 32, expectedStatus: 'new', nextStatus: 'accepted' },
+    { batchId: 23, expectedTabId: 32, expectedStatus: 'new', reasonCode: 'NO_STOCK' }
+  ])
   expect(hall.tables[0].seating?.partySize).toBe(2)
   expect(commands).toEqual([])
 })

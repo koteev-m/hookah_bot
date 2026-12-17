@@ -275,6 +275,13 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     }
     tabs = staffTabs(response.data.tabs)
     tabsReady = true
+    // Lines can be added while this read is pending. Persist the first displayed
+    // recipient (or the need for a choice) before a reload can change the options.
+    if (!attempt && draft.length && !mustSelect && tabs.length) {
+      selectedTab = targetTab()?.tabId ?? null
+      mustSelect = true
+      saveDraft()
+    }
     paintBasket()
     if (loaded) paintCatalog()
   }

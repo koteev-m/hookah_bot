@@ -105,6 +105,7 @@ type ServiceCharge = {
 type ActiveOrderFixtureOptions = {
   status?: string
   batchStatus?: string
+  additionalBatchStatus?: string
   itemManualDiscountMinor?: number
   itemPromoDiscountMinor?: number
   giftReward?: {
@@ -2604,6 +2605,8 @@ async function mockGuestApi(
       return
     }
     const orderItems = buildActiveOrderItems()
+    const additional = activeOrderOptions.additionalBatchStatus
+    if (additional) orderItems.push(buildOrderItem({ itemId: 200, qty: 1 }))
     const firstItem = orderItems[0]
     if (firstItem) {
       const manualDiscountMinor = Math.min(
@@ -2657,8 +2660,9 @@ async function mockGuestApi(
               batchId: 333,
               status: activeOrderOptions.batchStatus ?? 'NEW',
               comment: null,
-              items: orderItems
-            }
+              items: additional ? orderItems.slice(0, -1) : orderItems
+            },
+            ...(additional ? [{ batchId: 334, status: additional, comment: null, items: orderItems.slice(-1) }] : [])
           ]
         }
       })
@@ -25665,6 +25669,35 @@ test('guest bill with discount shows useful breakdown and human discount copy', 
   await expect(page.getByText('Скидка заведения', { exact: true })).toBeVisible()
   await expect(page.getByText('К оплате', { exact: true })).toBeVisible()
   await expect(page.getByText(/Ручн/)).toHaveCount(0)
+})
+
+test('guest order status reflects all visible batches of the selected bill in either order', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockGuestApi(page, {
+    restoreContext: buildRestoreContext(),
+    activeOrder: { batchStatus: 'NEW', additionalBatchStatus: 'ACCEPTED' }
+  })
+  await page.goto(`?mode=guest#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+  const rows = page.locator('.order-batch-header span')
+  const summary = page.locator('.order-screen .order-status').filter({ hasText: /^Статус:/ })
+  await expect(rows).toHaveText(['Текущий счёт · Отправлен', 'Добавлено к счёту · Принят'])
+  await expect(summary).toHaveText('Статус: Частично принят')
+  const refresh = async (batchStatus: string, additionalBatchStatus?: string) => {
+    api.setActiveOrder({ batchStatus, additionalBatchStatus })
+    await page.getByRole('button', { name: '🔄 Обновить' }).click()
+  }
+  await refresh('ACCEPTED', 'NEW')
+  await expect(rows).toHaveText(['Текущий счёт · Принят', 'Добавлено к счёту · Отправлен'])
+  await expect(summary).toHaveText('Статус: Частично принят')
+  await refresh('DELIVERED', 'ACCEPTED')
+  await expect(rows).toHaveText(['Текущий счёт · Доставлен', 'Добавлено к счёту · Принят'])
+  await expect(summary).toHaveCount(0)
+  await refresh('ACCEPTED', 'ACCEPTED')
+  await expect(summary).toHaveText('Статус: Принят')
+  await refresh('NEW')
+  await expect(rows).toHaveCount(1)
+  await expect(summary).toHaveText('Статус: Отправлен')
 })
 
 test('guest order status updates to delivered and closed copy stays self-service', async ({ page }) => {

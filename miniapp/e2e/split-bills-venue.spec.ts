@@ -10,7 +10,7 @@ test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'unresolved call', 'two bills', 'one ready', 'late batch', 'lost payment',
   'lost release', 'moved', 'same names', 'staff first', 'split cash card', 'split cash transfer', 'split card transfer',
   'split three', 'split partial', 'split retry', 'split invalid', 'split edited elsewhere', 'split late order',
-  'prior balance', 'late balance', 'other visit', 'staff catalog phone', 'staff catalog wide', 'other partially paid', 'card beside empty bill'] as const) test(
+  'prior balance', 'late balance', 'other visit', 'staff catalog phone', 'staff catalog wide', 'staff catalog late tabs', 'other partially paid', 'card beside empty bill'] as const) test(
   scenario === 'accounts' ? 'opens visit bills, creates an anonymous bill and settles only the selected bill'
     : `HT-SPLIT-BILLS-001 table checkout · ${scenario}`, async ({ page }, info) => {
   const tabs: VenueVisitTabDto[] = [
@@ -300,6 +300,36 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     const send = item('Отправить дозаказ')
     const search = page.getByLabel('Найти в меню')
     const products = page.locator('.venue-staff-products article')
+    if (scenario === 'staff catalog late tabs') {
+      tabs[1].canAddItems = false
+      let release!: () => void
+      const delay = new Promise<void>(resolve => { release = resolve })
+      await page.route('**/api/venue/visits/42/tabs?venueId=1', async route => {
+        await delay
+        await route.fallback()
+      }, { times: 1 })
+      try {
+        await add.click()
+        await item('Чай').click()
+        await item('Добавить: Ассам').click()
+        await expect(basket).toContainText('Ассам × 1')
+        await expect(send).toBeDisabled()
+      } finally { release() }
+      await expect(basket).toContainText('Личный счёт 1')
+      await expect(send).toBeEnabled()
+      tabs[0].canAddItems = false
+      tabs[1].canAddItems = true
+      await page.reload()
+      await expect(basket).toContainText('Ассам × 1')
+      await expect(select).toHaveValue('')
+      await expect(basket).not.toContainText('Анна')
+      await expect(send).toBeDisabled()
+      await select.selectOption('32')
+      await expect(basket).toContainText('Анна')
+      await expect(send).toBeEnabled()
+      expect(submissions).toHaveLength(0)
+      return
+    }
     await add.click()
     await expect(select).toHaveValue('')
     await expect(send).toBeDisabled()
