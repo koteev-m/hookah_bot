@@ -254,6 +254,7 @@ function buildVenueDom(root: HTMLDivElement, readOnlyPreview: boolean): VenueRef
     previewRouteLink, readOnlyPreview ? copyAddressButton : null)
 
   const status = el('p', { className: 'status', text: '' })
+  status.setAttribute('role', 'status')
   const message = el('p', { className: 'status menu-message', text: '' })
 
   const retryButton = el('button', { className: 'button-secondary button-small guest-venue-refresh', text: 'Обновить' })
@@ -1066,11 +1067,8 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   }
 
   const showError = (error: ApiErrorInfo) => {
-    const normalizedCode = normalizeErrorCode(error)
-    if (normalizedCode === ApiErrorCodes.UNAUTHORIZED || normalizedCode === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
-    }
-    if (readOnlyPreview && normalizedCode === ApiErrorCodes.NOT_FOUND) {
+    // requestApi invalidates only the rejected token. A sibling read may already have refreshed it.
+    if (readOnlyPreview && normalizeErrorCode(error) === ApiErrorCodes.NOT_FOUND) {
       refs.errorTitle.textContent = 'Предпросмотр недоступен'
       refs.errorMessage.textContent = GUEST_PREVIEW_UNAVAILABLE_MESSAGE
       refs.error.dataset.severity = 'warn'
@@ -2270,39 +2268,29 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     refs.menuBody.inert = stale
     itemControls.inert = stale
     const staleMessage = stale ? 'Меню не обновилось. Нажмите «Обновить», чтобы выбрать позиции.' : ''
-    if (
-      (!venueResult.ok && venueResult.error.code === REQUEST_ABORTED_CODE) ||
-      (!detailsResult.ok && detailsResult.error.code === REQUEST_ABORTED_CODE)
-    ) {
-      if (didTimeout && menuAbort === controller) {
-        setStatus(staleMessage)
-        if (stale) return
-        refs.menuBody.replaceChildren(
-          el('p', {
-            className: 'status',
-            text: orderMenuMode
-              ? 'Не удалось загрузить меню. Нажмите «Обновить».'
-              : 'Не удалось загрузить информацию. Нажмите «Обновить».'
-          })
-        )
+    if (!venueResult.ok || !detailsResult.ok) {
+      // Superseded and disposed requests already returned above. A transport abort
+      // of this screen's own read must not leave it loading forever or mask a denial.
+      const failures = [venueResult, detailsResult].flatMap(result => result.ok ? [] : [result.error])
+      const failure = failures.find(error => [401, 403, 404].includes(error.status)) ??
+        failures.find(error => error.code !== REQUEST_ABORTED_CODE)
+      if (!failure) {
+        setStatus(staleMessage || (orderMenuMode
+          ? 'Не удалось загрузить меню. Нажмите «Обновить».'
+          : 'Не удалось загрузить информацию. Нажмите «Обновить».'))
+        return
       }
-      return
-    }
-    if (!venueResult.ok) {
       setStatus(staleMessage)
-      showError(venueResult.error)
-      if (venueResult.error.status === 404) {
+      if (venueResult.ok) {
+        renderVenueInfo(venueResult.data.venue)
+        updateBookingButtonVisibility()
+        if (!orderMenuMode) renderPreQrInfo(venueResult.data.venue, [])
+      }
+      showError(failure)
+      if (!venueResult.ok && venueResult.error.status === 404 && failure === venueResult.error) {
         refs.errorTitle.textContent = 'Заведение недоступно'
         refs.errorMessage.textContent = 'Вернитесь в каталог, чтобы выбрать другое заведение.'
       }
-      return
-    }
-    if (!detailsResult.ok) {
-      setStatus(staleMessage)
-      renderVenueInfo(venueResult.data.venue)
-      updateBookingButtonVisibility()
-      if (!orderMenuMode) renderPreQrInfo(venueResult.data.venue, [])
-      showError(detailsResult.error)
       return
     }
 
