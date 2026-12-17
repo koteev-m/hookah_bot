@@ -1095,8 +1095,159 @@ async function qrTableService(page: Page, browserName: string, accepted = false)
     if (process.env.HT_TABLE_SHOTS) await page.screenshot({ path: `${process.env.HT_TABLE_SHOTS}/${name}-${browserName}.png`, scale: 'css' })
   }
   const homeQr = page.locator('[data-home-table="12"]')
-  return { api, commands, batches, capture, card, homeQr, hall, snapshot, seated, readOrder }
+  return { api, commands, batches, tabs, capture, card, homeQr, hall, snapshot, seated, readOrder }
 }
+
+test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and focus the same table from events', async ({ page, browserName }) => {
+  const { api, commands, batches, tabs, capture, card, homeQr, hall, snapshot, seated } = await qrTableService(page, browserName, true)
+  seated()
+  const second = batches.pop()!
+  const secondTab = tabs.pop()!
+  secondTab.type = second.tabType = 'PERSONAL'
+  secondTab.label = second.tabDisplayLabel = 'Личный счёт 2'
+  second.status = 'new'
+  const sends = homeSnapshot.attention.slice(0, 2).map((item, i) => ({
+    ...item, id: `batch:${22 + i}`, batchId: 22 + i, tableNumber: 100, createdAt: `2030-08-10T16:0${4 + i}:00Z`
+  }))
+  const back = () => page.evaluate(() => (window as unknown as { testTelegramBack(): void }).testTelegramBack())
+  const update = async () => {
+    const before = api.requests()
+    await taskAction(page, 'Обновить события')
+    await expect.poll(api.requests).toBeGreaterThan(before)
+    await expect(page.getByRole('button', { includeHidden: true, name: 'Обновить события', exact: true })).toBeEnabled()
+  }
+  await page.getByRole('button', { name: 'Обновить обзор' }).click()
+  await expect(homeQr).toContainText('2 гостя')
+  await page.getByRole('link', { name: 'Открыть зал', exact: true }).click()
+  const row = page.locator('[data-hall-table-id="12"]')
+  await expect(row).toBeVisible()
+  tabs.push(secondTab)
+  await update()
+  await expect(row).not.toContainText('Новые позиции')
+  await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 0')
+  // An unrelated old order triggers a hall recheck. An identical response must preserve the row.
+  const originalRow = await row.elementHandle()
+  api.set({ ...snapshot, attention: [{ ...sends[0], id: 'batch:19', batchId: 19, orderId: 9 }] })
+  await Promise.all([page.waitForResponse('**/api/venue/1/hall'), update()])
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  expect(await originalRow!.evaluate(node => node.isConnected)).toBe(true)
+  await expect(row).not.toContainText('Новые позиции')
+  batches.push(second)
+  api.set({ ...snapshot, attention: [sends[0]] })
+  await update()
+  await expect(row).toContainText('Новые позиции · 1 отправка')
+  await row.evaluate(node => node.scrollIntoView({ block: 'center' }))
+  const badge = row.getByRole('status')
+  await expect(badge).toBeInViewport()
+  const bounds = await badge.boundingBox()
+  const action = await row.getByRole('link', { name: 'Открыть стол' }).boundingBox()
+  expect(action!.y).toBeGreaterThan(bounds!.y + bounds!.height)
+  await capture('hall-new-send')
+  await row.getByRole('link', { name: 'Открыть стол' }).click()
+  const selected = card.locator('[data-batch-id="22"]')
+  await expect(selected).toContainText('Личный счёт 2')
+  await expect(selected.getByRole('button', { name: 'Принять', exact: true })).toBeVisible()
+  await expect(card).toContainText('2 гостя')
+  await back()
+  await expect(row).toBeVisible()
+  await openTasks(page)
+  await page.locator('.venue-alert-dialog [data-event-id="batch:22"] a').click()
+  await expect(selected).toBeFocused()
+  await expect(selected).toHaveClass(/order-send-highlight/)
+  await expect(selected.getByRole('button', { name: 'Принять', exact: true })).toBeVisible()
+  await expect(card.getByRole('link', { name: 'Подробности заказа' })).toBeVisible()
+  await card.getByRole('link', { name: 'Добавить позиции', exact: true }).click()
+  await page.getByRole('link', { name: 'К столу', exact: true }).click()
+  await expect(selected).toBeFocused()
+  await back()
+  await expect(page.locator('.venue-alert-dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(row).toBeVisible()
+  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await expect(homeQr).toContainText('Новые позиции · 1 отправка')
+  await expect(homeQr).toContainText('2 гостя')
+  batches.push({ ...second, batchId: 23, createdAt: sends[1].createdAt, items: [{ ...second.items[0], batchItemId: 103 }] })
+  api.set({ ...snapshot, attention: sends })
+  await page.getByRole('button', { name: 'Обновить обзор' }).click()
+  await expect(homeQr).toContainText('Новые позиции · 2 отправки')
+  await capture('home-new-sends')
+  await expandTableActivity(homeQr)
+  const queue = page.locator('[data-work-event="batch:22"]')
+  await expect(homeQr.locator('[data-home-event="batch:22"]')).toHaveAttribute('href', (await queue.getAttribute('href'))!)
+  await queue.click()
+  await expect(selected).toBeFocused()
+  await expect(card.locator('[data-batch-id="23"]')).not.toHaveClass(/order-send-highlight/)
+  await capture('event-table-focus')
+  await card.getByRole('link', { name: 'Подробности заказа' }).click()
+  await page.getByRole('button', { name: 'К столу', exact: true }).click()
+  await expect(selected).toBeFocused()
+  const sent: unknown[] = []
+  await page.route('**/api/venue/orders/10/status?venueId=1', route => {
+    sent.push(route.request().postDataJSON())
+    second.status = 'accepted'
+    api.set({ ...snapshot, attention: [sends[1]] })
+    return route.fulfill({ json: { orderId: 10, batchId: 22, status: 'accepted', updatedAt: '2030-08-10T16:06:00Z' } })
+  })
+  // The pending monitor read still has both sends. It cannot republish the accepted one.
+  let release!: () => void
+  api.hold(new Promise(resolve => { release = resolve }))
+  const before = api.requests()
+  try {
+    await taskAction(page, 'Обновить события')
+    await expect.poll(api.requests).toBe(before + 1)
+    await selected.getByRole('button', { name: 'Принять', exact: true }).click()
+    await expect(selected.getByRole('button', { name: 'Выдать позиции' })).toBeVisible()
+    await expect(card.locator('[data-batch-id="23"]').getByRole('button', { name: 'Принять', exact: true })).toBeVisible()
+  } finally { api.hold(null); release() }
+  await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 1')
+  await expect(page.locator('.venue-alert-dialog [data-event-id="batch:22"]')).toHaveCount(0)
+  await page.getByRole('link', { name: 'К главной', exact: true }).click()
+  await expect(homeQr).toContainText('Новые позиции · 1 отправка')
+  await expect(homeQr).toContainText('2 гостя')
+  await expect(queue).toHaveCount(0)
+  await expect(page.locator('[data-work-event="batch:23"]')).toBeVisible()
+  expect(sent).toEqual([{ batchId: 22, expectedTabId: 32, expectedStatus: 'new', nextStatus: 'accepted' }])
+  expect(hall.tables[0].seating?.partySize).toBe(2)
+  expect(commands).toEqual([])
+})
+
+test('HT-SPLIT-BILLS-001 conflicting orders keep the warning when opening an event before hall returns', async ({ page, browserName }) => {
+  const { api, card, homeQr, snapshot } = await qrTableService(page, browserName)
+  await expect(homeQr).toContainText('Заказ по QR')
+  const [, current] = snapshot.attention
+  api.set({ ...snapshot, attention: [{ ...snapshot.attention[0], orderId: 11 }, current] })
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/venue/1/hall', async route => { await blocked; await route.fallback() }, { times: 1 })
+  try {
+    await Promise.all([page.waitForRequest('**/api/venue/1/hall'), page.getByRole('button', { name: 'Обновить обзор' }).click()])
+    const entry = page.locator('[data-work-event="batch:22"]')
+    await expect(entry).toHaveAttribute('href', /focusOrder=10&focusBatch=22.*checkOrder=11/)
+    await entry.click()
+    await expect(card).toContainText('На главной был указан другой заказ')
+    await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
+  } finally { release() }
+  expect(api.mutations()).toBe(0)
+})
+
+test('HT-SPLIT-BILLS-001 old event cannot address replacement guests even with the old order in unseated work', async ({ page, browserName }) => {
+  const { api, hall, seated, homeQr, card } = await qrTableService(page, browserName)
+  await expect(homeQr).toContainText('Новые позиции · 2 отправки')
+  const eventLink = page.locator('[data-work-event="batch:22"]')
+  await expect(eventLink).toHaveAttribute('href', /focusOrder=10&focusBatch=22/)
+  const old = hall.unseatedWork![0]
+  seated()
+  hall.tables[0].seating!.tableSessionId = 99
+  hall.visits![0].activeOrderId = 20
+  hall.unseatedWork = [old]
+  await eventLink.click()
+  await expect(page.getByText(/Заказ больше не связан с текущим обслуживанием стола/)).toBeVisible()
+  await expect(card).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Принять', exact: true })).toHaveCount(0)
+  await page.getByRole('link', { name: 'Открыть исходный заказ' }).click()
+  await expect(page.locator('[data-batch-id="22"]')).toHaveClass(/order-send-highlight/)
+  expect(api.mutations()).toBe(0)
+})
 
 test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch and changes only actual seats', async ({ page, browserName }) => {
   const { api, commands, batches, capture, card, homeQr } = await qrTableService(page, browserName)
@@ -1277,7 +1428,8 @@ for (const late of ['hall', 'order'] as const) test(
     await expect(homeQr).toContainText('2 гостя')
     expect(api.requests()).toBe(beforeReturn + 1)
     await expect(homeQr).not.toContainText(/Требует сверки|Посадка не отмечена/)
-    await expect(page.locator('[data-work-event="batch:23"]')).toHaveAttribute('href', '#/orders/10?batchId=23&homeVenue=1')
+    await expect(homeQr).toContainText('Новые позиции · 1 отправка')
+    await expect(page.locator('[data-work-event="batch:23"]')).toHaveAttribute('href', /#\/hall\?work=table&tableVenue=1&tableId=12&workVisitId=42&focusOrder=10&focusBatch=23&orderEvent=1&homeVenue=1/)
     await expect(page.locator('[data-work-event="batch:21"]')).toHaveCount(0)
     if (late === 'order') await capture('home-after-acceptance')
     await homeQr.getByRole('link', { name: 'Открыть стол' }).click()
@@ -2728,6 +2880,7 @@ for (const startsWithBooking of [false, true]) test(
   await page.getByRole('button', { name: 'Десерты', exact: true }).click()
   await expect(page.getByText('Стоп-лист', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Добавить: Чизкейк', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'К разделам меню', exact: true }).click()
   await page.getByRole('button', { name: 'Напитки', exact: true }).click()
   await page.getByRole('button', { name: 'Добавить: Чай', exact: true }).click()
   await page.getByRole('link', { name: 'К столу', exact: true }).click()
@@ -2757,6 +2910,7 @@ for (const startsWithBooking of [false, true]) test(
   hall.tables[1].seating = originalSeating
   await page.getByRole('link', { name: 'К столу', exact: true }).click()
   await table.getByRole('link', { name: 'Добавить позиции' }).click()
+  await page.getByRole('button', { name: 'Напитки', exact: true }).click()
   await page.getByRole('button', { name: 'Добавить: Чай', exact: true }).click()
   unavailable = true
   await page.getByRole('button', { name: 'Отправить дозаказ' }).click()

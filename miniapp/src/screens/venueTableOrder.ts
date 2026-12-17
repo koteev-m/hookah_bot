@@ -10,6 +10,7 @@ export const serviceMoney = (minor: number, currency: string) =>
 type Options = {
   url: string; timezone: string; focus: number | null; canUpdate: boolean; canReject: boolean
   backendUrl: string; venueId: number; current: () => boolean; revoked: () => void
+  changing: (pending: boolean) => void
   refresh: (message: string) => Promise<void>
 }
 
@@ -28,7 +29,9 @@ export function renderTableOrder(root: HTMLElement, order: OrderDetailDto, optio
     if (action.nextStatus === 'delivered' && !confirmReward(order, batch)) return
     busy = true
     root.inert = true
+    options.changing(true)
     const result = await changeBatch(options.backendUrl, options.venueId, order.orderId, batch, action, seatingDeps)
+      .finally(() => options.changing(false))
     if (!root.isConnected) return
     if (!result.ok && [401, 403].includes(result.error.status)) { options.revoked(); return }
     const ok = result.ok && result.data.orderId === order.orderId && result.data.batchId === batch.batchId

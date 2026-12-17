@@ -12,6 +12,8 @@ export function readHallWorkspace(query: URLSearchParams, venueId: number) {
   return null
 }
 
+export const tableEventKeys = ['orderEvent', 'focusOrder', 'focusBatch', 'fromEvents'] as const
+
 export function hallWorkspaceHref(query: URLSearchParams, venueId: number, work: 'table' | 'seat' | 'order', tableId?: number) {
   const next = new URLSearchParams({ work, tableVenue: String(venueId) })
   if (tableId != null) next.set('tableId', String(tableId))
@@ -19,10 +21,17 @@ export function hallWorkspaceHref(query: URLSearchParams, venueId: number, work:
     const value = query.get(key)
     if (value) next.set(key, value)
   }
+  if (tableId && parsePositiveInt(query.get('tableId')) === tableId && query.get('orderEvent') === '1' &&
+      (work !== 'table' || query.get('work') !== 'table')) {
+    for (const key of [...tableEventKeys, 'checkOrder']) {
+      const value = query.get(key)
+      if (value) next.set(key, value)
+    }
+  }
   return `#/hall?${next}`
 }
 
-export function hallWorkspaceBack(query: URLSearchParams, venueId: number) {
+export function hallWorkspaceBack(query: URLSearchParams, venueId: number, eventOrigin?: string) {
   const workspace = readHallWorkspace(query, venueId)
   if (!workspace) return null
   if (workspace.work === 'order' && workspace.visitId && !workspace.tableId) {
@@ -35,6 +44,9 @@ export function hallWorkspaceBack(query: URLSearchParams, venueId: number) {
     const visit = workspace.visitId ? `&workVisitId=${workspace.visitId}` : ''
     return { hash: hash + visit, label: 'К столу' }
   }
+  if (query.get('fromEvents') === '1' && eventOrigin) {
+    return { hash: eventOrigin, label: 'К событиям', reopenEvents: true }
+  }
   const fromHome = parsePositiveInt(query.get('homeVenue')) === venueId
   if (fromHome && query.get('fromHall') !== '1') return { hash: '#/dashboard', label: 'К главной' }
   const base = new URLSearchParams({ tableVenue: String(venueId) })
@@ -46,4 +58,4 @@ export function hallWorkspaceBack(query: URLSearchParams, venueId: number) {
   return { hash: `#/hall?${base}`, label: 'К столам' }
 }
 
-export const hallOrderContextKeys = ['hallVenue', 'hallTableId', 'hallVisitId', 'hallView', 'hallScroll', 'hallQueue', 'hallBookingId', 'homeVenue', 'checkOrder'] as const
+export const hallOrderContextKeys = ['hallVenue', 'hallTableId', 'hallVisitId', 'hallView', 'hallScroll', 'hallQueue', 'hallBookingId', 'homeVenue', 'checkOrder', ...tableEventKeys] as const

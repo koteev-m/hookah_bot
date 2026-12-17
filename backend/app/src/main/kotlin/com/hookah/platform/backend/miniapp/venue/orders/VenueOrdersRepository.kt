@@ -7,6 +7,8 @@ import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.miniapp.guest.db.VisitFeedbackRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
+import com.hookah.platform.backend.miniapp.venue.VenuePermission
+import com.hookah.platform.backend.miniapp.venue.VenuePermissions
 import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingRepository
 import com.hookah.platform.backend.miniapp.venue.accounting.hasUnsettledSplitBill
@@ -15,6 +17,7 @@ import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBillB
 import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBillItem
 import com.hookah.platform.backend.miniapp.venue.accounting.usesSplitBillMode
 import com.hookah.platform.backend.miniapp.venue.seating.seatingZone
+import com.hookah.platform.backend.miniapp.venue.seating.write
 import com.hookah.platform.backend.telegram.db.LoyaltyRepository
 import com.hookah.platform.backend.telegram.db.OrderLoyaltyExpense
 import com.hookah.platform.backend.telegram.db.OrderLoyaltyHistoryEntry
@@ -1303,6 +1306,70 @@ class VenueOrdersRepository(
         }
     }
 
+    // Only the new submission reaches this point, with the venue, membership and order locked.
+    internal fun acceptSubmittedStaffBatch(
+        connection: Connection,
+        venueId: Long,
+        orderId: Long,
+        batchId: Long,
+        actor: OrderActionActor,
+    ) {
+        check(!connection.autoCommit)
+        if (VenuePermission.ORDER_STATUS_UPDATE !in VenuePermissions.forRole(actor.role)) return
+        val now = clock.instant().truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC)
+        val updated =
+            connection.write(
+                """
+                UPDATE order_batches SET status='ACCEPTED', updated_at=?
+                WHERE id=? AND order_id=? AND source='STAFF' AND status='NEW'
+                  AND EXISTS (SELECT 1 FROM staff_order_submissions s JOIN orders o ON o.operational_visit_id=s.visit_id
+                              WHERE s.batch_id=order_batches.id AND s.actor_user_id=? AND o.id=order_batches.order_id
+                                AND o.venue_id=? AND o.status='ACTIVE')
+                """.trimIndent(),
+                now,
+                batchId,
+                orderId,
+                actor.userId,
+                venueId,
+            )
+        check(updated == 1)
+        recordBatchChange(
+            connection, venueId, orderId, batchId, OrderBatchStatus.NEW, OrderBatchStatus.ACCEPTED, now, actor, null,
+        )
+    }
+
+    private fun recordBatchChange(
+        connection: Connection,
+        venueId: Long,
+        orderId: Long,
+        batchId: Long,
+        from: OrderBatchStatus,
+        to: OrderBatchStatus,
+        now: OffsetDateTime,
+        actor: OrderActionActor,
+        rejection: OrderRejectRequest?,
+    ) {
+        updateOrderTimestamp(connection, orderId, now)
+        insertAudit(
+            connection = connection,
+            orderId = orderId,
+            actor = actor,
+            action = if (rejection == null) "BATCH_STATUS_CHANGE" else "REJECT_BATCH",
+            fromStatus = from.toWorkflow(),
+            toStatus = to.toWorkflow(),
+            reasonCode = rejection?.reasonCode,
+            reasonText = rejection?.reasonText,
+        )
+        recordOrderBatchTransition(
+            connection, analyticsEventRepository, venueId, orderId, batchId, from, to,
+            now, actor, from.toWorkflow(), to.toWorkflow(),
+        )
+        if (to == OrderBatchStatus.DELIVERED) {
+            loyaltyRepository?.confirmBatchDelivery(connection, venueId, orderId, listOf(batchId), actor.userId)
+        }
+        loyaltyRepository?.reconcileOrder(connection, venueId, orderId, actor.userId)
+    }
+
     suspend fun updateBatchStatus(
         venueId: Long,
         batchId: Long,
@@ -1389,20 +1456,8 @@ class VenueOrdersRepository(
                                 applied = false,
                             )
                         }
-                        updateOrderTimestamp(connection, batchRow.orderId, now)
-                        insertAudit(
-                            connection = connection,
-                            orderId = batchRow.orderId,
-                            actor = actor,
-                            action = if (rejection == null) "BATCH_STATUS_CHANGE" else "REJECT_BATCH",
-                            fromStatus = currentWorkflow,
-                            toStatus = nextStatus.toWorkflow(),
-                            reasonCode = rejection?.reasonCode,
-                            reasonText = rejection?.reasonText,
-                        )
-                        recordOrderBatchTransition(
+                        recordBatchChange(
                             connection,
-                            analyticsEventRepository,
                             venueId,
                             batchRow.orderId,
                             batchId,
@@ -1410,19 +1465,8 @@ class VenueOrdersRepository(
                             nextStatus,
                             now,
                             actor,
-                            currentWorkflow,
-                            nextStatus.toWorkflow(),
+                            rejection,
                         )
-                        if (nextStatus == OrderBatchStatus.DELIVERED) {
-                            loyaltyRepository?.confirmBatchDelivery(
-                                connection,
-                                venueId,
-                                batchRow.orderId,
-                                listOf(batchId),
-                                actor.userId,
-                            )
-                        }
-                        loyaltyRepository?.reconcileOrder(connection, venueId, batchRow.orderId, actor.userId)
                         transitionCheckpoint("BEFORE_COMMIT", connection)
                         connection.commit()
                         BatchStatusUpdateResult(

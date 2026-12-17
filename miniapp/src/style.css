@@ -4070,6 +4070,19 @@ body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])):not(:has(.venue-ow
 .hall-editor input,.hall-editor select { max-width:100%; min-width:0; box-sizing:border-box; }
 .hall-plan-preview { display:block; width:100%; max-height:400px; object-fit:contain; }
 .hall-table { overflow-wrap:anywhere; }
+.hall-table > strong[role="status"]:not([hidden]) {
+  display: block;
+  margin-bottom: .5rem;
+  color: var(--app-text);
+}
+:is(.hall-table, .hall-visit) > a.button-secondary {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  padding-inline: .65rem;
+  margin: 0 .4rem .4rem 0;
+  text-decoration: none;
+}
 .hall-visits .hall-visit { margin-block: .75rem; scroll-margin-block-start: .75rem; overflow-wrap: anywhere; }
 .hall-visits + a.button {
   display: inline-flex;

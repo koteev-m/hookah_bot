@@ -127,6 +127,57 @@ class StaffChatNotifierTest {
         }
 
     @Test
+    fun `accepted staff radar never offers acceptance of its batch or a neighbouring QR batch`() =
+        runBlocking {
+            coEvery { venueSettingsRepository.find(1L) } returns null
+            coEvery { venueRepository.findVenueById(1L) } returns VenueShort(1L, "Venue", 777L)
+            coEvery { notificationRepository.findOrderMessage(2L) } returns StaffChatOrderMessage(2L, 1L, 777L, 55L)
+            val card = slot<String>()
+            val radar = slot<String>()
+            coEvery {
+                notificationRepository.tryClaimAndEnqueueOrderMessage(
+                    11L, 2L, 1L, 777L, "editMessageText", capture(card), capture(radar), checkoutHandoff = true,
+                )
+            } returns StaffChatNotificationClaim.CLAIMED
+            val detail = orderDetail()
+            val qr = detail.batches.single()
+            val manual =
+                qr.copy(
+                    batchId = 11L,
+                    source = "STAFF",
+                    status = OrderWorkflowStatus.ACCEPTED,
+                    authorUserId = null,
+                    items = listOf(qr.items.single().copy(batchItemId = 101L)),
+                )
+            for (adjacent in listOf(false, true)) {
+                val current =
+                    detail.copy(
+                        status = if (adjacent) OrderWorkflowStatus.NEW else OrderWorkflowStatus.ACCEPTED,
+                        batches = if (adjacent) listOf(qr, manual) else listOf(manual),
+                    )
+                val event =
+                    NewBatchNotification(
+                        venueId = 1L,
+                        orderId = 2L,
+                        batchId = manual.batchId,
+                        tableLabel = "7",
+                        itemsSummary = "Чай",
+                        comment = null,
+                        status = current.status,
+                        bill = current.toOrderBillSnapshot(),
+                        batches = current.toStaffOrderBatchLiveBlocks(),
+                        updatedAt = current.updatedAt,
+                    )
+                assertEquals(StaffChatNotificationResult.SENT_OR_QUEUED, notifier.notifyNewBatchNow(event, 777L))
+                assertTrue("К выдаче" in radar.captured)
+                assertFalse("Принять" in radar.captured || "новые позиции" in radar.captured)
+                assertFalse("sc_ob_a:1:11" in card.captured)
+                assertEquals(adjacent, "sc_ob_a:1:10" in card.captured)
+                assertEquals(!adjacent, "sc_ob_d:1:11" in card.captured)
+            }
+        }
+
+    @Test
     fun `notifyNewBatch uses display order number and adds inline accept action`() =
         runBlocking {
             coEvery { venueSettingsRepository.find(1L) } returns null

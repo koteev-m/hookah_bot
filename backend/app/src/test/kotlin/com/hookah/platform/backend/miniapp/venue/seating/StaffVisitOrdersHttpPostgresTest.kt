@@ -1,13 +1,21 @@
 package com.hookah.platform.backend.miniapp.venue.seating
 
 import com.hookah.platform.backend.ModuleOverrides
+import com.hookah.platform.backend.analytics.AnalyticsEventRepository
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
+import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.VenuePermission
+import com.hookah.platform.backend.miniapp.venue.VenuePermissions
+import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingCommand
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingReport
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingState
 import com.hookah.platform.backend.miniapp.venue.orders.OrderDetailResponse
+import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
 import com.hookah.platform.backend.moduleWithOverrides
+import com.hookah.platform.backend.telegram.db.OrderBatchItemInput
+import com.hookah.platform.backend.telegram.db.OrdersRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
@@ -19,18 +27,98 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import io.mockk.every
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import javax.sql.DataSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StaffVisitOrdersHttpPostgresTest {
+    @Test
+    fun `failed staff handoff rolls back acceptance and a create only submission stays new on replay`() =
+        runBlocking<Unit> {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val (venue, _) = seedSeating(ds)
+                val seating = SeatingRepository(ds, clock = seatingClock)
+                val visit = seating.command(venue, STAFF, cmd("ARRIVE_WALK_IN").copy(partySize = 1)).id
+                val item =
+                    ds.connection.use { c ->
+                        val category =
+                            c.insert("INSERT INTO menu_categories(venue_id,name,sort_order) VALUES (?,'Tea',0)", venue)
+                        c.insert(
+                            "INSERT INTO menu_items(venue_id,category_id,name,price_minor) VALUES (?,?,'Tea',100)",
+                            venue,
+                            category,
+                        )
+                    }
+                val analytics = AnalyticsEventRepository(ds)
+                val orders = OrdersRepository(ds, analytics)
+                val workflow = VenueOrdersRepository(ds, analytics)
+
+                suspend fun submit(failHandoff: Boolean = false) =
+                    seating.transaction { c ->
+                        orders.submitStaffVisitOrder(
+                            c, venue, visit, STAFF, "same-key", listOf(OrderBatchItemInput(itemId = item, qty = 1)),
+                            AuditLogRepository(ds), workflow, tabId = null, openTableBillForSession = null,
+                        ) { _, batch ->
+                            if (failHandoff) {
+                                val status =
+                                    c.rows("SELECT status FROM order_batches WHERE id=?", batch) { it.getString(1) }
+                                assertEquals(listOf("ACCEPTED"), status)
+                                error("Synthetic staff handoff failure")
+                            }
+                        }
+                    }
+
+                assertEquals(
+                    "Synthetic staff handoff failure",
+                    assertFailsWith<IllegalStateException> { submit(failHandoff = true) }.message,
+                )
+                ds.connection.use { c ->
+                    assertTrue(c.rows("SELECT id FROM orders") { it.getLong(1) }.isEmpty())
+                    assertTrue(c.rows("SELECT batch_id FROM staff_order_submissions") { it.getLong(1) }.isEmpty())
+                }
+                // All current roles with seating access also have status permission. Simulate a narrower policy.
+                val createOnly = VenuePermissions.forRole(VenueRole.STAFF) - VenuePermission.ORDER_STATUS_UPDATE
+                mockkObject(VenuePermissions)
+                val receipt =
+                    try {
+                        every { VenuePermissions.forRole(VenueRole.STAFF) } returns createOnly
+                        submit()
+                    } finally {
+                        unmockkObject(VenuePermissions)
+                    }
+                assertEquals(receipt, submit())
+                ds.connection.use { c ->
+                    assertEquals(listOf("NEW"), c.rows("SELECT status FROM order_batches") { it.getString(1) })
+                    assertTrue(c.rows("SELECT batch_id FROM order_batch_status_facts") { it.getLong(1) }.isEmpty())
+                    assertTrue(c.rows("SELECT id FROM order_audit_log") { it.getLong(1) }.isEmpty())
+                    assertEquals(
+                        listOf(receipt.second),
+                        c.rows("SELECT entity_id FROM audit_log WHERE action='STAFF_ORDER_SUBMITTED'") {
+                            it.getLong(1)
+                        },
+                    )
+                    assertEquals(
+                        listOf("batch_created"),
+                        c.rows("SELECT event_type FROM analytics_events WHERE batch_id IS NOT NULL") {
+                            it.getString(1)
+                        },
+                    )
+                }
+            }
+        }
+
     @Test
     fun `walk in staff and QR batches keep one order through seating move and payment`() =
         testApplication {
@@ -133,7 +221,8 @@ class StaffVisitOrdersHttpPostgresTest {
                 assertNull(initial.tableId)
                 assertEquals("order:$orderId", initial.id)
                 assertEquals(200L, initial.payable)
-                assertTrue(request("/api/venue/orders/queue?venueId=$venue").contains("Без стола"))
+                assertTrue(request("/api/venue/orders/queue?venueId=$venue&status=accepted").contains("Без стола"))
+                assertTrue(!request("/api/venue/orders/queue?venueId=$venue").contains("Без стола"))
                 ds.connection.use { c -> c.write("UPDATE menu_items SET is_available=FALSE WHERE id=?", menuItem) }
                 val staleMenu = request(path(), payload("stopped", 1), expected = HttpStatusCode.BadRequest)
                 assertTrue(staleMenu.contains("Some items are unavailable"))
@@ -216,11 +305,43 @@ class StaffVisitOrdersHttpPostgresTest {
                     Json.parseToJsonElement(request(guestOrderPath, user = 1003L))
                         .jsonObject.getValue("order").jsonObject
                 val visibleBatches = afterTarget.getValue("batches") as kotlinx.serialization.json.JsonArray
+                assertEquals(200L, id(afterTarget.toString(), "finalPayableTotalMinor"))
                 assertEquals(
-                    setOf(id(guestResponse, "batchId"), targetBatch),
-                    visibleBatches.map { id(it.toString(), "batchId") }.toSet(),
+                    mapOf(id(guestResponse, "batchId") to "NEW", targetBatch to "ACCEPTED"),
+                    visibleBatches.associate {
+                        id(it.toString(), "batchId") to it.jsonObject.getValue("status").jsonPrimitive.content
+                    },
                 )
+                assertTrue(visibleBatches.none { "authorUserId" in it.jsonObject || "actorUserId" in it.jsonObject })
                 request(guestOrderPath, user = 1004L, expected = HttpStatusCode.Forbidden)
+                ds.connection.use { c ->
+                    assertEquals(
+                        listOf(1003L),
+                        c.rows("SELECT user_id FROM tab_member WHERE tab_id=?", tab) { it.getLong(1) },
+                    )
+                    assertEquals(
+                        listOf(STAFF),
+                        c.rows(
+                            """
+                            SELECT s.actor_user_id FROM staff_order_submissions s
+                            JOIN audit_log a ON a.entity_id=s.batch_id AND a.actor_user_id=s.actor_user_id
+                            JOIN order_batches b ON b.id=s.batch_id
+                            WHERE a.action='STAFF_ORDER_SUBMITTED' AND a.entity_type='order_batch'
+                              AND b.id=? AND b.tab_id=? AND b.author_user_id IS NULL AND b.source='STAFF'
+                              AND b.first_accepted_at IS NOT NULL AND b.first_delivered_at IS NULL
+                            """.trimIndent(),
+                            targetBatch,
+                            tab,
+                        ) { it.getLong(1) },
+                    )
+                    assertEquals(
+                        listOf("batch_created", "batch_status_changed"),
+                        c.rows(
+                            "SELECT event_type FROM analytics_events WHERE batch_id=? ORDER BY id",
+                            targetBatch,
+                        ) { it.getString(1) },
+                    )
+                }
 
                 hall(cmd("MOVE").copy(id = seated.id, revision = seated.revision, tableId = tables[2]))
                 val sale = accounting().sales.single()
@@ -234,9 +355,17 @@ class StaffVisitOrdersHttpPostgresTest {
                 assertEquals(4, ids.size)
                 for (batch in detail.batches) {
                     val statusPath = "$orderPath/status?venueId=$venue"
-                    request(statusPath, transition(batch.batchId, batch.tabId, "new", "accepted"))
+                    if (batch.batchId == id(guestResponse, "batchId")) {
+                        assertEquals("MINIAPP", batch.source)
+                        assertEquals("new", batch.status)
+                        request(statusPath, transition(batch.batchId, batch.tabId, "new", "accepted"))
+                    } else {
+                        assertEquals("STAFF", batch.source)
+                        assertEquals("accepted", batch.status)
+                    }
                     request(statusPath, transition(batch.batchId, batch.tabId, "accepted", "delivered"))
                 }
+                assertEquals(targetReceipt, request(path(), targeted))
                 val serviceClose = """{"expectedBatchIds":$ids,"expectedSessionId":$session}"""
                 request("$orderPath/close?venueId=$venue", serviceClose, expected = HttpStatusCode.Conflict)
                 request("$orderPath/close?venueId=$venue", """{"expectedBatchIds":$ids}""")
@@ -289,7 +418,7 @@ class StaffVisitOrdersHttpPostgresTest {
                     )
                 val unseated = id(unseatedReceipt, "orderId")
                 val unseatedPath = "/api/venue/orders/$unseated"
-                for (status in listOf("accepted", "cooking", "delivering", "delivered")) {
+                for (status in listOf("cooking", "delivering", "delivered")) {
                     request("$unseatedPath/status?venueId=$venue", """{"nextStatus":"$status"}""")
                 }
                 request("$unseatedPath/close?venueId=$venue", "{}")
@@ -351,7 +480,7 @@ class StaffVisitOrdersHttpPostgresTest {
                 }
 
                 verifySplitVisit(
-                    client, tokens, ds, venue, tables[0], finalReport.shiftId, payment,
+                    client, tokens, ds, venue, tables[0], menuItem, finalReport.shiftId, payment,
                     ::request, ::hall, ::accounting, ::payload,
                 )
                 ds.connection.use { c -> c.write("UPDATE venues SET status='DELETED' WHERE id=?", venue) }
@@ -372,6 +501,7 @@ class StaffVisitOrdersHttpPostgresTest {
         ds: DataSource,
         venue: Long,
         table: Long,
+        menuItem: Long,
         shiftId: Long,
         payment: AccountingCommand,
         send: suspend (String, String?, Long, HttpStatusCode) -> String,
@@ -394,18 +524,41 @@ class StaffVisitOrdersHttpPostgresTest {
                 .visits.single { it.id == splitVisit.id }.seating!!.tableSessionId
         val accounts =
             ds.connection.use { c ->
-                List(2) {
+                val anonymous =
                     c.insert(
                         "INSERT INTO tab(venue_id,table_session_id,type) VALUES (?,?,'ANONYMOUS')",
                         venue,
                         splitSession,
                     )
-                }
+                val personal =
+                    c.insert(
+                        "INSERT INTO tab(venue_id,table_session_id,type,owner_user_id) VALUES (?,?,'PERSONAL',?)",
+                        venue,
+                        splitSession,
+                        STAFF,
+                    )
+                c.write("INSERT INTO tab_member(tab_id,user_id,role) VALUES (?,?,'OWNER')", personal, STAFF)
+                listOf(anonymous, personal)
             }
         val splitPath = "/api/venue/visits/${splitVisit.id}/order-submissions?venueId=$venue"
-        val first = request(splitPath, payload("split-first", 2, accounts[0]))
+        // The same employee uses two different entry points. Only the venue command may accept its own batch.
+        val qr =
+            """{"expectedVisitGeneration":"0","tableToken":"staff-test-qr",
+            "tableSessionId":$splitSession,"tabId":${accounts[1]},
+            "idempotencyKey":"employee-as-guest","items":[{"itemId":$menuItem,"qty":1}]}"""
+        val manual = payload("split-first", 2, accounts[0])
+        val (first, guest) =
+            coroutineScope {
+                val guestRequest = async { request("/api/guest/order/add-batch", qr) }
+                val submits = List(2) { async { request(splitPath, manual) } }
+                val receipt = submits.first().await()
+                assertEquals(receipt, submits.last().await())
+                receipt to guestRequest.await()
+            }
         val splitOrder = id(first, "orderId")
         val firstBatch = id(first, "batchId")
+        assertEquals(splitOrder, id(guest, "orderId"))
+        val later = id(guest, "batchId")
         val splitOrderPath = "/api/venue/orders/$splitOrder"
         val statusPath = "$splitOrderPath/status?venueId=$venue"
         val closePath = "$splitOrderPath/close?venueId=$venue"
@@ -416,15 +569,40 @@ class StaffVisitOrdersHttpPostgresTest {
         val before = detail()
         assertTrue(before.supportsBatchActions)
         assertEquals("Europe/Moscow", before.timezone)
-        val original = before.batches.single()
+        assertEquals(2, before.batches.size)
+        val original = before.batches.single { it.batchId == firstBatch }
         assertEquals("Гость 1", original.tabDisplayLabel)
-        val later = id(request(splitPath, payload("later", 1, accounts[1])), "batchId")
+        assertEquals("STAFF" to "accepted", original.source to original.status)
+        val fromQr = before.batches.single { it.batchId == later }
+        assertEquals("MINIAPP" to "new", fromQr.source to fromQr.status)
+        assertEquals("Личный счёт 1", fromQr.tabDisplayLabel)
+        assertEquals(first, request(splitPath, manual))
+        ds.connection.use { c ->
+            assertEquals(
+                listOf(STAFF),
+                c.rows(
+                    "SELECT actor_user_id FROM order_audit_log WHERE order_id=? AND actor_role='STAFF' " +
+                        "AND action='BATCH_STATUS_CHANGE' AND from_status='new' AND to_status='accepted'",
+                    splitOrder,
+                ) { it.getLong(1) },
+            )
+            assertEquals(
+                listOf(firstBatch),
+                c.rows(
+                    "SELECT batch_id FROM order_batch_status_facts WHERE order_id=? AND from_status='NEW' " +
+                        "AND to_status='ACCEPTED' AND transition_sequence=1",
+                    splitOrder,
+                ) { it.getLong(1) },
+            )
+        }
         request(
             statusPath,
-            transition(original.batchId, accounts[1], "new", "accepted"),
+            transition(original.batchId, accounts[1], "accepted", "delivered"),
             expected = HttpStatusCode.Conflict,
         )
         val accept = transition(original.batchId, original.tabId, "new", "accepted")
+        request(statusPath, accept, expected = HttpStatusCode.Conflict)
+        val delivery = transition(original.batchId, original.tabId, "accepted", "delivered")
         val outcomes =
             coroutineScope {
                 List(2) {
@@ -432,16 +610,17 @@ class StaffVisitOrdersHttpPostgresTest {
                         client.post(statusPath) {
                             bearerAuth(tokens.issueToken(STAFF).token)
                             contentType(ContentType.Application.Json)
-                            setBody(accept)
+                            setBody(delivery)
                         }.status
                     }
                 }.map { it.await() }
             }
         assertEquals(setOf(HttpStatusCode.OK, HttpStatusCode.Conflict), outcomes.toSet())
-        request(statusPath, transition(firstBatch, accounts[0], "accepted", "delivered"))
         val served = detail()
-        assertEquals(listOf("delivered", "new"), served.batches.map { it.status })
-        assertEquals(listOf("Гость 1", "Гость 2"), served.batches.map { it.tabDisplayLabel })
+        assertEquals(
+            mapOf(firstBatch to "delivered", later to "new"),
+            served.batches.associate { it.batchId to it.status },
+        )
         assertTrue(served.hasUnsettledSplitBill)
         request(statusPath, """{"nextStatus":"accepted"}""", expected = HttpStatusCode.Conflict)
         request(closePath, """{"expectedBatchIds":[$firstBatch]}""", expected = HttpStatusCode.Conflict)
@@ -462,7 +641,10 @@ class StaffVisitOrdersHttpPostgresTest {
                         "transition_sequence",
                     splitOrder,
                 ) { it.getLong(1) to it.getString(2) }
-            assertEquals(listOf(firstBatch to "ACCEPTED", firstBatch to "DELIVERED", later to "REJECTED"), facts)
+            assertEquals(
+                listOf(firstBatch to "ACCEPTED", firstBatch to "DELIVERED", later to "REJECTED").sortedBy { it.first },
+                facts,
+            )
         }
         request(closePath, """{"expectedBatchIds":[$firstBatch,$later]}""", expected = HttpStatusCode.Conflict)
         val splitSaleId = "order:$splitOrder"
@@ -539,7 +721,7 @@ class StaffVisitOrdersHttpPostgresTest {
         assertEquals(300L, splitSale.payable)
         assertEquals(200L, splitSale.paid)
         assertTrue(!splitSale.orderClosed)
-        request(statusPath, transition(otherBatch, accounts[1], "new", "accepted"))
+        assertEquals("accepted", detail().batches.single { it.batchId == otherBatch }.status)
         request(statusPath, transition(otherBatch, accounts[1], "accepted", "delivered"))
         settle(
             freeze.copy(
@@ -634,7 +816,7 @@ class StaffVisitOrdersHttpPostgresTest {
         assertEquals("Стол", batch.tabDisplayLabel)
         assertEquals("ANONYMOUS", batch.tabType)
         val status = "$orderPath/status?venueId=$venue"
-        request(status, transition(batch.batchId, target, "new", "accepted"))
+        assertEquals("accepted", batch.status)
         request(status, transition(batch.batchId, target, "accepted", "delivered"))
         val sale = accounting().sales.single { it.orderId == id }
         assertEquals(target, sale.lines.single().tabId)

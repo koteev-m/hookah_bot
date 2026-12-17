@@ -1017,7 +1017,10 @@ export function mountVenueApp(options: VenueAppOptions) {
     const hash = hallWorkspaceHref(context, venueId, 'table', route.hallTable)
     const visit = route.hallVisit ? `&workVisitId=${route.hallVisit}` : ''
     const check = route.checkOrder ? `&checkOrder=${route.checkOrder}` : ''
-    return { hash: hash + visit + check, label: 'К столу' }
+    const origin = new URLSearchParams(window.location.hash.split('?')[1])
+    const event = origin.get('orderEvent') === '1' ? `&orderEvent=1&focusOrder=${parsePositiveInt(origin.get('focusOrder'))}&focusBatch=${parsePositiveInt(origin.get('focusBatch'))}` : ''
+    const monitor = event && origin.get('fromEvents') === '1' ? '&fromEvents=1' : ''
+    return { hash: hash + visit + check + event + monitor, label: 'К столу' }
   }
 
   const orderBackTarget = (route: Route): { hash: string; label?: string } => {
@@ -1274,7 +1277,8 @@ export function mountVenueApp(options: VenueAppOptions) {
       case 'hall-settings':
       case 'seating-rules':
         return renderVenueHall({
-          onProcessed: () => eventMonitor?.refreshAfterChange(),
+          monitor: eventMonitor,
+          onProcessed: eventMonitor?.refreshAfterChange,
           replaceTableQuery: query => {
             // Consume the seat/order pointer without remounting the receipt on currententrychange.
             if (disposed || renderedUrl !== window.location.href || route !== currentRoute) return
@@ -1543,8 +1547,12 @@ export function mountVenueApp(options: VenueAppOptions) {
         return
       }
       if (currentRoute.name === 'hall' && selectedVenueId != null && canAccessRoute('hall')) {
-        const target = hallWorkspaceBack(new URLSearchParams(window.location.hash.split('?')[1] ?? ''), selectedVenueId)
-        if (target) { navigate(target.hash); return }
+        const target = hallWorkspaceBack(new URLSearchParams(window.location.hash.split('?')[1] ?? ''), selectedVenueId, eventMonitor?.eventOrigin())
+        if (target) {
+          navigate(target.hash)
+          if (target.reopenEvents) eventMonitor?.reopenEvents()
+          return
+        }
       }
       if (currentRoute.name === 'bookings' || currentRoute.name === 'calls') {
         const target = tableBackTarget(currentRoute)

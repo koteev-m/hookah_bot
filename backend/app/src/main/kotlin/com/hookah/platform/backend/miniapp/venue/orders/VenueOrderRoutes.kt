@@ -87,6 +87,7 @@ fun Route.venueOrderRoutes(
                             payload.requestId,
                             payload.items,
                             auditLogRepository,
+                            venueOrdersRepository,
                             payload.tabId,
                             payload.openTableBillForSession,
                         ) { order, batch ->

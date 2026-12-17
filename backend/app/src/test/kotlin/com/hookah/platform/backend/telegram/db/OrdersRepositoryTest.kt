@@ -128,42 +128,52 @@ class OrdersRepositoryTest {
         }
 
     @Test
-    fun `safe staff call resolver returns active order for tab member participant`() =
-        runBlocking {
-            val jdbcUrl = migratedJdbcUrl("staff-call-order-tab-member")
-            val fixture = seedVenueTableSession(jdbcUrl)
-            val repository = OrdersRepository(dataSource(jdbcUrl))
-            val ownerUserId = 1001L
-            val memberUserId = 2002L
-            seedUser(jdbcUrl, ownerUserId)
-            seedUser(jdbcUrl, memberUserId)
-            val orderId =
-                repository.getOrCreateActiveOrderId(
-                    tableId = fixture.tableId,
-                    venueId = fixture.venueId,
-                    tableSessionId = fixture.tableSessionId,
-                    venueZoneId = ZoneId.of("UTC"),
-                )
-            assertNotNull(orderId)
-            val tabId =
-                seedTab(
-                    jdbcUrl = jdbcUrl,
-                    venueId = fixture.venueId,
-                    tableSessionId = fixture.tableSessionId,
-                    ownerUserId = ownerUserId,
-                )
-            seedTabMember(jdbcUrl, tabId = tabId, userId = memberUserId)
-            seedOrderBatch(jdbcUrl, orderId = orderId, authorUserId = ownerUserId, tabId = tabId)
+    fun `safe staff call resolver returns active order for shared tab member`() =
+        checkMemberVisibility("SHARED", visible = true)
 
-            val resolved =
-                repository.findSafelyLinkableStaffCallOrderId(
-                    venueId = fixture.venueId,
-                    tableSessionId = fixture.tableSessionId,
-                    userId = memberUserId,
-                )
+    @Test
+    fun `safe staff call resolver rejects stale membership in another user's personal tab`() =
+        checkMemberVisibility("PERSONAL", visible = false)
 
-            assertEquals(orderId, resolved)
-        }
+    private fun checkMemberVisibility(
+        type: String,
+        visible: Boolean,
+    ) = runBlocking {
+        val jdbcUrl = migratedJdbcUrl("staff-call-order-tab-member-$type")
+        val fixture = seedVenueTableSession(jdbcUrl)
+        val repository = OrdersRepository(dataSource(jdbcUrl))
+        val ownerUserId = 1001L
+        val memberUserId = 2002L
+        seedUser(jdbcUrl, ownerUserId)
+        seedUser(jdbcUrl, memberUserId)
+        val orderId =
+            repository.getOrCreateActiveOrderId(
+                tableId = fixture.tableId,
+                venueId = fixture.venueId,
+                tableSessionId = fixture.tableSessionId,
+                venueZoneId = ZoneId.of("UTC"),
+            )
+        assertNotNull(orderId)
+        val tabId =
+            seedTab(
+                jdbcUrl = jdbcUrl,
+                venueId = fixture.venueId,
+                tableSessionId = fixture.tableSessionId,
+                ownerUserId = ownerUserId,
+                type = type,
+            )
+        seedTabMember(jdbcUrl, tabId = tabId, userId = memberUserId)
+        seedOrderBatch(jdbcUrl, orderId = orderId, authorUserId = ownerUserId, tabId = tabId)
+
+        val resolved =
+            repository.findSafelyLinkableStaffCallOrderId(
+                venueId = fixture.venueId,
+                tableSessionId = fixture.tableSessionId,
+                userId = memberUserId,
+            )
+
+        if (visible) assertEquals(orderId, resolved) else assertNull(resolved)
+    }
 
     @Test
     fun `safe staff call resolver returns null without active order`() =
@@ -414,18 +424,20 @@ class OrdersRepositoryTest {
         venueId: Long,
         tableSessionId: Long,
         ownerUserId: Long,
+        type: String = "PERSONAL",
     ): Long =
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
                 INSERT INTO tab (venue_id, table_session_id, type, owner_user_id)
-                VALUES (?, ?, 'PERSONAL', ?)
+                VALUES (?, ?, ?, ?)
                 """.trimIndent(),
                 Statement.RETURN_GENERATED_KEYS,
             ).use { statement ->
                 statement.setLong(1, venueId)
                 statement.setLong(2, tableSessionId)
-                statement.setLong(3, ownerUserId)
+                statement.setString(3, type)
+                statement.setLong(4, ownerUserId)
                 statement.executeUpdate()
                 statement.generatedKeys.use { rs ->
                     if (rs.next()) rs.getLong(1) else error("Failed to insert tab")

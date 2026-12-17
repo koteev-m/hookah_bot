@@ -17,7 +17,6 @@ type Options = {
 export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit, table, requestedTabId, onSaved }: Options) {
   const controller = new AbortController()
   const attemptKey = `hookah:staff-order:${userId}:${venueId}:${visit.id}`
-  const draftKey = `${attemptKey}:draft`
   const tabKey = `${attemptKey}:tab`
   function read<T>(key: string): T | null {
     try { return JSON.parse(sessionStorage.getItem(key) ?? 'null') as T | null } catch { return null }
@@ -29,28 +28,39 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
       return true
     } catch { return false }
   }
-  let attempt = read<Submission>(attemptKey)
-  const draft = read<Line[]>(draftKey) ?? attempt?.items ?? []
+  const stored = read<Submission & { directTabId?: number }>(attemptKey)
+  const directTabId = stored ? stored.directTabId : requestedTabId
+  const draftKey = directTabId == null ? `${attemptKey}:draft` : `${attemptKey}:draft:${directTabId}`
+  let attempt: Submission | null = null
+  if (stored) {
+    const { directTabId: _origin, ...command } = stored
+    attempt = command
+  }
+  // Keep the same command across entry points, without moving an unsent draft to a different bill.
+  const saved = read<Line[] | { items: Line[]; tabId: number | null }>(draftKey)
+  const draft = attempt?.items ?? (Array.isArray(saved) ? saved : saved?.items) ?? []
+  const conflictingAttempt = attempt && requestedTabId != null && requestedTabId !== attempt.tabId
   let sending = false
   let categories: VenueMenuCategoryDto[] = []
-  let categoryId: number | null = null
+  let categoryId: number | 'all' | null = null
   let loaded = false
   let tabsReady = !visit.seating
   let tabs: VenueVisitTabDto[] = []
-  let selectedTab = requestedTabId ?? read<number>(tabKey)
+  const previousTab = Array.isArray(saved) ? read<number>(tabKey) : saved?.tabId
+  let selectedTab = directTabId ?? attempt?.tabId ?? (draft.length ? previousTab ?? null : null)
   let mustSelect = selectedTab != null
   const firstTableSession = () => tabsReady && !mustSelect && !tabs.length && !visit.activeOrderId
     ? visit.seating?.tableSessionId : undefined
   const writableTabs = () => tabs.filter(tab => tab.canAddItems)
   const targetTab = () => writableTabs().find(tab => tab.tabId === selectedTab)
     ?? (!mustSelect && selectedTab == null && writableTabs().length === 1 ? writableTabs()[0] : undefined)
-  const heading = el('h3', { text: visit.activeOrderId ? 'Добавить позиции' : 'Принять заказ' })
+  const heading = el('h2', { text: visit.activeOrderId ? 'Добавить позиции' : 'Принять заказ' })
   const summary = el('p', { text: `${table ? `Стол №${table.number}` : 'Без стола'} · гостей: ${visit.partySize ?? '—'}` })
   const status = el('p', { className: 'status' }); status.setAttribute('role', 'status')
   const editor = el('div', { className: 'venue-staff-catalog' })
   const search = el('input', { className: 'venue-input' })
   search.type = 'search'; search.placeholder = 'Найти в меню'; search.setAttribute('aria-label', 'Найти в меню')
-  const filters = el('div', { className: 'venue-work-filters' }); filters.setAttribute('aria-label', 'Категории меню')
+  const filters = el('div', { className: 'menu-category-list' }); filters.setAttribute('aria-label', 'Категории меню')
   const products = el('div', { className: 'venue-staff-products' })
   const basket = el('section', { className: 'venue-staff-basket' })
   const lines = el('ul')
@@ -58,14 +68,24 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   const submitLabel = visit.activeOrderId ? 'Отправить дозаказ' : 'Отправить заказ'
   const send = button(submitLabel, () => void submit())
   send.className = 'button'
-  const retryMenu = button('Обновить меню', () => void loadMenu())
+  const retryMenu = button('Обновить меню', () => void loadCatalog())
   retryMenu.hidden = true
   const target = el('div', { className: 'venue-staff-order-target' })
   const retryTabs = button('Обновить счета', () => void loadTabs())
   retryTabs.hidden = true
-  append(editor, search, filters, products, basket)
-  append(basket, el('h4', { text: 'К отправке' }), lines, totals, target)
+  const destination = el('p', { className: 'muted' })
+  const jump = button('', () => { basket.scrollIntoView({ block: 'start' }); basket.focus({ preventScroll: true }) })
+  jump.className = 'button venue-staff-review'
+  basket.tabIndex = -1
+  append(editor, target, search, filters, append(el('div'), products, jump), basket)
+  append(basket, el('h4', { text: 'Выбранные позиции' }), destination, lines, totals)
   append(root, heading, summary, status, retryMenu, retryTabs, editor, send)
+
+  if (conflictingAttempt) {
+    editor.hidden = send.hidden = true
+    status.textContent = 'Сначала проверьте предыдущую отправку через «Добавить позиции» в карточке стола.'
+    return () => controller.abort()
+  }
 
   const orderId = visit.activeOrderId
   if (orderId != null) {
@@ -79,6 +99,12 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     const item = el('button', { className: 'button-secondary', text })
     item.type = 'button'; item.onclick = onClick
     return item
+  }
+
+  function saveDraft() {
+    // Keep the recipient and the lines in one storage entry, including an explicit missing choice.
+    const tabId = selectedTab ?? (mustSelect || tabs.length ? -1 : null)
+    write(draftKey, draft.length ? { items: draft, tabId } : null)
   }
 
   function paintBasket() {
@@ -106,11 +132,11 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
         if (delta > 0 && line.qty >= 100) return
         line.qty += delta
         if (!line.qty) draft.splice(index, 1)
-        write(draftKey, draft); paintBasket()
+        saveDraft(); paintBasket()
       }
       const controls = el('div', { className: 'venue-work-filters' })
       append(controls, button('−', () => change(-1)), button('+', () => change(1)),
-        button('Убрать', () => { draft.splice(index, 1); write(draftKey, draft); paintBasket() }))
+        button('Убрать', () => { draft.splice(index, 1); saveDraft(); paintBasket() }))
       controls.children[0].setAttribute('aria-label', `Уменьшить количество: ${label}`)
       controls.children[1].setAttribute('aria-label', `Увеличить количество: ${label}`)
       row.append(controls); lines.append(row)
@@ -118,14 +144,18 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     const quantity = draft.reduce((sum, line) => sum + line.qty, 0)
     totals.textContent = known && currency ? `Позиций: ${quantity} · ${formatPrice(subtotal, currency)}` : `Позиций: ${quantity}`
     const bill = targetTab()
-    const needsTab = Boolean(visit.seating && (tabs.length || mustSelect))
+    const needsTab = mustSelect || Boolean(visit.seating && tabs.length)
+    destination.textContent = [table ? `Стол №${table.number}` : 'Без стола', bill?.label].filter(Boolean).join(' · ')
+    jump.textContent = `К отправке · ${quantity}`
+    jump.hidden = !quantity || !products.childElementCount
+    basket.hidden = !quantity
     const hasNotes = Boolean(bill && draft.some(line => line.preferenceNote))
     target.replaceChildren()
     if (visit.seating && !tabsReady) target.append(el('p', { text: 'Проверяем доступные счета…' }))
     if (firstTableSession()) target.append(el('p', { text: 'Счёт «Стол» откроется при отправке.' }))
     if (tabsReady && needsTab) {
       if (bill) target.append(el('p', { text: `Счёт: ${bill.label}` }))
-      if (writableTabs().length > 1 || !bill && writableTabs().length) {
+      if (directTabId == null && (writableTabs().length > 1 || !bill && writableTabs().length)) {
         const select = el('select', { className: 'venue-input' })
         select.setAttribute('aria-label', 'Счёт для отправки')
         select.add(new Option('Выберите счёт', ''))
@@ -133,14 +163,16 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
         select.onchange = () => {
           selectedTab = Number(select.value) || null
           mustSelect = true
-          write(tabKey, selectedTab)
+          saveDraft()
           paintBasket()
           paintCatalog()
           target.querySelector('select')?.focus({ preventScroll: true })
         }
         target.append(select)
       }
-      if (!bill) target.append(el('p', { text: writableTabs().length
+      if (!bill) target.append(el('p', { text: directTabId != null
+        ? 'Этот счёт недоступен для добавления. Вернитесь к столу и проверьте счета.'
+        : writableTabs().length
         ? 'Выберите доступный счёт. Черновик сохранён.'
         : 'Нет счетов для новых позиций. Создайте счёт в карточке стола.' }))
       if (hasNotes) target.append(el('p', { text: 'Уберите позиции с заметками и добавьте их без заметок для отправки на счёт.' }))
@@ -153,8 +185,26 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   function paintCatalog() {
     products.replaceChildren()
     const term = search.value.trim().toLocaleLowerCase('ru')
-    for (const category of categories) {
-      if (categoryId != null && category.id !== categoryId) continue
+    filters.replaceChildren()
+    const sections = categories.filter(category => category.items.length)
+    const overview = !term && categoryId == null && sections.length > 1
+    jump.hidden = !draft.length || overview
+    if (overview) {
+      for (const category of sections) {
+        const section = button('', () => { categoryId = category.id; paintCatalog() })
+        section.className = 'menu-category-button'
+        section.setAttribute('aria-label', category.name)
+        append(section, el('strong', { text: category.name }), el('span', { className: 'muted', text: `${category.items.length} ›` }))
+        filters.append(section)
+      }
+      filters.append(button('Всё меню', () => { categoryId = 'all'; paintCatalog() }))
+      return
+    }
+    if (sections.length > 1) {
+      filters.append(button('К разделам меню', () => { categoryId = null; search.value = ''; paintCatalog() }))
+    }
+    for (const category of sections) {
+      if (!term && typeof categoryId === 'number' && category.id !== categoryId) continue
       const matches = category.items.filter(item =>
         `${item.name} ${item.description ?? ''} ${item.options.map(option => option.name).join(' ')}`.toLocaleLowerCase('ru').includes(term))
       if (!matches.length) continue
@@ -193,7 +243,13 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
           if (existing && existing.qty < 100) existing.qty++
           else if (!existing && draft.length < 100) draft.push({ itemId: item.id, qty: 1, selectedOptionId, preferenceNote })
           else { status.textContent = 'Достигнут предел количества в одной отправке.'; return }
-          write(draftKey, draft); paintBasket()
+          // Pin even an implicit single recipient when the draft is started.
+          const bill = targetTab()
+          if (bill && directTabId == null) {
+            selectedTab = bill.tabId
+            mustSelect = true
+          }
+          saveDraft(); paintBasket()
           status.textContent = `Добавлено: ${item.name}.`
         })
         add.setAttribute('aria-label', `Добавить: ${item.name}`)
@@ -223,6 +279,11 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     if (loaded) paintCatalog()
   }
 
+  async function loadCatalog() {
+    await loadMenu()
+    if (!controller.signal.aborted) await loadTabs()
+  }
+
   async function loadMenu() {
     loaded = false
     paintBasket()
@@ -236,16 +297,6 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
       return
     }
     categories = response.data.categories.filter(category => category.isActive !== false)
-    filters.replaceChildren()
-    for (const [id, label] of [[null, 'Все'], ...categories.map(entry => [entry.id, entry.name] as const)] as const) {
-      const filter = button(label, () => {
-        categoryId = id
-        filters.querySelectorAll('button').forEach(control => control.setAttribute('aria-pressed', String(control === filter)))
-        paintCatalog()
-      })
-      filter.setAttribute('aria-pressed', String(id === categoryId))
-      filters.append(filter)
-    }
     loaded = true
     status.textContent = ''
     paintCatalog(); paintBasket()
@@ -256,10 +307,12 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     const bill = targetTab()
     const next = attempt ?? { requestId: crypto.randomUUID(), items: draft.map(line => ({ ...line })),
       ...(bill ? { tabId: bill.tabId } : { openTableBillForSession: firstTableSession() }) }
-    if (!write(attemptKey, next)) {
+    if (!write(attemptKey, { ...next, directTabId })) {
       status.textContent = 'Не удалось сохранить ключ отправки. Черновик остаётся на экране.'
       return
     }
+    // Older clients kept a second copy of the submitted lines beside the pending command.
+    if (!attempt || (Array.isArray(saved) && JSON.stringify(saved) === JSON.stringify(next.items))) write(draftKey, null)
     attempt = next
     sending = true; paintBasket()
     status.textContent = 'Отправляем…'
@@ -270,16 +323,22 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
     if (controller.signal.aborted) return
     sending = false
     if (response.ok) {
-      write(attemptKey, null); write(draftKey, null); write(tabKey, null); onSaved(response.data.orderId); return
+      write(attemptKey, null)
+      if (directTabId == null) write(tabKey, null)
+      onSaved(response.data.orderId); return
     }
     if ([400, 401, 403, 404, 409, 422].includes(response.error.status)) {
       attempt = null
-      write(attemptKey, null)
-      if ((next.tabId != null || next.openTableBillForSession != null) && [404, 409].includes(response.error.status)) {
-        selectedTab = null
+      const changedTarget = (next.tabId != null || next.openTableBillForSession != null) && [404, 409].includes(response.error.status)
+      if (changedTarget) {
+        selectedTab = directTabId ?? null
         mustSelect = true
-        write(tabKey, -1)
-        void loadTabs()
+      }
+      saveDraft()
+      write(attemptKey, null)
+      if (changedTarget) {
+        if (loaded) void loadTabs()
+        else void loadCatalog()
       } else if ([401, 403, 404].includes(response.error.status)) {
         editor.replaceChildren()
         loaded = false
@@ -289,7 +348,7 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
         paintBasket()
         status.textContent = 'Не удалось добавить позиции. Обновите меню и проверьте сохранённый черновик.'
         return
-      } else if (!loaded) void loadMenu()
+      } else if (!loaded) void loadCatalog()
     }
     paintBasket()
     status.textContent = attempt ? 'Результат неизвестен. Повтор использует тот же запрос.'
@@ -299,6 +358,6 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   search.oninput = paintCatalog
   paintBasket()
   if (attempt) status.textContent = 'Проверьте результат предыдущей отправки.'
-  else void loadMenu().then(() => loadTabs())
+  else void loadCatalog()
   return () => controller.abort()
 }

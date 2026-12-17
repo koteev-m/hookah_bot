@@ -257,9 +257,10 @@ for (const dark of [true, false]) {
       await expect(table).toContainText('Занят')
       await expect(table.getByText(`${activeVisit.partySize} гостя · с 18:00`, { exact: true })).toBeVisible()
       await expect(table.getByRole('link', { name: 'Открыть стол · Стол №100' })).toBeVisible()
+      await expect(table).toContainText('Новые позиции · 2 отправки')
       for (const id of [1, 2]) {
         await expect(page.locator(`[data-work-event="batch:${id}"]`)).toHaveAttribute(
-          'href', `#/orders/${activeOrder.orderId}?batchId=${id}&homeVenue=1`
+          'href', `#/hall?work=table&tableVenue=1&tableId=${activeTable.id}&workVisitId=${activeVisit.id}&focusOrder=${activeOrder.orderId}&focusBatch=${id}&orderEvent=1&homeVenue=1`
         )
       }
       await expect(page.locator('[data-work-event="call:1"]')).toHaveAttribute('href', '#/calls?callId=1&homeVenue=1')

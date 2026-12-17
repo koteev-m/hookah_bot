@@ -154,8 +154,14 @@ visit. A walk-in can start without a booking, table, scheme or known Telegram gu
 A submission creates or continues the one active order for that visit. The server
 snapshots available items, options, prices and currency. Submit writes a `STAFF` batch,
 an operation audit naming the employee, and the normal staff handoff in one transaction.
-Retrying the same submission returns the original order and batch. A changed payload
-with the same key conflicts.
+Within that transaction the server checks the locked membership. With
+`ORDER_STATUS_UPDATE`, only this employee's newly created `STAFF` batch moves from
+`NEW` to `ACCEPTED` before the handoff. The normal audit and status facts apply.
+With creation permission alone the batch stays `NEW`. Guest QR, Mini App and Bot
+submissions keep their approval step even when the guest also works at the venue.
+Delivery still requires a separate action. Retrying the same submission returns the
+original order and batch without an additional transition. A changed payload with
+the same key conflicts.
 
 A visit order can precede physical seating. The first physical seating attaches the
 same active order to the verified session. Moving the seating keeps the order and bill
@@ -637,7 +643,10 @@ HTTP-операций указывается отдельно от соглас�
 возвращает исходную отправку. Явный `tabId`
 определяет адресат новой отправки. Повтор с другой целью или составом
 возвращает 409, чужой, закрытый или отсутствующий адресат — 404.
-Поддерживаются активные личные, общие и анонимные счета. Без `tabId`
+Поддерживаются активные личные, общие и анонимные счета. Например, сотрудник
+может добавить напиток друга на личный счёт плательщика. Плательщик увидит
+позицию и новую сумму. Эта операция не меняет тип счёта или состав участников.
+Без `tabId`
 прежняя отправка доступна на прежнем пути. При явном назначении
 текстовые заметки сотрудника пока отклоняются с 400, поскольку гостевая
 проекция показывает заметки позиций. При смене гостевой цели требуется
