@@ -929,7 +929,7 @@ class DeploymentTests(unittest.TestCase):
             drift[version - 1]['checksum'] += 1
             with self.subTest(version=version), self.assertRaisesRegex(s.Refused, 'MANIFEST_MISMATCH'):
                 s.split_bills_cutover_manifests(drift[:155], drift)
-        for before, after in ((154, 156), (155, 155), (156, 155), (155, 157), (156, 157)):
+        for before, after in ((154, 156), (155, 155), (156, 155), (155, 157), (156, 157), (155, 158), (157, 158)):
             with self.subTest(before=before, after=after), self.assertRaisesRegex(s.Refused, 'MANIFEST_MISMATCH'):
                 s.split_bills_cutover_manifests(rows[:before], rows[:after])
         self.install_split_sql()
@@ -1072,22 +1072,28 @@ class DeploymentTests(unittest.TestCase):
                 runner.apply('rollback')
 
     def test_v156_to_v157_requires_exact_review_and_backup_before_backend_update(self):
+        self.assert_additive_transition_requires_review_and_backup(156, 'transfer request table')
+
+    def test_v157_to_v158_requires_exact_review_and_backup_before_backend_update(self):
+        self.assert_additive_transition_requires_review_and_backup(157, 'staff work session table')
+
+    def assert_additive_transition_requires_review_and_backup(self, source_version, description):
         rows = real_manifest()
         old, target = image('a'), image('b')
-        old['manifest'], target['manifest'] = rows[:156], rows[:157]
+        old['manifest'], target['manifest'] = rows[:source_version], rows[:source_version + 1]
         self.r.images.update({item['image']: item for item in (old, target)})
         self.r.compose('up', 'postgres')
         doc = self.r.document(old)
         s.atomic(self.r.compose_file, doc)
-        self.r.save({'status': 'SUCCESS', 'operation': 'fixture-v156', 'target': old,
+        self.r.save({'status': 'SUCCESS', 'operation': f'fixture-v{source_version}', 'target': old,
                      'binding': self.r.binding(), 'config_binding': self.r.config_binding(),
                      'runtime_hash': s.digest(self.r.config['runtime']), 'compose_hash': s.digest(doc)})
         self.r.compose('up', 'backend')
         before = self.r.state()
         start = len(self.r.calls)
         review = dict(from_manifest=s.digest(old['manifest']), to_manifest=s.digest(target['manifest']),
-                      backward_compatible=True, reason='Synthetic review of the additive transfer request table.')
-        for invalid in (None, dict(review, from_manifest=s.digest(rows[:155])),
+                      backward_compatible=True, reason=f'Synthetic review of the additive {description}.')
+        for invalid in (None, dict(review, from_manifest=s.digest(rows[:source_version - 1])),
                         dict(review, to_manifest=s.digest(old['manifest'])), dict(review, backward_compatible=False)):
             with self.subTest(review=invalid), self.assertRaisesRegex(s.Refused, 'EXACT_COMPATIBILITY_REVIEW_REQUIRED'):
                 self.r.apply('deploy', record(target), invalid)
@@ -1095,7 +1101,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.r.calls[start:], [])
 
         result = self.r.apply('deploy', record(target), review)
-        self.assertEqual((result['status'], result['schema']), ('SUCCESS', 157))
+        self.assertEqual((result['status'], result['schema']), ('SUCCESS', source_version + 1))
         self.assertEqual(self.r.calls[start:], [
             ['stop', '--timeout', '30', 'backend'], ['backup'],
             ['up', '-d', '--no-build', '--pull', 'never', '--no-deps', '--force-recreate', 'backend'],
@@ -1229,7 +1235,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 158)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 159)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -1282,6 +1288,7 @@ class ContractTests(unittest.TestCase):
             'V155__staff_visit_orders.sql',
             'V156__split_bill_accounts.sql',
             'V157__guest_tab_transfer_requests.sql',
+            'V158__staff_work_sessions.sql',
         ])
 
         self.assertEqual(current[147], {
@@ -1343,6 +1350,12 @@ class ContractTests(unittest.TestCase):
             'checksum': -1716503771,
         })
 
+        self.assertEqual(current[157], {
+            'version': 158, 'script': 'V158__staff_work_sessions.sql',
+            'sha256': 'c15d8914b7708aeec717f2a725ea148ca0cc1c9fa34e9253318d8b8ceae31959',
+            'checksum': 308549610,
+        })
+
         def reviewed(old, new):
             return dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
                         backward_compatible=True, reason='Synthetic exact compatibility fixture only.')
@@ -1366,7 +1379,7 @@ class ContractTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaisesRegex(s.Refused, 'MANIFEST_MISMATCH'):
                 s.operational_visit_cutover_manifests(current[:153], drift)
         v155 = current[:155]
-        for target in (current[:156], current):
+        for target in (current[:156], current[:157], current):
             s.compatibility(target, target)
             for attestation in (None, reviewed(v155, target)):
                 with self.subTest(end=len(target), reviewed=bool(attestation)), self.assertRaisesRegex(

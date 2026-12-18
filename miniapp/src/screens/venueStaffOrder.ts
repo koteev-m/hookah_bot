@@ -1,3 +1,4 @@
+import { registerVenueRecovery } from '../shared/venueRecovery'
 import { staffTabs } from '../shared/utils/venueTabLabels'
 import { venueGetMenu, venueGetOrderDetail, venueGetVisitTabs } from '../shared/api/venueApi'
 import { ApiErrorCodes } from '../shared/api/types'
@@ -409,7 +410,13 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
       if (directTabId == null) write(tabKey, null)
       onSaved(response.data.orderId); return
     }
-    if ([400, 401, 403, 404, 409, 422].includes(response.error.status)) {
+    if ([401, 403].includes(response.error.status)) {
+      status.textContent = 'Доступ к заказу потерян. Исходная отправка сохранена для проверки после восстановления доступа.'
+      editor.replaceChildren()
+      paintBasket()
+      return
+    }
+    if ([400, 404, 409, 422].includes(response.error.status)) {
       attempt = null
       const changedTarget = (next.tabId != null || next.openTableBillForSession != null) && [404, 409].includes(response.error.status)
       if (changedTarget) {
@@ -445,5 +452,10 @@ export function renderVenueStaffOrder({ root, backendUrl, venueId, userId, visit
   paintBasket()
   if (attempt) status.textContent = 'Проверьте результат предыдущей отправки.'
   else void loadCatalog()
-  return () => controller.abort()
+  const unregisterRecovery = registerVenueRecovery(async () => {
+    if (sending) return false
+    if (!attempt) await loadCatalog()
+    return Boolean(attempt) || loaded && tabsReady
+  })
+  return () => { unregisterRecovery(); controller.abort() }
 }

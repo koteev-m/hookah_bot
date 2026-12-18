@@ -619,6 +619,8 @@ jobs:
             --tests "com.hookah.platform.backend.miniapp.guest.GuestTabSharingPostgresTest" \
             --tests "com.hookah.platform.backend.telegram.db.PromotionConfigurationConcurrencyPostgresTest" \
             --tests "com.hookah.platform.backend.miniapp.venue.staff.VenueStaffMutationConcurrencyPostgresTest" \
+            --tests "com.hookah.platform.backend.miniapp.session.StaffWorkSessionPostgresTest" \
+            --tests "com.hookah.platform.backend.miniapp.session.StaffWorkSessionMigrationTest" \
             --tests "com.hookah.platform.backend.telegram.db.VenueOnboardingConcurrencyPostgresTest" \
             --tests "com.hookah.platform.backend.telegram.db.GuestOrderIdempotencyConcurrencyPostgresTest" \
             --tests "com.hookah.platform.backend.support.BookingConversationConcurrencyPostgresTest" \
@@ -662,6 +664,16 @@ jobs:
                       "PromotionConfigurationConcurrencyPostgresTest.xml"
                   ),
                   14,
+              ),
+              (
+                  "staff work session security and rotation",
+                  report_dir / "TEST-com.hookah.platform.backend.miniapp.session.StaffWorkSessionPostgresTest.xml",
+                  8,
+              ),
+              (
+                  "staff work session migration preservation",
+                  report_dir / "TEST-com.hookah.platform.backend.miniapp.session.StaffWorkSessionMigrationTest.xml",
+                  2,
               ),
               (
                   "staff membership concurrency",

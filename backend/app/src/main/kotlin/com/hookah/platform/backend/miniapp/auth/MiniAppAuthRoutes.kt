@@ -8,23 +8,29 @@ import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.MaintenanceUnavailableException
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.miniapp.api.MiniAppUserDto
+import com.hookah.platform.backend.miniapp.api.StaffLogoutRequest
+import com.hookah.platform.backend.miniapp.api.StaffRefreshRequest
 import com.hookah.platform.backend.miniapp.api.TelegramAuthRequest
 import com.hookah.platform.backend.miniapp.api.TelegramAuthResponse
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseProtection
 import com.hookah.platform.backend.miniapp.security.enforceMiniAppRateLimit
 import com.hookah.platform.backend.miniapp.security.receiveBoundedJson
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
+import com.hookah.platform.backend.miniapp.session.StaffWorkSessions
 import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
 import com.hookah.platform.backend.telegram.User
 import com.hookah.platform.backend.telegram.db.UserRepository
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.call
 import io.ktor.server.config.ApplicationConfig
+import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import kotlinx.serialization.json.Json
 import java.sql.SQLException
+import java.time.Clock
 import java.time.Instant
 
 private const val INIT_DATA_MAX_LENGTH = 8192
@@ -36,6 +42,8 @@ internal fun Route.miniAppAuthRoutes(
     appConfig: ApplicationConfig,
     sessionTokenService: SessionTokenService,
     userRepository: UserRepository,
+    workSessions: StaffWorkSessions,
+    tokenClock: Clock,
     telegramTrafficPolicy: TelegramTrafficPolicy,
     maintenancePolicy: StagingMaintenancePolicy = StagingMaintenancePolicy.off(),
     abuseProtection: MiniAppAbuseProtection,
@@ -48,12 +56,38 @@ internal fun Route.miniAppAuthRoutes(
             appConfig = appConfig,
             userRepository = userRepository,
             sessionTokenService = sessionTokenService,
+            tokenClock = tokenClock,
             initDataConfig = initDataConfig,
             telegramTrafficPolicy = telegramTrafficPolicy,
             maintenancePolicy = maintenancePolicy,
         )
     route("/api") {
+        post("/auth/staff/refresh") {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
+            enforceMiniAppRateLimit(call, abuseProtection.tryAuthPreValidation(call.request.local.remoteHost))
+            val request = call.receiveBoundedJson<StaffRefreshRequest>(requestJson, 1024)
+            val renewed =
+                workSessions.rotate(request) { userId ->
+                    if (!maintenancePolicy.allowsMiniAppUser(userId)) throw MaintenanceUnavailableException()
+                    if (!telegramTrafficPolicy.allowsMiniAppUser(userId)) throw ForbiddenException()
+                    enforceMiniAppRateLimit(call, abuseProtection.tryAuthPostValidation(userId))
+                }
+            call.respond(renewed)
+        }
+        post("/auth/staff/monitor-only") {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
+            enforceMiniAppRateLimit(call, abuseProtection.tryAuthPreValidation(call.request.local.remoteHost))
+            workSessions.restrict(call.receiveBoundedJson<StaffLogoutRequest>(requestJson, 1024), monitorOnly = true)
+            call.respond(mapOf("ok" to true))
+        }
+        post("/auth/staff/logout") {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
+            enforceMiniAppRateLimit(call, abuseProtection.tryAuthPreValidation(call.request.local.remoteHost))
+            workSessions.restrict(call.receiveBoundedJson<StaffLogoutRequest>(requestJson, 1024), monitorOnly = false)
+            call.respond(mapOf("ok" to true))
+        }
         post("/auth/telegram") {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
             enforceMiniAppRateLimit(
                 call,
                 abuseProtection.tryAuthPreValidation(call.request.local.remoteHost),
@@ -77,6 +111,17 @@ internal fun Route.miniAppAuthRoutes(
             call.respond(
                 TelegramAuthResponse(
                     token = result.token.token,
+                    staffSessionSupported = true,
+                    staffSession =
+                        if (request.staffSession == true) {
+                            workSessions.open(
+                                result.user.id,
+                                buildDataCheckString(parseInitData(initData)),
+                                request.staffInitialProof,
+                            )
+                        } else {
+                            null
+                        },
                     botUsername = botUsername,
                     expiresAtEpochSeconds = result.token.expiresAtEpochSeconds,
                     user =
@@ -108,6 +153,7 @@ private class TelegramAuthService(
     private val appConfig: ApplicationConfig,
     private val userRepository: UserRepository,
     private val sessionTokenService: SessionTokenService,
+    private val tokenClock: Clock,
     private val initDataConfig: InitDataValidationConfig,
     private val telegramTrafficPolicy: TelegramTrafficPolicy,
     private val maintenancePolicy: StagingMaintenancePolicy,
@@ -169,7 +215,8 @@ private class TelegramAuthService(
             throw DatabaseUnavailableException()
         }
 
-        val issuedToken = sessionTokenService.issueToken(validated.user.id)
+        val issuedToken =
+            sessionTokenService.issueToken(validated.user.id, now = tokenClock.instant(), generalOnly = true)
 
         return TelegramAuthResult(token = issuedToken, user = validated.user)
     }

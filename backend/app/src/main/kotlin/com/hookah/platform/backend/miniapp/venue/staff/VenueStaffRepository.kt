@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.miniapp.venue.staff
 
+import com.hookah.platform.backend.miniapp.session.revokeStaffSessions
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.TransactionalTargetedAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueRole
@@ -106,6 +107,7 @@ class VenueStaffRepository(
                     val updatedMember =
                         loadMemberProjections(connection, venueId, userId = targetUserId).singleOrNull()
                             ?: throw IllegalStateException("Updated venue member disappeared")
+                    revokeStaffSessions(connection, targetUserId)
                     invalidateStaffPhotosForMember(connection, venueId, targetUserId)
                     auditLogWriter.appendTargetedJson(
                         connection = connection,
@@ -174,6 +176,7 @@ class VenueStaffRepository(
                         WHERE venue_id = ? AND user_id = ?
                         """.trimIndent(),
                     ).use { statement ->
+                        revokeStaffSessions(connection, targetUserId)
                         invalidateStaffPhotosForMember(connection, venueId, targetUserId)
                         statement.setLong(1, venueId)
                         statement.setLong(2, targetUserId)

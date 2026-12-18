@@ -1,7 +1,9 @@
 import { returnToGuestApplication } from '../shared/homeMode'
 import { renderOwnStaffPhotoScreen, type StaffPhotoNavigation } from './staffPhoto'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
-import { scopedApiDeps } from '../shared/api/auth'
+import { getStoredSession, scopedApiDeps } from '../shared/api/auth'
+import { beginStaffSurface, endStaffSession, hasStaffCredential, hasStaffRecord, isStaffForeground, isStaffMonitorOnly, lockStaffSession, setStaffRecoveryRequired } from '../shared/api/staffSession'
+import { recoverVenueViews } from '../shared/venueRecovery'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { venueGetConversationUnreadCount, venueGetMe } from '../shared/api/venueApi'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
@@ -479,6 +481,16 @@ export function mountVenueApp(options: VenueAppOptions) {
   const isDebug = isDebugEnabled()
   let sameAccount = captureTelegramAccount()
   const refs = buildVenueShell(root, options.modeControls)
+  const managedWork = hasStaffRecord()
+  const disposeStaffSurface = beginStaffSurface(managedWork)
+  const connectionNotice = el('p', { className: 'venue-staff-session-notice' })
+  connectionNotice.setAttribute('role', 'status')
+  connectionNotice.hidden = true
+  refs.content.before(connectionNotice)
+  let recoveryPending = false
+  let recoveryRunning = false
+  let recoveryTimer: number | undefined
+  let logoutInProgress = false
 
   let disposed = false
   let accessAbort: AbortController | null = null
@@ -534,13 +546,16 @@ export function mountVenueApp(options: VenueAppOptions) {
       eventMonitor = mountVenueEventMonitor({
         root: eventRoot, backendUrl, isDebug, access, userId: currentUserId,
         onAccessChanged: reason => {
-          if (reason === 'denied') { deniedEventScope = key; revokedContexts.add(key) }
+          if (reason === 'changed' || !sameAccount()) { handleStaffAccountChange(); return }
+          deniedEventScope = key; revokedContexts.add(key)
           invalidateVenueContext()
           void loadAccess()
         }
       })
       eventMonitor.setCompact(true)
       unsubscribeEvents = eventMonitor.subscribe((snapshot, stale) => {
+        if (hasStaffCredential() && stale) markRecovery()
+        else if (hasStaffCredential() && snapshot && recoveryPending && isStaffForeground()) void recoverWork()
         if (!snapshot || stale) {
           eventSummary = { badge: '?', description: 'События всего заведения: данные пока недоступны' }
         } else {
@@ -733,6 +748,9 @@ export function mountVenueApp(options: VenueAppOptions) {
     currentSettings = null; currentSchedule = null; currentPhotos = null; canLeaveScreen = null
     accessList = []; selectedVenueId = null; currentUserId = null; currentRole = null; currentPermissions = []
     refs.content.replaceChildren()
+    refs.content.inert = false
+    recoveryPending = false
+    setStaffRecoveryRequired(false)
     draftNotice.replaceChildren(); draftNotice.hidden = true
     refs.venueSelect.replaceChildren(); refs.venueSelect.disabled = true; refs.venueSelect.hidden = true
     refs.app.classList.remove('venue-has-alerts')
@@ -768,7 +786,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (disposed || accessAbort !== controller || contextEpoch !== epoch) return
     accessAbort = null
     if (!account() || (result.ok && (!deps.hasCurrentToken() || (requestActor != null && result.data.userId !== requestActor)))) {
-      if (result.ok && result.data.userId !== requestActor) deps.clearSession()
+      if (result.ok && result.data.userId !== requestActor) deps.clearSession(undefined, 'venue')
       invalidateVenueContext(false)
       refs.accessState.textContent = 'Аккаунт изменился. Обновите доступ или откройте Mini App заново.'
       const retry = el('button', { text: 'Обновить доступ' })
@@ -779,6 +797,13 @@ export function mountVenueApp(options: VenueAppOptions) {
     const params = new URLSearchParams(window.location.search)
     const ownerHandoff = params.get('from') === 'venue-application'
     if (!result.ok) {
+      if (hasStaffCredential() && (result.error.status === 0 && result.error.code !== REQUEST_ABORTED_CODE ||
+          result.error.status >= 500 || result.error.status === 429)) {
+        markRecovery()
+        refs.accessState.textContent = 'Восстанавливаем доступ…'
+        scheduleRecovery()
+        return
+      }
       if (ownerHandoff && result.error.status === 403) {
         returnToGuestApplication()
         return
@@ -787,12 +812,23 @@ export function mountVenueApp(options: VenueAppOptions) {
         return
       }
       const normalized = normalizeErrorCode(result.error)
-      if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) deps.clearSession()
+      if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) deps.clearSession(undefined, 'venue')
       invalidateVenueContext(currentRole !== null || eventRoot.hasChildNodes())
       showAccessError(result.error)
       return
     }
+    if (result.data.venues.length && getStoredSession()?.staffSessionSupported && !hasStaffCredential()) {
+      invalidateVenueContext(false)
+      showAccessError({ status: 401, code: ApiErrorCodes.INITDATA_INVALID })
+      return
+    }
     clearAccessError()
+    if (recoveryPending) {
+      recoveryPending = false
+      refs.content.inert = false
+      setStaffRecoveryRequired(false)
+      connectionNotice.hidden = true
+    }
     sameAccount = account
     accessList = result.data.venues.filter(access => !revokedContexts.has(accessContextKey(result.data.userId, access)))
     currentUserId = result.data.userId
@@ -836,6 +872,142 @@ export function mountVenueApp(options: VenueAppOptions) {
     updateAccessFromSelection()
     persistSelectedVenue()
     render()
+  }
+
+  function markRecovery() {
+    if (!hasStaffCredential() || logoutInProgress) return
+    recoveryPending = true
+    setStaffRecoveryRequired(true)
+    refs.content.inert = true
+    connectionNotice.textContent = navigator.onLine ? 'Восстанавливаем связь…' : 'Нет связи. Обновим данные автоматически.'
+    connectionNotice.hidden = false
+  }
+
+  function scheduleRecovery() {
+    window.clearTimeout(recoveryTimer)
+    if (!disposed && isStaffForeground() && hasStaffCredential()) recoveryTimer = window.setTimeout(() => void recoverWork(), 3000)
+  }
+
+  async function recoverWork() {
+    if (disposed || recoveryRunning || !hasStaffCredential() || !isStaffForeground() || logoutInProgress) return
+    if (!currentUserId) { if (!accessAbort) void loadAccess(); return }
+    if (!sameAccount()) { invalidateVenueContext(); void loadAccess(); return }
+    recoveryRunning = true
+    const epoch = contextEpoch
+    const actor = currentUserId
+    const venue = selectedVenueId
+    const access = accessList.find(item => item.venueId === venue)
+    const account = captureTelegramAccount()
+    const current = () => !disposed && contextEpoch === epoch && sameAccount() && account() &&
+      currentUserId === actor && selectedVenueId === venue && isStaffForeground()
+    const deps = scopedApiDeps(isDebug, current)
+    try {
+      const result = await venueGetMe(backendUrl, deps)
+      if (!current()) return
+      if (!result.ok) {
+        if ([401, 403].includes(result.error.status)) {
+          invalidateVenueContext()
+          showAccessError(result.error)
+        } else { markRecovery(); scheduleRecovery() }
+        return
+      }
+      const next = result.data.venues.find(item => item.venueId === venue)
+      if (!deps.hasCurrentToken() || result.data.userId !== actor || !access || !next ||
+          accessContextKey(actor, access) !== accessContextKey(actor, next)) {
+        invalidateVenueContext()
+        void loadAccess()
+        return
+      }
+      if (recoveryPending) {
+        const synced = await recoverVenueViews()
+        if (!current()) return
+        if (!synced) { markRecovery(); scheduleRecovery(); return }
+        recoveryPending = false
+        setStaffRecoveryRequired(false)
+        refs.content.inert = false
+        connectionNotice.hidden = true
+        if (isStaffMonitorOnly()) showMonitorOnly()
+        else void refreshConversationUnreadCount()
+      }
+    } catch {
+      if (current()) { markRecovery(); scheduleRecovery() }
+    } finally {
+      recoveryRunning = false
+    }
+  }
+
+  function handleStaffAccountChange() {
+    invalidateVenueContext(false)
+    connectionNotice.hidden = true
+    showAccessError({ status: 401, code: ApiErrorCodes.UNAUTHORIZED, message: 'Аккаунт изменился.' })
+    refs.errorTitle.textContent = 'Аккаунт изменился'
+  }
+
+  const workLifecycle = () => {
+    if (logoutInProgress) return
+    if (!sameAccount()) { handleStaffAccountChange(); return }
+    if (!hasStaffCredential()) return
+    if (!isStaffForeground()) markRecovery()
+    else if (recoveryPending) void recoverWork()
+  }
+
+  async function finishStaffSession() {
+    if (logoutInProgress || !hasStaffRecord()) return
+    logoutInProgress = true
+    setStaffRecoveryRequired(true)
+    refs.content.inert = true
+    connectionNotice.textContent = 'Завершаем рабочую сессию…'
+    connectionNotice.hidden = false
+    const account = captureTelegramAccount()
+    const result = await endStaffSession()
+    if (disposed || !account()) { logoutInProgress = false; return }
+    logoutInProgress = false
+    invalidateVenueContext(false)
+    connectionNotice.hidden = false
+    if (result.ok) {
+      connectionNotice.textContent = 'Рабочая сессия завершена. Для новой работы откройте Mini App в Telegram.'
+      const close = el('button', { className: 'button-secondary', text: 'Закрыть Mini App' })
+      close.onclick = () => getTelegramContext().webApp?.close?.()
+      connectionNotice.append(' ', close)
+    } else {
+      connectionNotice.textContent = 'Рабочий кабинет заблокирован. Не удалось подтвердить завершение на сервере.'
+      const retry = el('button', { className: 'button-secondary', text: 'Повторить завершение' })
+      retry.onclick = () => void finishStaffSession()
+      connectionNotice.append(' ', retry)
+    }
+  }
+
+
+  function showMonitorOnly() {
+    currentDispose?.()
+    currentDispose = null
+    refs.content.replaceChildren()
+    refs.content.inert = false
+    refs.ownerNav.hidden = true
+    refs.nav.hidden = true
+    refs.venueSelect.hidden = true
+    const modeControls = options.modeControls ?? refs.app.closest('.home-entry')?.querySelector<HTMLElement>('.home-modes')
+    if (modeControls) modeControls.hidden = true
+    connectionNotice.hidden = false
+    connectionNotice.textContent = 'Режим наблюдения. События продолжают обновляться. Для работы откройте Mini App заново в Telegram.'
+    const finish = el('button', { className: 'button-secondary', text: 'Завершить рабочую сессию' })
+    finish.type = 'button'
+    finish.onclick = () => void finishStaffSession()
+    refs.content.append(finish)
+  }
+
+  async function enterMonitorOnly() {
+    if (!hasStaffCredential() || isStaffMonitorOnly()) return
+    setStaffRecoveryRequired(true)
+    refs.content.inert = true
+    const account = captureTelegramAccount()
+    const result = await lockStaffSession()
+    if (disposed || !account()) return
+    showMonitorOnly()
+    if (!result.ok) {
+      connectionNotice.textContent = 'Действия заблокированы. Восстанавливаем подтверждение режима наблюдения.'
+      scheduleRecovery()
+    } else setStaffRecoveryRequired(false)
   }
 
   const persistSelectedVenue = (explicitSelection = false) => {
@@ -1182,6 +1354,18 @@ export function mountVenueApp(options: VenueAppOptions) {
             links.append(link)
           }
           if (links.childElementCount) append(screenRoot, el('h3', { text: title }), links)
+        }
+        if (hasStaffCredential()) {
+          if (eventMonitor) {
+            const watch = el('button', { className: 'button-secondary', text: 'Режим наблюдения' })
+            watch.type = 'button'
+            watch.onclick = () => void enterMonitorOnly()
+            screenRoot.append(watch)
+          }
+          const end = el('button', { className: 'button-secondary', text: 'Завершить рабочую сессию' })
+          end.type = 'button'
+          end.onclick = () => void finishStaffSession()
+          screenRoot.append(end)
         }
         return () => undefined
       }
@@ -1623,6 +1807,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   const unbindBackButton = bindTelegramBackButton(router)
 
   const render = () => {
+    if (isStaffMonitorOnly()) { showMonitorOnly(); return }
     const route = resolveRoute()
     const previousRoute = currentRoute
     currentRoute = route
@@ -1753,6 +1938,7 @@ export function mountVenueApp(options: VenueAppOptions) {
 
   const onLinkClick = (event: MouseEvent) => {
     const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#"]')
+    if (link && isStaffMonitorOnly()) { event.preventDefault(); return }
     if (link && link.hash !== window.location.hash && canLeaveScreen && !canLeaveScreen(link.href)) event.preventDefault()
   }
   root.addEventListener('click', onLinkClick)
@@ -1761,12 +1947,36 @@ export function mountVenueApp(options: VenueAppOptions) {
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('popstate', onHashChange)
   window.addEventListener('hashchange', onHashChange)
+  const workWebApp = getTelegramContext().webApp
+  if (managedWork) {
+    document.addEventListener('visibilitychange', workLifecycle)
+    window.addEventListener('online', workLifecycle)
+    window.addEventListener('offline', workLifecycle)
+    window.addEventListener('pageshow', workLifecycle)
+    workWebApp?.onEvent?.('activated', workLifecycle)
+    workWebApp?.onEvent?.('deactivated', workLifecycle)
+  }
+  // The event monitor already checks every 15 seconds. For staff screens without that
+  // permission, an active access read still keeps the legitimate working session alive.
+  const workHeartbeat = managedWork ? window.setInterval(() => {
+    if (!sameAccount()) { handleStaffAccountChange(); return }
+    if (hasStaffCredential() && (!eventMonitor || recoveryPending)) void recoverWork()
+  }, 15000) : undefined
   void loadAccess()
   render()
   notifyRouteChange()
 
   return () => {
     disposed = true
+    window.clearInterval(workHeartbeat)
+    window.clearTimeout(recoveryTimer)
+    document.removeEventListener('visibilitychange', workLifecycle)
+    window.removeEventListener('online', workLifecycle)
+    window.removeEventListener('offline', workLifecycle)
+    window.removeEventListener('pageshow', workLifecycle)
+    workWebApp?.offEvent?.('activated', workLifecycle)
+    workWebApp?.offEvent?.('deactivated', workLifecycle)
+    disposeStaffSurface()
     disposeEventMonitor()
     accessAbort?.abort()
     accessAbort = null

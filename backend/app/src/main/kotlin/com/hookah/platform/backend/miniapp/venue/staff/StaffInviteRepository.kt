@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.miniapp.venue.staff
 
+import com.hookah.platform.backend.miniapp.session.revokeStaffSessions
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.TransactionalTargetedAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
@@ -724,6 +725,7 @@ class StaffInviteRepository(
                 ignoreCase = true,
             )
         ) {
+            revokeStaffSessions(connection, member.userId)
             invalidateStaffPhotosForMember(connection, member.venueId, member.userId)
         }
     }

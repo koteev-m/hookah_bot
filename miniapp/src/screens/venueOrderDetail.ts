@@ -1,3 +1,4 @@
+import { registerVenueRecovery } from '../shared/venueRecovery'
 import { staffBatches } from '../shared/utils/venueTabLabels'
 import { changeBatch, confirmReward, renderBatchActions, REJECT_REASONS, type BatchAction, type BatchActions } from './venueBatchActions'
 import { hallOrderContextKeys } from './venueHallWorkspace'
@@ -507,7 +508,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   const showError = (error: ApiErrorInfo) => {
     const normalized = normalizeErrorCode(error)
     if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
+      clearSession(undefined, 'venue')
     }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.error.dataset.severity = presentation.severity
@@ -974,7 +975,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       refs.shiftExtensionCard.hidden = true
       refs.batches.replaceChildren()
       updateRefreshState()
-      return
+      return false
     }
     hideError()
     if (loadAbort) {
@@ -986,14 +987,14 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     isLoading = true
     updateRefreshState()
     const result = await venueGetOrderDetail(backendUrl, { venueId, orderId }, deps, controller.signal)
-    if (disposed || loadSeq !== seq || getTelegramContext().telegramUserId !== actorScope) return
+    if (disposed || loadSeq !== seq || getTelegramContext().telegramUserId !== actorScope) return false
     loadAbort = null
     isLoading = false
     updateRefreshState()
-    if (!result.ok && result.error.code === REQUEST_ABORTED_CODE) return
+    if (!result.ok && result.error.code === REQUEST_ABORTED_CODE) return false
     if (!result.ok) {
       showError(result.error)
-      return
+      return false
     }
     const order = result.data.order
     if (order.orderId !== orderId || order.venueId !== venueId) {
@@ -1003,7 +1004,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       refs.actions.replaceChildren()
       refs.shiftExtensionCard.replaceChildren()
       refs.title.textContent = 'Заказ недоступен. Проверьте выбранное заведение и обновите заказ.'
-      return
+      return false
     }
     lastSuccessfulRefreshAt = new Date()
     refs.batches.inert = false
@@ -1087,10 +1088,12 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         refs.batches.prepend(notice)
       }
     }
+    return true
   }
 
   const disposables: Array<() => void> = []
   disposables.push(on(refs.refreshButton, 'click', () => void load()))
+  disposables.push(registerVenueRecovery(async () => { if (isUpdating) return false; return load() }))
   disposables.push(on(refs.backButton, 'click', onBack))
 
   updateRefreshState()

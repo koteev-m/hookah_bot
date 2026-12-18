@@ -7,12 +7,14 @@ import {
   type ApiErrorInfo,
   type ApiResult
 } from './types'
-import { type clearSession, type getAccessToken } from './auth'
+import { type AuthScope, type clearSession, type getAccessToken } from './auth'
+import { isStaffForeground, staffSurfaceAccountIsCurrent, staffWritesAllowed, type AccessToken } from './staffSession'
 
 export type RequestDependencies = {
   isDebug: boolean
   getAccessToken: typeof getAccessToken
   clearSession: typeof clearSession
+  authScope?: AuthScope
 }
 
 export type BinaryResponse = {
@@ -20,6 +22,60 @@ export type BinaryResponse = {
   contentType: string | null
   fileName: string | null
   etag?: string
+}
+
+export function authScopeForPath(path: string): AuthScope {
+  // The invitation is an entry path for people who do not yet have a venue role.
+  return path.startsWith('/api/venue/') && path.split('?')[0] !== '/api/venue/staff/invites/accept' ? 'venue' : 'general'
+}
+
+function withCredential(init: RequestInit | undefined, credential: AccessToken): RequestInit {
+  const headers = new Headers(init?.headers ?? {})
+  headers.set('Authorization', `Bearer ${credential.token}`)
+  headers.delete('X-Staff-Foreground')
+  if (credential.staffSessionId && isStaffForeground()) headers.set('X-Staff-Foreground', '1')
+  return { ...init, headers }
+}
+
+async function fetchWithSession(
+  backendUrl: string, path: string, init: RequestInit | undefined,
+  deps: RequestDependencies
+): Promise<ApiResult<{ response: Response; token?: string; scope: AuthScope }>> {
+  const scope = deps.authScope ?? authScopeForPath(path)
+  let credential: AccessToken | undefined
+  const current = () => !isAuthenticatedApi(path) || staffSurfaceAccountIsCurrent()
+  const aborted = (): ApiResult<never> => ({ ok: false, error: { status: 0, code: REQUEST_ABORTED_CODE } })
+  if (!current()) return aborted()
+  if (isAuthenticatedApi(path)) {
+    const session = await deps.getAccessToken(scope)
+    if (!session.ok) return session
+    credential = session.data
+    init = withCredential(init, credential)
+  }
+  if (!current()) return aborted()
+  init?.signal?.throwIfAborted()
+  const method = (init?.method ?? 'GET').toUpperCase()
+  if (credential?.staffSessionId && !['GET', 'HEAD'].includes(method) && !staffWritesAllowed()) {
+    return { ok: false, error: { status: 0, code: ApiErrorCodes.NETWORK_ERROR, message: 'Восстанавливаем связь. Проверьте актуальные данные перед повтором.' } }
+  }
+  const send = () => fetch(`${backendUrl}${path}`, { ...init, redirect: 'error' })
+  let response = await send()
+  if (!current()) { await response.body?.cancel(); return aborted() }
+  if (response.status === 401 && credential?.staffSessionId && ['GET', 'HEAD'].includes(method)) {
+    const originalSession = credential.staffSessionId
+    await response.body?.cancel()
+    deps.clearSession(credential.token, scope)
+    const fresh = await deps.getAccessToken(scope)
+    if (!fresh.ok) return fresh
+    // Never replay a request under a different actor or newly authenticated session.
+    if (!current() || fresh.data.staffSessionId !== originalSession) return aborted()
+    init?.signal?.throwIfAborted()
+    credential = fresh.data
+    init = withCredential(init, credential)
+    response = await send()
+    if (!current()) { await response.body?.cancel(); return aborted() }
+  }
+  return { ok: true, data: { response, token: credential?.token, scope } }
 }
 
 export async function requestApi<T>(
@@ -30,20 +86,10 @@ export async function requestApi<T>(
   maxResponseBytes?: number
 ): Promise<ApiResult<T>> {
   try {
-    let token: string | undefined
-    if (isAuthenticatedApi(path)) {
-      const sessionResult = await deps.getAccessToken()
-      if (!sessionResult.ok) {
-        return { ok: false, error: sessionResult.error }
-      }
-      const headers = new Headers(init?.headers ?? {})
-      token = sessionResult.data.token
-      headers.set('Authorization', `Bearer ${token}`)
-      init = { ...init, headers }
-    }
-
     try {
-      const response = await fetch(`${backendUrl}${path}`, { ...init, redirect: 'error' })
+      const result = await fetchWithSession(backendUrl, path, init, deps)
+      if (!result.ok) return result
+      const { response, token, scope } = result.data
       if (response.ok) {
         return { ok: true, data: (maxResponseBytes ? await boundedJson(response, maxResponseBytes) : await response.json()) as T }
       }
@@ -65,7 +111,7 @@ export async function requestApi<T>(
       }
       // Parallel access/restore checks may finish after the session has been replaced.
       if (response.status === 401 && token) {
-        deps.clearSession(token)
+        deps.clearSession(token, scope)
       }
       return { ok: false, error: errorInfo }
     } catch (error) {
@@ -136,25 +182,15 @@ export async function requestBinary(
   previous?: BinaryResponse
 ): Promise<ApiResult<BinaryResponse>> {
   try {
-    let token: string | undefined
-    if (isAuthenticatedApi(path)) {
-      const sessionResult = await deps.getAccessToken()
-      if (!sessionResult.ok) {
-        return { ok: false, error: sessionResult.error }
-      }
-      const headers = new Headers(init?.headers ?? {})
-      token = sessionResult.data.token
-      headers.set('Authorization', `Bearer ${token}`)
-      init = { ...init, headers }
-    }
-
     try {
       if (previous?.etag) {
         const headers = new Headers(init?.headers)
         headers.set('If-None-Match', previous.etag)
         init = { ...init, headers }
       }
-      const response = await fetch(`${backendUrl}${path}`, { ...init, redirect: 'error' })
+      const result = await fetchWithSession(backendUrl, path, init, deps)
+      if (!result.ok) return result
+      const { response, token, scope } = result.data
       const etag = response.headers.get('ETag') ?? undefined
       if (response.status === 304 && previous?.etag && etag === previous.etag) {
         return { ok: true, data: previous }
@@ -183,7 +219,7 @@ export async function requestBinary(
         requestId
       }
       if (response.status === 401 && token) {
-        deps.clearSession(token)
+        deps.clearSession(token, scope)
       }
       return { ok: false, error: errorInfo }
     } catch (error) {

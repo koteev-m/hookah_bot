@@ -223,7 +223,7 @@ export function renderVenueTablesScreen(options: VenueTablesOptions) {
   const showError = (error: ApiErrorInfo) => {
     const normalized = normalizeErrorCode(error)
     if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
+      clearSession(undefined, 'venue')
     }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.error.dataset.severity = presentation.severity

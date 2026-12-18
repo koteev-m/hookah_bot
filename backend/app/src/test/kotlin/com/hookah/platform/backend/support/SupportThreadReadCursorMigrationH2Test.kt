@@ -77,6 +77,7 @@ class SupportThreadReadCursorMigrationH2Test {
                     "156" to "V156__staff_visit_orders.sql",
                     "157" to "V157__split_bill_accounts.sql",
                     "158" to "V158__guest_tab_transfer_requests.sql",
+                    "159" to "V159__staff_work_sessions.sql",
                 ),
             ddlFailureContract = MigrationDdlFailureContract.NON_TRANSACTIONAL,
         )

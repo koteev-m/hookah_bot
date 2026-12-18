@@ -191,7 +191,7 @@ export function renderVenueSubscriptionScreen(options: VenueSubscriptionOptions)
   const showError = (error: ApiErrorInfo, retry: () => void) => {
     const normalized = normalizeErrorCode(error)
     if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
+      clearSession(undefined, 'venue')
     }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.error.dataset.severity = presentation.severity

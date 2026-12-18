@@ -90,9 +90,32 @@ class SessionTokenService(private val config: SessionTokenConfig) {
     fun issueToken(
         subjectTelegramUserId: Long,
         now: Instant = Instant.now(),
+        generalOnly: Boolean = false,
+    ): IssuedToken =
+        sign(
+            subjectTelegramUserId,
+            now,
+            now.plusSeconds(config.ttlSeconds),
+            UUID.randomUUID().toString(),
+            if (generalOnly) "general" else null,
+        )
+
+    internal fun staffToken(
+        userId: Long,
+        sessionId: String,
+        issuedAt: Instant,
+        expiresAt: Instant,
+        jwtId: String,
+    ): IssuedToken = sign(userId, issuedAt, expiresAt, jwtId, "staff", sessionId)
+
+    private fun sign(
+        subjectTelegramUserId: Long,
+        issuedAt: Instant,
+        expiresAt: Instant,
+        jwtId: String,
+        scope: String?,
+        sessionId: String? = null,
     ): IssuedToken {
-        val issuedAt = now
-        val expiresAt = issuedAt.plusSeconds(config.ttlSeconds)
         val token =
             JWT.create()
                 .withSubject(subjectTelegramUserId.toString())
@@ -100,7 +123,11 @@ class SessionTokenService(private val config: SessionTokenConfig) {
                 .withAudience(config.audience)
                 .withIssuedAt(Date.from(issuedAt))
                 .withExpiresAt(Date.from(expiresAt))
-                .withJWTId(UUID.randomUUID().toString())
+                .withJWTId(jwtId)
+                .apply {
+                    if (scope != null) withClaim("scope", scope)
+                    if (sessionId != null) withClaim("sid", sessionId)
+                }
                 .sign(algorithm)
 
         return IssuedToken(token = token, expiresAtEpochSeconds = expiresAt.epochSecond)

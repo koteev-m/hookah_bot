@@ -4877,3 +4877,10 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 }
 .venue-owner-nav .venue-home-event-badge { top: 0; inset-inline-end: .2rem; }
 .venue-owner-more .venue-work-links .venue-owner-action { min-height: 44px; padding-block: .5rem; }
+
+.venue-staff-session-notice {
+  margin: 0 0 .5rem;
+  color: var(--app-muted);
+  font-size: .875rem;
+  line-height: 1.4;
+}

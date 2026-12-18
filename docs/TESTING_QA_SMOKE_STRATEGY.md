@@ -6584,3 +6584,25 @@ environment restrictions, invalid origins, Host spoofing and preservation of ali
 Before accepting an independently authorized release, smoke the selected test venue through
 Telegram on mobile as Owner and Manager, and verify the guest result and unchanged printed QR.
 HT70 prelaunch root activation has its own [operations checklist](VENUE_PUBLIC_LINK_ORIGIN_CHECKLIST.md).
+
+### HT-STAFF-SESSION-001 — long-running Venue authorization
+
+Check `StaffWorkSessionPostgresTest`, `TelegramAuthRouteTest`, `SessionAuthTest` and the
+affected membership mutations against the current schema with real PostgreSQL. Keep the
+existing guest/platform and maintenance checks. Confirm the two additive migrations in
+release order (guest transfer first, then PostgreSQL V158 / H2 V159 working sessions), including
+the complete historical migration inventory. `StaffWorkSessionMigrationTest` migrates from each
+predecessor and verifies an existing transfer request and sale are preserved. The specific browser suite `staff-session.spec.ts`
+uses the release assets and controlled API/time to exercise multiple rotations across a 16-hour
+shift, continuing monitoring after five quiet hours, expiry during sleep/network interruption,
+lost refresh/logout responses, monitoring-only, role/account changes, and an exact order action.
+Run Chromium and WebKit. Reuse the isolated localhost `StaffWorkSessionLiveTest` handoff for
+a release browser against real Netty/Ktor and isolated PostgreSQL using synthetic signed
+Telegram launches and the injected test clock; the fixture is opt-in via its environment
+variable and must never be started against a deployed database. Financial tests use real
+PostgreSQL and the existing application operation identities. Include the affected Venue shell,
+booking, split-bill, order action, guest and Platform authentication regressions.
+
+Physical device acceptance remains a separate gate: Telegram Desktop, Telegram Web (including
+iframe/storage restrictions), mobile Telegram foreground/background, network loss, two
+independent launches, ending a session, monitoring-only and authorized role revocation.

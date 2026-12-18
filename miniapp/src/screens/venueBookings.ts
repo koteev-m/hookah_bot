@@ -1,3 +1,4 @@
+import { registerVenueRecovery } from '../shared/venueRecovery'
 import { guestCount } from '../shared/ui/guestCount'
 import { hallRead } from '../shared/api/seating'
 import { clearSession, getAccessToken } from '../shared/api/auth'
@@ -97,7 +98,7 @@ function formatBookingTime(booking: VenueBookingDto): string {
 function renderApiError(status: HTMLParagraphElement, error: ApiErrorInfo, isDebug: boolean) {
   const code = normalizeErrorCode(error)
   if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-    clearSession()
+    clearSession(undefined, 'venue')
   }
   status.textContent = isDebug ? `${error.message} (${error.code})` : error.message || 'Не удалось выполнить действие.'
 }
@@ -849,7 +850,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   }
 
   const loadBookings = async (appendPage = false) => {
-    if (isLoading) return
+    if (isLoading) return false
     if (!appendPage) {
       const refreshedTarget = readRouteTarget(new URLSearchParams(window.location.hash.split('?')[1] ?? ''))
       if (refreshedTarget !== routeTarget) {
@@ -861,7 +862,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
       }
     }
     const cursor = appendPage ? page?.nextCursor : undefined
-    if (appendPage && !cursor) return
+    if (appendPage && !cursor) return false
     const controller = new AbortController()
     abortController = controller
     const active = () => !disposed && abortController === controller
@@ -880,12 +881,12 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
     let exactBooking: VenueBookingDto | null = null
     if (!appendPage && targetId != null) {
       const exact = await venueGetBookings(backendUrl, { venueId, bookingId: targetId }, deps, controller.signal)
-      if (!active()) return
+      if (!active()) return false
       if (!exact.ok && (exact.error.status === 401 || exact.error.status === 403)) {
         clearDenied()
         finish()
         renderApiError(refs.status, exact.error, isDebug)
-        return
+        return false
       }
       const booking = exact.ok ? exact.data.items.find(item => item.bookingId === targetId) : undefined
       const section = booking ? sectionForBooking(booking) : null
@@ -899,7 +900,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
       } else targetMessage = 'Эта бронь недоступна. Показан список доступных броней.'
     }
     const result = await venueGetBookings(backendUrl, { venueId, queue: { ...queue, cursor: cursor ?? undefined } }, deps, controller.signal)
-    if (!active()) return
+    if (!active()) return false
     if (!result.ok) {
       if (result.error.status === 401 || result.error.status === 403) clearDenied()
       else {
@@ -910,7 +911,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
       }
       finish()
       renderApiError(refs.status, result.error, isDebug)
-      return
+      return false
     }
 
     guestTableChoice = result.data.guestTableChoice === true
@@ -942,7 +943,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
         }
         for (const chunk of bookingThreadReconciliationChunks(ids)) {
           const response = await venueGetBookingThreadReconciliation(backendUrl, { venueId, bookingIds: chunk }, deps, controller.signal)
-          if (!active()) return
+          if (!active()) return false
           if (!response.ok) {
             if (response.error.status === 401 || response.error.status === 403) {
               clearDenied()
@@ -984,6 +985,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
     finish()
     renderCurrentBookings()
     onConversationUnreadChanged?.()
+    return true
   }
 
   const confirmBooking = async (booking: VenueBookingDto) => {
@@ -1174,6 +1176,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   }
 
   disposables.push(on(refs.refreshButton, 'click', () => void loadBookings()))
+  disposables.push(registerVenueRecovery(() => loadBookings()))
   disposables.push(on(refs.more, 'click', () => void loadBookings(true)))
   disposables.push(on(refs.addBooking, 'click', () => saveReturnScroll(null)))
   disposables.push(on(refs.list, 'click', (event) => {

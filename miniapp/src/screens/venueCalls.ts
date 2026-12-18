@@ -1,3 +1,4 @@
+import { registerVenueRecovery } from '../shared/venueRecovery'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { scopedApiDeps } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
@@ -36,7 +37,7 @@ type CallsRefs = {
 function handleDenial(error: ApiErrorInfo, deps: ReturnType<typeof scopedApiDeps>) {
   const code = normalizeErrorCode(error)
   if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-    deps.clearSession()
+    deps.clearSession(undefined, 'venue')
     return true
   }
   return error.status === 401 || error.status === 403 || code === ApiErrorCodes.FORBIDDEN
@@ -388,7 +389,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   }
 
   async function loadCalls(appendPage = false) {
-    if (!current() || actionAbort || (appendPage && (!cursor || loadAbort))) return
+    if (!current() || actionAbort || (appendPage && (!cursor || loadAbort))) return false
     hideError()
     setStatus('Загрузка…')
     loadAbort?.abort()
@@ -404,10 +405,10 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
     for (let page = 0; page < pages; page++) {
       const deps = scopedApiDeps(isDebug, () => loadSeq === seq && current())
       const result = await venueGetStaffCalls(backendUrl, { venueId, limit: pageSize, callId, before }, deps, controller.signal)
-      if (!current() || loadSeq !== seq) return
+      if (!current() || loadSeq !== seq) return false
       if (!result.ok) {
         loadAbort = null
-        if (result.error.code === REQUEST_ABORTED_CODE) return
+        if (result.error.code === REQUEST_ABORTED_CODE) return false
         lockActions()
         if (handleDenial(result.error, deps)) {
           clearQueue()
@@ -415,7 +416,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
         }
         showError(result.error)
         setStatus(refs.list.childElementCount ? 'Данные устарели. Обновите вызовы перед действием.' : '')
-        return
+        return false
       }
       for (const item of result.data.items) {
         if (!rows.has(item.id)) firstAdded ??= item.id
@@ -440,6 +441,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
       onProcessed?.()
     }
     setStatus(`Обновлено: ${new Date().toLocaleTimeString('ru-RU')}`)
+    return true
   }
 
   async function processCall(call: VenueStaffCallDto) {
@@ -484,6 +486,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   next.onclick = () => void loadCalls(true)
   const refresh = () => { if (current() && !actionAbort) { void loadCalls(); history?.refresh() } }
   disposables.push(on(refs.refreshButton, 'click', refresh))
+  disposables.push(registerVenueRecovery(async () => { const ok = await loadCalls(); if (ok) history?.refresh(); return ok }))
   const resume = () => { if (document.visibilityState === 'visible') refresh() }
   document.addEventListener('visibilitychange', resume)
   disposables.push(() => document.removeEventListener('visibilitychange', resume))

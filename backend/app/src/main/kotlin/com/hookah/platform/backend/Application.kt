@@ -1,6 +1,7 @@
 package com.hookah.platform.backend
 
 import com.auth0.jwt.JWT
+import com.auth0.jwt.JWTVerifier
 import com.auth0.jwt.algorithms.Algorithm
 import com.hookah.platform.backend.ai.AiAssistantConfig
 import com.hookah.platform.backend.ai.AiAssistantService
@@ -23,6 +24,7 @@ import com.hookah.platform.backend.api.ApiHeaders
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.MaintenanceUnavailableException
+import com.hookah.platform.backend.api.UnauthorizedException
 import com.hookah.platform.backend.billing.BillingAdjustmentRepository
 import com.hookah.platform.backend.billing.BillingConfig
 import com.hookah.platform.backend.billing.BillingInvoiceRepository
@@ -82,6 +84,7 @@ import com.hookah.platform.backend.miniapp.guest.guestVisitRoutes
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseProtection
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
+import com.hookah.platform.backend.miniapp.session.StaffWorkSessions
 import com.hookah.platform.backend.miniapp.shift.ShiftExtensionRepository
 import com.hookah.platform.backend.miniapp.shift.guestShiftExtensionRoutes
 import com.hookah.platform.backend.miniapp.shift.venueShiftExtensionRoutes
@@ -339,6 +342,7 @@ internal data class ModuleOverrides(
     val enableCheckoutOutboxInTests: Boolean = false,
     val staffBillUpdateNotifier: StaffBillUpdateNotifier? = null,
     val venueLocationProvider: VenueLocationProvider? = null,
+    val staffSessionClock: Clock? = null,
     val staffScheduleClock: Clock? = null,
     val seatingClock: Clock? = null,
     val staffPhotoStorage: StaffPhotoStorage? = null,
@@ -359,7 +363,10 @@ internal data class ModuleOverrides(
     fun isTableSessionCleanupEnabled(appEnv: String): Boolean = appEnv != "test" || tableSessionCleanupEnabled
 }
 
+private val staffDashboardPath = Regex("/api/venue/[1-9][0-9]*/dashboard")
+
 private class TelegramTrafficPolicySessionGuardConfig {
+    lateinit var workSessions: StaffWorkSessions
     lateinit var trafficPolicy: TelegramTrafficPolicy
     lateinit var maintenancePolicy: StagingMaintenancePolicy
 }
@@ -372,14 +379,38 @@ private val TelegramTrafficPolicySessionGuard =
         val trafficPolicy = pluginConfig.trafficPolicy
         val maintenancePolicy = pluginConfig.maintenancePolicy
         on(AuthenticationChecked) { call ->
-            val telegramUserId =
-                call.principal<JWTPrincipal>()?.payload?.subject?.toLongOrNull()
-                    ?: return@on
+            val payload = call.principal<JWTPrincipal>()?.payload ?: return@on
+            val telegramUserId = payload.subject?.toLongOrNull() ?: throw UnauthorizedException()
             if (!trafficPolicy.allowsMiniAppUser(telegramUserId)) {
                 throw ForbiddenException()
             }
             if (!maintenancePolicy.allowsMiniAppUser(telegramUserId)) {
                 throw MaintenanceUnavailableException()
+            }
+            val path = call.request.path()
+            val discovery = call.request.httpMethod == HttpMethod.Get && path == "/api/venue/me"
+            when (payload.getClaim("scope").asString()) {
+                null -> Unit // Previously issued tokens retain their original expiry and per-route RBAC.
+                "general" -> {
+                    val acceptInvite =
+                        path == "/api/venue/staff/invites/accept" && call.request.httpMethod == HttpMethod.Post
+                    val general = path.startsWith("/api/guest/") || path.startsWith("/api/platform/")
+                    if (!discovery && !acceptInvite && !general) {
+                        throw ForbiddenException()
+                    }
+                }
+                "staff" -> {
+                    if (!path.startsWith("/api/venue/")) throw ForbiddenException()
+                    val monitorRead =
+                        call.request.httpMethod == HttpMethod.Get && (discovery || staffDashboardPath.matches(path))
+                    pluginConfig.workSessions.authorize(
+                        payload.getClaim("sid").asString() ?: throw UnauthorizedException(),
+                        telegramUserId,
+                        monitorRead,
+                        foreground = monitorRead && call.request.headers["X-Staff-Foreground"] == "1",
+                    )
+                }
+                else -> throw UnauthorizedException()
             }
         }
     }
@@ -400,7 +431,7 @@ private fun ApplicationCall.safeHttpMethod(): String =
 private fun ApplicationCall.safeHttpRouteCategory(): String {
     val path = request.path()
     return when {
-        path == "/api/auth/telegram" -> "MINIAPP_AUTH"
+        path == "/api/auth/telegram" || path.startsWith("/api/auth/staff/") -> "MINIAPP_AUTH"
         path == "/api/telegram" || path.startsWith("/api/telegram/") -> "TELEGRAM_API"
         path == "/api/guest" || path.startsWith("/api/guest/") -> "GUEST_API"
         path == "/api/venue" || path.startsWith("/api/venue/") -> "VENUE_API"
@@ -547,6 +578,8 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
         overrides.venueLocationProvider ?: createVenueLocationProvider(appConfig, httpClient, json)
 
     val dataSource = DatabaseFactory.init(dbConfig)
+    val tokenClock = overrides.staffSessionClock ?: Clock.systemUTC()
+    val workSessions = StaffWorkSessions(dataSource, sessionTokenService, tokenClock)
     val telegramRecipientLocks = TelegramRecipientLockRegistry()
     val venueRepository = VenueRepository(dataSource, telegramRecipientLocks)
     val venueBookingHoursRepository = VenueBookingHoursRepository(dataSource)
@@ -1270,6 +1303,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
         allowHeader(HttpHeaders.ContentType)
         allowHeader(HttpHeaders.Authorization)
         allowHeader("Idempotency-Key")
+        allowHeader("X-Staff-Foreground")
         allowHeader("X-Media-Request-Id")
         allowHeader("X-Media-Previous-Id")
         allowHeader("X-Media-Revision")
@@ -1354,12 +1388,13 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
     install(Authentication) {
         jwt("miniapp-session") {
             val algorithm = Algorithm.HMAC256(sessionTokenConfig.jwtSecret)
-            verifier(
-                JWT
-                    .require(algorithm)
+            val verification =
+                JWT.require(algorithm)
                     .withIssuer(sessionTokenConfig.issuer)
                     .withAudience(sessionTokenConfig.audience)
-                    .build(),
+            verifier(
+                overrides.staffSessionClock?.let { (verification as JWTVerifier.BaseVerification).build(it) }
+                    ?: verification.build(),
             )
             validate { credentials ->
                 val subject = credentials.payload.subject ?: return@validate null
@@ -1502,6 +1537,8 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             botUsername = telegramConfig.botUsername,
             appConfig = appConfig,
             sessionTokenService = sessionTokenService,
+            workSessions = workSessions,
+            tokenClock = tokenClock,
             userRepository = userRepository,
             telegramTrafficPolicy = telegramTrafficPolicy,
             maintenancePolicy = stagingMaintenancePolicy,
@@ -1529,6 +1566,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
 
         authenticate("miniapp-session") {
             install(TelegramTrafficPolicySessionGuard) {
+                this.workSessions = workSessions
                 trafficPolicy = telegramTrafficPolicy
                 maintenancePolicy = stagingMaintenancePolicy
             }

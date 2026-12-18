@@ -3,6 +3,7 @@ package com.hookah.platform.backend.platform
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.location.VenueGeography
 import com.hookah.platform.backend.location.initializeVenueLocality
+import com.hookah.platform.backend.miniapp.session.revokeStaffSessions
 import com.hookah.platform.backend.miniapp.venue.staff.invalidateStaffPhotosForMember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -921,6 +922,7 @@ class VenueOwnerAccountRepository(private val dataSource: DataSource?) {
                     statement.setLong(2, venueId)
                     statement.setLong(3, ownerUserId)
                     statement.executeUpdate()
+                    revokeStaffSessions(connection, ownerUserId)
                     invalidateStaffPhotosForMember(connection, venueId, ownerUserId)
                 }
             }

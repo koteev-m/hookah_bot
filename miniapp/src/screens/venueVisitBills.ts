@@ -1,3 +1,4 @@
+import { registerVenueRecovery } from '../shared/venueRecovery'
 import { staffBatches, staffTabs } from '../shared/utils/venueTabLabels'
 import { accountingCommand, accountingReport, linePayable, salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingTabSettlement, type AccountingLine } from '../shared/api/accounting'
 import { requestApi } from '../shared/api/request'
@@ -59,6 +60,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
   let label = ''
   let creating = false
   const drafts = new Map<number, PaymentDraft>()
+  let lastValidPaymentContext: string | null = null
   const section = el('section', { className: 'venue-visit-bills' })
   const cards = el('div', { className: 'venue-visit-bill-cards' })
   const notice = el('p', { className: 'status' }); notice.setAttribute('role', 'status')
@@ -93,15 +95,19 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
         sale.tabSettlements?.some(item => !item.closed)))
   }
 
-  async function load() {
-    if (loading || controller.signal.aborted) return
+  function paymentContext(): string {
+    return JSON.stringify([tabs, order, report?.sales.find(sale => sale.id === `order:${orderId}`)])
+  }
+
+  async function load(recovery = false) {
+    if (loading || controller.signal.aborted || (recovery && busy)) return false
     loading = true
-    // Only the current in-memory checkout may reuse input. Never carry it across a fresh read.
-    drafts.clear()
+    const previousContext = recovery && drafts.size ? lastValidPaymentContext : null
+    if (!recovery) drafts.clear()
     if (canReadAccounting) setSeparateCheckout?.(true)
     tabsAvailable = false
     accountingAvailable = false
-    render()
+    if (!recovery) render()
     const signal = controller.signal
     const [tabResult, orderResult] = await Promise.all([
       visitId == null
@@ -123,7 +129,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
     const historical = visitId != null && activeOrderId == null && detail?.status === 'closed'
     order = detail && detail.venueId === venueId && detail.orderId === orderId &&
       (detail.tableId === options.tableId || historical) ? detail : null
-    options.showOrder(order ? { ...order, batches: staffBatches(order.batches, tabs) } : null)
+    if (!recovery) options.showOrder(order ? { ...order, batches: staffBatches(order.batches, tabs) } : null)
     const shiftId = order?.accountingShiftId
     report = null
     if (shiftId != null) {
@@ -134,8 +140,25 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
         accountingAvailable = true
       }
     }
+    const complete = tabsAvailable && (!orderId || !canReadAccounting || orderResult?.ok === true) &&
+      (shiftId == null || accountingAvailable)
+    if (recovery && !complete) {
+      loading = false
+      return false
+    }
+    if (recovery) options.showOrder(order ? { ...order, batches: staffBatches(order.batches, tabs) } : null)
+    if (complete) {
+      const context = paymentContext()
+      if (previousContext !== null && previousContext !== context) {
+        drafts.clear()
+        paymentTab = null
+        error = 'Расчёт изменился. Проверьте актуальный состав и остаток.'
+      }
+      lastValidPaymentContext = context
+    }
     loading = false
     render()
+    return complete
   }
 
   async function submit(attempt: Pending, follow?: (response: AccountingReport) => Promise<void>) {
@@ -184,15 +207,15 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
       await load()
       return
     }
-    if ([400, 401, 403, 404, 409, 422].includes(response.error.status)) {
+    if ([401, 403].includes(response.error.status)) {
+      tabs = []; tabsAvailable = false; accountingAvailable = false; report = null
+      error = 'Доступ потерян. Исходная операция сохранена для проверки после восстановления доступа.'
+    } else if ([400, 404, 409, 422].includes(response.error.status)) {
       remember(null)
       pending = null
       paymentTab = null
       error = response.error.message || 'Операция отклонена.'
-      if ([401, 403].includes(response.error.status)) {
-        if (attempt.kind === 'create') { tabs = []; tabsAvailable = false }
-        accountingAvailable = false; report = null
-      } else if ([404, 409].includes(response.error.status)) {
+      if ([404, 409].includes(response.error.status)) {
         await load()
         return
       }
@@ -538,6 +561,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
       table: { blocker, hasOtherBills, action, frozen: version > 0 }, submit: send }).form
   }
 
+  const unregisterRecovery = registerVenueRecovery(() => load(true))
   void load()
-  return () => controller.abort()
+  return () => { unregisterRecovery(); controller.abort() }
 }

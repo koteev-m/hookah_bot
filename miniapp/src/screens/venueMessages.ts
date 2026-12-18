@@ -60,7 +60,7 @@ function buildApiDeps(isDebug: boolean) {
 function renderApiError(status: HTMLParagraphElement, error: ApiErrorInfo, isDebug: boolean) {
   const code = normalizeErrorCode(error)
   if (code === ApiErrorCodes.UNAUTHORIZED || code === ApiErrorCodes.INITDATA_INVALID) {
-    clearSession()
+    clearSession(undefined, 'venue')
   }
   status.textContent = isDebug ? `${error.message} (${error.code})` : error.message || 'Не удалось выполнить действие.'
 }
