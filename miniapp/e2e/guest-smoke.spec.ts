@@ -26191,7 +26191,7 @@ test('owner UX02 compact week retains dirty days across collapse, another save a
   await expect(page.locator('.venue-settings-catalog')).toBeVisible()
 })
 
-test('owner UX02 unsaved card blocks navigation, history and venue switch until explicit save', async ({ page }) => {
+async function setupOwnerCardVenues(page: Page) {
   await installTelegramWebApp(page, 123456789)
   const api = await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ['VENUE_SETTINGS'] })
   await page.route('**/api/venue/me', (route) => route.fulfill(jsonResponse({ userId: 123456789, venues: [
@@ -26200,6 +26200,11 @@ test('owner UX02 unsaved card blocks navigation, history and venue switch until 
   ] })))
   await page.route('**/api/venue/2/public-card', (route) => route.fulfill(jsonResponse(buildPublicCardSettings({ venueId: 2, city: 'Казань', cardDescription: 'Описание второго' }))))
   await page.route('**/api/venue/2/public-review-url', (route) => route.fulfill(jsonResponse({ venueId: 2, publicReviewUrl: null })))
+  return api
+}
+
+test('owner UX02 unsaved card blocks navigation, history and venue switch until explicit save', async ({ page }) => {
+  const api = await setupOwnerCardVenues(page)
   await page.goto('?mode=venue&venueId=1#/settings')
   await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
   const description = page.getByPlaceholder(/авторские чаши/)
@@ -26231,7 +26236,120 @@ test('owner UX02 unsaved card blocks navigation, history and venue switch until 
   await expect(description).toHaveValue('Несохранённое первое')
 })
 
-test('owner UX02 cancelled browser Back preserves subsequent Back and Forward history', async ({ page }) => {
+test('owner UX02 mixed cancelled history keeps the same venue and editor through one pending save', async ({ page }) => {
+  const api = await setupOwnerCardVenues(page)
+  await page.goto('?mode=venue&venueId=2#/settings/card')
+  const description = page.getByPlaceholder(/авторские чаши/)
+  await expect(description).toHaveValue('Описание второго')
+  await page.evaluate(() => history.pushState({ card: 1 }, '', '?mode=venue&venueId=1#/settings/card'))
+  await expect(description).toHaveValue('')
+  await page.evaluate(() => history.pushState({ catalog: 2 }, '', '?mode=venue&venueId=2#/settings'))
+  await expect(page.locator('.venue-settings-catalog')).toBeVisible()
+  await page.goBack()
+  await expect(description).toHaveValue('')
+  const original = await description.elementHandle()
+  const entries = () => page.evaluate(() => (window as any).navigation.entries().map((e: any) => [e.key, e.url]))
+  const initial = await entries()
+  const calls: string[] = []
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/venue/*/public-card', async route => {
+    const method = route.request().method()
+    calls.push(method)
+    if (method === 'PUT') await pending
+    await route.fallback()
+  })
+  const checkCard = async () => {
+    await expect(page).toHaveURL(/venueId=1#\/settings\/card$/)
+    await expect(page.locator('.venue-select')).toHaveValue('1')
+    await expect(description).toHaveValue('Черновик первого')
+    expect(await description.evaluate((el, prior) => el === prior, original)).toBe(true)
+    expect(await page.evaluate(() => history.state)).toEqual({ card: 1 })
+    expect(await entries()).toEqual(initial)
+  }
+  await description.fill('Черновик первого')
+  for (const direction of ['back', 'forward'] as const) {
+    const cancelled = page.waitForEvent('dialog').then(dialog => dialog.dismiss())
+    await page.evaluate(direction => history[direction](), direction)
+    await cancelled
+    await checkCard()
+  }
+  expect(calls).toEqual([])
+  await publicCardForm(page).getByRole('button', { name: 'Сохранить', exact: true }).click()
+  await expect.poll(() => calls).toEqual(['PUT'])
+  try {
+    await page.evaluate(() => history.back())
+    await expect(venueSettingsStatus(page)).toContainText('Дождитесь завершения сохранения.')
+    await checkCard()
+  } finally {
+    release()
+  }
+  await expect(publicCardForm(page).locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
+  expect(api.getPublicCardSettings().cardDescription).toBe('Черновик первого')
+  expect(calls).toEqual(['PUT'])
+  await page.goForward()
+  await expect(page.locator('.venue-settings-catalog')).toBeVisible()
+  await expect(page.locator('.venue-select')).toHaveValue('2')
+  await page.goBack()
+  await expect(description).toHaveValue('Черновик первого')
+  await page.goBack()
+  await expect(description).toHaveValue('Описание второго')
+  expect(calls.filter(method => method === 'PUT')).toHaveLength(1)
+})
+
+test('owner UX02 overlapping Back protects the editor across distinct entries with identical URLs', async ({ page, browserName }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
+  await page.goto('?mode=venue&venueId=1#/settings')
+  await expect(page.locator('.venue-settings-catalog')).toBeVisible()
+  await page.evaluate(() => history.pushState({ second: true }, '', location.href))
+  await page.getByRole('link', { name: 'Карточка заведения', exact: true }).click()
+  const description = page.getByPlaceholder(/авторские чаши/)
+  await expect(description).toHaveValue('')
+  await description.fill('Остаться в редакторе')
+  const keys = await page.evaluate(() => (window as any).navigation.entries().map((entry: any) => entry.key))
+  const at = () => page.evaluate(() => (window as any).navigation.currentEntry.key)
+  let prompts = 0
+  page.on('dialog', async dialog => { prompts++; await dialog.dismiss() })
+  if (browserName === 'webkit') {
+    // Hold JS timers only. Both real history steps arrive before the deferred keyed return.
+    const now = Date.now()
+    await page.clock.install({ time: now })
+    await page.clock.pauseAt(now + 1000)
+    await page.evaluate(() => {
+      window.addEventListener('popstate', () => history.back(), { once: true })
+      history.back()
+    })
+    await expect.poll(at).toBe(keys.at(-3))
+    await page.clock.resume()
+  } else {
+    await page.evaluate(() => { history.back(); history.back() })
+  }
+  await expect.poll(() => prompts).toBe(2)
+  await expect.poll(at).toBe(keys.at(-1))
+  await expect(description).toHaveValue('Остаться в редакторе')
+  if (browserName === 'webkit') {
+    // Cancelling a different navigation while the return is pending must keep the source key.
+    for (const kind of ['hash', 'pushState'] as const) {
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
+      await page.evaluate(() => history.back())
+      await expect.poll(at).toBe(keys.at(-2))
+      await page.evaluate(kind => {
+        if (kind === 'hash') location.hash = '#/orders'
+        else history.pushState(null, '', '#/orders')
+      }, kind)
+      await page.clock.resume()
+      await expect.poll(at).toBe(keys.at(-1))
+      await expect(page).toHaveURL(/#\/settings\/card$/)
+      await expect(description).toHaveValue('Остаться в редакторе')
+    }
+    expect(prompts).toBe(6)
+  }
+  expect(await page.evaluate(() => (window as any).navigation.entries().map((entry: any) => entry.key))).toEqual(keys)
+  expect(await page.pageErrors()).toEqual([])
+})
+
+test('owner UX02 cancelled browser Back preserves subsequent Back and Forward history', async ({ page, browserName }) => {
   await installTelegramWebApp(page, 123456789)
   const api = await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
   const writes: string[] = []
@@ -26250,6 +26368,20 @@ test('owner UX02 cancelled browser Back preserves subsequent Back and Forward hi
     await expect(page).toHaveURL(/#\/settings\/card$/)
     await expect(description).toHaveValue('История без потерь')
     await expect(venueSettingsStatus(page)).toContainText('Есть несохранённые изменения.')
+  }
+  if (browserName === 'webkit') {
+    // A second native traversal can arrive before the first return commits.
+    const key = await page.evaluate(() => (window as any).navigation.currentEntry.key)
+    await page.evaluate(() => new Promise<void>(resolve => {
+      window.addEventListener('popstate', () => {
+        history.back()
+        resolve()
+      }, { once: true })
+      history.back()
+    }))
+    await expect.poll(() => page.evaluate(() => (window as any).navigation.currentEntry.key)).toBe(key)
+    await expect(description).toHaveValue('История без потерь')
+    expect(await page.pageErrors()).toEqual([])
   }
   await page.getByRole('button', { name: 'Главная', exact: true }).click()
   await expect(description).toHaveValue('История без потерь')
@@ -26379,7 +26511,7 @@ test('owner UX02 harden overlapping Back never submits compensation and retains 
 })
 
 for (const traversal of ['double-back', 'multi-entry'] as const) {
-  test(`owner UX02 harden native ${traversal} preserves dirty card and later navigation`, async ({ page }) => {
+  test(`owner UX02 harden native ${traversal} preserves dirty card and later navigation`, async ({ page, browserName }) => {
     await installTelegramWebApp(page, 123456789)
     await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
     await page.goto('?mode=venue&venueId=1#/dashboard')
@@ -26392,6 +26524,13 @@ for (const traversal of ['double-back', 'multi-entry'] as const) {
       if (traversal === 'double-back') { history.back(); history.back() }
       else history.go(-2)
     }, traversal)
+    if (traversal === 'double-back' && browserName === 'webkit') {
+      // Two calls in one task coalesce. Verify the actual first stop, then complete both steps.
+      await expect(page).toHaveURL(/#\/settings\?fromMore=1$/)
+      await expect(page.locator('.venue-settings-catalog')).toBeVisible()
+      await expect(page.locator('.venue-draft-notice')).toBeVisible()
+      await page.evaluate(() => history.back())
+    }
     await expect(page).toHaveURL(/#\/more$/)
     await expect(page.locator('.venue-settings')).toHaveCount(0)
     await expect(page.locator('.venue-draft-notice')).toBeVisible()
@@ -26838,7 +26977,7 @@ test('owner UX02 compat Navigation API cancels native unknown-entry rapid Back w
     const nav = (window as any).navigation
     ;(window as any).navigateEvidence = []
     nav.addEventListener('navigate', (event: any) => {
-      ;(window as any).navigateEvidence.push({ type: event.navigationType, cancelable: event.cancelable, canIntercept: event.canIntercept })
+      ;(window as any).navigateEvidence.push({ type: event.navigationType, cancelable: event.cancelable, canIntercept: event.canIntercept, key: event.destination.key })
     })
   })
   await page.goto('?mode=venue&venueId=1#/dashboard')
@@ -26847,27 +26986,31 @@ test('owner UX02 compat Navigation API cancels native unknown-entry rapid Back w
   await description.fill('Отмена до смены URL')
   const entries = await page.evaluate(() => (window as any).navigation.entries().map((entry: any) => ({ key: entry.key, url: entry.url })))
   const currentKey = await page.evaluate(() => (window as any).navigation.currentEntry.key)
+  const settingsKey = entries.find((entry: { url: string }) => entry.url.endsWith('#/settings')).key
+  const traversalKeys = () => page.evaluate(() => (window as any).navigateEvidence
+    .filter((event: any) => event.type === 'traverse').map((event: any) => event.key))
   if (browserName === 'webkit') {
-    // WebKit coalesces two traversals queued in the same task.
-    await page.evaluate(() => history.back())
-    await expect.poll(() => page.evaluate(() => (window as any).navigateEvidence.filter((event: any) => event.type === 'traverse').length)).toBe(1)
-    await page.evaluate(() => history.back())
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await page.evaluate(() => history.back())
+      await expect.poll(traversalKeys).toEqual(Array(attempt).fill([settingsKey, currentKey]).flat())
+      await expect(page).toHaveURL(/#\/settings\/card$/)
+      await expect(description).toHaveValue('Отмена до смены URL')
+    }
   } else {
     await page.evaluate(() => { history.back(); history.back() })
+    await expect.poll(traversalKeys).toHaveLength(2)
   }
   await expect(venueSettingsStatus(page)).toContainText('Есть несохранённые изменения.')
   await expect(description).toHaveValue('Отмена до смены URL')
   await expect(page).toHaveURL(/#\/settings\/card$/)
-  await expect.poll(() => page.evaluate(() => (window as any).navigateEvidence.filter((event: any) => event.type === 'traverse').length)).toBe(2)
   const evidence = await page.evaluate(() => ({
     events: (window as any).navigateEvidence,
     key: (window as any).navigation.currentEntry.key,
     entries: (window as any).navigation.entries().map((entry: any) => ({ key: entry.key, url: entry.url }))
   }))
-  expect(evidence.events.filter((event: any) => event.type === 'traverse')).toEqual([
-    { type: 'traverse', cancelable: true, canIntercept: true },
-    { type: 'traverse', cancelable: true, canIntercept: true }
-  ])
+  const traversals = evidence.events.filter((event: any) => event.type === 'traverse')
+  expect(traversals.map(({ type, cancelable, canIntercept }: any) => ({ type, cancelable, canIntercept })))
+    .toEqual(Array(browserName === 'webkit' ? 4 : 2).fill({ type: 'traverse', cancelable: true, canIntercept: true }))
   expect(evidence.entries).toEqual(entries)
   expect(evidence.key).toBe(currentKey)
   await testInfo.attach('navigation-api-cancellation', { body: JSON.stringify(evidence), contentType: 'application/json' })
@@ -26879,7 +27022,7 @@ test('owner UX02 compat Navigation API cancels native unknown-entry rapid Back w
   await expect(description).toHaveValue('')
 })
 
-test('owner UX02 compat noncancelable browser Back uses fallback despite canIntercept', async ({ page }, testInfo) => {
+test('owner UX02 compat browser Back respects cancellation and falls back without losing edits', async ({ page, browserName }, testInfo) => {
   await installTelegramWebApp(page, 123456789)
   await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
   await page.addInitScript(() => {
@@ -26896,6 +27039,37 @@ test('owner UX02 compat noncancelable browser Back uses fallback despite canInte
   const description = page.getByPlaceholder(/авторские чаши/)
   await expect(description).toHaveValue('')
   await description.fill('Повторный браузерный Back')
+  if (browserName === 'webkit') {
+    // Playwright WebKit offers no CDP. Its browser Back is cancelable even when repeated.
+    // Verify real traversals, then exercise draft fallback when the exact return key is lost.
+    testInfo.annotations.push({ type: 'coverage', description: 'WebKit cancelable Back and unavailable return key. Noncancelable browser UI is Chromium-only.' })
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const dismissed = page.waitForEvent('dialog').then((dialog) => dialog.dismiss())
+      await page.goBack()
+      await dismissed
+      await expect(page).toHaveURL(/#\/settings\/card$/)
+      await expect(description).toHaveValue('Повторный браузерный Back')
+      expect(await page.evaluate(() => (window as any).navigateEvidence))
+        .toEqual(Array(attempt * 2).fill({ cancelable: true, canIntercept: true }))
+    }
+    await page.evaluate(() => {
+      const nav = (window as any).navigation
+      const traverse = nav.traverseTo.bind(nav)
+      nav.traverseTo = () => traverse('missing-entry')
+    })
+    const dismissed = page.waitForEvent('dialog').then((dialog) => dialog.dismiss())
+    await page.goBack()
+    await dismissed
+    await expect(page.locator('.venue-settings-catalog')).toBeVisible()
+    await expect(page.locator('.venue-draft-notice')).toBeVisible()
+    const evidence = await page.evaluate(() => (window as any).navigateEvidence)
+    expect(evidence).toEqual(Array(5).fill({ cancelable: true, canIntercept: true }))
+    await testInfo.attach('webkit-navigation', { body: JSON.stringify(evidence), contentType: 'application/json' })
+    await page.goForward()
+    await expect(description).toHaveValue('Повторный браузерный Back')
+    expect(await page.pageErrors()).toEqual([])
+    return
+  }
   const cdp = await page.context().newCDPSession(page)
   const history = await cdp.send('Page.getNavigationHistory')
   const entryId = history.entries[history.currentIndex - 1].id
@@ -26917,6 +27091,7 @@ test('owner UX02 compat noncancelable browser Back uses fallback despite canInte
   await testInfo.attach('noncancelable-navigation', { body: JSON.stringify(evidence), contentType: 'application/json' })
   await page.goForward()
   await expect(description).toHaveValue('Повторный браузерный Back')
+  expect(await page.pageErrors()).toEqual([])
 })
 
 for (const secondRole of ['OWNER', 'MANAGER'] as const) {

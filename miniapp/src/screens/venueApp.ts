@@ -699,8 +699,17 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
   // TS's bundled DOM lib predates Navigation API. Only cancellation and committed-entry
   // notifications are used; canIntercept is deliberately not treated as cancelable.
-  type NavigationEvent = Event & { destination: { sameDocument: boolean; url: string } }
-  const navigation = (window as Window & { navigation?: EventTarget }).navigation
+  type NavigationEvent = Event & {
+    destination: { sameDocument: boolean; url: string; key?: string }
+    navigationType: string
+    canIntercept: boolean
+    intercept: (options: { focusReset: 'manual'; scroll: 'manual'; handler: () => Promise<void> }) => void
+  }
+  type VenueNavigation = EventTarget & {
+    currentEntry?: { key: string }
+    traverseTo: (key: string) => { committed: Promise<unknown>; finished: Promise<unknown> }
+  }
+  const navigation = (window as Window & { navigation?: VenueNavigation }).navigation
   let conversationUnreadCount = 0
 
   const setConversationUnreadCount = (value: number) => {
@@ -2021,8 +2030,9 @@ export function mountVenueApp(options: VenueAppOptions) {
     }
   }
 
+  let returning: { source: string; target: string } | null = null
   const onHashChange = () => {
-    if (window.location.href === renderedUrl) return
+    if (window.location.href === renderedUrl || (returning && navigation?.currentEntry?.key === returning.target)) return
     // popstate/hashchange are notifications, not cancellation points. Follow the actual URL
     // even for unknown entries or overlapping traversals; retain dirty editors before unmount.
     const venueId = parsePositiveInt(new URLSearchParams(window.location.search).get('venueId'))
@@ -2035,9 +2045,49 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
   const onNavigate = (event: Event) => {
     const next = event as NavigationEvent
-    if (next.destination.sameDocument && next.destination.url !== window.location.href && event.cancelable && canLeaveScreen && !canLeaveScreen(next.destination.url)) {
-      event.preventDefault()
+    if (event.defaultPrevented) return
+    if (returning && next.navigationType === 'traverse' && next.destination.key === returning.source &&
+      next.destination.url === renderedUrl) return
+    const source = returning?.source ?? navigation?.currentEntry?.key
+    // During an interrupted return, location already belongs to the intermediate entry.
+    const sourceUrl = returning ? renderedUrl : window.location.href
+    if (!next.destination.sameDocument || next.destination.url === sourceUrl ||
+      !event.cancelable || !canLeaveScreen || canLeaveScreen(next.destination.url)) {
+      returning = null
+      return
     }
+
+    // WebKit advances the history cursor even after a cancelled traverse. Keep the editor
+    // mounted and return to the exact entry without rewriting history or guessing a delta.
+    const target = next.destination.key
+    if (currentSettings && navigator.vendor === 'Apple Computer, Inc.' && next.navigationType === 'traverse' &&
+      next.canIntercept && source && target && source !== target && navigation?.traverseTo && typeof next.intercept === 'function') {
+      const trip = { source, target }
+      next.intercept({
+        focusReset: 'manual', scroll: 'manual',
+        handler: async () => {
+          try {
+            // Let any overlapping native traversal take ownership before scheduling a return.
+            await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+            if (!disposed && returning === trip && navigation.currentEntry?.key === target) {
+              const { committed, finished } = navigation.traverseTo(source)
+              await Promise.all([committed, finished])
+            }
+          } catch {
+            // If the entry disappeared, follow the actual route with the normal draft fallback.
+          } finally {
+            if (returning === trip) {
+              returning = null
+              if (!disposed) onHashChange()
+            }
+          }
+        }
+      })
+      returning = trip
+      return
+    }
+    // A blocked hash change or pushState must not cancel an earlier return to the editor.
+    event.preventDefault()
   }
   const onEntryChange = () => {
     // replaceState during venue selection is synchronous; let the caller finish first.

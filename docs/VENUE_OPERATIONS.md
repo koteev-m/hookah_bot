@@ -775,6 +775,10 @@ state is displayed. This supersedes the UX01 DRAFT setup home and grouped More n
   cancellation. App links, top navigation, Telegram Back and venue selection check the form guard
   before changing the URL: stay and save, or explicitly confirm discarding this form. Pending
   explicit saves block those cancellable exits. Guest Preview continues to require saved state.
+- WebKit can advance its history cursor despite cancellation. For a blocked, cancelable settings
+  traversal with interception and exact entry keys, keep the editor mounted and return directly
+  to its original key. Preserve the forward list, entry state and venue. If the entry is unavailable,
+  follow the actual URL and retain the in-memory draft under its original access scope.
 - Without Navigation API, or for a noncancelable event, allow the browser traversal and render the
   actual URL, including its venue selection. Never infer unknown history indices, compensate with
   `go(delta)`, overwrite a previous URL or wait for a restoration flag. Repeated Back/Forward must
