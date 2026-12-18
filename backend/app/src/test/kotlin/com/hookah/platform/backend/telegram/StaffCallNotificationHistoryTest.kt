@@ -311,7 +311,7 @@ class StaffCallNotificationHistoryTest {
                 val (foreign, _) = seedSeating(ds)
                 ds.connection.use { c ->
                     c.write("DELETE FROM venue_members WHERE venue_id = ? AND user_id = ?", foreign, OWNER)
-                    c.write("INSERT INTO users(telegram_user_id) VALUES (8888)")
+                    c.write("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (8888,8888)")
                     repeat(21) {
                         c.insert(
                             "INSERT INTO staff_calls(venue_id,table_id,reason,status) VALUES (?,?,'COME','NEW')",

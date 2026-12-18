@@ -1,17 +1,25 @@
 package com.hookah.platform.backend.miniapp.session
 
+import com.hookah.platform.backend.identity.TelegramUserId
+import com.hookah.platform.backend.identity.UserId
 import com.hookah.platform.backend.miniapp.venue.seating.insert
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.write
+import com.hookah.platform.backend.telegram.User
+import com.hookah.platform.backend.telegram.db.UserRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
+import kotlinx.coroutines.runBlocking
 import org.flywaydb.core.Flyway
 import org.h2.jdbcx.JdbcDataSource
 import java.sql.Connection
+import java.sql.SQLException
 import java.time.Instant
 import java.util.UUID
 import javax.sql.DataSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 class StaffWorkSessionMigrationTest {
     @Test
@@ -53,7 +61,7 @@ class StaffWorkSessionMigrationTest {
                 snapshot(connection)
             }
 
-        val target = Flyway.configure().dataSource(source).locations(location).load()
+        val target = Flyway.configure().dataSource(source).locations(location).target(targetVersion).load()
         assertEquals(listOf("V${targetVersion}__staff_work_sessions.sql"), target.info().pending().map { it.script })
         assertEquals(1, target.migrate().migrationsExecuted)
         target.validate()
@@ -62,6 +70,56 @@ class StaffWorkSessionMigrationTest {
         source.connection.use { connection ->
             assertEquals(before, snapshot(connection))
             assertEquals(0, connection.rows("SELECT COUNT(*) FROM staff_work_sessions") { it.getInt(1) }.single())
+            connection.write("INSERT INTO venue_members(venue_id,user_id,role) SELECT id,7,'OWNER' FROM venues")
+            connection.write(
+                "INSERT INTO staff_work_sessions(session_id,user_id,launch_hash,membership_hash,proof_hash," +
+                    "created_epoch,last_contact_epoch,issued_epoch,jwt_id) VALUES ('s',7,'a','b','c',10,10,10,'j')",
+            )
+        }
+        val identity = Flyway.configure().dataSource(source).locations(location).load()
+        val expected = targetVersion.toInt() + 1
+        val originalHistory = target.info().applied().map { Triple(it.version, it.script, it.checksum) }
+        assertEquals(listOf("V${expected}__user_identity.sql"), identity.info().pending().map { it.script })
+        assertEquals(1, identity.migrate().migrationsExecuted)
+        identity.validate()
+        val migratedHistory = identity.info().applied().dropLast(1).map { Triple(it.version, it.script, it.checksum) }
+        assertEquals(originalHistory, migratedHistory)
+        assertEquals(0, identity.migrate().migrationsExecuted)
+        source.connection.use { connection ->
+            assertEquals(before, snapshot(connection))
+            assertEquals(
+                listOf(7L, 8L),
+                connection.rows("SELECT telegram_subject FROM users ORDER BY telegram_user_id") { it.getLong(1) },
+            )
+            assertEquals(
+                listOf(7L),
+                connection.rows(
+                    "SELECT m.user_id FROM venue_members m JOIN staff_work_sessions s ON s.user_id=m.user_id " +
+                        "WHERE m.role='OWNER' AND s.session_id='s' AND s.jwt_id='j'",
+                ) { it.getLong(1) },
+            )
+            connection.write("INSERT INTO users(telegram_user_id,first_name) VALUES (9,'Internal'),(10,'Other')")
+            assertFailsWith<SQLException> {
+                connection.write("UPDATE users SET telegram_subject=10 WHERE telegram_user_id=9")
+            }
+            assertFailsWith<SQLException> {
+                connection.write("UPDATE users SET telegram_subject=7 WHERE telegram_user_id=9")
+            }
+        }
+        val users = UserRepository(source)
+        runBlocking {
+            assertEquals(UserId(7), users.resolveTelegram(TelegramUserId(7))?.userId)
+            assertEquals(8L, users.telegramIdentity(UserId(8))?.privateChat()?.value)
+            assertNull(users.upsert(User(id = 9, firstName = "Collision")))
+            assertNull(users.resolveTelegram(TelegramUserId(9)))
+            assertNull(users.telegramIdentity(UserId(9)))
+            assertNull(users.findTelegramUserContact(9))
+            assertEquals(UserId(11), users.upsert(User(id = 11))?.userId)
+            assertEquals(UserId(11), users.upsert(User(id = 11))?.userId)
+        }
+        source.connection.use { connection ->
+            val name = connection.rows("SELECT first_name FROM users WHERE telegram_user_id=9") { it.getString(1) }
+            assertEquals("Internal", name.single())
         }
     }
 

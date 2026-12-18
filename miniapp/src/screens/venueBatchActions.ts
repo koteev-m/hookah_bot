@@ -34,7 +34,7 @@ export function renderBatchActions(card: HTMLElement, batch: OrderBatchDto, labe
   const submit = el('button', { className: 'button-small', text })
   submit.addEventListener('click', () => handlers.onBatch(batch, { nextStatus: fresh ? 'accepted' : 'delivered' }))
   controls.append(submit)
-  if (compact) card.append(controls)
+  if (compact || batch.items.every(item => !item.isExcluded && item.itemStatus === 'active')) card.append(controls)
   else card.append(el('p', { className: 'order-batch-comment', text: 'Только действующие позиции этой отправки' }), controls)
   if (!fresh || !handlers.canReject) return
 

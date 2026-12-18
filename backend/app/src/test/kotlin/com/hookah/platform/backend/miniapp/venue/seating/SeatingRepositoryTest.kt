@@ -43,7 +43,7 @@ internal suspend fun seedSeating(ds: HikariDataSource): Pair<Long, List<Long>> {
                         it.getLong(1)
                     }.isEmpty()
                 ) {
-                    c.write("INSERT INTO users(telegram_user_id) VALUES (?)", actor)
+                    c.write("INSERT INTO users(telegram_user_id,telegram_subject) VALUES (?,?)", actor, actor)
                 }
             }
             val id =

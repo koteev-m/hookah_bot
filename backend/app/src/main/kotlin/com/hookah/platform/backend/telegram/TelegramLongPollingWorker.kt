@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.telegram
 
+import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import io.ktor.client.call.NoTransformationFoundException
 import io.ktor.serialization.ContentConvertException
@@ -128,6 +129,7 @@ class TelegramLongPollingWorker(
                     "Telegram update processing failed source=long_polling errorType={}",
                     e::class.simpleName ?: "unknown",
                 )
+                if (e is DatabaseUnavailableException) delay(errorDelayMillis)
                 return
             }
         }

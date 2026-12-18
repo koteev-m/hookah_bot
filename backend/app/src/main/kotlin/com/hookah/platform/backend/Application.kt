@@ -44,6 +44,7 @@ import com.hookah.platform.backend.billing.subscription.SubscriptionBillingJob
 import com.hookah.platform.backend.billing.subscription.SubscriptionBillingVenueRepository
 import com.hookah.platform.backend.db.DatabaseFactory
 import com.hookah.platform.backend.db.DbConfig
+import com.hookah.platform.backend.identity.UserId
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.metrics.AppMetrics
 import com.hookah.platform.backend.miniapp.auth.miniAppAuthRoutes
@@ -366,6 +367,7 @@ internal data class ModuleOverrides(
 private val staffDashboardPath = Regex("/api/venue/[1-9][0-9]*/dashboard")
 
 private class TelegramTrafficPolicySessionGuardConfig {
+    lateinit var users: UserRepository
     lateinit var workSessions: StaffWorkSessions
     lateinit var trafficPolicy: TelegramTrafficPolicy
     lateinit var maintenancePolicy: StagingMaintenancePolicy
@@ -380,16 +382,18 @@ private val TelegramTrafficPolicySessionGuard =
         val maintenancePolicy = pluginConfig.maintenancePolicy
         on(AuthenticationChecked) { call ->
             val payload = call.principal<JWTPrincipal>()?.payload ?: return@on
-            val telegramUserId = payload.subject?.toLongOrNull() ?: throw UnauthorizedException()
-            if (!trafficPolicy.allowsMiniAppUser(telegramUserId)) {
-                throw ForbiddenException()
-            }
-            if (!maintenancePolicy.allowsMiniAppUser(telegramUserId)) {
-                throw MaintenanceUnavailableException()
+            val actorId = UserId(payload.subject?.toLongOrNull() ?: throw UnauthorizedException())
+            val scope = payload.getClaim("scope").asString()
+            // During the compatibility phase the signed legacy value can only DENY
+            // traffic early. Domain access still requires an actual channel binding.
+            if (!trafficPolicy.allowsMiniAppUser(actorId.value)) throw ForbiddenException()
+            if (!maintenancePolicy.allowsMiniAppUser(actorId.value)) throw MaintenanceUnavailableException()
+            if (scope == "general" || scope == null) {
+                pluginConfig.users.telegramIdentity(actorId) ?: throw UnauthorizedException()
             }
             val path = call.request.path()
             val discovery = call.request.httpMethod == HttpMethod.Get && path == "/api/venue/me"
-            when (payload.getClaim("scope").asString()) {
+            when (scope) {
                 null -> Unit // Previously issued tokens retain their original expiry and per-route RBAC.
                 "general" -> {
                     val acceptInvite =
@@ -405,7 +409,7 @@ private val TelegramTrafficPolicySessionGuard =
                         call.request.httpMethod == HttpMethod.Get && (discovery || staffDashboardPath.matches(path))
                     pluginConfig.workSessions.authorize(
                         payload.getClaim("sid").asString() ?: throw UnauthorizedException(),
-                        telegramUserId,
+                        actorId.value,
                         monitorRead,
                         foreground = monitorRead && call.request.headers["X-Staff-Foreground"] == "1",
                     )
@@ -1566,6 +1570,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
 
         authenticate("miniapp-session") {
             install(TelegramTrafficPolicySessionGuard) {
+                users = userRepository
                 this.workSessions = workSessions
                 trafficPolicy = telegramTrafficPolicy
                 maintenancePolicy = stagingMaintenancePolicy
@@ -1807,6 +1812,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     bookingReminderWorkerConfig.enabled,
                 )
                 venueTableRoutes(
+                    users = userRepository,
                     venueAccessRepository = venueAccessRepository,
                     venueTableRepository = venueTableRepository,
                     auditLogRepository = auditLogRepository,

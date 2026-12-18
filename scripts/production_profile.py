@@ -142,9 +142,11 @@ SPLIT_BILLS_CONTRACT = "split-bills-schema.sql"
 SPLIT_BILLS_TRANSITION = (OPERATIONAL_ORDERS_SCHEMA, SPLIT_BILLS_SCHEMA)
 TAB_TRANSFER_SCHEMA = 157  # Interrupted migration only, never a serving plan.
 STAFF_SESSIONS_SCHEMA = 158
+USER_IDENTITY_SCHEMA = 159
 STAFF_SESSIONS_TRANSITION = (OPERATIONAL_ORDERS_SCHEMA, STAFF_SESSIONS_SCHEMA)
 BRANDING_TRANSITION = (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA)
 RESTORE_MANIFESTS = {
+    USER_IDENTITY_SCHEMA: "7c7eefe764063274e67fd373f2f6488c615f8342171df25343b5fedf9c8926e2",
     STAFF_SESSIONS_SCHEMA: "78b9188b054152bcbd1ac77767b86184a8262f74e8319b76ecd941d8e6b8ffee",
     148: "7882faeef2425d232f8dba0e543cacac22c3e52a513d75f2e52dc83cf383e915",
     MENU_ITEM_PHOTO_SCHEMA: "9ed6dee1ac62ff7731a7f1ebeb2a72c203eb24749e7ea9ee32b8c725ca9486df",
@@ -193,6 +195,7 @@ RECOVERY_PRISTINE = {
     SPLIT_BILLS_SCHEMA: (),
     # A replacement must never import staff access from a quarantined archive.
     STAFF_SESSIONS_SCHEMA: ("staff_work_sessions",),
+    USER_IDENTITY_SCHEMA: (),
 }
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",
@@ -669,6 +672,7 @@ def schema_contracts(schema):
         (SPLIT_BILLS_SCHEMA, SPLIT_BILLS_CONTRACT),
         (TAB_TRANSFER_SCHEMA, "tab-transfer-schema.sql"),
         (STAFF_SESSIONS_SCHEMA, "staff-sessions-schema.sql"),
+        (USER_IDENTITY_SCHEMA, "user-identity-schema.sql"),
     ) if version <= schema)
 
 

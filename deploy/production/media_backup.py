@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 import production_host as host
 from production_profile import (BILLING_CORRECTIONS_SCHEMA, MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA,
                                 OPERATIONAL_ORDERS_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS, SPLIT_BILLS_SCHEMA,
-                                STAFF_SESSIONS_SCHEMA, VENUE_BRANDING_SCHEMA, Refused, check_media, require,
+                                STAFF_SESSIONS_SCHEMA, USER_IDENTITY_SCHEMA, VENUE_BRANDING_SCHEMA, Refused, check_media, require,
                                 schema_contracts, verified_database)
 
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -44,6 +44,7 @@ MEDIA_INVENTORIES = {
     OPERATIONAL_ORDERS_SCHEMA: MediaInventory(None, ()),
     SPLIT_BILLS_SCHEMA: MediaInventory(None, ()),
     STAFF_SESSIONS_SCHEMA: MediaInventory(None, ()),
+    USER_IDENTITY_SCHEMA: MediaInventory(None, ()),
 }
 
 

@@ -11,6 +11,7 @@ import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
@@ -244,6 +245,7 @@ class ProdCriticalGuestVenueFlowTest {
 
     private fun issueToken(config: MapApplicationConfig): String {
         val service = SessionTokenService(SessionTokenConfig.from(config, "test"))
+        seedH2TelegramActor(config, TELEGRAM_USER_ID)
         return service.issueToken(TELEGRAM_USER_ID).token
     }
 
@@ -279,12 +281,13 @@ class ProdCriticalGuestVenueFlowTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                MERGE INTO users (telegram_user_id, username, first_name, last_name)
+                MERGE INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
                 KEY (telegram_user_id)
-                VALUES (?, 'user', 'Test', 'User')
+                VALUES (?, 'user', 'Test', 'User', ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(2, userId)
                 statement.executeUpdate()
             }
             connection.prepareStatement(

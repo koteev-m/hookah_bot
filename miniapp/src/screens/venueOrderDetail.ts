@@ -31,7 +31,6 @@ import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
 import { loyaltyAmount } from '../shared/ui/loyaltyAmount'
-import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
 
 function loyaltyTime(value: string) {
@@ -64,12 +63,16 @@ type OrderDetailOptions = {
   orderId: number | null
   access: VenueAccessDto
   onBack: () => void
+  onDenied: (error: ApiErrorInfo, guidance?: string) => void
   onProcessed?: () => void
+  onTotal?: (amount: number, currency: string) => void
+  refreshCompanion?: () => void
   backLabel?: string
 }
 
 type OrderDetailRefs = {
   title: HTMLHeadingElement
+  created: HTMLSpanElement
   meta: HTMLParagraphElement
   status: HTMLParagraphElement
   refreshButton: HTMLButtonElement
@@ -108,16 +111,21 @@ function renderErrorActions(container: HTMLElement, actions: ApiErrorAction[]) {
 
 function buildOrderDetailDom(root: HTMLDivElement, backLabel: string): OrderDetailRefs {
   const wrapper = el('div', { className: 'venue-order-detail' })
-  const header = el('div', { className: 'card' })
+  const header = el('div', { className: 'card order-summary-head' })
   const title = el('h2', { text: 'Заказ' })
   const meta = el('p', { className: 'venue-order-sub', text: '' })
   const status = el('p', { className: 'venue-order-sub', text: '' })
   const refreshPanel = el('div', { className: 'button-row order-refresh-panel' })
-  const refreshButton = el('button', { className: 'button-small', text: '🔄 Обновить' }) as HTMLButtonElement
+  const refreshButton = el('button', { className: 'button-secondary venue-home-refresh' }) as HTMLButtonElement
+  refreshButton.setAttribute('aria-label', 'Обновить заказ')
+  refreshButton.title = 'Обновить заказ'
   const updatedAt = el('p', { className: 'order-updated-at', text: '' })
   updatedAt.hidden = true
   append(refreshPanel, refreshButton, updatedAt)
-  append(header, title, meta, status, refreshPanel)
+  const reference = el('div', { className: 'order-reference' })
+  const created = el('span')
+  append(reference, title, created)
+  append(header, meta, reference, status, refreshPanel)
 
   const shiftExtensionCard = el('div', { className: 'card venue-order-extension-card' }) as HTMLDivElement
   shiftExtensionCard.hidden = true
@@ -160,6 +168,7 @@ function buildOrderDetailDom(root: HTMLDivElement, backLabel: string): OrderDeta
   return {
     loyalty,
     title,
+    created,
     meta,
     status,
     refreshButton,
@@ -180,7 +189,7 @@ function buildOrderDetailDom(root: HTMLDivElement, backLabel: string): OrderDeta
 }
 
 function formatMoney(amountMinor: number, currency: string) {
-  return formatPrice(amountMinor, currency || 'RUB')
+  return loyaltyAmount(amountMinor, currency)
 }
 
 function formatDuration(minutes: number): string {
@@ -228,7 +237,7 @@ function renderShiftExtensionCard(
 }
 
 function formatDiscount(amountMinor: number, currency: string) {
-  return `−${formatMoney(amountMinor, currency)}`
+  return (amountMinor > 0 ? '−' : '') + formatMoney(amountMinor, currency)
 }
 
 function appendBillRow(container: HTMLElement, label: string, value: string, isTotal = false) {
@@ -255,16 +264,19 @@ function renderBill(container: HTMLElement, order: OrderDetailDto) {
   const bill = order.bill
   container.replaceChildren()
   container.appendChild(el('h3', { text: 'Счёт' }))
-  appendBillRow(container, 'Сумма до скидок', formatMoney(bill.grossTotalMinor, bill.currency))
-  appendBillRow(container, 'Скидка заведения', formatDiscount(bill.manualDiscountTotalMinor, bill.currency))
-  renderDiscountRows(container, 'Акции', bill.promoDiscounts)
-  if (!bill.promoDiscounts.length) {
-    appendBillRow(container, 'Акции', formatDiscount(bill.promoDiscountTotalMinor, bill.currency))
+  if (bill.grossTotalMinor !== bill.finalPayableTotalMinor) {
+    appendBillRow(container, 'Сумма до скидок', formatMoney(bill.grossTotalMinor, bill.currency))
   }
-  renderDiscountRows(container, 'Лояльность', bill.loyaltyDiscounts)
-  if (!bill.loyaltyDiscounts.length && bill.loyaltyDiscountTotalMinor > 0) {
-    appendBillRow(container, 'Лояльность', formatDiscount(bill.loyaltyDiscountTotalMinor, bill.currency))
+  if (bill.manualDiscountTotalMinor > 0) {
+    appendBillRow(container, 'Скидка заведения', formatDiscount(bill.manualDiscountTotalMinor, bill.currency))
   }
+  const appendDiscounts = (label: string, rows: OrderBillDiscountDto[], total: number) => {
+    const applied = rows.filter(row => row.discountMinor > 0)
+    if (applied.length) renderDiscountRows(container, label, applied)
+    else if (total > 0) appendBillRow(container, label, formatDiscount(total, bill.currency))
+  }
+  appendDiscounts('Акции', bill.promoDiscounts, bill.promoDiscountTotalMinor)
+  appendDiscounts('Лояльность', bill.loyaltyDiscounts, bill.loyaltyDiscountTotalMinor)
   if (bill.excludedTotalMinor > 0) {
     appendBillRow(container, 'Исключено из счёта', formatMoney(bill.excludedTotalMinor, bill.currency))
   }
@@ -278,7 +290,7 @@ function renderBill(container: HTMLElement, order: OrderDetailDto) {
   serviceCharges.forEach((charge) => {
     appendBillRow(container, charge.label, formatMoney(charge.totalMinor, charge.currency))
   })
-  appendBillRow(container, 'К оплате', formatMoney(bill.finalPayableTotalMinor, bill.currency), true)
+  appendBillRow(container, 'Итого по заказу', formatMoney(bill.finalPayableTotalMinor, bill.currency), true)
   if (order.status === 'closed') {
     container.appendChild(
       el('p', {
@@ -307,6 +319,9 @@ function renderBill(container: HTMLElement, order: OrderDetailDto) {
 
 function renderItemPriceMeta(item: OrderBatchItemDto, discountLabel: string) {
   const parts: string[] = []
+  if (item.currency && item.lineGrossMinor === item.linePayableMinor && !item.manualDiscountMinor && !item.promoDiscountMinor) {
+    return formatMoney(item.linePayableMinor, item.currency)
+  }
   if (item.lineGrossMinor > 0 && item.currency) {
     parts.push(`сумма ${formatMoney(item.lineGrossMinor, item.currency)}`)
   }
@@ -417,11 +432,14 @@ function renderBatches(
     card.id = `order-send-${batch.batchId}`
     card.setAttribute('aria-label', `${label} · ${tab}`)
     const header = el('div', { className: 'order-batch-header' })
-    append(header, el('strong', { text: tab }), el('span', { text: BATCH_STATUS[batch.status] }))
+    const state = el('span', { className: 'service-state', text: BATCH_STATUS[batch.status] })
+    state.dataset.state = batch.status
+    append(header, el('strong', { text: tab }), state)
     const reference = el('small', { className: 'order-batch-comment', text: label })
     const source = batch.source === 'STAFF' ? 'Персонал' : batch.source === 'CHAT' ? 'Telegram' : 'Mini App'
     const meta = el('p', { className: 'order-batch-comment', text: `${orderTime(batch.createdAt, order.timezone)} · ${source}` })
-    const comment = batch.comment ? el('p', { className: 'order-batch-comment', text: batch.comment }) : null
+    meta.append(' · ', reference)
+    const comment = batch.comment?.trim() ? el('p', { className: 'order-batch-comment', text: batch.comment }) : null
     const list = el('div', { className: 'order-items' })
     batch.items.forEach((item) => {
       const row = el('div', {
@@ -452,16 +470,17 @@ function renderBatches(
       }
       list.appendChild(row)
     })
-    append(card, header, meta, reference, comment, list)
+    append(card, header, meta, comment, list)
     if (batch.rejectedReasonCode) {
       const reason = REJECT_REASONS.find(entry => entry.value === batch.rejectedReasonCode)?.label ?? 'Другая причина'
       const rejectMeta = el('p', { className: 'venue-order-sub', text: `Отказ: ${reason}${batch.rejectedReasonText ? ` · ${batch.rejectedReasonText}` : ''}` })
       card.appendChild(rejectMeta)
     }
-    if (batch.promotionDiscounts.length) {
+    const appliedDiscounts = batch.promotionDiscounts.filter(row => row.discountMinor > 0)
+    if (appliedDiscounts.length) {
       const promoList = el('div', { className: 'order-discount-list' })
       promoList.appendChild(el('p', { className: 'order-batch-comment', text: 'Скидки по заявке' }))
-      batch.promotionDiscounts.forEach((discount) => {
+      appliedDiscounts.forEach((discount) => {
         appendBillRow(promoList, discount.label || 'Акция', formatDiscount(discount.discountMinor, discount.currency))
       })
       card.appendChild(promoList)
@@ -496,7 +515,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
 
   const updateRefreshState = () => {
     refs.refreshButton.disabled = isLoading || isUpdating || !orderId
-    refs.refreshButton.textContent = isLoading ? 'Обновляем…' : '🔄 Обновить'
+    refs.refreshButton.setAttribute('aria-busy', String(isLoading))
     refs.updatedAt.textContent = lastSuccessfulRefreshAt ? `Обновлено ${formatRefreshTime(lastSuccessfulRefreshAt)}` : ''
     refs.updatedAt.hidden = !lastSuccessfulRefreshAt
   }
@@ -505,7 +524,15 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     refs.error.hidden = true
   }
 
+  // A write may be the first indication of revoked access, even when polling is paused.
+  const denied = (error: ApiErrorInfo, guidance?: string) => {
+    if (error.status !== 401 && error.status !== 403) return false
+    if (isCurrentOrderContext()) options.onDenied(error, error.status === 403 ? guidance : undefined)
+    return true
+  }
+
   const showError = (error: ApiErrorInfo) => {
+    if (denied(error)) return
     const normalized = normalizeErrorCode(error)
     if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
       clearSession(undefined, 'venue')
@@ -568,20 +595,21 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   }
 
   const renderManagementNotice = () => {
+    refs.managementNotice.hidden = canEditBill
+    if (canEditBill) return
     refs.managementNotice.replaceChildren()
     refs.managementNotice.appendChild(el('h3', { text: 'Управление счётом' }))
     refs.managementNotice.appendChild(
       el('p', {
         className: 'venue-order-sub',
-        text: canEditBill
-          ? 'Скидки и исключение позиций доступны у строк состава заказа. Итог обновится после сохранения.'
-          : 'Счёт доступен только для просмотра. Скидки заведения и исключение позиций доступны менеджеру или владельцу.'
+        text: 'Счёт доступен только для просмотра. Скидки заведения и исключение позиций доступны менеджеру или владельцу.'
       })
     )
   }
 
   const applyBillMutationResult = (message: string) => {
     showToast(message)
+    options.onProcessed?.()
     void load()
   }
 
@@ -595,7 +623,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       { venueId, orderId, batchItemId: item.batchItemId, body: { reasonText } },
       deps
     )
-    if (disposed) return
+    if (!isCurrentOrderContext()) return
     isUpdating = false
     if (!result.ok) {
       showError(result.error)
@@ -612,7 +640,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       { venueId, orderId, batchItemId: item.batchItemId },
       deps
     )
-    if (disposed) return
+    if (!isCurrentOrderContext()) return
     isUpdating = false
     if (!result.ok) {
       showError(result.error)
@@ -637,7 +665,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       { venueId, orderId, batchItemId: item.batchItemId, body: { discountPercent } },
       deps
     )
-    if (disposed) return
+    if (!isCurrentOrderContext()) return
     isUpdating = false
     if (!result.ok) {
       showError(result.error)
@@ -650,12 +678,13 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     if (isUpdating || !canConfirmShiftExtension) return
     isUpdating = true
     const result = await venueApproveShiftExtensionRequest(backendUrl, { venueId, requestId: request.requestId }, deps)
-    if (disposed) return
+    if (!isCurrentOrderContext()) return
     isUpdating = false
     if (!result.ok) {
       showError(result.error)
       return
     }
+    options.onProcessed?.()
     showToast('Продление подтверждено')
     void load()
   }
@@ -670,12 +699,13 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       { venueId, requestId: request.requestId, body: { reasonText: reasonText || undefined } },
       deps
     )
-    if (disposed) return
+    if (!isCurrentOrderContext()) return
     isUpdating = false
     if (!result.ok) {
       showError(result.error)
       return
     }
+    options.onProcessed?.()
     showToast('Продление отклонено')
     void load()
   }
@@ -689,11 +719,12 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   }
 
   const finishAction = (message: string, error?: ApiErrorInfo) => {
-    if (disposed || getTelegramContext().telegramUserId !== actorScope) return
+    if (!isCurrentOrderContext()) return
     isUpdating = false
     updateRefreshState()
     if (error) {
       showError(error)
+      if (disposed) return
       if (error.status === 409 || error.status === 404 || error.status === 400) {
         refs.errorTitle.textContent = 'Изменение не применено'
         refs.errorMessage.textContent = error.status === 409 && error.message
@@ -711,7 +742,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   }
 
   const updateBatch = async (order: OrderDetailDto, batch: OrderBatchDto, action: BatchAction) => {
-    if (!orderId || isLoading || isUpdating || !canUpdate || !isCurrentLoyaltyContext()) return
+    if (!orderId || isLoading || isUpdating || !canUpdate || !isCurrentOrderContext()) return
     if (order.supportsBatchActions !== true) return
     if (action.nextStatus === 'rejected' && (!canReject || batch.status !== 'new')) return
     if (action.nextStatus === 'delivered' && !confirmReward(order, batch)) return
@@ -723,7 +754,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   }
 
   const closeOrder = async (order: OrderDetailDto) => {
-    if (!orderId || isLoading || isUpdating || !canUpdate || !isCurrentLoyaltyContext()) return
+    if (!orderId || isLoading || isUpdating || !canUpdate || !isCurrentOrderContext()) return
     if (order.supportsBatchActions !== true) return
     if (!window.confirm('Завершить весь заказ? Он уйдёт из активных. Изменить позиции будет нельзя. Оплата автоматически не регистрируется.')) return
     startAction()
@@ -736,7 +767,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   const unitDrafts = new Map<number, { reason: string; requestId: string }>()
   const issueRequests = new Map<number, string>()
   const actorScope = getTelegramContext().telegramUserId
-  const isCurrentLoyaltyContext = () => !disposed && getTelegramContext().telegramUserId === actorScope
+  const isCurrentOrderContext = () => !disposed && getTelegramContext().telegramUserId === actorScope
   const unitDraftKey = actorScope && canEditBill
     ? `hookah:loyalty-unit:${new URL(backendUrl || window.location.origin, window.location.origin).origin}:${actorScope}:${venueId}:${orderId}`
     : null
@@ -747,14 +778,14 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     }
   } catch { /* Storage is optional; server idempotency remains authoritative. */ }
   const saveUnitDrafts = () => {
-    if (!unitDraftKey || !isCurrentLoyaltyContext()) return
+    if (!unitDraftKey || !isCurrentOrderContext()) return
     try {
       if (unitDrafts.size) window.sessionStorage.setItem(unitDraftKey, JSON.stringify({ at: Date.now(), items: [...unitDrafts].slice(0, 100) }))
       else window.sessionStorage.removeItem(unitDraftKey)
     } catch { /* Keep the current input when storage is unavailable. */ }
   }
   const loyaltyError = (error: ApiErrorInfo) => {
-    if (error.status === 403) return 'Изменение недоступно: проверьте роль и выбранное заведение. Финансовую корректировку выполняет только управляющий или владелец.'
+    if (denied(error, 'Финансовую корректировку выполняет только управляющий или владелец. Проверьте роль и заведение.')) return ''
     if ((error.status === 400 || error.status === 409) && error.message) return error.message
     return 'Результат операции не подтверждён. Введённая причина сохранена; повторите тот же запрос или обновите заказ.'
   }
@@ -785,14 +816,14 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         const resultText = el('p', { className: 'status' }); resultText.setAttribute('role', 'status')
         issue.disabled = isUpdating
         issue.addEventListener('click', async () => {
-          if (!isCurrentLoyaltyContext() || isUpdating) return
+          if (!isCurrentOrderContext() || isUpdating) return
           if (!window.confirm(`Подтвердить, что наградной кальян по позиции ${reward.batchItemId} фактически выдан? Награда станет использованной. Обычная отмена её не вернёт.${reward.venueFunded ? ' Будет учтён бонус за счёт заведения; счёт гостя не изменится.' : ''}`)) return
           const requestId = issueRequests.get(reward.id) ?? crypto.randomUUID(); issueRequests.set(reward.id, requestId)
           isUpdating = true; issue.disabled = true
           const result = await requestApi(backendUrl, `/api/venue/orders/${order.orderId}/loyalty/${reward.id}/confirm-delivery?venueId=${venueId}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId, reason: '' })
           }, deps)
-          if (!isCurrentLoyaltyContext()) return
+          if (!isCurrentOrderContext()) return
           isUpdating = false; issue.disabled = false
           if (!result.ok) { resultText.textContent = loyaltyError(result.error); return }
           issueRequests.delete(reward.id); void load()
@@ -810,7 +841,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         input.addEventListener('input', () => { const old = unitDrafts.get(key); unitDrafts.set(key, { reason: input.value, requestId: old?.reason.trim() === input.value.trim() ? old.requestId : '' }); saveUnitDrafts() })
         button.disabled = isUpdating
         button.addEventListener('click', async () => {
-          if (!isCurrentLoyaltyContext() || isUpdating) return
+          if (!isCurrentOrderContext() || isUpdating) return
           const reason = input.value.trim()
           if (!reason || Array.from(reason).length > 500) { message.textContent = 'Укажите причину отмены до 500 символов.'; return }
           if (!window.confirm('Отменить только невыданный бонус за счёт заведения? Скидка и исторический счёт сохранятся. Недействительная награда не станет доступной снова; расход выдачи не создаётся.')) return
@@ -821,7 +852,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
           const result = await requestApi<{ replayed: boolean }>(backendUrl, `/api/venue/orders/${order.orderId}/loyalty/${reward.id}/cancel-compensation?venueId=${venueId}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId, reason })
           }, deps)
-          if (!isCurrentLoyaltyContext()) return
+          if (!isCurrentOrderContext()) return
           isUpdating = false; button.disabled = false; input.disabled = false
           if (!result.ok) { message.textContent = `${loyaltyError(result.error)} Ввод сохранён.`; return }
           unitDrafts.delete(key); saveUnitDrafts(); showToast(result.data.replayed ? 'Отмена уже была выполнена. Обновляем состояние.' : 'Невыданный бонус отменён; счёт сохранён'); void load()
@@ -837,7 +868,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         const message = el('p', { className: 'status' }); message.setAttribute('role', 'status')
         button.disabled = isUpdating
         button.addEventListener('click', async () => {
-          if (!isCurrentLoyaltyContext() || isUpdating) return
+          if (!isCurrentOrderContext() || isUpdating) return
           const reason = input.value.trim()
           if (!reason || Array.from(reason).length > 500) { message.textContent = 'Укажите причину до 500 символов.'; return }
           if (!window.confirm('Исправить ошибочную отметку о выдаче? Счёт и подтверждённые оплаты не меняются. История и причина сохранятся; действующая позиция снова будет ожидать подтверждения выдачи.')) return
@@ -847,7 +878,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
           const result = await requestApi(backendUrl, `/api/venue/orders/${order.orderId}/loyalty/${reward.id}/correct-delivery?venueId=${venueId}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft)
           }, deps)
-          if (!isCurrentLoyaltyContext()) return
+          if (!isCurrentOrderContext()) return
           isUpdating = false; button.disabled = false
           if (!result.ok) { message.textContent = loyaltyError(result.error); return }
           correctionDrafts.delete(reward.id); showToast('Ошибочная выдача исправлена; история сохранена'); void load()
@@ -909,7 +940,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         select.addEventListener('change', () => { message.textContent = ''; update(true) })
         reason.addEventListener('input', () => { remember(); update() })
         button.addEventListener('click', async () => {
-          if (!isCurrentLoyaltyContext() || isUpdating) return
+          if (!isCurrentOrderContext() || isUpdating) return
           const unit = eligible.find(item => item.id === Number(select.value)); if (!unit) return
           const text = reason.value.trim()
           if (!text || Array.from(text).length > 500) { message.textContent = 'Укажите конкретную причину до 500 символов. Ввод сохранён.'; return }
@@ -921,7 +952,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
           const result = await requestApi<{ replayed: boolean }>(backendUrl, `/api/venue/orders/${order.orderId}/loyalty/units/${unit.id}/correct?venueId=${venueId}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId, reason: text })
           }, deps)
-          if (!isCurrentLoyaltyContext()) return
+          if (!isCurrentOrderContext()) return
           isUpdating = false; update()
           if (!result.ok) { message.textContent = `${loyaltyError(result.error)} Введённая причина сохранена.`; return }
           unitDrafts.delete(unit.id); saveUnitDrafts()
@@ -1003,6 +1034,9 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       refs.loyalty.replaceChildren()
       refs.actions.replaceChildren()
       refs.shiftExtensionCard.replaceChildren()
+      refs.created.textContent = ''
+      refs.meta.replaceChildren()
+      refs.status.replaceChildren()
       refs.title.textContent = 'Заказ недоступен. Проверьте выбранное заведение и обновите заказ.'
       return false
     }
@@ -1013,12 +1047,17 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     refs.title.textContent = order.displayNumber ? `Заказ №${order.displayNumber}` : `Заказ №${order.orderId}`
     const table = order.tableLabel || order.tableNumber
     const tableLabel = /^\d+$/.test(table) ? `Стол №${table}` : table
-    refs.meta.textContent = `${tableLabel} · ${orderTime(order.createdAt, order.timezone)}`
+    const total = el('strong', { className: 'order-head-total', text: formatMoney(order.bill.finalPayableTotalMinor, order.bill.currency) })
+    total.prepend(el('span', { className: 'order-sr', text: 'Итого по заказу ' }))
+    refs.meta.replaceChildren(el('strong', { text: tableLabel || 'Без стола' }), total)
+    const differentZone = order.timezone && order.timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone
+    refs.created.textContent = orderTime(order.createdAt, order.timezone) +
+      (differentZone ? ' · Время заведения: ' + order.timezone : '')
+    options.onTotal?.(order.bill.finalPayableTotalMinor, order.bill.currency)
     const pending = order.batches.filter(batch => batch.status === 'new').length
     const active = order.batches.filter(batch => ['accepted', 'cooking', 'delivering'].includes(batch.status)).length
     refs.status.textContent = order.status === 'closed' ? 'Заказ завершён' :
-      `Отправок: ${order.batches.length} · новых: ${pending} · в работе: ${active}`
-    if (order.timezone) refs.status.append(el('span', { text: ` · Время заведения: ${order.timezone}` }))
+      ['Отправок: ' + order.batches.length, pending && 'новых: ' + pending, active && 'в работе: ' + active].filter(Boolean).join(' · ')
     if (order.tableId && order.status !== 'closed' && access.permissions.includes('TABLE_VIEW')) {
       const context = new URLSearchParams(window.location.hash.split('?')[1])
       const target = new URLSearchParams({ work: 'table', tableVenue: String(venueId), tableId: String(order.tableId), focusOrder: String(order.orderId) })
@@ -1030,7 +1069,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       }
       const link = el('a', { text: 'Открыть стол и расчёт', className: 'service-link' })
       link.href = `#/hall?${target}`
-      refs.meta.append(' · ', link)
+      refs.status.append(link)
     }
     renderActions(order)
     renderShiftExtensionCard(
@@ -1075,11 +1114,11 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       if (target) {
         target.classList.add('order-send-highlight')
         target.dataset.highlighted = 'true'
-        target.prepend(el('strong', { text: 'Выбранная отправка' }))
+        target.prepend(el('strong', { className: 'order-sr', text: 'Выбранная отправка' }))
         if (highlightedTarget !== targetId) {
           target.tabIndex = -1
           target.focus({ preventScroll: true })
-          target.scrollIntoView({ block: 'center' })
+          target.scrollIntoView({ block: 'nearest' })
           highlightedTarget = targetId
         }
       } else {
@@ -1092,7 +1131,10 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   }
 
   const disposables: Array<() => void> = []
-  disposables.push(on(refs.refreshButton, 'click', () => void load()))
+  disposables.push(on(refs.refreshButton, 'click', () => {
+    options.refreshCompanion?.()
+    void load()
+  }))
   disposables.push(registerVenueRecovery(async () => { if (isUpdating) return false; return load() }))
   disposables.push(on(refs.backButton, 'click', onBack))
 

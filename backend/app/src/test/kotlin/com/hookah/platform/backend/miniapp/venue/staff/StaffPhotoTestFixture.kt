@@ -111,8 +111,8 @@ internal class PhotoFixture(val ds: DataSource) {
     init {
         sql(
             """
-            INSERT INTO users (telegram_user_id,  first_name) VALUES (101, 'Owner'), (102, 'Manager'),
-            (103, 'Staff'), (104, 'Foreign'), (105, 'Protected')
+            INSERT INTO users (telegram_user_id, telegram_subject,  first_name) VALUES (101,101, 'Owner'), (102,102, 'Manager'),
+            (103,103, 'Staff'), (104,104, 'Foreign'), (105,105, 'Protected')
             """.trimIndent(),
         )
         venue =

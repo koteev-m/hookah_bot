@@ -1812,12 +1812,13 @@ class VenueRbacRoutesTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                MERGE INTO users (telegram_user_id, username, first_name, last_name)
+                MERGE INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
                 KEY (telegram_user_id)
-                VALUES (?, ?, ?, '')
+                VALUES (?, ?, ?, '', ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(4, userId)
                 statement.setString(2, "guest$userId")
                 statement.setString(3, "Гость $userId")
                 statement.executeUpdate()
@@ -1834,12 +1835,13 @@ class VenueRbacRoutesTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                MERGE INTO users (telegram_user_id, username, first_name, last_name)
+                MERGE INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
                 KEY (telegram_user_id)
-                VALUES (?, 'user', 'Test', 'User')
+                VALUES (?, 'user', 'Test', 'User', ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(2, userId)
                 statement.executeUpdate()
             }
             val venueId =
@@ -1931,12 +1933,13 @@ class VenueRbacRoutesTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                MERGE INTO users (telegram_user_id, username, first_name)
+                MERGE INTO users (telegram_user_id, username, first_name, telegram_subject)
                 KEY (telegram_user_id)
-                VALUES (?, ?, ?)
+                VALUES (?, ?, ?, ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, guestUserId)
+                statement.setLong(4, guestUserId)
                 statement.setString(2, "guest$guestUserId")
                 statement.setString(3, "Гость $guestUserId")
                 statement.executeUpdate()

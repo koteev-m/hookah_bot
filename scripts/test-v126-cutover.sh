@@ -8315,6 +8315,8 @@ extra = {
     'h2/V158__guest_tab_transfer_requests.sql': '6c103548bbab13a28733da95619c372671ec5394fb3b86a8593369e35c0af71b',
     'postgresql/V158__staff_work_sessions.sql': 'c15d8914b7708aeec717f2a725ea148ca0cc1c9fa34e9253318d8b8ceae31959',
     'h2/V159__staff_work_sessions.sql': 'c15d8914b7708aeec717f2a725ea148ca0cc1c9fa34e9253318d8b8ceae31959',
+    'postgresql/V159__user_identity.sql': '7d9b1763aca6fd7ac14dd1b7d1807f12a47546d46a7114c17e900e77cb70eb5b',
+    'h2/V160__user_identity.sql': '7d9b1763aca6fd7ac14dd1b7d1807f12a47546d46a7114c17e900e77cb70eb5b',
 }
 paths = {p.relative_to(root).as_posix(): p for p in root.rglob('*') if not p.is_dir() or p.is_symlink()}
 if set(paths) != set(historical) | set(extra):
@@ -8465,7 +8467,9 @@ PY
     postgresql/V157__guest_tab_transfer_requests.sql \
     h2/V158__guest_tab_transfer_requests.sql \
     postgresql/V158__staff_work_sessions.sql \
-    h2/V159__staff_work_sessions.sql; do
+    h2/V159__staff_work_sessions.sql \
+    postgresql/V159__user_identity.sql \
+    h2/V160__user_identity.sql; do
     printf '\n-- forbidden reviewed tail drift\n' >> "${fixture}/${addition}"
     expect_failure "changed reviewed tail SQL rejects lineage: ${addition}" 'reviewed migration drift' \
       verify_current_migration_lineage "${fixture}"
@@ -8521,7 +8525,9 @@ PY
     postgresql/V157__guest_tab_transfer_requests.sql \
     h2/V158__guest_tab_transfer_requests.sql \
     postgresql/V158__staff_work_sessions.sql \
-    h2/V159__staff_work_sessions.sql; do
+    h2/V159__staff_work_sessions.sql \
+    postgresql/V159__user_identity.sql \
+    h2/V160__user_identity.sql; do
     rm "${fixture}/${addition}"
     expect_failure "missing reviewed SQL rejects lineage: ${addition}" 'migration inventory drift' \
       verify_current_migration_lineage "${fixture}"

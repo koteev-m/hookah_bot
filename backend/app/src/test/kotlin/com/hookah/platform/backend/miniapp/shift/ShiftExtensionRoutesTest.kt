@@ -13,6 +13,7 @@ import com.hookah.platform.backend.telegram.StaffBillUpdateNotifier
 import com.hookah.platform.backend.telegram.StaffBillUpdatedNotification
 import com.hookah.platform.backend.telegram.StaffChatNotificationResult
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
@@ -633,6 +634,7 @@ class ShiftExtensionRoutesTest {
         userId: Long,
     ): String {
         val service = SessionTokenService(SessionTokenConfig.from(config, appEnv))
+        seedH2TelegramActor(config, userId)
         return service.issueToken(userId).token
     }
 
@@ -961,12 +963,13 @@ class ShiftExtensionRoutesTest {
     ) {
         connection.prepareStatement(
             """
-            MERGE INTO users (telegram_user_id, username, first_name, last_name)
+            MERGE INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
             KEY (telegram_user_id)
-            VALUES (?, 'user', 'Test', 'User')
+            VALUES (?, 'user', 'Test', 'User', ?)
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, userId)
+            statement.setLong(2, userId)
             statement.executeUpdate()
         }
     }

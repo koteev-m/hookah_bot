@@ -173,7 +173,7 @@ class ProductionMediaBackupTest(unittest.TestCase):
         approved = media.recovery_tools(root)
         original = Path.read_bytes
         for part in ("split-bills-inventory", "split-bills-pristine", "split-bills-schema",
-                     "staff-sessions-inventory", "staff-sessions-pristine", "staff-sessions-schema", "tab-transfer-schema"):
+                     "staff-sessions-inventory", "staff-sessions-pristine", "staff-sessions-schema", "tab-transfer-schema", "user-identity-schema"):
             changed = PROFILE / f"{part}.sql"
             with self.subTest(part=part), patch.object(
                     Path, "read_bytes", lambda path: original(path) + (b"\n" if path == changed else b"")):
@@ -181,7 +181,7 @@ class ProductionMediaBackupTest(unittest.TestCase):
 
     def test_financial_and_order_migrations_have_no_new_media_keys_or_repair_tables(self):
         flatten = lambda n: tuple(table for contract in media.media_inventories(n) for table in contract.repair_tables)
-        for schema in (151, 155, 156, 158):
+        for schema in (151, 155, 156, 158, 159):
             with self.subTest(schema=schema):
                 self.assertEqual(media.inventory_sql(150), media.inventory_sql(schema))
                 self.assertEqual(media.branding_inventory_sql(150), media.branding_inventory_sql(schema))

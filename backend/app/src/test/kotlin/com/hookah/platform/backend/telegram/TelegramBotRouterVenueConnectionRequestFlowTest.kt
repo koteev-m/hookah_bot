@@ -62,7 +62,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -80,7 +80,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             val states = mutableMapOf<Long, DialogState>()
             coEvery { dialogStateRepository.get(any()) } answers {
                 states[firstArg<Long>()] ?: DialogState(DialogStateType.NONE)
@@ -266,7 +266,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -284,7 +284,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             val states = mutableMapOf<Long, DialogState>()
             coEvery { dialogStateRepository.get(any()) } answers {
                 states[firstArg<Long>()] ?: DialogState(DialogStateType.NONE)
@@ -444,7 +444,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -462,7 +462,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             val states = mutableMapOf<Long, DialogState>()
             coEvery { dialogStateRepository.get(any()) } answers {
                 states[firstArg<Long>()] ?: DialogState(DialogStateType.NONE)
@@ -620,7 +620,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -638,7 +638,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             val states = mutableMapOf<Long, DialogState>()
             coEvery { dialogStateRepository.get(any()) } answers {
                 states[firstArg<Long>()] ?: DialogState(DialogStateType.NONE)
@@ -844,7 +844,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk(relaxed = true)
@@ -862,7 +862,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery {
                 venueConnectionRequestRepository.cancel(5001L, 7011L, VenueOnboardingSource.TELEGRAM_BOT)
             } returns
@@ -942,7 +942,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk(relaxed = true)
@@ -961,7 +961,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery {
                 venueConnectionRequestRepository.decide(
                     requestId = 6001L,
@@ -1067,7 +1067,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk(relaxed = true)
@@ -1091,7 +1091,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val platformSubscriptionSettingsRepository: PlatformSubscriptionSettingsRepository = mockk()
             val venueOwnerAccountRepository: VenueOwnerAccountRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             val approvedRequest =
                 VenueConnectionRequestRecord(
                     id = 7001L,
@@ -1276,7 +1276,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk(relaxed = true)
@@ -1297,7 +1297,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val draft = VenuePublicationState("Owner Lounge", VenueStatus.DRAFT, true, emptyList())
             val published = draft.copy(status = VenueStatus.PUBLISHED, ownerCanPublish = false)
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.get(any()) } returns DialogState(DialogStateType.NONE)
             coEvery { dialogStateRepository.clear(any()) } returns Unit
             coEvery { dialogStateRepository.set(any(), any()) } returns Unit
@@ -1408,7 +1408,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -1426,7 +1426,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.get(any()) } returns DialogState(DialogStateType.NONE)
             coEvery { dialogStateRepository.set(any(), any()) } returns Unit
             coEvery { dialogStateRepository.clear(any()) } returns Unit
@@ -1526,7 +1526,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk(relaxed = true)
@@ -1544,7 +1544,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.get(any()) } returns DialogState(DialogStateType.NONE)
             coEvery { dialogStateRepository.clear(any()) } returns Unit
             coEvery {
@@ -1656,7 +1656,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk(relaxed = true)
@@ -1690,7 +1690,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                     trialConfigured = true,
                     currentPriceRub = 0L,
                 )
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { venueConnectionRequestRepository.findById(102L) } returns request
             coEvery {
                 venueConnectionRequestRepository.closeApprovedUnlinked(
@@ -1773,7 +1773,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -1791,7 +1791,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk(relaxed = true)
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.get(any()) } returns
                 DialogState(
                     DialogStateType.OWNER_VENUE_TERMS_WAIT_TRIAL_CUSTOM_DATE,
@@ -1882,7 +1882,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -1900,7 +1900,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
             val venueConnectionRequestRepository: VenueConnectionRequestRepository = mockk(relaxed = true)
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.get(any()) } returns
                 DialogState(
                     DialogStateType.OWNER_VENUE_TERMS_WAIT_TRIAL_CUSTOM_DATE,
@@ -1981,7 +1981,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -2010,7 +2010,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                             payload = mapOf("request_id" to "6001", "trial_configured" to "true"),
                         ),
                 )
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.get(any()) } answers {
                 states[firstArg<Long>()] ?: DialogState(DialogStateType.NONE)
             }
@@ -2112,7 +2112,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -2132,7 +2132,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val platformVenueRepository: PlatformVenueRepository = mockk()
             val platformSubscriptionSettingsRepository: PlatformSubscriptionSettingsRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.get(any()) } returns
                 DialogState(
                     DialogStateType.PLATFORM_SUBSCRIPTION_WAIT_CURRENT_PRICE,
@@ -2244,7 +2244,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -2273,7 +2273,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
                             payload = mapOf("venue_id" to "9001"),
                         ),
                 )
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.get(any()) } answers {
                 states[firstArg<Long>()] ?: DialogState(DialogStateType.NONE)
             }
@@ -2403,7 +2403,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -2423,7 +2423,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val platformVenueRepository: PlatformVenueRepository = mockk()
             val platformSubscriptionSettingsRepository: PlatformSubscriptionSettingsRepository = mockk()
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.get(any()) } returns
                 DialogState(
                     DialogStateType.PLATFORM_SUBSCRIPTION_WAIT_FUTURE_PRICE_DATE,
@@ -2560,7 +2560,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk(relaxed = true)
             val dialogStateRepository: DialogStateRepository = mockk()
@@ -2580,7 +2580,7 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             val platformVenueRepository: PlatformVenueRepository = mockk(relaxed = true)
             val platformSubscriptionSettingsRepository: PlatformSubscriptionSettingsRepository = mockk(relaxed = true)
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
             coEvery { dialogStateRepository.clear(any()) } returns Unit
             coEvery { dialogStateRepository.get(any()) } returns
                 DialogState(

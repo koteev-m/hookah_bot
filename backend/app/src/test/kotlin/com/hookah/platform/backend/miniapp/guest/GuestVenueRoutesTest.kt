@@ -13,6 +13,7 @@ import com.hookah.platform.backend.module
 import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.telegram.TelegramDownloadedFile
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
@@ -1078,16 +1079,11 @@ class GuestVenueRoutesTest {
     @Test
     fun `venue by id with invalid id returns invalid input`() =
         testApplication {
-            val config =
-                MapApplicationConfig(
-                    "app.env" to appEnv,
-                    "api.session.jwtSecret" to "test-secret",
-                    "db.jdbcUrl" to "",
-                )
-
+            val config = buildConfig(buildJdbcUrl("validated-actor"))
             environment { this.config = config }
             application { module() }
 
+            startApplication()
             val token = issueToken(config)
 
             val response =
@@ -1145,6 +1141,7 @@ class GuestVenueRoutesTest {
         userId: Long = TELEGRAM_USER_ID,
     ): String {
         val service = SessionTokenService(SessionTokenConfig.from(config, appEnv))
+        seedH2TelegramActor(config, userId)
         return service.issueToken(userId).token
     }
 
@@ -1174,9 +1171,10 @@ class GuestVenueRoutesTest {
         userId: Long,
     ) {
         connection.prepareStatement(
-            "INSERT INTO users (telegram_user_id, username, first_name) VALUES (?, ?, ?)",
+            "INSERT INTO users (telegram_user_id, username, first_name, telegram_subject) VALUES (?, ?, ?, ?)",
         ).use { statement ->
             statement.setLong(1, userId)
+            statement.setLong(4, userId)
             statement.setString(2, "user$userId")
             statement.setString(3, "User $userId")
             statement.executeUpdate()
@@ -1367,12 +1365,13 @@ class GuestVenueRoutesTest {
     ) {
         connection.prepareStatement(
             """
-            MERGE INTO users (telegram_user_id, username, first_name, last_name)
+            MERGE INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
             KEY (telegram_user_id)
-            VALUES (?, 'staff', 'Staff', 'User')
+            VALUES (?, 'staff', 'Staff', 'User', ?)
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, userId)
+            statement.setLong(2, userId)
             statement.executeUpdate()
         }
     }

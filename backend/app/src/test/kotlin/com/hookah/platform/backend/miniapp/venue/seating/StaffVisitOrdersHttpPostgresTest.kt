@@ -12,6 +12,7 @@ import com.hookah.platform.backend.miniapp.venue.accounting.AccountingCommand
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingReport
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingState
 import com.hookah.platform.backend.miniapp.venue.orders.OrderDetailResponse
+import com.hookah.platform.backend.miniapp.venue.orders.OrdersQueueResponse
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
 import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.telegram.db.OrderBatchItemInput
@@ -138,7 +139,7 @@ class StaffVisitOrdersHttpPostgresTest {
                 val menuItem =
                     ds.connection.use { c ->
                         c.write("UPDATE venues SET staff_chat_id=-601 WHERE id=?", venue)
-                        c.write("INSERT INTO users(telegram_user_id) VALUES (1004)")
+                        c.write("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (1004,1004)")
                         c.write(
                             "INSERT INTO venue_subscriptions(venue_id,status,paid_start) " +
                                 "VALUES (?, 'ACTIVE', CURRENT_TIMESTAMP)",
@@ -697,6 +698,14 @@ class StaffVisitOrdersHttpPostgresTest {
             retries.forEach { it.await() }
         }
         assertEquals(100L, accounting().sales.single { it.id == splitSaleId }.paid)
+        val queue =
+            Json.decodeFromString<OrdersQueueResponse>(
+                request("/api/venue/orders/queue?venueId=$venue&status=all"),
+            )
+        val row = queue.items.single { it.orderId == splitOrder }
+        assertEquals(200L, row.orderTotalMinor)
+        assertEquals(rejected.bill.currency, row.currency)
+        assertEquals(detail().bill.finalPayableTotalMinor, row.orderTotalMinor)
         val complete = partial.copy(requestId = "complete-first-account", expectedTabVersion = 2)
         val concurrentPayments =
             coroutineScope {

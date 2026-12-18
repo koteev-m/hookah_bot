@@ -52,7 +52,7 @@ class BookingReminderSettingsHttpTest {
                 val revoke = "DELETE FROM venue_members WHERE venue_id = 101 AND user_id = 8"
                 ds.connection.use { blocker ->
                     blocker.createStatement().use { sql ->
-                        sql.executeUpdate("INSERT INTO users(telegram_user_id) VALUES (8)")
+                        sql.executeUpdate("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (8,8)")
                         sql.executeUpdate(
                             "INSERT INTO venues(id,name,status,features) OVERRIDING SYSTEM VALUE " +
                                 "VALUES (101,'First','PUBLISHED','{}')",
@@ -129,7 +129,7 @@ class BookingReminderSettingsHttpTest {
 
             PostgresTestEnv.createDataSource(db).use { ds ->
                 fun sql(query: String) = ds.connection.use { c -> c.createStatement().use { it.executeUpdate(query) } }
-                sql("INSERT INTO users(telegram_user_id) VALUES (7),(8),(9),(10),(11)")
+                sql("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7),(8,8),(9,9),(10,10),(11,11)")
                 sql(
                     """INSERT INTO venues(id,name,status,features) OVERRIDING SYSTEM VALUE
                         VALUES (101,'First','PUBLISHED','{"other":42}'), (102,'Second','PUBLISHED','{}')""",

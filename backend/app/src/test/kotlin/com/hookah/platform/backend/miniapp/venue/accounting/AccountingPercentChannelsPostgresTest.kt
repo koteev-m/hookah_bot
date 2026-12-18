@@ -74,7 +74,7 @@ class AccountingPercentChannelsPostgresTest {
                 }
             sql("UPDATE venue_settings SET timezone='UTC' WHERE venue_id=1")
             sql("UPDATE menu_items SET price_minor=150000 WHERE id=21")
-            sql("INSERT INTO users(telegram_user_id) VALUES (302)")
+            sql("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (302,302)")
             sql("INSERT INTO venue_tables(id,venue_id,table_number) OVERRIDING SYSTEM VALUE VALUES (13,1,2)")
             sql("INSERT INTO venue_subscriptions(venue_id,status,paid_start) VALUES (1,'ACTIVE',CURRENT_TIMESTAMP)")
             for ((session, table, tab, user) in listOf(listOf(41, 11, 51, 301), listOf(42, 13, 52, 302))) {

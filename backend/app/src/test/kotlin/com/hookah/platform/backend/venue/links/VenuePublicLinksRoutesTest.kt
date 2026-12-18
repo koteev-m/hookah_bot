@@ -82,7 +82,9 @@ class VenuePublicLinksRoutesTest {
                 ds.connection.use { c ->
                     c.createStatement().use { s ->
                         s.executeUpdate("UPDATE venues SET status = 'PUBLISHED', catalog_listed = FALSE WHERE id = $id")
-                        s.executeUpdate("INSERT INTO users (telegram_user_id) VALUES (101), (303)")
+                        s.executeUpdate(
+                            "INSERT INTO users (telegram_user_id, telegram_subject) VALUES (101,101), (303,303)",
+                        )
                         s.executeUpdate(
                             "INSERT INTO venue_members (venue_id, user_id, role) VALUES " +
                                 "($id,101,'OWNER'),($id,303,'MANAGER'),($other,101,'OWNER')",

@@ -232,6 +232,7 @@ internal class StaffWorkSessions(
             connection.rows(
                 """
                 SELECT m.venue_id, m.role, m.created_at FROM venue_members m JOIN venues v ON v.id = m.venue_id
+                JOIN users u ON u.telegram_user_id = m.user_id AND u.telegram_subject = m.user_id
                 WHERE m.user_id = ? AND COALESCE(v.status, 'DRAFT') <> 'DELETED'
                 ORDER BY m.venue_id
                 """.trimIndent(),

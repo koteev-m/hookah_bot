@@ -70,6 +70,7 @@ class UserRepositoryTest {
                             """
                             CREATE TABLE users (
                                 telegram_user_id BIGINT PRIMARY KEY,
+                                telegram_subject BIGINT UNIQUE,
                                 username CLOB NULL,
                                 first_name CLOB NULL,
                                 last_name CLOB NULL,

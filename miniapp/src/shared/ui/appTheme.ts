@@ -1,4 +1,4 @@
-import { getTelegramContext } from '../telegram'
+import { getTelegramContext, type TelegramWebAppLike } from '../telegram'
 
 type Color = [number, number, number]
 
@@ -39,8 +39,7 @@ function readable(color: Color, backgrounds: Color[], minimum: number): Color {
 }
 
 // Keep Telegram's palette when readable, and repair conflicting custom theme pairs locally.
-export function bindAppTheme(element: HTMLElement): () => void {
-  const webApp = getTelegramContext().webApp
+export function bindAppTheme(element: HTMLElement, webApp: TelegramWebAppLike | null | undefined = getTelegramContext().webApp): () => void {
   const system = window.matchMedia('(prefers-color-scheme: dark)')
   const update = () => {
     const params = webApp?.themeParams

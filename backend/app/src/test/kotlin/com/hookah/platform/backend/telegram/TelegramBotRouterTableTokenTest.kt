@@ -328,7 +328,7 @@ class TelegramBotRouterTableTokenTest {
     private val apiClient: TelegramApiClient = mockk(relaxed = true)
     private val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
     private val idempotencyRepository: IdempotencyRepository = mockk()
-    private val userRepository: UserRepository = mockk(relaxed = true)
+    private val userRepository: UserRepository = telegramUsers()
     private val tableTokenRepository: TableTokenRepository = mockk()
     private val chatContextRepository: ChatContextRepository = mockk()
     private val dialogStateRepository: DialogStateRepository = mockk()
@@ -723,7 +723,7 @@ class TelegramBotRouterTableTokenTest {
         }
         every { shiftExtensionRepository.findExactReplay(any(), any()) } returns null
         every { aiAssistantService.isEnabled } returns true
-        coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+        coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
         coEvery { tableTokenRepository.resolveInactiveTable(any()) } returns null
         val dialogs = mutableMapOf<Long, DialogState>()
         coEvery {
@@ -4354,7 +4354,7 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
-            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(9_118L, 201L, null) }
+            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(9_118L, 201L, null, any()) }
             coVerify(exactly = 1) {
                 staffInviteRepositoryForRouter.createBoundedInvite(
                     venueId = 10L,
@@ -4485,7 +4485,7 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
-            coVerify { userRepository.upsert(match { it.id == newUserId }) }
+            coVerify { idempotencyRepository.tryAcquire(any(), newUserId, 27L, match<User> { it.id == newUserId }) }
             coVerify {
                 outboxEnqueuer.enqueueSendMessage(
                     newUserId,
@@ -4674,7 +4674,7 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
-            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(9_019L, -700L, null) }
+            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(9_019L, -700L, null, any()) }
             coVerify(exactly = 0) { venueAccessRepository.findVenueMembership(any(), any()) }
             coVerify(exactly = 0) { venueOrdersRepository.updateBatchStatus(any(), any(), any(), any(), any()) }
         }
@@ -5158,7 +5158,7 @@ class TelegramBotRouterTableTokenTest {
             val start = CompletableDeferred<Unit>()
             val cancelConsumed = CompletableDeferred<Unit>()
             stubPlatformGuestQrAccess()
-            coEvery { idempotencyRepository.tryAcquire(10_015L, 100L, null) } coAnswers {
+            coEvery { idempotencyRepository.tryAcquire(10_015L, 100L, null, any()) } coAnswers {
                 cancelConsumed.await()
                 true
             }
@@ -5219,7 +5219,7 @@ class TelegramBotRouterTableTokenTest {
             val releaseAudit = CompletableDeferred<Unit>()
             val context = platformGuestQrContext()
             stubPlatformGuestQrAccess(context)
-            coEvery { idempotencyRepository.tryAcquire(10_019L, 100L, null) } coAnswers {
+            coEvery { idempotencyRepository.tryAcquire(10_019L, 100L, null, any()) } coAnswers {
                 auditEntered.await()
                 true
             }
@@ -5775,7 +5775,7 @@ class TelegramBotRouterTableTokenTest {
             val releaseAudit = CompletableDeferred<Unit>()
             val context = platformGuestQrContext()
             stubPlatformGuestQrAccess(context)
-            coEvery { idempotencyRepository.tryAcquire(10_132L, 100L, null) } coAnswers {
+            coEvery { idempotencyRepository.tryAcquire(10_132L, 100L, null, any()) } coAnswers {
                 auditEntered.await()
                 true
             }
@@ -37475,7 +37475,7 @@ class TelegramBotRouterTableTokenTest {
             )
 
             coVerify {
-                idempotencyRepository.tryAcquire(20_407, -777L, null)
+                idempotencyRepository.tryAcquire(20_407, -777L, null, any())
             }
         }
 

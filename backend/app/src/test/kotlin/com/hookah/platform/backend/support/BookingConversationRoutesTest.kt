@@ -1609,12 +1609,13 @@ class BookingConversationRoutesTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                INSERT INTO users (telegram_user_id, username, first_name, updated_at)
-                VALUES (?, ?, 'Name', CURRENT_TIMESTAMP)
+                INSERT INTO users (telegram_user_id, username, first_name, updated_at, telegram_subject)
+                VALUES (?, ?, 'Name', CURRENT_TIMESTAMP, ?)
                 """.trimIndent(),
             ).use { statement ->
                 userIds.forEach { userId ->
                     statement.setLong(1, userId)
+                    statement.setLong(3, userId)
                     statement.setString(2, "u$userId")
                     statement.addBatch()
                 }

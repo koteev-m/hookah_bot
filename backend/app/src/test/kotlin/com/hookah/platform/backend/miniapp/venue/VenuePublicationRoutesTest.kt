@@ -138,7 +138,10 @@ class VenuePublicationRoutesTest {
 
 internal fun seedPublicationFixture(ds: DataSource) {
     ds.connection.use { connection ->
-        connection.exec("INSERT INTO users (telegram_user_id) VALUES (101), (202), (303), (404), (505)")
+        connection.exec(
+            "INSERT INTO users (telegram_user_id, telegram_subject) " +
+                "VALUES (101,101), (202,202), (303,303), (404,404), (505,505)",
+        )
         connection.exec(
             """
             INSERT INTO venues (id, name, status, catalog_listed, public_slug) OVERRIDING SYSTEM VALUE VALUES

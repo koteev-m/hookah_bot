@@ -53,6 +53,33 @@ import kotlin.test.assertTrue
 
 class StaffWorkSessionPostgresTest {
     @Test
+    fun `unlinked internal owner cannot be claimed by numeric Telegram match or stale credentials`() =
+        fixture {
+            val before = login()
+            val work = checkNotNull(before.staffSession)
+            val legacy =
+                SessionTokenService(SessionTokenConfig("test-secret", 3600, "hookah-platform", "hookah-miniapp"))
+                    .issueToken(7, now = clock.instant()).token
+            assertEquals(200, get(legacy, dashboard))
+            source.connection.use {
+                it.write("UPDATE users SET telegram_subject = NULL, first_name = 'Private' WHERE telegram_user_id = 7")
+            }
+            assertEquals(403, launch(7).status.value)
+            assertEquals(401, get(legacy, dashboard))
+            assertEquals(401, get(before.token, "/api/guest/_ping"))
+            assertEquals(401, get(before.token))
+            assertEquals(403, get(work.token, dashboard))
+            assertEquals(401, rotate(work).status.value)
+            assertNull(login(8).staffSession)
+            source.connection.use { c ->
+                val name = c.rows("SELECT first_name FROM users WHERE telegram_user_id = 7") { it.getString(1) }
+                val count = c.rows("SELECT COUNT(*) FROM staff_work_sessions WHERE user_id = 7") { it.getInt(1) }
+                assertEquals("Private", name.single())
+                assertEquals(1, count.single())
+            }
+        }
+
+    @Test
     fun `signed launch limits work scope without extending guest platform or legacy sessions`() =
         fixture {
             assertEquals(401, launch(age = 301).status.value)
@@ -384,7 +411,7 @@ class StaffWorkSessionPostgresTest {
                 ds.connection.use { c ->
                     val venue = c.insert("INSERT INTO venues(name,status) VALUES ('Work session','PUBLISHED')")
                     val foreign = c.insert("INSERT INTO venues(name,status) VALUES ('Other','PUBLISHED')")
-                    c.write("INSERT INTO users(telegram_user_id) VALUES (7),(8),(9)")
+                    c.write("INSERT INTO users(telegram_user_id,telegram_subject) VALUES (7,7),(8,8),(9,9)")
                     c.write(
                         "INSERT INTO venue_members(venue_id,user_id,role) VALUES (?,7,'OWNER'),(?,9,'MANAGER')",
                         venue,

@@ -1364,7 +1364,10 @@ internal fun manual(shift: Long) =
 
 internal fun seedAccounting(ds: HikariDataSource) =
     ds.connection.use { c ->
-        c.exec("INSERT INTO users (telegram_user_id) VALUES (101), (102), (103), (201), (301)")
+        c.exec(
+            "INSERT INTO users (telegram_user_id, telegram_subject) " +
+                "VALUES (101,101), (102,102), (103,103), (201,201), (301,301)",
+        )
         c.exec(
             "INSERT INTO venues (id, name, status) OVERRIDING SYSTEM VALUE VALUES (1, " +
                 "'A', 'PUBLISHED'), (2, 'B', 'PUBLISHED')",

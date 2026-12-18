@@ -1,0 +1,277 @@
+.venue-owner-shell .work-account {
+  margin: .1rem var(--home-gutter) .45rem;
+  color: var(--app-muted);
+  font-size: .9rem;
+}
+.work-account summary { cursor: pointer; padding-block: .65rem; color: var(--app-accent); font-weight: 600; }
+.work-account p { margin: 0 0 .75rem; }
+.order-workspace > * { min-width: 0; }
+/* Keep the scroll container until the companion list has saved its position.
+   CSS media queries can take effect before the matchMedia change event. */
+.queue-pane.queue-scroll .venue-orders-list {
+  overflow: auto;
+  max-height: max(12rem, calc(100dvh - 20rem));
+  padding: 2px .3rem 3px 2px;
+  overscroll-behavior: contain;
+}
+@media (min-width: 760px) {
+  .venue-owner-shell:has(> .venue-content .order-workspace) {
+    height: 100dvh;
+    min-height: 36rem;
+  }
+  .venue-owner-shell > .venue-content:has(.order-workspace) {
+    flex: 1 1 0;
+    min-height: 16rem;
+    max-width: 94rem;
+    padding-block: .5rem 1rem;
+  }
+  .order-workspace {
+    display: grid;
+    grid-template-columns: clamp(19rem, 38%, 28rem) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: clamp(.875rem, 1.6vw, 1.75rem);
+    height: 100%;
+  }
+  .order-workspace .venue-orders {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+  .queue-pane.queue-scroll .venue-orders-list {
+    flex: 1 1 auto;
+    max-height: none;
+    min-height: 0;
+    align-content: start;
+  }
+  .order-workspace .detail-pane {
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 2px .375rem .75rem;
+  }
+  .order-workspace .queue-placeholder {
+    padding: 3rem 1.25rem;
+    text-align: center;
+    background: var(--app-soft);
+    border-radius: var(--app-radius);
+  }
+  .queue-placeholder p { color: var(--app-muted); }
+  .detail-pane .venue-order-detail > .card { border: 1px solid var(--app-border); }
+  .detail-pane .venue-order-detail > .card > :first-child { margin-top: 0; }
+}
+@media (min-width: 1100px) {
+  .venue-owner-shell:has(> .venue-owner-nav:not([hidden])) {
+    --rail: 12rem;
+    padding-inline-start: var(--rail);
+  }
+  .venue-shell.venue-owner-shell > .venue-owner-nav:not([hidden]) {
+    position: fixed;
+    inset: 0 auto 0 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: start;
+    align-items: stretch;
+    gap: .3rem;
+    width: var(--rail);
+    padding: max(1rem, var(--app-safe-top)) .75rem var(--app-safe-bottom) max(.75rem, var(--app-safe-left));
+    overflow-y: auto;
+    border: 0;
+    border-right: 1px solid var(--app-border);
+    background: var(--app-bg);
+  }
+  .venue-owner-shell > .venue-owner-nav::before {
+    content: 'Hookah Tootah';
+    font-size: 1.1rem;
+    font-weight: 700;
+    padding: .5rem .6rem 1.25rem;
+    color: var(--app-accent);
+  }
+  .venue-shell.venue-owner-shell .venue-owner-nav .nav-button {
+    display: flex;
+    align-items: center;
+    justify-content: start;
+    gap: .65rem;
+    flex: none;
+    min-height: 46px;
+    padding: .5rem .75rem;
+    font-size: .95rem;
+    border-radius: var(--app-control-radius);
+    color: var(--app-text);
+  }
+  .venue-owner-shell .venue-owner-nav .nav-unread-badge { position: static; margin-inline-start: auto; }
+  .venue-owner-shell .venue-owner-nav [data-nav-route="more"] .nav-unread-badge { display: none; }
+  .venue-owner-shell .venue-owner-nav .nav-button:hover { background: var(--app-soft); }
+  .venue-shell.venue-owner-shell .venue-owner-nav .nav-button[aria-current="page"] {
+    background: var(--app-accent);
+    color: var(--app-on-accent);
+  }
+  .venue-shell.venue-owner-shell .venue-owner-nav .nav-button::before { display: none; }
+}
+.order-workspace .detail-pane .venue-order-sub a { color: var(--app-accent); }
+.venue-owner-shell > .venue-owner-nav .nav-button:is(:hover, :focus-visible):not([aria-current="page"]) {
+  background: var(--app-soft);
+  color: var(--app-text);
+}
+@media (max-width: 1099px) {
+  .venue-owner-shell > .venue-owner-nav .nav-button[aria-current="page"]:is(:hover, :focus-visible) {
+    background: var(--app-soft);
+    color: var(--app-text);
+  }
+}
+
+/* A single tap target per order, with secondary context below the table. */
+.order-workspace .venue-orders-header { margin: 0 0 .5rem; gap: .125rem; }
+.queue-pane .venue-root-list-heading { gap: .375rem; }
+.queue-pane .venue-root-list-filter { display: block; max-width: 57%; }
+.queue-pane .venue-select { padding: .35rem .6rem; font-size: .9rem; }
+.queue-pane .venue-root-list-status { font-size: .8125rem; }
+.queue-pane .venue-orders-list { gap: .5rem; }
+.queue-pane .venue-order-row { display: block; padding: 0; border: 0; min-width: 0; }
+.venue-order-row .queue-ticket {
+  display: block;
+  width: 100%;
+  text-align: start;
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.35;
+  padding: .65rem .8rem;
+  border: 1px solid var(--app-border);
+  border-radius: .75rem;
+  background: var(--app-surface);
+  color: var(--app-text);
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+.queue-pane .queue-ticket:hover { border-color: var(--app-accent); background: var(--app-soft); }
+.queue-pane .queue-ticket[aria-current] {
+  border-color: var(--app-accent);
+  background: var(--app-soft);
+  box-shadow: inset 3px 0 var(--app-accent);
+}
+.queue-ticket .venue-order-meta { min-width: 0; overflow-wrap: anywhere; gap: .28rem; }
+.ticket-line, .order-summary-head > p {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .25rem .5rem;
+}
+.ticket-line strong { font-size: 1.12rem; }
+.ticket-total { font-weight: 650; margin-left: auto; }
+.ticket-contents, .ticket-comment { font-size: .875rem; }
+.ticket-info { color: var(--app-muted); font-size: .8125rem; }
+.ticket-info time { margin-left: auto; }
+.ticket-info .ticket-contents { color: var(--app-text); }
+.ticket-comment { color: var(--app-accent); }
+.order-workspace .service-state {
+  font-size: .8rem;
+  font-weight: 600;
+  line-height: 1.35;
+  padding: .15rem .5rem;
+  border-radius: .45rem;
+  background: var(--app-soft);
+  color: var(--app-accent);
+}
+.order-workspace .service-state[data-state="new"] { color: #803b05; background: #ffebc9; }
+:root[data-color-scheme="dark"] .order-workspace .service-state[data-state="new"] { color: #ffda96; background: #53371c; }
+.order-workspace .service-state:is([data-state="delivered"], [data-state="closed"]) {
+  background: var(--app-bg);
+  color: var(--app-muted);
+}
+.order-workspace .order-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.queue-pane, .detail-pane { container-type: inline-size; }
+@container (max-width: 21rem) {
+  .queue-ticket .ticket-line strong { font-size: 1.02rem; }
+  .queue-ticket .ticket-line { column-gap: .35rem; }
+  .queue-ticket .ticket-total { font-size: .92rem; }
+}
+.order-total-warning {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0 0 .5rem;
+  padding: .6rem;
+  border: 1px solid var(--app-danger);
+  border-radius: .65rem;
+  color: var(--app-danger);
+  background: var(--app-surface);
+}
+.detail-pane .venue-order-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+.detail-pane .card, .detail-pane .order-batch { margin: 0; padding: .8rem; }
+.detail-pane .order-summary-head {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: .35rem;
+}
+.detail-pane .order-summary-head > * { margin: 0; }
+.order-summary-head > p:first-of-type {
+  grid-area: 1 / 1;
+  font-size: 1.22rem;
+  color: var(--app-text);
+  gap: .25rem 1rem;
+}
+.order-summary-head h2 { font: inherit; margin: 0; }
+.order-summary-head .order-reference {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .2rem .75rem;
+  color: var(--app-muted);
+  font-size: .875rem;
+  font-weight: 500;
+  grid-area: 2 / 1;
+}
+.order-summary-head .order-refresh-panel { grid-area: 1 / 2 / 3; gap: 0; justify-content: end; }
+.order-summary-head .venue-home-refresh {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: var(--app-muted);
+  background: transparent;
+}
+.order-summary-head > p:last-of-type { grid-column: 1 / -1; font-size: .875rem; }
+.order-summary-head .service-link {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: .55rem .7rem;
+  font-weight: 600;
+  background: var(--app-soft);
+  text-decoration: none;
+  border-radius: var(--app-control-radius);
+}
+.detail-pane .order-send-group { gap: .6rem; }
+.detail-pane h3 { font-size: 1rem; margin: .25rem 0; }
+.detail-pane .order-batch { gap: .45rem; grid-template-columns: minmax(0, 1fr); }
+.detail-pane .order-batch-header { align-items: center; flex-wrap: wrap; }
+.detail-pane .order-send-highlight { outline: 2px solid var(--app-accent); outline-offset: -2px; }
+.detail-pane .order-batch-comment, .detail-pane .order-batch-comment small { font-size: .85rem; }
+.detail-pane .order-item { align-items: start; padding-block: .35rem; border-top: 1px solid var(--app-border); }
+.detail-pane .order-item-main { flex: 1; }
+.detail-pane .order-actions { flex-wrap: wrap; margin: 0; }
+.detail-pane .order-actions button { min-height: 44px; }
+.detail-pane .bill-item-actions { gap: .35rem; margin-top: .15rem; }
+.detail-pane .bill-item-actions button { font-size: .85rem; padding: .35rem .6rem; }
+@container (min-width: 25rem) {
+  .detail-pane .order-item-main { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .15rem .5rem; }
+  .detail-pane .order-item-main > * { grid-column: 1; }
+  .detail-pane .order-item-main > .bill-item-actions:not(:has(span)) { grid-column: 2; grid-row: 1 / 3; margin: 0; }
+  .detail-pane .order-item-main > .bill-item-actions:has(span) { grid-column: 1 / -1; }
+  .detail-pane .order-item-qty { margin-top: .65rem; }
+}
+@container (max-width: 31rem) {
+  .order-summary-head .order-refresh-panel { position: relative; }
+  .order-summary-head .order-updated-at { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+  .order-summary-head > p:last-of-type .service-link { margin-left: 0; }
+}
+@media (max-width: 759px) {
+  .order-workspace :is(.order-send-highlight, button, a) { scroll-margin-bottom: calc(4.5rem + var(--app-safe-bottom)); }
+  .venue-owner-shell > .venue-content:has(.order-workspace) { padding-block-start: .25rem; }
+}

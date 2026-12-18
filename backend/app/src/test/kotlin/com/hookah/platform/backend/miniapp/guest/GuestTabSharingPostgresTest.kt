@@ -101,7 +101,7 @@ class GuestTabSharingPostgresTest {
                 val other = 1004L
                 val item =
                     ds.connection.use { c ->
-                        c.write("INSERT INTO users(telegram_user_id) VALUES (?)", other)
+                        c.write("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (?,?)", other, other)
                         c.write("UPDATE venues SET staff_chat_id=-601 WHERE id=?", venue)
                         c.write(
                             "INSERT INTO venue_subscriptions(venue_id,status,paid_start) VALUES (?,'ACTIVE',now())",
@@ -323,7 +323,11 @@ class GuestTabSharingPostgresTest {
                 suspend fun verifySeparateVisits(invite: JoinTabRequest) {
                     val neighbor = 1005L
                     ds.connection.use { c ->
-                        c.write("INSERT INTO users(telegram_user_id) VALUES (?)", neighbor)
+                        c.write(
+                            "INSERT INTO users(telegram_user_id, telegram_subject) VALUES (?,?)",
+                            neighbor,
+                            neighbor,
+                        )
                         c.write(
                             "UPDATE table_tokens SET token='other-qr' WHERE table_id=? AND is_active",
                             tables.last(),
@@ -613,7 +617,13 @@ class GuestTabSharingPostgresTest {
                 val third = 1005L
                 val menu =
                     ds.connection.use { c ->
-                        c.write("INSERT INTO users(telegram_user_id) VALUES (?),(?)", friend, third)
+                        c.write(
+                            "INSERT INTO users(telegram_user_id,telegram_subject) VALUES (?,?),(?,?)",
+                            friend,
+                            friend,
+                            third,
+                            third,
+                        )
                         c.write(
                             "INSERT INTO venue_subscriptions(venue_id,status,paid_start) VALUES (?,'ACTIVE',now())",
                             venue,

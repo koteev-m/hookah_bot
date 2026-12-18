@@ -422,7 +422,7 @@ class TelegramOutboxRepository(
                                         (o.chat_id > 0 AND EXISTS (
                                             SELECT 1
                                             FROM users recipient_user
-                                            WHERE recipient_user.telegram_user_id = o.chat_id
+                                            WHERE recipient_user.telegram_subject = o.chat_id
                                         ))
                                         OR
                                         (o.chat_id < 0 AND EXISTS (
@@ -476,6 +476,10 @@ class TelegramOutboxRepository(
                             FROM telegram_outbox o
                             WHERE o.status IN (?, ?)
                               AND o.chat_id <> 0
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM users unbound
+                                  WHERE o.chat_id > 0 AND unbound.telegram_user_id = o.chat_id AND unbound.telegram_subject IS NULL
+                              )
                               AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ?)
                               AND (
                                   o.dedupe_key IS NULL OR o.dedupe_key NOT LIKE '$GUEST_ORDER_ENTRY_DEDUPE_PREFIX%'
@@ -618,12 +622,12 @@ class TelegramOutboxRepository(
         staffLiveOrderId: Long? = null,
     ): Boolean {
         if (!allowsOutboundChat(chatId)) return false
-        if (!trafficPolicy.productMode) return true
+        if (!trafficPolicy.productMode && chatId < 0) return true
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             try {
                 ds.connection.use { connection ->
-                    if (staffLiveOrderId != null) {
+                    if (staffLiveOrderId != null && chatId < 0) {
                         isProductOrderStaffChatAuthorized(connection, staffLiveOrderId, chatId)
                     } else {
                         isProductRecipientAuthorized(connection, chatId)
@@ -720,9 +724,10 @@ class TelegramOutboxRepository(
                                        (SELECT hold_minutes FROM venue_booking_settings WHERE venue_id = b.venue_id) AS hold_minutes,
                                        (SELECT timezone FROM venue_settings WHERE venue_id = b.venue_id) AS timezone
                                 FROM booking_reminders br JOIN bookings b ON b.id = br.booking_id
+                                JOIN users recipient ON recipient.telegram_user_id = b.user_id
                                 WHERE br.id = ? AND br.booking_id = ? AND br.policy_version = 'M7C'
                                   AND br.status IN ('PENDING', 'QUEUED') AND br.scheduled_for <= ?
-                                  AND b.user_id = ? AND b.status IN ('CONFIRMED', 'CHANGED')
+                                  AND recipient.telegram_subject = ? AND b.status IN ('CONFIRMED', 'CHANGED')
                                 FOR UPDATE
                                 """.trimIndent(),
                                 reminderId,
@@ -1050,10 +1055,10 @@ class TelegramOutboxRepository(
         connection: Connection,
         chatId: Long,
     ): Boolean {
-        if (!trafficPolicy.productMode) return true
+        if (!trafficPolicy.productMode) return connection.permitsTelegramAddress(chatId)
         val sql =
             if (chatId > 0) {
-                "SELECT 1 FROM users WHERE telegram_user_id = ? LIMIT 1 FOR SHARE"
+                "SELECT 1 FROM users WHERE telegram_subject = ? LIMIT 1 FOR SHARE"
             } else {
                 "SELECT 1 FROM venues WHERE staff_chat_id = ? LIMIT 1 FOR SHARE"
             }
@@ -1067,10 +1072,10 @@ class TelegramOutboxRepository(
         connection: Connection,
         chatId: Long,
     ): Boolean {
-        if (!trafficPolicy.productMode) return true
+        if (!trafficPolicy.productMode) return connection.permitsTelegramAddress(chatId)
         if (chatId <= 0) return false
         return connection.prepareStatement(
-            "SELECT 1 FROM users WHERE telegram_user_id = ? LIMIT 1 FOR SHARE",
+            "SELECT 1 FROM users WHERE telegram_subject = ? LIMIT 1 FOR SHARE",
         ).use { statement ->
             statement.setLong(1, chatId)
             statement.executeQuery().use { resultSet -> resultSet.next() }
@@ -1082,7 +1087,7 @@ class TelegramOutboxRepository(
         venueId: Long,
         chatId: Long,
     ): Boolean {
-        if (!trafficPolicy.productMode) return true
+        if (!trafficPolicy.productMode) return connection.permitsTelegramAddress(chatId)
         return connection.prepareStatement(
             """
             SELECT 1
@@ -1104,7 +1109,7 @@ class TelegramOutboxRepository(
         venueId: Long,
         chatId: Long,
     ): Boolean {
-        if (!trafficPolicy.productMode) return true
+        if (!trafficPolicy.productMode) return connection.permitsTelegramAddress(chatId)
         return connection.prepareStatement(
             """
             SELECT 1
@@ -1126,7 +1131,7 @@ class TelegramOutboxRepository(
         orderId: Long,
         chatId: Long,
     ): Boolean {
-        if (!trafficPolicy.productMode) return true
+        if (!trafficPolicy.productMode) return connection.permitsTelegramAddress(chatId)
         return connection.prepareStatement(
             """
             SELECT 1

@@ -738,7 +738,7 @@ class PlatformOnboardingRoutesTest {
                     "/api/platform/owners",
                     "/api/platform/owners/$OWNER_ONE_ID",
                 )
-            dropAllDatabaseObjects(fixture.jdbcUrl)
+            dropVenueFacts(fixture.jdbcUrl)
 
             actors.forEach { actor ->
                 val token = issueToken(fixture.config, actor.userId)
@@ -966,12 +966,13 @@ class PlatformOnboardingRoutesTest {
                 """
                 INSERT INTO users (
                     telegram_user_id, username, first_name, last_name,
-                    guest_display_name, birthday_month, birthday_day
+                    guest_display_name, birthday_month, birthday_day, telegram_subject
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(8, userId)
                 statement.setString(2, username)
                 statement.setString(3, firstName)
                 statement.setString(4, lastName)
@@ -1368,9 +1369,13 @@ class PlatformOnboardingRoutesTest {
         }
     }
 
-    private fun dropAllDatabaseObjects(jdbcUrl: String) {
+    private fun dropVenueFacts(jdbcUrl: String) {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
-            connection.createStatement().use { statement -> statement.execute("DROP ALL OBJECTS") }
+            // Authentication still needs users. Any attempted venue/owner facts query must fail.
+            connection.createStatement().use { statement ->
+                statement.execute("DROP TABLE venue_members CASCADE")
+                statement.execute("DROP TABLE venues CASCADE")
+            }
         }
     }
 

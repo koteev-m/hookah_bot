@@ -202,13 +202,10 @@ for (const scenario of [
         const action = row.getByRole('button', { name: 'Открыть', exact: true })
         const geometry = await action.evaluate(button => {
           const card = button.closest('.venue-order-row')!
-          const range = document.createRange()
-          range.selectNodeContents(button)
-          return { lines: range.getClientRects().length, below: button.getBoundingClientRect().top >=
-            card.querySelector('.venue-order-meta')!.getBoundingClientRect().bottom,
+          return { coversRow: button.contains(card.querySelector('.venue-order-meta')),
             fits: card.scrollWidth <= card.clientWidth, target: button.getBoundingClientRect().height }
         })
-        expect(geometry).toMatchObject({ lines: 1, below: true, fits: true })
+        expect(geometry).toMatchObject({ coversRow: true, fits: true })
         expect(geometry.target).toBeGreaterThanOrEqual(44)
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(scenario.width)
@@ -293,8 +290,8 @@ for (const dark of [true, false]) {
         if (dark) {
           const row = page.locator('.venue-order-row').filter({ hasText: `Заказ №${activeOrder.orderId}` })
           await expect(row).toBeInViewport()
-          await expect(row).toContainText(`Стол: ${activeTable.number}`)
-          await expect(row).toContainText(`Заявок: ${activeOrder.activeBatchesCount}`)
+          await expect(row).toContainText(`Стол №${activeTable.number}`)
+          await expect(row).toContainText(`Отправок: ${activeOrder.activeBatchesCount}`)
         } else await expect(page.getByText('Очередь пуста.', { exact: true })).toBeInViewport()
       }
       if (name === 'Ещё') {
@@ -615,3 +612,35 @@ for (const actor of ['MANAGER', 'STAFF'] as const) {
     } else await expect(page.getByRole('link', { name: 'Настройки заведения' })).toBeVisible()
   })
 }
+
+test('wide order queue restores scrolling across resizing and respects a return to the first row', async ({ page }) => {
+  const orders = Array.from({ length: 30 }, (_, i) => ({
+    ...activeOrder, orderId: i + 1, batchId: i + 2, tableLabel: String(i + 100),
+    createdAt: new Date(Date.parse(activeOrder.createdAt) - i * 60000).toISOString()
+  }))
+  await installFixture(page, { orders, role: 'STAFF' })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.route('**/api/venue/orders/1?*', route => route.fulfill({ json: { order: {
+    ...activeOrder, venueId: 1, tableId: 1, updatedAt: activeOrder.createdAt,
+    supportsBatchActions: true, batches: [queueBatch(2, activeOrder.createdAt, 'Чай')],
+    bill: { currency: 'RUB', grossTotalMinor: 25000, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
+      loyaltyDiscountTotalMinor: 0, excludedTotalMinor: 0, canceledTotalMinor: 0, rejectedTotalMinor: 0,
+      finalPayableTotalMinor: 25000, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
+  } } }))
+  await page.goto('?mode=venue&venueId=1#/order/1?batchId=2')
+  const list = page.locator('.queue-pane .venue-orders-list')
+  const position = () => list.evaluate(node => node.scrollTop)
+  await expect(list.locator('.venue-order-row')).toHaveCount(30)
+  await list.evaluate(node => { node.scrollTop = 430 })
+  await expect.poll(position).toBe(430)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(list).toHaveCount(0)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect.poll(position).toBe(430)
+  await list.evaluate(node => { node.scrollTop = 0 })
+  const refreshed = page.waitForResponse(response => response.url().includes('/orders/queue?'))
+  await page.locator('.queue-pane').getByRole('button', { name: 'Обновить' }).click()
+  await refreshed
+  await expect(page.locator('.queue-pane button[aria-busy=true]')).toHaveCount(0)
+  expect(await position()).toBe(0)
+})

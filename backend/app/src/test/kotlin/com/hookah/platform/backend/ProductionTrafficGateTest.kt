@@ -233,7 +233,9 @@ class ProductionTrafficGateTest {
             val policy = TelegramTrafficPolicy.product()
             PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
                 ds.connection.use { c ->
-                    c.createStatement().use { it.executeUpdate("INSERT INTO users (telegram_user_id) VALUES (42)") }
+                    c.createStatement().use {
+                        it.executeUpdate("INSERT INTO users (telegram_user_id, telegram_subject) VALUES (42, 42)")
+                    }
                 }
                 val repo = TelegramOutboxRepository(ds, policy)
                 TelegramOutboxEnqueuer(repo, Json, policy).enqueueSendMessage(42, "fixture")
@@ -330,6 +332,36 @@ class ProductionTrafficGateTest {
                     coVerify(exactly = 2) { client.dispatchOutbox(42L, "sendMessage", any()) }
                 } finally {
                     poller.cancelAndJoin()
+                }
+            }
+        }
+
+    @Test
+    fun `failed sender resolution leaves update retryable and unbound ids cannot claim another profile`() =
+        runBlocking {
+            val db = PostgresTestEnv.createDatabase()
+            PostgresTestEnv.createDataSource(db).use { source ->
+                val updates = IdempotencyRepository(source)
+                source.connection.use { connection ->
+                    connection.createStatement().use { s ->
+                        s.executeUpdate("INSERT INTO users(telegram_user_id) VALUES (42)")
+                        assertFalse(updates.tryAcquire(101, 42, 1, User(42)))
+                        s.executeUpdate(
+                            "ALTER TABLE users ADD CONSTRAINT transient_failure CHECK (telegram_user_id <> 43)",
+                        )
+                        kotlin.test.assertFailsWith<com.hookah.platform.backend.api.DatabaseUnavailableException> {
+                            updates.tryAcquire(102, 43, 2, User(43))
+                        }
+                        s.executeUpdate("ALTER TABLE users DROP CONSTRAINT transient_failure")
+                        assertTrue(updates.tryAcquire(102, 43, 2, User(43)))
+                        assertFalse(updates.tryAcquire(102, 43, 2, User(43, firstName = "duplicate")))
+                        s.executeQuery(
+                            "SELECT count(*) FROM users WHERE telegram_subject=43 AND first_name IS NULL",
+                        ).use {
+                            assertTrue(it.next())
+                            assertEquals(1, it.getInt(1))
+                        }
+                    }
                 }
             }
         }
@@ -597,7 +629,10 @@ class ProductionTrafficGateTest {
             PostgresTestEnv.createDataSource(db, false).use { ds ->
                 ds.connection.use { connection ->
                     connection.createStatement().use { stmt ->
-                        stmt.executeUpdate("INSERT INTO users (telegram_user_id) VALUES (42) ON CONFLICT DO NOTHING")
+                        stmt.executeUpdate(
+                            "INSERT INTO users (telegram_user_id, telegram_subject) " +
+                                "VALUES (42, 42) ON CONFLICT DO NOTHING",
+                        )
                     }
                 }
                 val policy = TelegramTrafficPolicy.product()

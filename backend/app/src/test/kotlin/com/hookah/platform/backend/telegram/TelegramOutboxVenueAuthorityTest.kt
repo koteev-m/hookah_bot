@@ -201,9 +201,10 @@ class TelegramOutboxVenueAuthorityTest {
                 val (firstVenueId, secondVenueId) =
                     DriverManager.getConnection(database.jdbcUrl, database.user, database.password).use { connection ->
                         connection.prepareStatement(
-                            "INSERT INTO users (telegram_user_id, first_name) VALUES (?, 'Owner')",
+                            "INSERT INTO users (telegram_user_id, telegram_subject, first_name) VALUES (?, ?, 'Owner')",
                         ).use { statement ->
                             statement.setLong(1, actorUserId)
+                            statement.setLong(2, actorUserId)
                             statement.executeUpdate()
                         }
                         insertVenue(connection, "First", staffChatId) to insertVenue(connection, "Second", null)

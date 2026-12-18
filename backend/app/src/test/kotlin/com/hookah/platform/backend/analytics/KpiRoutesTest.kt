@@ -55,7 +55,7 @@ class KpiRoutesTest {
                 }
             val venue = sql("INSERT INTO venues(name,status) VALUES ('Venue','PUBLISHED')")
             val foreign = sql("INSERT INTO venues(name,status) VALUES ('Foreign','PUBLISHED')")
-            sql("INSERT INTO users(telegram_user_id) VALUES (7),(8),(9),(10),(99)")
+            sql("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7),(8,8),(9,9),(10,10),(99,99)")
             sql(
                 "INSERT INTO venue_members(venue_id,user_id,role) VALUES " +
                     "($venue,7,'OWNER'),($venue,8,'MANAGER'),($venue,9,'STAFF')",

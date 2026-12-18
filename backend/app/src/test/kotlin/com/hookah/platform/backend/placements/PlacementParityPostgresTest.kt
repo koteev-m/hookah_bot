@@ -215,8 +215,8 @@ class PlacementParityPostgresTest {
                     INSERT INTO venues(id,name,city,address,status) OVERRIDING SYSTEM VALUE VALUES
                         (101,'Редакционное тестовое заведение','Город','Адрес','PUBLISHED'),
                         (102,'Другое тестовое заведение','Город','Другой адрес','PUBLISHED');
-                    INSERT INTO users(telegram_user_id)
-                        VALUES ($OWNER),($MANAGER),($STAFF),($GUEST),($PLATFORM),($OTHER_OWNER);
+                    INSERT INTO users(telegram_user_id, telegram_subject)
+                        VALUES ($OWNER,$OWNER),($MANAGER,$MANAGER),($STAFF,$STAFF),($GUEST,$GUEST),($PLATFORM,$PLATFORM),($OTHER_OWNER,$OTHER_OWNER);
                     INSERT INTO venue_members(venue_id,user_id,role) VALUES
                         (101,$OWNER,'OWNER'),(101,$MANAGER,'MANAGER'),(101,$STAFF,'STAFF'),(102,$OTHER_OWNER,'OWNER');
                     INSERT INTO venue_subscriptions(venue_id,status) VALUES (101,'ACTIVE'),(102,'ACTIVE');

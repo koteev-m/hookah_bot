@@ -205,7 +205,8 @@ class PlacementRoutesTest {
     private fun seed(jdbc: String) {
         val statements =
             listOf(
-                "INSERT INTO users(telegram_user_id) VALUES (8001),(8002),(8003),(8004),(8005),(9001)",
+                "INSERT INTO users(telegram_user_id, telegram_subject) " +
+                    "VALUES (8001,8001),(8002,8002),(8003,8003),(8004,8004),(8005,8005),(9001,9001)",
                 "UPDATE users SET first_name='Fixture',last_name='Owner',username='venue_owner' " +
                     "WHERE telegram_user_id=8001",
                 "INSERT INTO venues(id,name,status) OVERRIDING SYSTEM VALUE VALUES (101,'Fixture','PUBLISHED'), " +

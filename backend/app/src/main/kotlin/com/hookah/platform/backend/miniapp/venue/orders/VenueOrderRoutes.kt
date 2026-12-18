@@ -99,6 +99,7 @@ fun Route.venueOrderRoutes(
         }
 
         get("/orders/queue") {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
             val userId = call.requireUserId()
             val venueId = call.requireVenueId()
             val role = resolveVenueRole(venueAccessRepository, userId, venueId)
@@ -546,6 +547,9 @@ private fun OrderQueueItem.toQueueDto(includePendingShiftExtension: Boolean = tr
         comment = comment,
         itemsCount = itemsCount,
         status = status.toApi(),
+        // The whole order, including posted services, independent of tab payments.
+        orderTotalMinor = payableMinor?.plus(serviceTotalMinor),
+        currency = billCurrency ?: currency,
         pendingShiftExtension = pendingShiftExtension.takeIf { includePendingShiftExtension }?.toDto(),
     )
 

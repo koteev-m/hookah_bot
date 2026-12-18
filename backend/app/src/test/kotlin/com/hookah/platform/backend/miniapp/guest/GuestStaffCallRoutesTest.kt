@@ -25,6 +25,7 @@ import com.hookah.platform.backend.telegram.db.CreatedStaffCall
 import com.hookah.platform.backend.telegram.db.OrdersRepository
 import com.hookah.platform.backend.telegram.db.StaffCallRepository
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
@@ -101,16 +102,11 @@ class GuestStaffCallRoutesTest {
     @Test
     fun `staff call requires table session id`() =
         testApplication {
-            val config =
-                MapApplicationConfig(
-                    "app.env" to appEnv,
-                    "api.session.jwtSecret" to "test-secret",
-                    "db.jdbcUrl" to "",
-                )
-
+            val config = buildConfig(buildJdbcUrl("validated-actor"))
             environment { this.config = config }
             application { module() }
 
+            startApplication()
             val token = issueToken(config)
             val response =
                 client.post("/api/guest/staff-call") {
@@ -642,16 +638,11 @@ class GuestStaffCallRoutesTest {
     @Test
     fun `invalid reason rejects staff call`() =
         testApplication {
-            val config =
-                MapApplicationConfig(
-                    "app.env" to appEnv,
-                    "api.session.jwtSecret" to "test-secret",
-                    "db.jdbcUrl" to "",
-                )
-
+            val config = buildConfig(buildJdbcUrl("validated-actor"))
             environment { this.config = config }
             application { module() }
 
+            startApplication()
             val token = issueToken(config)
             val invalidReasons =
                 listOf(
@@ -684,16 +675,11 @@ class GuestStaffCallRoutesTest {
     @Test
     fun `invalid comment rejects staff call`() =
         testApplication {
-            val config =
-                MapApplicationConfig(
-                    "app.env" to appEnv,
-                    "api.session.jwtSecret" to "test-secret",
-                    "db.jdbcUrl" to "",
-                )
-
+            val config = buildConfig(buildJdbcUrl("validated-actor"))
             environment { this.config = config }
             application { module() }
 
+            startApplication()
             val token = issueToken(config)
             val request =
                 StaffCallRequest(
@@ -914,6 +900,7 @@ class GuestStaffCallRoutesTest {
 
     private fun issueToken(config: MapApplicationConfig): String {
         val service = SessionTokenService(SessionTokenConfig.from(config, appEnv))
+        seedH2TelegramActor(config, TELEGRAM_USER_ID)
         return service.issueToken(TELEGRAM_USER_ID).token
     }
 
@@ -1051,12 +1038,13 @@ class GuestStaffCallRoutesTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                MERGE INTO users (telegram_user_id)
+                MERGE INTO users (telegram_user_id, telegram_subject)
                 KEY (telegram_user_id)
-                VALUES (?)
+                VALUES (?, ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(2, userId)
                 statement.executeUpdate()
             }
         }

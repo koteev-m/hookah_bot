@@ -222,6 +222,9 @@ class TelegramProductAbuseLimiter internal constructor(
             limits.getValue(key.category)
         }
 
+    internal fun deliveryFingerprint(update: TelegramUpdate): String =
+        digestToken(kotlinx.serialization.json.Json.encodeToString(TelegramUpdate.serializer(), update))
+
     private fun digestToken(token: String): String {
         val mac = Mac.getInstance(HMAC_ALGORITHM)
         mac.init(SecretKeySpec(inviteDigestKey, HMAC_ALGORITHM))

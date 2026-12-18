@@ -51,6 +51,7 @@ class VenueVisitTabsHttpPostgresTest {
                 val guest = 1003L
                 val otherGuest = 1004L
                 ds.connection.use { c ->
+                    c.write("INSERT INTO users(telegram_user_id,telegram_subject) VALUES (?,?)", otherGuest, otherGuest)
                     c.write(
                         "INSERT INTO venue_subscriptions(venue_id,status,paid_start) " +
                             "VALUES (?, 'ACTIVE', CURRENT_TIMESTAMP)",

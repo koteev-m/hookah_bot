@@ -94,6 +94,8 @@ data class OrderQueueItem(
     val currency: String? = null,
     val promotionDiscounts: List<OrderPromotionDiscount> = emptyList(),
     val pendingShiftExtension: OrderPendingShiftExtension? = null,
+    val serviceTotalMinor: Long = 0,
+    val billCurrency: String? = null,
 )
 
 data class OrderQueueResult(
@@ -493,7 +495,25 @@ class VenueOrdersRepository(
                                  AND ob_total.rejected_reason_text IS NULL
                                  AND obi_total.is_excluded = FALSE
                                  AND COALESCE(obi_total.item_status, 'ACTIVE') = 'ACTIVE'
-                           ) AS currency
+                           ) AS currency,
+                           (SELECT SUM(sc.total_minor) FROM order_service_charges sc
+                            WHERE sc.order_id = o.id AND sc.venue_id = o.venue_id) AS service_total_minor,
+                           COALESCE(
+                               (SELECT COALESCE(
+                                   (SELECT MAX(adj.currency) FROM order_batch_item_promotion_adjustments adj
+                                    WHERE adj.order_batch_item_id = line.id),
+                                   line.currency_snapshot, menu.currency
+                               )
+                                FROM order_batches batch
+                                JOIN order_batch_items line ON line.order_batch_id = batch.id
+                                LEFT JOIN menu_items menu ON menu.id = line.menu_item_id
+                                WHERE batch.order_id = o.id
+                                ORDER BY batch.created_at, batch.id, line.id
+                                LIMIT 1),
+                               (SELECT sc.currency FROM order_service_charges sc
+                                WHERE sc.order_id = o.id AND sc.venue_id = o.venue_id
+                                ORDER BY sc.created_at, sc.id LIMIT 1)
+                           ) AS bill_currency
                     FROM orders o
                     LEFT JOIN venue_tables vt ON vt.id = o.table_id AND vt.venue_id = o.venue_id
                     JOIN order_batches ob
@@ -591,6 +611,8 @@ class VenueOrdersRepository(
                                     if (rs.wasNull()) null else value
                                 },
                             currency = rs.getString("currency"),
+                            serviceTotalMinor = rs.getLong("service_total_minor"),
+                            billCurrency = rs.getString("bill_currency"),
                         ),
                     )
                 }

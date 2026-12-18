@@ -18,6 +18,7 @@ import com.hookah.platform.backend.module
 import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.telegram.TelegramDownloadedFile
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
@@ -791,12 +792,13 @@ class VenueGuestPreviewRoutesTest {
     ) {
         connection.prepareStatement(
             """
-            MERGE INTO users (telegram_user_id, username, first_name, last_name)
+            MERGE INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
             KEY (telegram_user_id)
-            VALUES (?, ?, 'Test', 'User')
+            VALUES (?, ?, 'Test', 'User', ?)
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, userId)
+            statement.setLong(3, userId)
             statement.setString(2, "user$userId")
             statement.executeUpdate()
         }
@@ -1107,7 +1109,10 @@ class VenueGuestPreviewRoutesTest {
     private fun issueToken(
         config: MapApplicationConfig,
         userId: Long,
-    ): String = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(userId).token
+    ): String {
+        seedH2TelegramActor(config, userId)
+        return SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(userId).token
+    }
 
     private suspend fun HttpClient.getAuthenticated(
         path: String,

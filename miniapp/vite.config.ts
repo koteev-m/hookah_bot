@@ -45,6 +45,7 @@ export default defineConfig({
     host: '0.0.0.0'
   },
   build: {
-    outDir: 'dist'
+    outDir: 'dist',
+    rollupOptions: { input: ['index.html', 'web.html'] }
   }
 })

@@ -7,6 +7,7 @@ import com.hookah.platform.backend.api.ConfigException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.identity.UserId
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseProtection
 import com.hookah.platform.backend.miniapp.security.enforceMiniAppRateLimit
 import com.hookah.platform.backend.miniapp.security.throwMiniAppRateLimited
@@ -19,6 +20,7 @@ import com.hookah.platform.backend.miniapp.venue.resolveVenueRole
 import com.hookah.platform.backend.telegram.TelegramApiClient
 import com.hookah.platform.backend.telegram.TelegramCallResult
 import com.hookah.platform.backend.telegram.buildTelegramStartUrl
+import com.hookah.platform.backend.telegram.db.UserRepository
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.lowagie.text.Document
 import com.lowagie.text.Element
@@ -71,6 +73,7 @@ private data class QrManifestEntry(
 )
 
 internal fun Route.venueTableRoutes(
+    users: UserRepository,
     venueAccessRepository: VenueAccessRepository,
     venueTableRepository: VenueTableRepository,
     auditLogRepository: AuditLogRepository,
@@ -289,9 +292,9 @@ internal fun Route.venueTableRoutes(
                 telegramApiClient ?: throw InvalidInputException(
                     "Бот временно недоступен. Попробуйте позже или скачайте файл.",
                 )
-            // JWT subject is the server-verified Telegram user id, never a client-supplied recipient.
-            val chat = api.getChat(userId)
-            if (chat == null || chat.id != userId || chat.type != "private") {
+            val recipient = users.telegramIdentity(UserId(userId))?.privateChat() ?: throw ForbiddenException()
+            val chat = api.getChat(recipient.value)
+            if (chat == null || chat.id != recipient.value || chat.type != "private") {
                 throw InvalidInputException(
                     "Личный чат с ботом недоступен. Откройте бота, нажмите Старт и разблокируйте его, затем повторите.",
                 )
@@ -306,7 +309,8 @@ internal fun Route.venueTableRoutes(
             ) {
                 throw ForbiddenException()
             }
-            when (val sent = api.sendDocumentBytes(userId, file.bytes, file.filename, file.contentType)) {
+            if (users.telegramIdentity(UserId(userId))?.privateChat() != recipient) throw ForbiddenException()
+            when (val sent = api.sendDocumentBytes(recipient.value, file.bytes, file.filename, file.contentType)) {
                 is TelegramCallResult.Success -> Unit
                 is TelegramCallResult.Failure -> {
                     if (sent.errorCode == null || sent.errorCode >= 500) throw qrDeliveryUnconfirmed()

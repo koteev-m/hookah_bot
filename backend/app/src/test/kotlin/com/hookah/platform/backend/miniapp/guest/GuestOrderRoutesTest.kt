@@ -59,6 +59,7 @@ import com.hookah.platform.backend.telegram.db.VenuePromotionRuleRepository
 import com.hookah.platform.backend.telegram.db.VenueRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
@@ -6976,13 +6977,7 @@ class GuestOrderRoutesTest {
     fun `invalid table token rejects add-batch without resolver`() =
         testApplication {
             var resolveCalls = 0
-            val config =
-                MapApplicationConfig(
-                    "app.env" to appEnv,
-                    "api.session.jwtSecret" to "test-secret",
-                    "db.jdbcUrl" to "",
-                )
-
+            val config = buildConfig(buildJdbcUrl("validated-actor"))
             environment { this.config = config }
             application {
                 moduleWithOverrides(
@@ -6995,6 +6990,7 @@ class GuestOrderRoutesTest {
                 )
             }
 
+            startApplication()
             val token = issueToken(config)
             val request =
                 AddBatchRequest(
@@ -7137,6 +7133,7 @@ class GuestOrderRoutesTest {
         userId: Long = TELEGRAM_USER_ID,
     ): String {
         val service = SessionTokenService(SessionTokenConfig.from(config, appEnv))
+        seedH2TelegramActor(config, userId)
         return service.issueToken(userId).token
     }
 
@@ -7518,11 +7515,12 @@ class GuestOrderRoutesTest {
         }
         connection.prepareStatement(
             """
-            INSERT INTO users (telegram_user_id)
-            VALUES (?)
+            INSERT INTO users (telegram_user_id, telegram_subject)
+            VALUES (?, ?)
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, userId)
+            statement.setLong(2, userId)
             statement.executeUpdate()
         }
     }

@@ -74,7 +74,7 @@ class VenueBookingQueueTest {
 
             val venue = write("INSERT INTO venues(name,status) VALUES ('Queue fixture','PUBLISHED')")
             val foreign = write("INSERT INTO venues(name,status) VALUES ('Foreign','PUBLISHED')")
-            write("INSERT INTO users(telegram_user_id) VALUES (7),(8),(9),(10),(11)")
+            write("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7),(8,8),(9,9),(10,10),(11,11)")
             write("INSERT INTO venue_settings(venue_id,timezone) VALUES ($venue,'America/New_York')")
             write(
                 "INSERT INTO venue_members(venue_id,user_id,role) VALUES " +

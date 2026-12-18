@@ -56,7 +56,7 @@ class VenueStatsUiContractTest {
             DriverManager.getConnection(url, "sa", "").use { c ->
                 c.createStatement().use { s ->
                     s.executeUpdate("INSERT INTO venues(name,status) VALUES ('Money fixture','PUBLISHED')")
-                    s.executeUpdate("INSERT INTO users(telegram_user_id) VALUES (7)")
+                    s.executeUpdate("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7)")
                     s.executeUpdate("INSERT INTO venue_members(venue_id,user_id,role) VALUES (1,7,'OWNER')")
                     s.executeUpdate("INSERT INTO venue_settings(venue_id,timezone) VALUES (1,'Europe/Berlin')")
                 }
@@ -129,7 +129,7 @@ class VenueStatsUiContractTest {
                     }
                 }
             val venue = sql("INSERT INTO venues(name,status) VALUES ('Микс','PUBLISHED')")
-            sql("INSERT INTO users(telegram_user_id) VALUES (7),(8),(9),(10),(99)")
+            sql("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7),(8,8),(9,9),(10,10),(99,99)")
             sql("INSERT INTO venue_settings(venue_id,timezone) VALUES ($venue,'Europe/Berlin')")
             sql(
                 "INSERT INTO venue_members(venue_id,user_id,role) " +

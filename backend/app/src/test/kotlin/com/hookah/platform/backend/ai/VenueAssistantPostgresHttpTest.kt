@@ -36,7 +36,7 @@ class VenueAssistantPostgresHttpTest {
             PostgresTestEnv.createDataSource(db).use { ds ->
                 ds.connection.use { c ->
                     c.createStatement().use {
-                        it.executeUpdate("INSERT INTO users(telegram_user_id) VALUES (7)")
+                        it.executeUpdate("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7)")
                         it.executeUpdate(
                             "INSERT INTO venues(id,name,status) OVERRIDING SYSTEM VALUE " +
                                 "VALUES (101,'Fixture','PUBLISHED')",
@@ -97,7 +97,7 @@ class VenueAssistantPostgresHttpTest {
                     "INSERT INTO venues(id,name,status) OVERRIDING SYSTEM VALUE VALUES " +
                         "(101,'private name','PUBLISHED'),(102,'Other','PUBLISHED')",
                 )
-                sql("INSERT INTO users(telegram_user_id) VALUES (7),(8),(9),(10),(99)")
+                sql("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7),(8,8),(9,9),(10,10),(99,99)")
                 sql(
                     "INSERT INTO venue_members(venue_id,user_id,role) VALUES " +
                         "(101,7,'OWNER'),(101,8,'MANAGER'),(101,9,'STAFF')",

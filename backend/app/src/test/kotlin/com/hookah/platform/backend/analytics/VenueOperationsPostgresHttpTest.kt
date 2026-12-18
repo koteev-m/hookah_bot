@@ -59,7 +59,7 @@ class VenueOperationsPostgresHttpTest {
                 }
             }
         val venue = insert("INSERT INTO venues(name,status) VALUES ('Operations fixture','PUBLISHED')")
-        exec("INSERT INTO users(telegram_user_id) VALUES (7)")
+        exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7)")
         exec("INSERT INTO venue_members(venue_id,user_id,role) VALUES ($venue,7,'OWNER')")
         exec("INSERT INTO venue_settings(venue_id,timezone) VALUES ($venue,'UTC')")
         val table = insert("INSERT INTO venue_tables(venue_id,table_number) VALUES ($venue,1)")
@@ -188,7 +188,7 @@ class VenueOperationsPostgresHttpTest {
                 ),
             )
         }
-        exec("INSERT INTO users(telegram_user_id) VALUES (8)")
+        exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (8,8)")
         val support = SupportThreadRepository(ds)
         val seatedBooking =
             insert(

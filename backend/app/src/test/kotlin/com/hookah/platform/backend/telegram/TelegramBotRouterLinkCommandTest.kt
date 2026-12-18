@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.telegram
 
+import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.miniapp.guest.db.GuestMenuRepository
@@ -36,12 +37,14 @@ import org.junit.jupiter.api.Test
 import java.sql.Connection
 import java.time.Duration
 import java.time.Instant
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class TelegramBotRouterLinkCommandTest {
     private val apiClient: TelegramApiClient = mockk(relaxed = true)
     private val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
     private val idempotencyRepository: IdempotencyRepository = mockk()
-    private val userRepository: UserRepository = mockk(relaxed = true)
+    private val userRepository: UserRepository = telegramUsers()
     private val tableTokenRepository: TableTokenRepository = mockk()
     private val chatContextRepository: ChatContextRepository = mockk()
     private val dialogStateRepository: DialogStateRepository = mockk(relaxed = true)
@@ -64,9 +67,11 @@ class TelegramBotRouterLinkCommandTest {
         trafficPolicy: TelegramTrafficPolicy = TelegramTrafficPolicy.unrestricted(),
         maintenancePolicy: StagingMaintenancePolicy = StagingMaintenancePolicy.off(),
         requireStaffChatAdmin: Boolean = false,
+        limiter: TelegramProductAbuseLimiter = TelegramProductAbuseLimiter(),
     ): TelegramBotRouter =
         TelegramBotRouter(
             trafficPolicy = trafficPolicy,
+            productAbuseLimiter = limiter,
             maintenancePolicy = maintenancePolicy,
             config =
                 TelegramBotConfig(
@@ -109,8 +114,52 @@ class TelegramBotRouterLinkCommandTest {
 
     @BeforeEach
     fun setup() {
-        coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returns true
+        coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
     }
+
+    @Test
+    fun `polling retains the failed link until database recovery without bypassing the rate limit`(): Unit =
+        runBlocking {
+            val policy = TelegramTrafficPolicy.product()
+            val limiter = TelegramProductAbuseLimiter(nowMillis = { 1L })
+            val router = createRouter(trafficPolicy = policy, limiter = limiter)
+            val update =
+                TelegramUpdate(
+                    updateId = 520L,
+                    message = Message(1L, chat = Chat(-700L, "group"), fromUser = User(200L), text = "/link ABCD234"),
+                )
+            val changed = update.copy(message = requireNotNull(update.message).copy(text = "/link GHJK234"))
+            kotlin.test.assertNotEquals(limiter.deliveryFingerprint(update), limiter.deliveryFingerprint(changed))
+            var attempts = 0
+            coEvery { idempotencyRepository.tryAcquire(520L, -700L, 1L, any()) } coAnswers {
+                if (++attempts <= 6) throw DatabaseUnavailableException()
+                false // The retry finds the update already committed.
+            }
+            val poller =
+                TelegramLongPollingWorker(
+                    getUpdates = { _, _ -> emptyList() },
+                    getWebhookUrl = { "" },
+                    processUpdate = router::process,
+                    trafficPolicy = policy,
+                    timeoutSeconds = 1,
+                    errorDelayMillis = 1,
+                    scope = this,
+                )
+            repeat(6) {
+                poller.processBatch(listOf(update))
+                assertNull(poller.currentOffset())
+            }
+            assertEquals(6, attempts)
+            poller.processBatch(listOf(update))
+            assertEquals(7, attempts)
+            assertEquals(521L, poller.currentOffset())
+            repeat(5) { index ->
+                val other = update.copy(updateId = 521L + index)
+                assertEquals(TelegramProductAbuseLimiter.Decision.Allowed, limiter.evaluate(other))
+            }
+            val denied = limiter.evaluate(update.copy(updateId = 526))
+            kotlin.test.assertIs<TelegramProductAbuseLimiter.Decision.Denied>(denied)
+        }
 
     @Test
     fun `link command requires group chat`() =
@@ -448,7 +497,7 @@ class TelegramBotRouterLinkCommandTest {
             coVerify(exactly = 1) {
                 outboxEnqueuer.enqueueVenueSendMessage(10L, -700L, any(), any())
             }
-            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(210L, -701L, 219L) }
+            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(210L, -701L, 219L, any()) }
         }
 
     @Test
@@ -469,7 +518,7 @@ class TelegramBotRouterLinkCommandTest {
                 ),
             )
 
-            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(110L, -701L, 119L) }
+            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(110L, -701L, 119L, any()) }
             coVerify(exactly = 0) { userRepository.upsert(any()) }
             coVerify(exactly = 0) { outboxEnqueuer.enqueueSendMessage(any(), any(), any()) }
         }
@@ -506,7 +555,7 @@ class TelegramBotRouterLinkCommandTest {
                 )
             }
 
-            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(any(), any(), any()) }
+            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(any(), any(), any(), any()) }
             coVerify(exactly = 0) { apiClient.getChatMember(any(), any()) }
             coVerify(exactly = 0) {
                 staffChatLinkCodeRepository.linkAndBindWithCode(any(), any(), any(), any(), any(), any())
