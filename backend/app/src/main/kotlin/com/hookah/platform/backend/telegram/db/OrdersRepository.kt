@@ -26,6 +26,7 @@ import com.hookah.platform.backend.api.VisitVersionRequiredException
 import com.hookah.platform.backend.miniapp.guest.db.GUEST_TAB_VISIBILITY
 import com.hookah.platform.backend.miniapp.guest.db.SplitBillTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionRepository
+import com.hookah.platform.backend.miniapp.guest.db.guestAuthorLabelSql
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
@@ -133,6 +134,7 @@ data class OrderBatchDetails(
     val comment: String?,
     val items: List<OrderBatchItemDetails>,
     val status: String = "NEW",
+    val authorLabel: String? = null,
 )
 
 data class ActiveOrderDetails(
@@ -452,6 +454,7 @@ private data class ActiveOrderBatchHeader(
     val batchId: Long,
     val status: String,
     val comment: String?,
+    val authorLabel: String? = null,
 )
 
 private data class OrderDisplay(
@@ -795,15 +798,26 @@ class OrdersRepository(
         val batches =
             connection.prepareStatement(
                 """
-                SELECT id, status, guest_comment
-                FROM order_batches
-                WHERE order_id = ?
-                  AND tab_id = ?
-                  AND status <> 'REJECTED'
-                  AND status <> 'CLOSED'
-                  AND rejected_reason_code IS NULL
-                  AND rejected_reason_text IS NULL
-                ORDER BY id
+                SELECT ob.id, ob.status, ob.guest_comment,
+                  CASE WHEN t.type = 'SHARED' THEN
+                    CASE WHEN ob.source='STAFF' THEN 'Сотрудник'
+                         ELSE ${guestAuthorLabelSql(
+                    "COALESCE(ob.author_user_id, (SELECT g.user_id FROM guest_batch_idempotency g " +
+                        "WHERE g.batch_id=ob.id AND g.order_id=ob.order_id AND g.table_session_id=t.table_session_id " +
+                        "ORDER BY g.id DESC LIMIT 1))",
+                    "t.venue_id",
+                    "t.table_session_id",
+                )}
+                    END
+                  ELSE NULL END AS author_label
+                FROM order_batches ob JOIN tab t ON t.id=ob.tab_id
+                WHERE ob.order_id = ?
+                  AND ob.tab_id = ?
+                  AND ob.status <> 'REJECTED'
+                  AND ob.status <> 'CLOSED'
+                  AND ob.rejected_reason_code IS NULL
+                  AND ob.rejected_reason_text IS NULL
+                ORDER BY ob.id
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, order.orderId)
@@ -816,6 +830,7 @@ class OrdersRepository(
                                     batchId = rs.getLong("id"),
                                     status = rs.getString("status"),
                                     comment = rs.getString("guest_comment"),
+                                    authorLabel = rs.getString("author_label"),
                                 ),
                             )
                         }
@@ -844,6 +859,7 @@ class OrdersRepository(
                         batchId = batch.batchId,
                         status = batch.status,
                         comment = batch.comment,
+                        authorLabel = batch.authorLabel,
                         items = itemsByBatch[batch.batchId].orEmpty(),
                     )
                 },

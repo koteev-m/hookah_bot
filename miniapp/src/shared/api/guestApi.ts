@@ -33,6 +33,7 @@ import type {
   GuestTabSharePreview,
   GuestTabShareRequest,
   GuestTabInviteTarget,
+  TransferScope, TransferContext, TransferPreview, TransferStart, TransferView, TransferJoined, TransferDecision,
   GuestTabsResponse,
   GuestVisitDetailResponse,
   GuestVisitListResponse,
@@ -925,6 +926,20 @@ export async function guestSharePersonalTab(
     deps
   )
 }
+
+function transferCommand<Request, Response>(action: string) {
+  return (backendUrl: string, payload: Request, deps: RequestDependencies, signal: AbortSignal) =>
+    requestApi<Response>(
+      backendUrl, '/api/guest/tabs/' + action,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal },
+      deps
+    )
+}
+
+export const guestTransferPreview = transferCommand<TransferContext, TransferPreview>('transfer-preview')
+export const guestJoinTransfer = transferCommand<TransferStart, TransferJoined>('join-transfer')
+export const guestTransferRequests = transferCommand<TransferScope, { requests: TransferView[] }>('transfer-requests')
+export const guestTransferDecision = transferCommand<TransferDecision, TransferView>('transfer-decision')
 
 export async function guestInspectTabInvite(
   backendUrl: string,

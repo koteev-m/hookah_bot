@@ -12,6 +12,11 @@ import com.hookah.platform.backend.miniapp.guest.api.GuestTabDto
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabInviteTarget
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabResponse
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabShareRequest
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferContext
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferDecision
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferList
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferScope
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferStart
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabsResponse
 import com.hookah.platform.backend.miniapp.guest.api.JoinTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.CreateInviteResult
@@ -21,8 +26,12 @@ import com.hookah.platform.backend.miniapp.guest.db.GuestVenueRepository
 import com.hookah.platform.backend.miniapp.guest.db.SplitBillTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionContext
 import com.hookah.platform.backend.miniapp.guest.db.createSplitBillTab
+import com.hookah.platform.backend.miniapp.guest.db.decideTransfer
+import com.hookah.platform.backend.miniapp.guest.db.listTransfers
 import com.hookah.platform.backend.miniapp.guest.db.previewTabShare
+import com.hookah.platform.backend.miniapp.guest.db.previewTransfer
 import com.hookah.platform.backend.miniapp.guest.db.sharePersonalTab
+import com.hookah.platform.backend.miniapp.guest.db.startTransfer
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import io.ktor.server.application.call
@@ -75,7 +84,7 @@ fun Route.guestTabsRoutes(
             } else {
                 guestTabsRepository.listTabsForUser(session.venueId, session.id, userId)
             }
-        call.respond(GuestTabsResponse(tabs = tabs.map { it.toDto() }))
+        call.respond(GuestTabsResponse(tabs = tabs.map { it.toDto(userId) }))
     }
 
     suspend fun <T> mutate(
@@ -116,7 +125,7 @@ fun Route.guestTabsRoutes(
             mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
                 guestTabsRepository.ordinaryPersonalTab(connection, session, userId)
             }
-        call.respond(GuestTabResponse(tab.toDto()))
+        call.respond(GuestTabResponse(tab.toDto(userId)))
     }
     post("/tabs/shared") {
         val request = call.receive<CreateSharedTabRequest>()
@@ -138,7 +147,7 @@ fun Route.guestTabsRoutes(
                     )
                 }
             }
-        call.respond(GuestTabResponse(tab.toDto()))
+        call.respond(GuestTabResponse(tab.toDto(userId)))
     }
     post("/tabs/share-preview") {
         val request = call.receive<GuestTabShareRequest>()
@@ -161,7 +170,55 @@ fun Route.guestTabsRoutes(
             ) { c, session ->
                 c.sharePersonalTab(session, actor, request)
             }
-        call.respond(GuestTabResponse(tab.toDto()))
+        call.respond(GuestTabResponse(tab.toDto(actor)))
+    }
+    post("/tabs/transfer-preview") {
+        val request = call.receive<GuestTabTransferContext>()
+        val actor = call.requireUserId()
+        call.respond(
+            mutate(request.tableSessionId, request.expectedVisitGeneration, actor, readOnly = true) { c, session ->
+                guestTabsRepository.previewTransfer(c, session, actor, request, platformOwnerUserId)
+            },
+        )
+    }
+    post("/tabs/join-transfer") {
+        val request = call.receive<GuestTabTransferStart>()
+        val actor = call.requireUserId()
+        call.respond(
+            mutate(
+                request.context.tableSessionId,
+                request.context.expectedVisitGeneration,
+                actor,
+                preparePersonal = false,
+            ) { c, session ->
+                guestTabsRepository.startTransfer(c, session, actor, request, platformOwnerUserId)
+            },
+        )
+    }
+    post("/tabs/transfer-requests") {
+        val request = call.receive<GuestTabTransferScope>()
+        val actor = call.requireUserId()
+        call.respond(
+            GuestTabTransferList(
+                mutate(request.tableSessionId, request.expectedVisitGeneration, actor, readOnly = true) { c, session ->
+                    c.listTransfers(session, actor, platformOwnerUserId)
+                },
+            ),
+        )
+    }
+    post("/tabs/transfer-decision") {
+        val request = call.receive<GuestTabTransferDecision>()
+        val actor = call.requireUserId()
+        call.respond(
+            mutate(
+                request.context.tableSessionId,
+                request.context.expectedVisitGeneration,
+                actor,
+                preparePersonal = false,
+            ) { c, session ->
+                c.decideTransfer(session, actor, request, platformOwnerUserId)
+            },
+        )
     }
     post("/tabs/{tabId}/invite") {
         val request = call.receive<CreateTabInviteRequest>()
@@ -231,7 +288,7 @@ fun Route.guestTabsRoutes(
                 )
                     ?: throw NotFoundException("Invite is invalid or expired")
             }
-        call.respond(GuestTabResponse(tab.toDto()))
+        call.respond(GuestTabResponse(tab.toDto(userId)))
     }
 }
 
@@ -260,12 +317,12 @@ private fun normalizeInviteTtl(rawTtlSeconds: Long?): Duration {
 private fun generateInviteCode(): String =
     inviteCodeRandom.nextInt(INVITE_CODE_RANGE_EXCLUSIVE).toString().padStart(INVITE_CODE_LENGTH, '0')
 
-private fun com.hookah.platform.backend.miniapp.guest.db.GuestTabModel.toDto(): GuestTabDto =
+private fun com.hookah.platform.backend.miniapp.guest.db.GuestTabModel.toDto(actor: Long): GuestTabDto =
     GuestTabDto(
         id = id,
         tableSessionId = tableSessionId,
         type = type,
-        ownerUserId = ownerUserId,
+        ownerUserId = ownerUserId?.takeIf { it == actor },
         status = status,
         label = label,
         canAddItems = canAddItems,

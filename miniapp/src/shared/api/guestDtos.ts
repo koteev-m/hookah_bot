@@ -249,6 +249,7 @@ export type ActiveOrderServiceChargeDto = {
 }
 
 export type OrderBatchDto = {
+  authorLabel?: string | null
   batchId: number
   status: string
   comment: string | null
@@ -354,7 +355,7 @@ export type GuestTabShareConfirmation = GuestTabShareRequest & {
   expectedVersion: string
 }
 
-type GuestTabShareLine = {
+export type GuestTabShareLine = {
   name: string
   qty: number
   payableMinor: number
@@ -394,6 +395,46 @@ export type CreateTabInviteResponse = {
 }
 
 export type GuestTabInviteTarget = { inviteId: string; tabId: number }
+
+export type TransferScope = { tableSessionId: number; expectedVisitGeneration: string }
+export type TransferContext = TransferScope & { sharedTabId: number; inviteId?: string; token?: string }
+
+export type TransferPreview = {
+  sharedTabId: number
+  canJoin: boolean
+  reason?: string | null
+} & (
+  | { status: 'EMPTY' | 'BLOCKED' }
+  | { status: 'AVAILABLE'; personalTabId: number; orderId: number; items: GuestTabShareLine[]
+      totalMinor: number; sourceVersion: string }
+)
+
+export type TransferStart = {
+  context: TransferContext
+  personalTabId: number
+  orderId: number
+  sourceVersion: string
+  requestId: string
+  consent: true
+}
+
+export type TransferView = {
+  id: number
+  role: 'REQUESTER' | 'ORGANIZER'
+  sharedTabId: number
+  expiresAtEpochSeconds: number
+  requesterLabel?: string | null
+} & (
+  | { status: 'PENDING'; personalItems: GuestTabShareLine[]; personalTotalMinor: number
+      sharedTotalMinor?: number | null; combinedTotalMinor?: number | null; expectedVersion?: string | null }
+  | { status: 'APPLIED' | 'DECLINED' | 'WITHDRAWN' | 'EXPIRED' | 'STALE' | 'BLOCKED' }
+)
+
+export type TransferJoined = { sharedTabId: number; joined: boolean; transfer: TransferView }
+export type TransferDecision = { context: TransferScope; id: number } & (
+  | { action: 'APPROVE'; expectedVersion: string }
+  | { action: 'DECLINE' | 'WITHDRAW' }
+)
 
 export type JoinTabRequest = {
   inviteId: string

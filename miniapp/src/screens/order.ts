@@ -1,3 +1,5 @@
+import { createGuestTransfers } from './guestBillRequests'
+import { guestAuthor } from './guestBillTransfer'
 import { createTabJoin, joinedTabMessage } from './guestTabJoin'
 import { renderTabSharing, requestTabShare } from './cartTabSharing'
 import { getCartSnapshot, setCartGiftDecision } from '../shared/state/cartStore'
@@ -307,7 +309,7 @@ function renderItemPriceMeta(item: OrderBatchDto['items'][number]) {
   return parts.join(' · ')
 }
 
-function renderBatches(container: HTMLElement, batches: OrderBatchDto[]) {
+function renderBatches(container: HTMLElement, batches: OrderBatchDto[], shared: boolean) {
   container.replaceChildren()
   if (batches.length === 0) {
     container.appendChild(el('p', { className: 'order-empty', text: 'Пока нет добавленных заявок.' }))
@@ -318,7 +320,8 @@ function renderBatches(container: HTMLElement, batches: OrderBatchDto[]) {
     const card = el('div', { className: 'order-batch' })
     const header = el('div', { className: 'order-batch-header' })
     const batchTitle = el('strong', { text: index === 0 ? 'Состав заказа' : `Дозаказ ${index}` })
-    const batchScope = index === 0 ? 'Текущий счёт' : 'Добавлено к счёту'
+    const author = shared && guestAuthor(batch.authorLabel)
+    const batchScope = author || (index === 0 ? 'Текущий счёт' : 'Добавлено к счёту')
     const batchMeta = el('span', { text: `${batchScope} · ${orderStatusLabel(batch.status)}` })
     append(header, batchTitle, batchMeta)
     if (batch.comment) {
@@ -411,6 +414,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   let tableSnapshot = getTableContext()
   let orderAbort: AbortController | null = null
   let billAbort: AbortController | null = null
+  let requestedOrderId: number | undefined
   let pollTimer: number | null = null
   let inFlight = false
   let billRequestInFlight = false
@@ -463,8 +467,10 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     refs.error.hidden = false
   }
 
+  let suspendedVisit: typeof tableSnapshot | undefined
   const getTableScope = () => {
     if (
+      suspendedVisit === tableSnapshot ||
       tableSnapshot.status !== 'resolved' ||
       !tableSnapshot.tableToken ||
       !tableSnapshot.tableSessionId ||
@@ -480,21 +486,33 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     }
   }
 
-  const join = createTabJoin(backendUrl, isDebug, async id => {
-    // Only switch the order view. Checkout has its own explicit destination.
+  // Keep only the one-shot choice on this screen while retrying a transient
+  // order read. Any scope change, explicit selection or denial drops it.
+  let finishJoin: ((tab: GuestTabDto) => void) | null = null
+  const join = createTabJoin(backendUrl, isDebug, () => readable, async (id, maySelect, announce) => {
     clearOrder()
     viewTabId = id
-    await loadOrder()
-    const tab = currentTab()
-    if (!disposed && actor === getTelegramContext().telegramUserId && getTableScope() &&
-        tab?.id === id && tab.type === 'SHARED' && !lastError && lastSuccessfulRefreshAt) {
-      setMessage(destination.hidden ? joinedTabMessage(tab, readable)
+    let confirmed = false
+    finishJoin = tab => {
+      if (tab.id !== id || tab.type !== 'SHARED' || !getTableScope()) return
+      confirmed = true
+      if (maySelect(readable)) {
+        setSelectedGuestTabId(tab.tableSessionId, id)
+        setCartGiftDecision(null)
+      }
+      updateHint()
+      if (announce) setMessage(destination.hidden ? joinedTabMessage(tab, readable)
         : `Вы вступили в «${formatGuestTabLabel(tab, readable)}».`, 'success')
-      return true
     }
-    return false
+    await loadOrder()
+    return confirmed || finishJoin !== null
   })
   refs.sharing.after(join.root)
+  const transfers = createGuestTransfers(backendUrl, isDebug, () => readable, () => viewTabId, () => {
+    cancelRead()
+    void loadOrder()
+  }, join.member)
+  refs.content.before(transfers.root)
 
   const updateHint = () => {
     // While verifying a rejected action the header is hidden and the empty state carries the reason.
@@ -519,7 +537,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const target = tableScope && chooseGuestTab(readable, tableScope.tableSessionId, 'checkout')
     destination.hidden = !tableScope || refs.addButton.disabled || !currentOrder || currentOrder.tabId !== viewTabId ||
       isClosedOrderStatus(currentOrder.status) || actor !== getTelegramContext().telegramUserId ||
-      (currentTab()?.type === 'PERSONAL' && target?.id === viewTabId)
+      (target?.id === viewTabId && (currentTab()?.type === 'PERSONAL' || readable.length === 1))
     if (!destination.hidden) {
       destination.textContent = target ? `Для новых позиций — ${formatGuestTabLabel(target, readable)}`
         : 'Перед отправкой выберите счёт в корзине.'
@@ -603,7 +621,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     if (billChoiceVisible && !isClosedOrderStatus(currentOrder.status)) {
       renderBillRequestChooser(refs.billChoiceSlot, billRequestInFlight, (method) => void requestBill(method))
     }
-    renderBatches(refs.content, currentOrder.batches ?? [])
+    renderBatches(refs.content, currentOrder.batches ?? [], currentAccountType === 'SHARED')
     if (isClosedOrderStatus(currentOrder.status)) {
       refs.content.appendChild(
         el('p', {
@@ -699,6 +717,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     billAbort?.abort()
     const controller = new AbortController()
     billAbort = controller
+    requestedOrderId = order.orderId
     billRequestInFlight = true
     setMessage(null)
     hideError()
@@ -741,6 +760,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
 
   const syncPicker = (tabs: GuestTabDto[], selected: GuestTabDto | null) => {
     readable = tabs
+    if (tabs.length) join.checkAccess()
     const labels = tabs.map(tab => [String(tab.id), formatGuestTabLabel(tab, tabs)])
     const signature = JSON.stringify([labels, !selected])
     if (signature !== pickerSignature) {
@@ -763,15 +783,19 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     inFlight = false
   }
 
-  const clearOrder = () => {
+  const clearOrder = (keepJoin = false, keepBillResponse = false) => {
+    transfers.reset()
+    if (!keepJoin) finishJoin = null
     // A late 200 must not restore the bill after its payment request was denied.
     cancelRead()
     accountAction?.abort()
     accountAction = null
     sharePreview = null
-    billAbort?.abort()
-    billAbort = null
-    billRequestInFlight = false
+    if (!keepBillResponse) {
+      billAbort?.abort()
+      billAbort = null
+      billRequestInFlight = false
+    }
     currentOrder = null
     currentAccountLabel = null
     currentAccountType = null
@@ -805,9 +829,9 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       inFlight = false
       orderAbort = null
     }
-    const failed = (error: ApiErrorInfo) => {
+    const failed = (error: ApiErrorInfo, keepJoin = false) => {
       finish()
-      clearOrder()
+      clearOrder(keepJoin)
       syncPicker([], null)
       lastError = error
       renderState()
@@ -836,7 +860,11 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       backendUrl, tableScope.tableToken, tableScope.tableSessionId, selectedTab.id, deps(), controller.signal
     )
     if (stale()) return
-    if (!result.ok) return failed(result.error)
+    if (!result.ok) {
+      const { status } = result.error
+      const temporary = !status || status >= 500 || status === 408
+      return failed(result.error, temporary && selectedTab.canAddItems !== false)
+    }
     finish()
 
     const activeOrder = result.data.order
@@ -849,6 +877,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       return
     }
 
+    void transfers.reload()
     const label = formatGuestTabLabel(selectedTab, tabs)
     lastSuccessfulRefreshAt = new Date()
     lastError = null
@@ -857,7 +886,8 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       updateHint()
       return
     }
-    if (currentOrder?.orderId !== activeOrder?.orderId || !activeOrder || isClosedOrderStatus(activeOrder.status)) {
+    const priorOrderId = billRequestInFlight ? requestedOrderId : currentOrder?.orderId
+    if (priorOrderId !== activeOrder?.orderId || !activeOrder || isClosedOrderStatus(activeOrder.status)) {
       billAbort?.abort()
       billAbort = null
       billRequestInFlight = false
@@ -874,6 +904,9 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       emptyStateReason = hadLoadedOrder ? 'closed' : 'none'
     }
     renderState()
+    const complete = finishJoin
+    finishJoin = null
+    complete?.(selectedTab)
   }
 
   const startPolling = () => {
@@ -922,13 +955,21 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       renderState()
     }
     if (next && changed) {
+      transfers.reset()
       // A read started before returning to the app may predate a membership change.
       cancelRead()
       void loadOrder()
     }
   }
 
-  const disposables: Array<() => void> = []
+  const disposables: Array<() => void> = [transfers.protect(() => {
+    join.reset()
+    suspendedVisit = tableSnapshot
+    // Conceal the order but keep an outstanding bill denial authoritative.
+    clearOrder(false, true)
+    syncPicker([], null)
+    renderState()
+  })]
   disposables.push(
     on(select, 'change', () => {
       if (!select.value || billRequestInFlight) return
@@ -959,6 +1000,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
 
   return () => {
     disposed = true
+    transfers.reset()
     join.reset()
     accountAction?.abort()
     orderAbort?.abort()

@@ -105,3 +105,75 @@ data class GuestTabSharePreview(
     val totalMinor: Long,
     val version: String,
 )
+
+/** When inviteId/token are absent, an existing membership is required. */
+@Serializable
+data class GuestTabTransferContext(
+    val tableSessionId: Long = 0,
+    val expectedVisitGeneration: String? = null,
+    val sharedTabId: Long,
+    val inviteId: String? = null,
+    val token: String? = null,
+)
+
+@Serializable
+data class GuestTabTransferPreview(
+    val sharedTabId: Long,
+    val canJoin: Boolean,
+    val status: String,
+    val reason: String? = null,
+    val personalTabId: Long? = null,
+    val orderId: Long? = null,
+    val items: List<GuestTabShareLine> = emptyList(),
+    val totalMinor: Long = 0,
+    val sourceVersion: String? = null,
+)
+
+@Serializable
+data class GuestTabTransferStart(
+    val context: GuestTabTransferContext,
+    val personalTabId: Long,
+    val orderId: Long,
+    val sourceVersion: String,
+    val requestId: String,
+    val consent: Boolean = false,
+)
+
+@Serializable
+data class GuestTabTransferScope(
+    val tableSessionId: Long = 0,
+    val expectedVisitGeneration: String? = null,
+)
+
+@Serializable
+data class GuestTabTransferDecision(
+    val context: GuestTabTransferScope,
+    val id: Long,
+    val action: String,
+    val expectedVersion: String? = null,
+)
+
+@Serializable
+data class GuestTabTransferView(
+    val id: Long,
+    val status: String,
+    val role: String,
+    val sharedTabId: Long,
+    val expiresAtEpochSeconds: Long,
+    val personalItems: List<GuestTabShareLine> = emptyList(),
+    val personalTotalMinor: Long? = null,
+    val sharedTotalMinor: Long? = null,
+    val combinedTotalMinor: Long? = null,
+    val expectedVersion: String? = null,
+    val requesterLabel: String? = null,
+)
+
+@Serializable
+data class GuestTabTransferJoined(
+    val sharedTabId: Long,
+    val joined: Boolean,
+    val transfer: GuestTabTransferView,
+)
+
+@Serializable
+data class GuestTabTransferList(val requests: List<GuestTabTransferView>)

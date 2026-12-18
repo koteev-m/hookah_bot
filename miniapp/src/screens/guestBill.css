@@ -44,14 +44,15 @@
 .guest-shell .order-screen { gap: .5rem; }
 .guest-shell .order-screen .order-summary {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   padding: .25rem 0;
   gap: .25rem .5rem;
   background: transparent;
 }
-.guest-shell .order-summary .guest-bill-heading { margin: 0; font-size: 1.55rem; letter-spacing: -.03em; }
-.guest-shell .order-summary .order-refresh-panel { grid-area: 1 / 2; margin: 0; }
+.guest-shell .order-summary .guest-bill-heading { margin: 0; font-size: clamp(1.125rem, 5.7vw, 1.55rem); letter-spacing: -.03em; }
+.guest-shell .order-summary .order-refresh-panel { grid-area: 1 / 2; margin: 0; justify-self: end; }
+.guest-shell .order-summary :is(.order-status, h3) { min-width: 0; overflow-wrap: anywhere; }
 .guest-shell .order-refresh-panel .order-updated-at { display: none; }
 .guest-shell .order-summary :is(h3, .order-status) { margin: 0; font-size: .875rem; color: var(--guest-muted); }
 .guest-shell .order-summary :is(.order-hint, .order-bill-request-slot) { grid-column: 1/-1; }
@@ -97,15 +98,34 @@
 }
 .guest-shell .guest-tab-join dialog {
   box-sizing: border-box;
-  width: min(23rem, calc(100vw - 2rem));
-  padding: 1.25rem;
+  width: min(23rem, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 1rem;
   color: var(--guest-text);
   background: var(--guest-surface);
   border: 1px solid var(--guest-border);
   border-radius: 1.25rem;
   overflow-wrap: anywhere;
 }
-.guest-shell .guest-tab-join dialog[open] { display: grid; gap: .75rem; }
+.guest-shell .guest-tab-join dialog[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: .625rem; }
+.guest-shell .guest-tab-join dialog h3:focus { outline: none; }
+.guest-shell .guest-tab-join dialog :is(.guest-bill-caption, h3) { padding-right: 2rem; }
+.guest-shell .guest-tab-join dialog button.guest-join-close {
+  position: absolute;
+  inset: .25rem .25rem auto auto;
+  width: 44px;
+  padding: 0;
+  font-size: 1.45rem;
+  font-weight: 400;
+  background: transparent;
+  color: var(--guest-text);
+  border: 0;
+}
+.guest-shell .guest-tab-join dialog .guest-bill-caption { text-align: start; }
+.guest-shell .guest-tab-join dialog p { font-size: .9375rem; line-height: 1.35; }
+.guest-shell .guest-tab-join dialog button { min-height: 44px; height: auto; white-space: normal; }
 .guest-shell .guest-tab-join dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .guest-shell .guest-tab-join :is(h3, p) { margin: 0; }
 .guest-shell .guest-tab-join p { color: var(--guest-muted); }
@@ -122,3 +142,57 @@
   text-align: center;
   padding: .75rem;
 }
+
+.guest-shell .guest-transfer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .625rem;
+  overflow-wrap: anywhere;
+}
+.guest-shell .guest-transfer p { margin: 0; font-size: .9375rem; line-height: 1.35; }
+.guest-shell .guest-transfer button { min-height: 44px; white-space: normal; height: auto; }
+.guest-shell .guest-transfer-lines {
+  border-radius: .875rem;
+  background: var(--guest-soft);
+  padding: 0 .625rem;
+}
+.guest-shell .guest-transfer-lines > summary {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  min-height: 44px;
+  cursor: pointer;
+  list-style: none;
+}
+.guest-shell .guest-transfer-lines > summary::-webkit-details-marker { display: none; }
+.guest-shell .guest-transfer-lines > summary::before {
+  content: '';
+  flex: 0 0 auto;
+  width: .4rem;
+  height: .4rem;
+  margin-inline: .125rem .25rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+}
+.guest-shell .guest-transfer-lines[open] > summary::before { transform: rotate(45deg); }
+.guest-shell .guest-transfer-lines > summary strong { margin-left: auto; }
+.guest-shell .guest-transfer-lines > div {
+  border-top: 1px solid var(--guest-border);
+  padding-block: .5rem;
+  font-size: .875rem;
+}
+
+.guest-shell .guest-transfer-slot {
+  display: grid;
+  gap: .5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: .75rem;
+  background: var(--guest-surface);
+  border-radius: .9rem;
+}
+.guest-shell .guest-transfer-slot > p { margin: 0; font-size: .94rem; line-height: 1.35; }
+.guest-shell .guest-transfer-slot .guest-bill-caption { text-align: left; }
+.guest-shell .guest-transfer-lines .order-bill-row { gap: .4rem; align-items: baseline; }
+.guest-shell .guest-transfer-lines .order-bill-row strong { white-space: nowrap; flex: none; }

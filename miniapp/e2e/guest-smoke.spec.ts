@@ -2581,6 +2581,10 @@ async function mockGuestApi(
     )
   })
 
+  await page.route('**/api/guest/tabs/transfer-requests', route => route.fulfill(jsonResponse({ requests: [] })))
+  await page.route('**/api/guest/tabs/transfer-preview', route => route.fulfill(jsonResponse({
+    sharedTabId: route.request().postDataJSON().sharedTabId, canJoin: true, status: 'EMPTY'
+  })))
   await page.route('**/api/guest/tabs?**', async (route) => {
     await route.fulfill(
       jsonResponse({
@@ -13892,7 +13896,8 @@ test.describe('cart mobile layout', () => {
       })
       const tabWrites: string[] = []
       page.on('request', request => {
-        if (request.method() === 'POST' && new URL(request.url()).pathname.startsWith('/api/guest/tabs/')) tabWrites.push(request.url())
+        const path = new URL(request.url()).pathname
+        if (request.method() === 'POST' && path.startsWith('/api/guest/tabs/') && path !== '/api/guest/tabs/transfer-requests') tabWrites.push(path)
       })
       await page.goto('?mode=guest')
       await expect(page.locator(':root')).toHaveAttribute('data-color-scheme', theme)
@@ -14015,7 +14020,7 @@ test('cart ux opens an existing shared bill without moving items and invites onl
   const writes: string[] = []
   page.on('request', request => {
     const path = new URL(request.url()).pathname
-    if (path.startsWith('/api/guest/tabs/') && request.method() === 'POST') writes.push(path)
+    if (path.startsWith('/api/guest/tabs/') && path !== '/api/guest/tabs/transfer-requests' && request.method() === 'POST') writes.push(path)
   })
   await page.route('**/api/guest/tabs/122/invite', route =>
     route.fulfill(jsonResponse({ tabId: 122, token: '0123', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 300 })))
@@ -30938,7 +30943,8 @@ for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
     page.on('request', req => {
       const url = new URL(req.url())
       if (url.searchParams.get('resolveMode') === 'create' ||
-          (req.method() !== 'GET' && url.pathname !== '/api/guest/order/preview' && /^\/api\/(guest\/(table|tabs|order)|venue\/.*(accounting|payment))/.test(url.pathname))) {
+          (req.method() !== 'GET' && url.pathname !== '/api/guest/order/preview' &&
+            url.pathname !== '/api/guest/tabs/transfer-requests' && /^\/api\/(guest\/(table|tabs|order)|venue\/.*(accounting|payment))/.test(url.pathname))) {
         changes.push(url.pathname)
       }
     })
@@ -36635,8 +36641,8 @@ test('review08 confirms the displayed invitation instance before joining a share
   await openGuestCartAccounts(page)
   await page.getByRole('button', { name: 'Присоединиться по коду' }).click()
   await page.getByPlaceholder('Код приглашения').fill('0123')
-  await page.getByRole('button', { name: 'Проверить код' }).click()
-  await expect(page.getByText(/Вступить в общий счёт №122/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Общий счёт по приглашению' })).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText('Стол №4')
   expect(joins).toHaveLength(0)
   offer = { inviteId: '18', tabId: 123 }
   await page.getByRole('button', { name: 'Вступить', exact: true }).click()
@@ -39096,6 +39102,7 @@ test.describe('HT-SPLIT-BILLS-001 guest checkout', () => {
     await mockGuestApi(page, { restoreContext: buildRestoreContext(), tabs: [personal, joined, shared, second, frozen, similar] })
     const writes: unknown[] = []
     await page.route('**/api/guest/tabs/*', async route => {
+      if (route.request().url().endsWith('/transfer-requests')) return route.fallback()
       const address = route.request().postDataJSON()
       writes.push(address)
       await route.fulfill(jsonResponse({ ...address, orderId: 900, sharedLabel: second.label, otherMemberCount: 1,
@@ -39507,7 +39514,9 @@ test('HT-SPLIT-BILLS-001 guest order makes one bill shared and keeps the basket'
   await expect(screen).toContainText('Участников: 1')
   await expect(screen.locator('.order-item-name')).toHaveText(lines.map(line => line.name))
   await expectCartControlAboveNav(screen.getByRole('button', { name: 'Попросить счёт' }))
-  await expect(screen.locator('.guest-bill-target')).toContainText(shared.label)
+  await expect(screen.locator('.order-accounts')).toBeHidden()
+  await expect(screen.locator('.guest-bill-target')).toBeHidden()
+  await expect(screen).toContainText(shared.label)
   await capture('shared')
   expect(posts).toEqual([{ ...address, consent: true, expectedOrderId: 900, expectedVersion: 'checked-1' }])
   await screen.getByRole('button', { name: 'Пригласить' }).click()
@@ -39525,7 +39534,7 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     hasPersonalItems: false, label: 'Чайная компания' } as const
   const own = { ...shared, id: 125, ownerUserId: personal.ownerUserId, label: 'Наш стол' } as const
 
-  async function start(page: Page, options: { empty?: boolean, existing?: boolean } = {}) {
+  async function start(page: Page, options: { empty?: boolean, existing?: boolean, frozenOnJoin?: boolean, authors?: boolean } = {}) {
     await page.setViewportSize({ width: 390, height: 844 })
     await installQrScanner(page)
     await mockHomeRoles(page)
@@ -39541,6 +39550,7 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
       const lines = group ? ['Зелёный чай', 'Фруктовая тарелка'] : ['Домашний лимонад']
       const batches = lines.map((name, index) => ({
         batchId: id + index, status: index === 0 ? 'NEW' : 'ACCEPTED',
+        authorLabel: group && options.authors ? (index === 0 ? 'Сотрудник' : 'forbidden-label') : undefined,
         items: [{ itemId: 301 + index, name, qty: 1, currency: 'RUB', priceMinor: 35000,
           lineGrossMinor: 35000, linePayableMinor: 35000, discountMinor: 0 }]
       }))
@@ -39561,7 +39571,7 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
         .toEqual({ tableSessionId: 77, expectedVisitGeneration: '0', inviteId: '17', expectedTabId: 122, consent: true })
       member = true
       api.setTabs([...initial, shared])
-      return route.fulfill(jsonResponse({ tab: shared }))
+      return route.fulfill(jsonResponse({ tab: options.frozenOnJoin ? { ...shared, canAddItems: false } : shared }))
     })
     await page.goto('?mode=guest')
     return { api, writes: () => writes, revoke() { member = false; api.setTabs(initial) } }
@@ -39582,9 +39592,10 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     await expect(field).toBeFocused()
     if (capture) await shot(page, 'input')
     await field.fill('0123')
-    await action(page, 'Проверить код').click()
     await expect(action(page, 'Вступить')).toBeEnabled()
     await expect(field).toBeHidden()
+    await expect(page.getByRole('dialog')).toContainText('Стол №4')
+    await expect(page.getByRole('dialog')).not.toContainText(/₽|Зелёный чай|Чайная компания/)
     if (capture) await shot(page, 'confirm')
   }
 
@@ -39601,7 +39612,7 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     await expect(page.locator('.order-message')).toContainText(/Вы вступили.*Чайная компания/)
     const target = page.locator('.guest-bill-target')
     await expect(target).toBeVisible()
-    await expect(action(page, 'Добавить позиции')).toHaveAccessibleDescription(/Для новых позиций — Личный счёт/)
+    await expect(action(page, 'Добавить позиции')).toHaveAccessibleDescription(/Для новых позиций — Общий.*Чайная компания/)
     await expect(view).toHaveValue('122')
     await expect(page.getByText('Статус: Частично принят')).toBeVisible()
     await expect(page.locator('.order-batch-header span')).toHaveText([
@@ -39609,18 +39620,17 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     ])
     await expect(page.getByText('Домашний лимонад')).toHaveCount(0)
     expect(state.writes()).toBe(1)
-    await target.evaluate(node => node.scrollIntoView({ block: 'center' }))
+    await page.evaluate(() => window.scrollTo(0, 0))
     await shot(page, 'joined')
     await view.selectOption('88')
-    await expect(target).toBeHidden()
+    await expect(target).toContainText('Чайная компания')
     await expect(page.getByText('Домашний лимонад')).toBeVisible()
     await expect(page.locator('.order-batch')).toHaveCount(1)
     await expect(page.locator('.order-bill-total')).toContainText(/350,00/)
     await page.reload()
     await expect(view.or(action(page, 'Текущий заказ')).first()).toBeVisible()
     if (await action(page, 'Текущий заказ').isVisible()) await action(page, 'Текущий заказ').click()
-    await expect(view).toHaveValue('88')
-    await view.selectOption('122')
+    await expect(view).toHaveValue('122')
     await expect(page.getByText('Статус: Частично принят')).toBeVisible()
     await shot(page, 'mixed')
     state.revoke()
@@ -39641,9 +39651,11 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     await expect(page.locator('.cart-empty')).toBeVisible()
     await expect(page.locator('.cart-accounts')).toHaveJSProperty('open', false)
     await inspect(page)
+    await expect(page.getByRole('dialog')).toContainText('Новые заказы пойдут в общий счёт')
+    await expect(page.getByRole('dialog')).not.toContainText('Уже заказанные')
     await action(page, 'Вступить').click()
-    await expect(page.getByLabel('Выберите счёт')).toHaveValue('88')
-    await expect(page.getByText(/Вы вступили.*Личный счёт/)).toBeVisible()
+    await expect(page.getByLabel('Выберите счёт')).toHaveValue('122')
+    await expect(page.getByText(/Вы вступили.*Чайная компания/)).toBeVisible()
     await expect(page.locator('.cart-empty')).toBeVisible()
     expect(state.api.getAddBatchRequests()).toHaveLength(0)
   })
@@ -39653,11 +39665,21 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     await page.getByRole('button', { name: /Кальянное меню/ }).click()
     await action(page, 'Добавить').first().click()
     await page.getByRole('button', { name: /Открыть корзину/ }).click()
+    const note = page.getByLabel('Комментарий (необязательно)')
+    const quantity = page.locator('.cart-item .qty-input')
+    await note.fill('Без льда')
+    await quantity.fill('2')
+    await quantity.blur()
+    await expect.poll(() => state.api.getPreviewRequests().at(-1)?.tabId).toBe(88)
     await inspect(page)
+    await expect(page.getByRole('dialog')).toContainText('Корзина перейдёт на общий счёт')
     await action(page, 'Вступить').click()
     await expect(page.getByText(/Вы вступили.*Чайная компания/)).toBeVisible()
     await openGuestCartAccounts(page)
-    await page.getByLabel('Выберите счёт').selectOption('122')
+    await expect(page.getByLabel('Выберите счёт')).toHaveValue('122')
+    await expect(note).toHaveValue('Без льда')
+    await expect(quantity).toHaveValue('2')
+    expect(state.api.getAddBatchRequests()).toHaveLength(0)
     await expect.poll(() => state.api.getPreviewRequests().at(-1)?.tabId).toBe(122)
     await action(page, 'Текущий заказ').click()
     const view = page.getByLabel('Счёт для просмотра')
@@ -39687,6 +39709,7 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     await page.locator('.cart-item .qty-input').blur()
     await expect.poll(() => api.getPreviewRequests().at(-1)?.tabId).toBe(125)
     await inspect(page)
+    await expect(page.getByRole('dialog')).toContainText('Корзина сохранит прежний выбор')
     await action(page, 'Вступить').click()
     await expect(page.getByText(/Вы вступили.*Чайная компания.*Наш стол/)).toBeVisible()
     await expect(choice).toHaveValue('125')
@@ -39702,6 +39725,554 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     expect(api.getAddBatchRequests()[0]).toMatchObject({ tabId: 122, items: [expect.objectContaining({ qty: 2 })] })
   })
 
+  const visit = { tableSessionId: 77, expectedVisitGeneration: '0' }
+  const preview = {
+    sharedTabId: shared.id, canJoin: true, status: 'AVAILABLE', personalTabId: personal.id, orderId: 900,
+    items: [{ name: 'Чай с чабрецом', qty: 1, payableMinor: 50000, discountMinor: 0 },
+      { name: 'Фруктовая тарелка', qty: 1, payableMinor: 120000, discountMinor: 0 }],
+    totalMinor: 170000, sourceVersion: 'personal-v1'
+  }
+  const pending = {
+    id: 141, role: 'REQUESTER', status: 'PENDING', sharedTabId: shared.id,
+    personalItems: preview.items, personalTotalMinor: preview.totalMinor,
+    requesterLabel: 'Гость 2', expiresAtEpochSeconds: giftDecisionExpiresAtEpochSeconds
+  }
+  const organizer = {
+    ...pending, role: 'ORGANIZER', sharedTabId: own.id, expectedVersion: 'reviewed-v1',
+    sharedTotalMinor: 330000, combinedTotalMinor: 500000
+  }
+  async function proposal(page: Page) {
+    await action(page, 'Присоединиться по коду').click()
+    await page.getByPlaceholder('Код приглашения').fill('0123')
+    await expect(action(page, 'Вступить и объединить')).toBeEnabled()
+    await expect(page.getByRole('dialog')).toHaveCount(1)
+    await expect(page.getByRole('dialog')).not.toContainText(/3\s*300|5\s*000|Чайная компания/)
+  }
+
+  test('omitted transfer total only represents zero when every personal line is free', async ({ page }) => {
+    const state = await start(page)
+    await action(page, 'Корзина').click()
+    let free = false
+    await page.route('**/api/guest/tabs/transfer-preview', route => route.fulfill(jsonResponse({
+      ...preview, totalMinor: undefined,
+      items: preview.items.map((item, i) => {
+        const payableMinor = free || i === 0 ? 0 : 1
+        return { ...item, discountMinor: item.payableMinor - payableMinor, payableMinor }
+      })
+    })))
+    await action(page, 'Присоединиться по коду').click()
+    const field = page.getByPlaceholder('Код приглашения')
+    await field.fill('0000')
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toContainText('Не удалось проверить приглашение')
+    await expect(dialog.getByRole('button', { name: /^Вступить/ })).toHaveCount(0)
+    free = true
+    await field.fill('0000')
+    await expect(dialog.locator('summary strong')).toHaveText(/^0\s*₽$/)
+    await expect(action(page, 'Вступить и объединить')).toBeEnabled()
+    await expect(action(page, 'Вступить без переноса')).toBeEnabled()
+    expect(state.writes()).toBe(0)
+    await action(page, 'Вступить без переноса').click()
+    await expect(dialog).toHaveCount(0)
+    expect(state.writes()).toBe(1)
+    expect(state.api.getAddBatchRequests()).toHaveLength(0)
+  })
+
+  for (const light of [true, false]) test('live transfer preview is compact and requires new consent on conflict ' + light, async ({ page }) => {
+    const state = await start(page, { existing: light })
+    await page.setViewportSize({ width: 320, height: 410 })
+    let version = 1
+    const keys = new Set<string>()
+    await page.route('**/api/guest/tabs/transfer-preview', route => {
+      const { token, ...scope } = route.request().postDataJSON()
+      expect(scope).toEqual({ ...visit, sharedTabId: shared.id, inviteId: '17' })
+      expect(Boolean(token)).toBe(true)
+      return route.fulfill(jsonResponse({ ...preview,
+        items: [{ ...preview.items[0], name: 'Длинноеназваниебезпробелов'.repeat(4),
+          payableMinor: version === 1 ? 50000 : 60000 }, preview.items[1]],
+        totalMinor: version === 1 ? 170000 : 180000, sourceVersion: 'personal-v' + version }))
+    })
+    await page.route('**/api/guest/tabs/join-transfer', route => {
+      const { context: { token, ...context }, requestId, ...fields } = route.request().postDataJSON()
+      expect(context).toEqual({ ...visit, sharedTabId: shared.id, inviteId: '17' })
+      expect(Boolean(token)).toBe(true)
+      expect(fields).toEqual({ orderId: 900, personalTabId: personal.id, consent: true, sourceVersion: 'personal-v' + version })
+      expect(requestId).toMatch(/^[a-z0-9-]{16,80}$/i)
+      keys.add(requestId)
+      version++
+      return route.fulfill(jsonResponse({ error: { code: 'ACCOUNTING_CONFLICT' } }, 409))
+    })
+    await action(page, 'Текущий заказ').click()
+    await proposal(page)
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.locator('details')).toHaveJSProperty('open', false)
+    await dialog.locator('summary').click()
+    await expect(dialog).toContainText(/1\s*700/)
+    await expect.poll(() => dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    expect(keys.size).toBe(0)
+    await action(page, 'Вступить и объединить').click()
+    await expect(dialog).toContainText('Данные изменились')
+    await expect(dialog).toContainText(/1\s*800/)
+    expect(keys.size).toBe(1)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await action(page, 'Вступить без переноса').click()
+    await expect(page.getByLabel('Счёт для просмотра')).toHaveValue('122')
+    expect(state.writes()).toBe(1)
+    expect(keys.size).toBe(1)
+    expect(state.api.getAddBatchRequests()).toHaveLength(0)
+  })
+
+  for (const allowed of [true, false]) test('blocked transfer respects server membership permission ' + allowed, async ({ page }) => {
+    const state = await start(page)
+    await page.route('**/api/guest/tabs/transfer-preview', route => route.fulfill(jsonResponse({
+      status: 'BLOCKED', reason: 'Счёт уже в расчёте.', sharedTabId: shared.id, canJoin: allowed
+    })))
+    await action(page, 'Корзина').click()
+    await action(page, 'Присоединиться по коду').click()
+    await page.getByPlaceholder('Код приглашения').fill('0123')
+    await expect(page.getByRole('dialog')).toContainText('Счёт уже в расчёте.')
+    await expect(action(page, 'Вступить и объединить')).toHaveCount(0)
+    if (allowed) {
+      await action(page, 'Вступить без переноса').click()
+      await expect(page.getByLabel('Выберите счёт')).toHaveValue('122')
+    } else {
+      await expect(page.getByRole('dialog').getByRole('button')).toHaveCount(1)
+      await action(page, 'Отмена').click()
+      await expect(page.getByLabel('Выберите счёт')).toHaveValue('88')
+    }
+    expect(state.writes()).toBe(allowed ? 1 : 0)
+  })
+
+  test('lost join-transfer and withdrawal responses reload without replay or redirection of a third-bill draft', async ({ page }) => {
+    const state = await start(page, { existing: true })
+    let joins = 0, decisions = 0
+    await page.route('**/api/guest/tabs/transfer-preview', route => route.fulfill(jsonResponse(preview)))
+    await page.route('**/api/guest/tabs/transfer-requests', route => route.fulfill(jsonResponse({
+      requests: !joins ? [] : decisions ? [{ ...pending, status: 'WITHDRAWN' }] : [pending]
+    })))
+    await page.route('**/api/guest/tabs/join-transfer', route => {
+      joins++
+      state.api.setTabs([personal, own, shared])
+      return route.abort('failed')
+    })
+    await page.route('**/api/guest/tabs/transfer-decision', route => {
+      decisions++
+      expect(route.request().postDataJSON()).toEqual({ context: visit, id: pending.id, action: 'WITHDRAW' })
+      return route.abort('failed')
+    })
+    await page.getByRole('button', { name: /Кальянное меню/ }).click()
+    await action(page, 'Добавить').first().click()
+    await page.getByRole('button', { name: /Открыть корзину/ }).click()
+    await openGuestCartAccounts(page)
+    const choice = page.getByLabel('Выберите счёт')
+    await choice.selectOption('125')
+    await page.getByLabel('Комментарий (необязательно)').fill('Без сахара')
+    await proposal(page)
+    await expect(page.getByRole('dialog')).toContainText('Корзина сохранит прежний выбор')
+    await action(page, 'Вступить и объединить').dblclick()
+    await expect(page.locator('.guest-transfer-slot')).toContainText(/Ждём согласия.*1\s*700/)
+    await expect(choice).toHaveValue('125')
+    await action(page, 'Отозвать запрос').click()
+    await expect(page.locator('.guest-transfer-slot')).toContainText('Запрос отозван')
+    await expect(page.getByLabel('Комментарий (необязательно)')).toHaveValue('Без сахара')
+    await expect(choice).toHaveValue('125')
+    expect([joins, decisions, state.writes(), state.api.getAddBatchRequests().length]).toEqual([1, 1, 0, 0])
+  })
+
+  test('organizer reviews only one proposal and must explicitly approve the refreshed version', async ({ page }) => {
+    await start(page, { existing: true })
+    await page.setViewportSize({ width: 320, height: 568 })
+    const commands: unknown[] = []
+    const updated = { ...organizer, sharedTotalMinor: 350000, combinedTotalMinor: 520000, expectedVersion: 'reviewed-v2' }
+    const next = { ...organizer, id: 142, requesterLabel: 'Гость 3' }
+    await page.route('**/api/guest/tabs/transfer-requests', route => route.fulfill(jsonResponse({
+      requests: commands.length > 1 ? [{ ...updated, status: 'APPLIED' }, next] : [commands.length ? updated : organizer, next]
+    })))
+    await page.route('**/api/guest/tabs/transfer-decision', route => {
+      commands.push(route.request().postDataJSON())
+      return route.fulfill(jsonResponse(commands.length === 1 ? updated : { ...updated, status: 'APPLIED' }))
+    })
+    await action(page, 'Текущий заказ').click()
+    await page.getByLabel('Счёт для просмотра').selectOption('125')
+    const panel = page.locator('.guest-transfer-slot')
+    await expect(panel).toContainText('Ещё запросов: 1')
+    await expect(panel).not.toContainText('Гость 3')
+    await panel.locator('summary').click()
+    await expect(page.locator('.order-item-name')).toHaveText('Домашний лимонад')
+    await expectNoHorizontalOverflow(page)
+    await panel.getByRole('button', { name: /Объединить · 5\s*000/ }).click()
+    await expect(panel).toContainText('Счёт изменился')
+    await expect(panel).toContainText(/5\s*200/)
+    expect(commands).toEqual([{ context: visit, id: 141, action: 'APPROVE', expectedVersion: 'reviewed-v1' }])
+    await panel.getByRole('button', { name: /Объединить · 5\s*200/ }).dblclick()
+    await expect(panel).toContainText('Гость 3')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    expect(commands).toHaveLength(2)
+    expect(commands[1]).toEqual({ context: visit, id: 141, action: 'APPROVE', expectedVersion: 'reviewed-v2' })
+  })
+
+  test('expired transfer can be proposed again only with a fresh private preview and no invitation', async ({ page }) => {
+    const state = await start(page)
+    await action(page, 'Текущий заказ').click()
+    await inspect(page)
+    let sent = 0
+    let reads = 0
+    const target = { ...visit, sharedTabId: shared.id }
+    await page.route('**/api/guest/tabs/transfer-requests', route => route.fulfill(jsonResponse({
+      requests: sent ? [{ ...pending, id: 142 }] : [{ ...pending, status: 'EXPIRED', personalItems: null, personalTotalMinor: null }]
+    })))
+    await page.route('**/api/guest/tabs/transfer-preview', route => {
+      expect(Object.keys(route.request().postDataJSON()).sort()).toEqual(Object.keys(target).sort())
+      expect(route.request().postDataJSON()).toEqual(target)
+      reads++
+      return route.fulfill(jsonResponse(preview))
+    })
+    await page.route('**/api/guest/tabs/join-transfer', route => {
+      const { context, sourceVersion, consent } = route.request().postDataJSON()
+      expect(context).toEqual(target)
+      expect(sourceVersion).toBe(preview.sourceVersion)
+      expect(consent).toBe(true)
+      sent++
+      return route.fulfill(jsonResponse({ joined: true, sharedTabId: shared.id, transfer: { ...pending, id: 142 } }))
+    })
+    await action(page, 'Вступить').click()
+    const panel = page.locator('.guest-transfer-slot')
+    await expect(panel).toContainText('Время подтверждения истекло')
+    await expect(panel).not.toContainText(/1\s*700/)
+    await action(page, 'Перенести свои позиции').click()
+    await expect(action(page, 'Запросить перенос')).toBeVisible()
+    await expect(page.getByPlaceholder('Код приглашения')).toBeHidden()
+    expect(reads).toBe(2)
+    expect(sent).toBe(0)
+    await action(page, 'Запросить перенос').dblclick()
+    await expect(action(page, 'Отозвать запрос')).toBeVisible()
+    expect([state.writes(), sent]).toEqual([1, 1])
+  })
+
+  test('organizer proposal is hidden on resume and cannot survive a revoked tab or late list', async ({ page }) => {
+    const state = await start(page, { existing: true })
+    let writes = 0, hold = false
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const path = '**/api/guest/tabs/transfer-requests'
+    await page.route(path, async route => {
+      if (hold) await gate
+      await route.fulfill(jsonResponse({ requests: [organizer] }))
+    })
+    await page.route('**/api/guest/tabs/transfer-decision', route => { writes++; return route.abort() })
+    await action(page, 'Текущий заказ').click()
+    await page.getByLabel('Счёт для просмотра').selectOption('125')
+    const panel = page.locator('.guest-transfer-slot')
+    await expect(panel).toContainText('хочет добавить')
+    await panel.locator('summary').click()
+    hold = true
+    const late = page.waitForRequest(path)
+    await page.getByRole('button', { name: /Обновить/ }).first().click()
+    await late
+    state.api.setTabs([personal])
+    const resolve = '**/api/guest/table/resolve?**'
+    const verify = page.waitForRequest(resolve)
+    await page.route(resolve, async route => { await gate; await route.fallback() })
+    try {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      expect(new URL((await verify).url()).searchParams.get('verifyOnly')).toBe('true')
+      await expect(panel).toBeEmpty()
+      await expect(page.locator('.order-item, .order-bill-total')).toHaveCount(0)
+    } finally { release() }
+    await expect(page.getByText(/Этот счёт больше недоступен/)).toBeVisible()
+    await expect(panel).toBeEmpty()
+    await expect(page.getByText(/Чай с чабрецом|Фруктовая тарелка|Наш стол/)).toHaveCount(0)
+    expect(writes).toBe(0)
+  })
+
+  test('a hidden organizer and a foreign shared bill cannot expose a proposal or an author identifier', async ({ page }) => {
+    await start(page, { authors: true })
+    await action(page, 'Текущий заказ').click()
+    await inspect(page)
+    await page.route('**/api/guest/tabs/transfer-requests', route => route.fulfill(jsonResponse({
+      requests: [{ ...organizer, sharedTabId: shared.id }, { ...pending, sharedTabId: 777 }]
+    })))
+    await action(page, 'Вступить').click()
+    await expect(page.getByLabel('Счёт для просмотра')).toHaveValue('122')
+    await expect(page.locator('.order-batch-header span')).toHaveCount(2)
+    await expect(page.locator('.order-batch-header span').first()).toHaveText('Сотрудник · Ожидает подтверждения')
+    await expect(page.locator('.order-batch-header span').last()).toHaveText('Добавлено к счёту · Принят')
+    await expect(page.locator('.guest-transfer-slot')).not.toContainText(/хочет добавить|Ждём согласия|1\s*700/)
+    await expect(page.locator('.order-screen')).not.toContainText('forbidden-label')
+  })
+
+  test('manual retry after 503 reuses the exact proposal in WebViews without randomUUID', async ({ page }) => {
+    const state = await start(page)
+    await page.evaluate(() => Object.defineProperty(crypto, 'randomUUID', { value: undefined }))
+    let attempts = 0, first: string | null = null
+    await page.route('**/api/guest/tabs/transfer-preview', route => route.fulfill(jsonResponse(preview)))
+    await page.route('**/api/guest/tabs/join-transfer', route => {
+      const body = route.request().postData()
+      if (++attempts === 1) {
+        first = body
+        return route.fulfill(jsonResponse({ error: { code: 'SERVICE_UNAVAILABLE' } }, 503))
+      }
+      expect(!!first && body === first).toBe(true)
+      expect(route.request().postDataJSON().requestId).toMatch(/^[0-9a-f]{32}$/)
+      state.api.setTabs([personal, shared])
+      return route.fulfill(jsonResponse({ joined: true, sharedTabId: shared.id, transfer: pending }))
+    })
+    await page.route('**/api/guest/tabs/transfer-requests', route => route.fulfill(jsonResponse({ requests: [pending] })))
+    await action(page, 'Корзина').click()
+    await proposal(page)
+    const submit = action(page, 'Вступить и объединить')
+    await submit.click()
+    await expect(page.getByRole('dialog')).toContainText('Повторите ту же попытку')
+    await expect(action(page, 'Отмена')).toBeEnabled()
+    await expect(page.getByText(/Вы вступили/)).toHaveCount(0)
+    expect(attempts).toBe(1)
+    await submit.click()
+    await expect(action(page, 'Отозвать запрос')).toBeVisible()
+    expect(attempts).toBe(2)
+  })
+
+  test('completion of a transfer is visible while checkout stays with the third bill', async ({ page }) => {
+    const state = await start(page, { existing: true })
+    let applied = false
+    await action(page, 'Корзина').click()
+    await openGuestCartAccounts(page)
+    const choice = page.getByLabel('Выберите счёт')
+    await choice.selectOption('125')
+    await inspect(page)
+    await page.route('**/api/guest/tabs/transfer-requests', route => route.fulfill(jsonResponse({
+      requests: applied ? [{ ...pending, status: 'APPLIED', personalItems: null, personalTotalMinor: null }] : [pending]
+    })))
+    await action(page, 'Вступить').click()
+    await expect(action(page, 'Отозвать запрос')).toBeVisible()
+    await expect(choice).toHaveValue('125')
+    applied = true
+    state.api.setTabs([own, shared])
+    await choice.dispatchEvent('change')
+    await expect(page.locator('.guest-transfer-slot')).toContainText(/Чайная компания.*Счета объединены/)
+    await expect(action(page, 'Отозвать запрос')).toHaveCount(0)
+    await expect(choice).toHaveValue('125')
+    expect(state.api.getAddBatchRequests()).toHaveLength(0)
+  })
+
+  test('a delayed previous transfer preview cannot suppress the fresh offer after a reload', async ({ page }) => {
+    await start(page)
+    await action(page, 'Текущий заказ').click()
+    await inspect(page)
+    await page.route('**/api/guest/tabs/transfer-requests', route => route.fulfill(jsonResponse({
+      requests: [{ ...pending, status: 'BLOCKED', personalItems: null, personalTotalMinor: null }]
+    })))
+    let release!: () => void, calls = 0
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const path = '**/api/guest/tabs/transfer-preview'
+    const first = page.waitForRequest(path)
+    await page.route(path, async route => {
+      if (++calls > 1) return route.fulfill(jsonResponse(preview))
+      await gate
+      await route.fulfill(jsonResponse({ ...preview, status: 'BLOCKED', reason: 'Старый ответ' }))
+    })
+    try {
+      await action(page, 'Вступить').click()
+      await first
+      await page.locator('.order-refresh-panel button').click()
+      await expect(action(page, 'Перенести свои позиции')).toBeVisible()
+    } finally { release() }
+    await expect(page.locator('.guest-transfer-slot')).not.toContainText('Старый ответ')
+    expect(calls).toBe(2)
+  })
+
+  for (const direct of [true, false]) test('resume quarantines the first tab read before rendering ' + direct, async ({ page }) => {
+    await start(page, { existing: true })
+    const readPath = '**/api/guest/tabs?**'
+    const resolve = '**/api/guest/table/resolve?**'
+    const read = page.waitForRequest(readPath)
+    const verify = page.waitForRequest(resolve)
+    let releaseRead!: () => void, releaseVisit!: () => void
+    const tabs = new Promise<void>(resolve => { releaseRead = resolve })
+    const visit = new Promise<void>(resolve => { releaseVisit = resolve })
+    await page.route(readPath, async route => { await tabs; await route.fallback() })
+    await page.route(resolve, async route => { await visit; await route.fallback() })
+    try {
+      await action(page, direct ? 'Текущий заказ' : 'Корзина').click()
+      await read
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await verify
+      releaseRead()
+      await expect(page.getByText('Наш стол', { exact: false })).not.toBeVisible()
+      await expect(action(page, 'Присоединиться по коду')).not.toBeVisible()
+      await expect(page.locator('.order-item, .order-bill-total')).toHaveCount(0)
+    } finally { releaseRead(); releaseVisit() }
+    await expect(action(page, 'Присоединиться по коду')).toBeVisible()
+  })
+
+  test('return from background ignores an invitation response from before verification', async ({ page }) => {
+    const state = await start(page, { existing: true })
+    await action(page, 'Текущий заказ').click()
+    await page.getByLabel('Счёт для просмотра').selectOption('125')
+    const resolve = '**/api/guest/table/resolve?**'
+    const create = '**/api/guest/tabs/125/invite'
+    let releaseVisit!: () => void, releaseInvite!: () => void
+    const check = new Promise<void>(resolve => { releaseVisit = resolve })
+    const answer = new Promise<void>(resolve => { releaseInvite = resolve })
+    const started = page.waitForRequest(create)
+    const verify = page.waitForRequest(resolve)
+    await page.route(resolve, async route => { await check; await route.fallback() })
+    await page.route(create, async route => {
+      await answer
+      await route.fulfill(jsonResponse({ tabId: 125, token: '0012', expiresAtEpochSeconds: giftDecisionExpiresAtEpochSeconds }))
+    })
+    try {
+      await action(page, 'Пригласить').click()
+      await started
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await verify
+      state.api.setTabs([personal])
+      releaseInvite()
+      await expect(page.locator('.order-item, .order-bill-total')).toHaveCount(0)
+      await expect(page.getByText(/Код приглашения:/)).toHaveCount(0)
+    } finally { releaseVisit(); releaseInvite() }
+    await expect(page.getByText(/Этот счёт больше недоступен/)).toBeVisible()
+    await expect(page.getByText(/Код приглашения:/)).toHaveCount(0)
+  })
+
+  test('four digits inspect once, Enter never joins, retry remains explicit', async ({ page }) => {
+    const state = await start(page, { empty: true })
+    await page.setViewportSize({ width: 320, height: 390 })
+    await action(page, 'Корзина').click()
+    await action(page, 'Присоединиться по коду').click()
+    const field = page.getByPlaceholder('Код приглашения')
+    const requests: string[] = []
+    await page.route('**/api/guest/tabs/join-target', route => {
+      requests.push(route.request().method())
+      if (requests.length === 1) return route.fulfill(jsonResponse({ code: 'UNAVAILABLE' }, 503))
+      return route.fallback()
+    })
+    await field.pressSequentially('012')
+    await field.press('Enter')
+    await expect(page.getByRole('alert')).toContainText('Нужно четыре цифры')
+    expect(requests).toHaveLength(0)
+    await field.press('3')
+    await expect(action(page, 'Проверить код')).toBeEnabled()
+    await expect(field).not.toBeFocused()
+    await expect(page.getByRole('alert')).toContainText('Попробуйте ещё раз')
+    await expect(action(page, 'Отмена')).toBeInViewport()
+    expect(requests).toHaveLength(1)
+    await action(page, 'Проверить код').click()
+    await expect(action(page, 'Вступить')).toBeEnabled()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('dialog')).toBeVisible()
+    await expectNoHorizontalOverflow(page)
+    await action(page, 'Отмена').click()
+    expect(requests).toHaveLength(2)
+    expect(state.writes()).toBe(0)
+  })
+
+  test('editing the complete code discards a delayed inspection without consenting', async ({ page }) => {
+    const state = await start(page)
+    await action(page, 'Текущий заказ').click()
+    await action(page, 'Присоединиться по коду').click()
+    const field = page.getByPlaceholder('Код приглашения')
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const pattern = '**/api/guest/tabs/join-target'
+    const started = page.waitForRequest(pattern)
+    let attempts = 0
+    await page.route(pattern, async route => {
+      if (++attempts !== 1) return route.fallback()
+      await gate
+      await route.fulfill(jsonResponse({ inviteId: '18', tabId: 123 }))
+    })
+    try {
+      await field.fill('0012')
+      await started
+      await field.dispatchEvent('keydown', { key: 'Enter' })
+      await field.fill('0123')
+      await expect(page.getByRole('dialog')).toHaveAccessibleName('Общий счёт по приглашению')
+    } finally {
+      release()
+    }
+    await expect(action(page, 'Вступить')).toBeEnabled()
+    expect(attempts).toBe(2)
+    expect(state.writes()).toBe(0)
+    await action(page, 'Вступить').click()
+    await expect(page.getByLabel('Счёт для просмотра')).toHaveValue('122')
+    expect(state.writes()).toBe(1)
+  })
+
+  test('a refreshed list removes an already known invitation target from an open dialog', async ({ page }) => {
+    const state = await start(page)
+    state.api.setTabs([personal, shared])
+    await action(page, 'Текущий заказ').click()
+    await expect(page.getByLabel('Счёт для просмотра').locator('option[value="122"]')).toHaveCount(1)
+    await action(page, 'Присоединиться по коду').click()
+    await page.getByPlaceholder('Код приглашения').fill('0123')
+    await expect(action(page, 'Вступить')).toBeEnabled()
+    await expect(page.getByRole('dialog')).toContainText('Чайная компания')
+    state.api.setTabs([personal])
+    await resumeGuestVisit(page)
+    await expect(page.locator('option[value="122"]')).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText(/Чайная компания/)).toHaveCount(0)
+    await expect(action(page, 'Вступить')).toHaveCount(0)
+    expect(state.writes()).toBe(0)
+  })
+
+  for (const status of [503, 403]) test('order read after join fails with ' + status, async ({ page }) => {
+    const state = await start(page)
+    await action(page, 'Текущий заказ').click()
+    await inspect(page)
+    let failures = 0
+    await page.route('**/api/guest/order/active?**', route => {
+      const id = new URL(route.request().url()).searchParams.get('tabId')
+      if (id !== String(shared.id) || failures) return route.fallback()
+      failures++
+      return route.fulfill(jsonResponse({ code: status === 403 ? 'FORBIDDEN' : 'UNAVAILABLE' }, status))
+    })
+    await action(page, 'Вступить').click()
+    await expect.poll(() => failures).toBe(1)
+    const retry = action(page, 'Повторить')
+    await expect(retry).toBeVisible()
+    await expect(page.getByText(/Чайная компания|Зелёный чай/)).toHaveCount(0)
+    await retry.click()
+    await expect(page.getByText('Зелёный чай')).toBeVisible()
+    const target = page.locator('.guest-bill-target')
+    await expect(target).toContainText(status === 503 ? 'Чайная компания' : 'Личный счёт')
+    expect(state.writes()).toBe(1)
+    expect(state.api.getAddBatchRequests()).toHaveLength(0)
+  })
+
+  test('a frozen join result still reads membership but thawing does not redirect the draft', async ({ page }) => {
+    const state = await start(page, { frozenOnJoin: true })
+    await action(page, 'Текущий заказ').click()
+    await inspect(page)
+    await action(page, 'Вступить').click()
+    await expect(page.getByLabel('Счёт для просмотра')).toHaveValue('122')
+    await expect(page.getByText('Зелёный чай')).toBeVisible()
+    await expect(page.locator('.guest-bill-target')).toContainText('Личный счёт')
+    await expect(page.locator('.order-message')).toContainText('Чайная компания')
+    expect(state.writes()).toBe(1)
+    expect(state.api.getAddBatchRequests()).toHaveLength(0)
+  })
+
+  test('a bill frozen before membership is reread cannot become the basket destination', async ({ page }) => {
+    const { api } = await start(page)
+    await action(page, 'Корзина').click()
+    await inspect(page)
+    let attempts = 0
+    await page.route('**/api/guest/tabs/join', route => {
+      attempts++
+      api.setTabs([personal, { ...shared, canAddItems: false }])
+      return route.fulfill(jsonResponse({ tab: shared }))
+    })
+    await action(page, 'Вступить').click()
+    await expect(page.getByLabel('Выберите счёт')).toHaveValue('88')
+    await expect(page.getByText(/Вы вступили.*Личный счёт/)).toBeVisible()
+    await action(page, 'Присоединиться по коду').click()
+    await page.getByPlaceholder('Код приглашения').fill('0123')
+    await expect(page.getByRole('dialog')).toContainText('Счёт сейчас недоступен')
+    await expect(action(page, 'Вступить')).toHaveCount(0)
+    expect(attempts).toBe(1)
+  })
+
   test('invalid or abandoned inspection cannot lead to a late confirmation', async ({ page }) => {
     const state = await start(page, { empty: true })
     await action(page, 'Текущий заказ').click()
@@ -39710,7 +40281,6 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     await action(page, 'Присоединиться по коду').click()
     const field = page.getByPlaceholder('Код приглашения')
     await field.fill('0123')
-    await action(page, 'Проверить код').click()
     await expect(page.getByRole('alert')).toContainText('Код неверен, отозван или истёк')
     let finish!: () => void
     const gate = new Promise<void>(resolve => { finish = resolve })
@@ -39718,9 +40288,8 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
       await gate
       await route.fulfill(jsonResponse({ inviteId: '17', tabId: shared.id }))
     }, { times: 1 })
-    await field.fill('0123')
     const sent = page.waitForRequest(pattern)
-    await action(page, 'Проверить код').click()
+    await field.fill('0123')
     await sent
     await action(page, 'Отмена').click()
     finish()
@@ -39738,10 +40307,7 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     const send = action(page, 'Отправить')
     await expect(send).toBeEnabled()
     if (endpoint === 'join') await inspect(page)
-    else {
-      await action(page, 'Присоединиться по коду').click()
-      await page.getByPlaceholder('Код приглашения').fill('0123')
-    }
+    else await action(page, 'Присоединиться по коду').click()
     const checks: URL[] = []
     await page.route('**/api/guest/table/resolve?**', route => {
       checks.push(new URL(route.request().url()))
@@ -39749,7 +40315,8 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
         tableSessionStatus: 'CLOSED', visitGeneration: null }))
     })
     await page.route('**/api/guest/tabs/' + endpoint, route => route.fulfill(jsonResponse({ code: 'NOT_FOUND' }, 404)))
-    await action(page, endpoint === 'join' ? 'Вступить' : 'Проверить код').click()
+    if (endpoint === 'join') await action(page, 'Вступить').click()
+    else await page.getByPlaceholder('Код приглашения').fill('0123')
     await expect.poll(() => checks.length).toBe(1)
     expect(checks[0].searchParams.get('verifyOnly')).toBe('true')
     expect(checks[0].searchParams.get('tableSessionId')).toBe('77')
@@ -39894,7 +40461,7 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
       release()
     }
     await expect(page.getByText(/Вы вступили.*Чайная компания/)).toBeVisible()
-    await expect(page.getByLabel('Выберите счёт')).toHaveValue('88')
+    await expect(page.getByLabel('Выберите счёт')).toHaveValue('122')
     expect(attempts).toBe(1)
     expect(api.getAddBatchRequests()).toHaveLength(0)
   })

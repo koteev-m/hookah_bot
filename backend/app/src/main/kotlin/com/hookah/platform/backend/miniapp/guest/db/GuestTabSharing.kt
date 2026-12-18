@@ -38,7 +38,7 @@ private const val SETTLING = "Расчёт уже начат. Попросите
 
 private fun conflict(message: String): Nothing = throw AccountingConflictException(message)
 
-private fun Connection.ownedTab(
+internal fun Connection.ownedTab(
     session: TableSessionContext,
     actor: Long,
     id: Long,
@@ -60,7 +60,7 @@ private fun Connection.ownedTab(
         GuestTabModel(id, session.venueId, session.id, type, actor, it.getString(1), it.getString(2))
     }.singleOrNull() ?: throw ForbiddenException()
 
-private fun Connection.checkShareAllowed(
+internal fun Connection.checkShareAllowed(
     order: Long,
     source: Long,
     target: Long?,
@@ -81,7 +81,7 @@ private fun Connection.checkShareAllowed(
     val pending =
         rows(
             """
-            SELECT id FROM staff_calls WHERE order_id=? AND tab_id IN (?,?)
+            SELECT id FROM staff_calls WHERE order_id=? AND (tab_id IN (?,?) OR tab_id IS NULL)
               AND reason='BILL' AND status IN ('NEW','ACK')
             UNION ALL
             SELECT id FROM shift_extension_requests WHERE order_id=? AND tab_id IN (?,?) AND status='PENDING'
@@ -98,7 +98,7 @@ private fun Connection.checkShareAllowed(
     }
 }
 
-private fun OrderDetail.shareLines(id: Long): List<GuestTabShareLine> {
+internal fun OrderDetail.shareLines(id: Long): List<GuestTabShareLine> {
     val scoped =
         copy(
             batches = batches.filter { it.tabId == id },
@@ -122,7 +122,7 @@ private fun OrderDetail.shareLines(id: Long): List<GuestTabShareLine> {
     } + bill.serviceCharges.map { GuestTabShareLine(it.label, it.qty, it.totalMinor, 0) }
 }
 
-private fun digest(value: String): String =
+internal fun digest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
 // The caller holds venue, table, session and participation locks. No menu or loyalty recalculation.

@@ -616,6 +616,7 @@ jobs:
           JAVA_TOOL_OPTIONS=-Dapi.version=1.44 _JAVA_OPTIONS=-Xmx4g \
             ./gradlew --no-daemon --max-workers=1 :backend:app:test --rerun \
             --tests "com.hookah.platform.backend.miniapp.guest.db.GuestTableContextActivationPostgresTest" \
+            --tests "com.hookah.platform.backend.miniapp.guest.GuestTabSharingPostgresTest" \
             --tests "com.hookah.platform.backend.telegram.db.PromotionConfigurationConcurrencyPostgresTest" \
             --tests "com.hookah.platform.backend.miniapp.venue.staff.VenueStaffMutationConcurrencyPostgresTest" \
             --tests "com.hookah.platform.backend.telegram.db.VenueOnboardingConcurrencyPostgresTest" \
@@ -633,6 +634,11 @@ jobs:
 
           report_dir = Path("backend/app/build/test-results/test")
           required_suites = [
+              (
+                  "two-sided guest bill transfer",
+                  report_dir / "TEST-com.hookah.platform.backend.miniapp.guest.GuestTabSharingPostgresTest.xml",
+                  9,
+              ),
               (
                   "activation",
                   report_dir / (
