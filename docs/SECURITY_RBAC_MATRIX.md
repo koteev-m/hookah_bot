@@ -297,6 +297,12 @@ business writes are never blindly replayed. Pending order/payment commands retai
 context, request id and payload for reconciliation. Stale financial drafts are accepted only
 after verifying the exact current account context.
 
+On a detected Telegram account change, discard private Venue state and the previous Home mode
+grants. A working session cannot move to the new actor. Standalone legacy Venue can recheck
+`/api/venue/me` in place after clearing the prior context. Require a matching actor and token
+before showing the dashboard or the explicit ownership refresh screen. Never resume an old
+operational route or apply responses from the replaced context, even on a switch back.
+
 
 ## Public-pilot admission boundary
 

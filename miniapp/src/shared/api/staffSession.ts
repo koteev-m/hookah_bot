@@ -248,6 +248,12 @@ export function staffSurfaceAccountIsCurrent(): boolean {
   return !surfaceActive || surfaceAccount?.() === true
 }
 
+// Pin in-flight work to the original surface, even across an A → B → A switch.
+export function captureStaffSurface() {
+  const account = surfaceAccount
+  return account ? () => account === surfaceAccount && account() : staffSurfaceAccountIsCurrent
+}
+
 export function isStaffForeground(): boolean {
   return surfaceActive && staffSurfaceAccountIsCurrent() && telegramActive && !document.hidden && navigator.onLine
 }

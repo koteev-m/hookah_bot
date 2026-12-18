@@ -8,7 +8,7 @@ import {
   type ApiResult
 } from './types'
 import { type AuthScope, type clearSession, type getAccessToken } from './auth'
-import { isStaffForeground, staffSurfaceAccountIsCurrent, staffWritesAllowed, type AccessToken } from './staffSession'
+import { captureStaffSurface, isStaffForeground, staffWritesAllowed, type AccessToken } from './staffSession'
 
 export type RequestDependencies = {
   isDebug: boolean
@@ -40,10 +40,10 @@ function withCredential(init: RequestInit | undefined, credential: AccessToken):
 async function fetchWithSession(
   backendUrl: string, path: string, init: RequestInit | undefined,
   deps: RequestDependencies
-): Promise<ApiResult<{ response: Response; token?: string; scope: AuthScope }>> {
+): Promise<ApiResult<{ response: Response; token?: string; scope: AuthScope; current: () => boolean }>> {
   const scope = deps.authScope ?? authScopeForPath(path)
   let credential: AccessToken | undefined
-  const current = () => !isAuthenticatedApi(path) || staffSurfaceAccountIsCurrent()
+  const current = isAuthenticatedApi(path) ? captureStaffSurface() : () => true
   const aborted = (): ApiResult<never> => ({ ok: false, error: { status: 0, code: REQUEST_ABORTED_CODE } })
   if (!current()) return aborted()
   if (isAuthenticatedApi(path)) {
@@ -64,6 +64,7 @@ async function fetchWithSession(
   if (response.status === 401 && credential?.staffSessionId && ['GET', 'HEAD'].includes(method)) {
     const originalSession = credential.staffSessionId
     await response.body?.cancel()
+    if (!current()) return aborted()
     deps.clearSession(credential.token, scope)
     const fresh = await deps.getAccessToken(scope)
     if (!fresh.ok) return fresh
@@ -75,7 +76,7 @@ async function fetchWithSession(
     response = await send()
     if (!current()) { await response.body?.cancel(); return aborted() }
   }
-  return { ok: true, data: { response, token: credential?.token, scope } }
+  return { ok: true, data: { response, token: credential?.token, scope, current } }
 }
 
 export async function requestApi<T>(
@@ -89,9 +90,11 @@ export async function requestApi<T>(
     try {
       const result = await fetchWithSession(backendUrl, path, init, deps)
       if (!result.ok) return result
-      const { response, token, scope } = result.data
+      const { response, token, scope, current } = result.data
       if (response.ok) {
-        return { ok: true, data: (maxResponseBytes ? await boundedJson(response, maxResponseBytes) : await response.json()) as T }
+        const data = (maxResponseBytes ? await boundedJson(response, maxResponseBytes) : await response.json()) as T
+        if (!current()) throw new DOMException('Context changed', 'AbortError')
+        return { ok: true, data }
       }
 
       const headerRequestId = response.headers.get(REQUEST_ID_HEADER)
@@ -101,6 +104,7 @@ export async function requestApi<T>(
       } catch (error) {
         envelope = null
       }
+      if (!current()) throw new DOMException('Context changed', 'AbortError')
       const requestId = resolveRequestId(headerRequestId, envelope?.requestId, deps.isDebug)
       const errorInfo: ApiErrorInfo = {
         status: response.status,
@@ -190,13 +194,15 @@ export async function requestBinary(
       }
       const result = await fetchWithSession(backendUrl, path, init, deps)
       if (!result.ok) return result
-      const { response, token, scope } = result.data
+      const { response, token, scope, current } = result.data
+      if (!current()) throw new DOMException('Context changed', 'AbortError')
       const etag = response.headers.get('ETag') ?? undefined
       if (response.status === 304 && previous?.etag && etag === previous.etag) {
         return { ok: true, data: previous }
       }
       if (response.ok) {
         const blob = await response.blob()
+        if (!current()) throw new DOMException('Context changed', 'AbortError')
         const contentType = response.headers.get('Content-Type')
         const contentDisposition = response.headers.get('Content-Disposition')
         const fileName = parseContentDispositionFileName(contentDisposition)
@@ -210,6 +216,7 @@ export async function requestBinary(
       } catch (error) {
         envelope = null
       }
+      if (!current()) throw new DOMException('Context changed', 'AbortError')
       const requestId = resolveRequestId(headerRequestId, envelope?.requestId, deps.isDebug)
       const errorInfo: ApiErrorInfo = {
         status: response.status,

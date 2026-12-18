@@ -23,7 +23,9 @@ for (const source of ['webapp', 'hash-with-sdk', 'hash-without-sdk'] as const) {
     const authRequests: unknown[] = []
     await page.route('**/api/auth/telegram', (route) => {
       expect(route.request().method()).toBe('POST')
-      authRequests.push(route.request().postDataJSON())
+      const { staffInitialProof, ...body } = route.request().postDataJSON()
+      const validProof = typeof staffInitialProof === 'string' && /^[A-Za-z0-9_-]{43}$/.test(staffInitialProof)
+      authRequests.push({ body, validProof })
       return route.fulfill({ status: 401, json: { error: { code: 'UNAUTHORIZED' } } })
     })
     const context = await page.evaluate(async () => {
@@ -40,7 +42,7 @@ for (const source of ['webapp', 'hash-with-sdk', 'hash-without-sdk'] as const) {
       telegramUserId: 7001, initData: expectedInitData, raw: expectedInitData })
     await expect.poll(() => authRequests.length).toBe(1)
     await expect(page.locator('.error-actions button')).toBeVisible()
-    expect(authRequests).toEqual([{ initData: expectedInitData }])
+    expect(authRequests).toEqual([{ body: { initData: expectedInitData, staffSession: true }, validProof: true }])
     expect(await page.evaluate(() => Reflect.get(window, 'authReady'))).toBe(0)
   })
 }

@@ -219,6 +219,7 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
       disposeApp = mountVenueApp({
         root: content, backendUrl,
         modeControls: pinnedModes ? undefined : actions,
+        onAccountChanged: onVisitAccountChanged,
         registerModeExitGuard: guard => { canLeaveMode = guard }
       })
     } else {

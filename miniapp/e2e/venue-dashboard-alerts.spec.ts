@@ -17,7 +17,7 @@ function empty(venueId = 1, role = 'OWNER', userId = 103): DashboardSnapshot {
     accountingOpenedAt: null, staffChatLinked: role === 'STAFF' ? null : true, venueStatus: 'PUBLISHED',
     subscriptionStatus: role === 'OWNER' ? 'PAST_DUE' : null, refreshedAt: '2026-11-09T08:00:00Z' }
 }
-async function fixture(page: Page, initial = empty(), initialHall?: HallState, initialFailure = 0, appEntry = false) {
+async function fixture(page: Page, initial = empty(), initialHall?: HallState, initialFailure = 0, appEntry: boolean | 'platform-owner' = false) {
   let snapshot = initial
   let hall = initialHall
   let fail = initialFailure
@@ -96,7 +96,9 @@ async function fixture(page: Page, initial = empty(), initialHall?: HallState, i
       token: 'synthetic', user: { telegramUserId: initial.userId },
       expiresAtEpochSeconds: await page.evaluate(() => Math.floor(Date.now() / 1000) + 3600)
     } }))
-    await page.route('**/api/platform/me', route => route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } }))
+    await page.route('**/api/platform/me', route => appEntry === 'platform-owner'
+      ? route.fulfill({ json: { ok: true, ownerUserId: initial.userId } })
+      : route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } }))
     await page.route('**/api/guest/table/restore?*', route => route.fulfill({ json: { visitProtocol: 1, context: null } }))
   }
   await page.goto(appEntry ? '?mode=home&entry=venue&venueId=1#/dashboard' : 'dashboard-test?venueId=1#/dashboard')
@@ -469,25 +471,96 @@ test('late dashboard 200 cannot restore a context cleared by another venue 403',
   await expect(page).not.toHaveURL(/venueId=2/)
 })
 
+async function switchDashboardAccount(page: Page, id: number) {
+  await page.evaluate(id => {
+    const w = window as unknown as { Telegram: { WebApp: { initDataUnsafe: { user: { id: number } } } }; emit: (name: string) => void }
+    w.Telegram.WebApp.initDataUnsafe.user.id = id
+    sessionStorage.setItem(`hookah_session_token:${location.host}:user:${id}`, JSON.stringify({
+      token: id === 103 ? 'synthetic' : `synthetic-${id}`, expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600
+    }))
+    w.emit('activated')
+  }, id)
+}
+
+test('account change exits Home with the previous actor’s mode grants', async ({ page }) => {
+  const api = await fixture(page, empty(), undefined, 0, 'platform-owner')
+  await expect(page.getByRole('button', { name: 'Платформа', exact: true })).toBeVisible()
+  const before = api.meRequests()
+  await switchDashboardAccount(page, 104)
+  await expect(page.getByText('Аккаунт изменился', { exact: true })).toBeVisible()
+  await expect(page.locator('.home-modes, .venue-shell')).toHaveCount(0)
+  expect(api.meRequests()).toBe(before)
+  expect(api.mutations()).toBe(0)
+})
+
+test('account change never bootstraps the previous menu for another venue', async ({ page }) => {
+  const api = await fixture(page)
+  await page.route('**/api/venue/menu?*', route => route.fulfill({ json: { venueId: 1, categories: [] } }))
+  const opened = page.waitForRequest('**/api/venue/menu?venueId=1')
+  await page.evaluate(() => { location.hash = '#/menu' })
+  await opened
+  const next = { ...empty(2, 'OWNER', 104), permissions: [...permissions, 'MENU_MANAGE'] }
+  api.set(next)
+  await page.route('**/api/venue/me', route => route.fulfill({ json: { userId: 104, venues: [
+    { venueId: 2, role: 'OWNER', permissions: next.permissions, venueName: 'Заведение 2', venueStatus: 'PUBLISHED' }
+  ] } }))
+  await switchDashboardAccount(page, 104)
+  await expect(page).toHaveURL(/venueId=2#\/dashboard$/)
+  await expect(monitorButton(page, 'Требуют внимания: 0')).toBeVisible()
+  expect(api.mutations()).toBe(0)
+})
+
 test('stale me actor after account change stays invalid until matching access is obtained', async ({ page }) => {
   const api = await fixture(page)
   let release!: () => void
   api.holdMe(new Promise<void>(resolve => { release = resolve }))
-  await page.evaluate(() => {
-    const w = window as unknown as { Telegram: { WebApp: { initDataUnsafe: { user: { id: number } } } }; emit: (name: string) => void }
-    w.Telegram.WebApp.initDataUnsafe.user.id = 104
-    sessionStorage.setItem(`hookah_session_token:${location.host}:user:104`, JSON.stringify({ token: 'synthetic-104', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600 }))
-    w.emit('activated')
-  })
+  const before = api.requests()
+  const recheck = page.waitForRequest('**/api/venue/me')
+  await switchDashboardAccount(page, 104)
   await expect.poll(api.meRequests).toBe(2)
+  expect((await recheck).headers().authorization).toBe('Bearer synthetic-104')
   await expect(page.locator('.venue-alerts')).toHaveCount(0)
+  await expect(page.locator('.venue-owner-home')).toHaveCount(0)
   api.holdMe(null); release()
   await expect(page.locator('.venue-access-state')).toContainText('Аккаунт изменился')
   await expect(page.locator('.venue-owner-home')).toHaveCount(0)
+  expect(api.requests()).toBe(before)
+  expect(api.mutations()).toBe(0)
   api.set(empty(1, 'OWNER', 104))
   await page.evaluate(() => sessionStorage.setItem(`hookah_session_token:${location.host}:user:104`, JSON.stringify({ token: 'synthetic-104', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600 })))
   await page.getByRole('button', { name: 'Обновить доступ', exact: true }).click()
   await expect(monitorButton(page, 'Требуют внимания: 0')).toBeVisible()
+})
+
+test('late 401 cannot clear the renewed dashboard after switching accounts and back', async ({ page }) => {
+  const api = await fixture(page)
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/venue/1/delayed', async route => {
+    await delayed
+    await route.fulfill({ status: 401, json: { error: { code: 'UNAUTHORIZED' } } })
+  })
+  const started = page.waitForRequest('**/api/venue/1/delayed')
+  await page.evaluate(async () => {
+    const client = '/miniapp/src/shared/api/request.ts'
+    const auth = '/miniapp/src/shared/api/auth.ts'
+    const { requestApi } = await import(client)
+    const { getAccessToken, clearSession } = await import(auth)
+    Reflect.set(window, 'delayed', requestApi(location.origin, '/api/venue/1/delayed', {}, { isDebug: false, getAccessToken, clearSession }))
+  })
+  await started
+  for (const id of [104, 103]) {
+    api.set(empty(1, 'OWNER', id))
+    const recheck = page.waitForRequest('**/api/venue/me')
+    await switchDashboardAccount(page, id)
+    await recheck
+    await expect(monitorButton(page, 'Требуют внимания: 0')).toBeVisible()
+  }
+  release()
+  expect(await page.evaluate(() => Reflect.get(window, 'delayed'))).toMatchObject({ ok: false, error: { code: 'REQUEST_ABORTED' } })
+  expect(await page.evaluate(() => sessionStorage.getItem(`hookah_session_token:${location.host}:user:103`))).not.toBeNull()
+  expect(api.meRequests()).toBe(3)
+  expect(api.mutations()).toBe(0)
 })
 
 test('confirmed role change cannot reenter the old role from stale me or start a revalidation loop', async ({ page }) => {

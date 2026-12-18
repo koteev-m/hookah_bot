@@ -47,6 +47,7 @@ import { renderVenueTablesScreen } from './venueTables'
 export type VenueAppOptions = {
   root: HTMLDivElement | null
   backendUrl: string
+  onAccountChanged?: () => void
   registerModeExitGuard?: (guard: () => boolean) => void
   modeControls?: HTMLElement
 }
@@ -482,7 +483,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   let sameAccount = captureTelegramAccount()
   const refs = buildVenueShell(root, options.modeControls)
   const managedWork = hasStaffRecord()
-  const disposeStaffSurface = beginStaffSurface(managedWork)
+  let disposeStaffSurface = beginStaffSurface(managedWork)
   const connectionNotice = el('p', { className: 'venue-staff-session-notice' })
   connectionNotice.setAttribute('role', 'status')
   connectionNotice.hidden = true
@@ -546,7 +547,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       eventMonitor = mountVenueEventMonitor({
         root: eventRoot, backendUrl, isDebug, access, userId: currentUserId,
         onAccessChanged: reason => {
-          if (reason === 'changed' || !sameAccount()) { handleStaffAccountChange(); return }
+          if (reason === 'changed' || !sameAccount()) { void loadAccess(); return }
           deniedEventScope = key; revokedContexts.add(key)
           invalidateVenueContext()
           void loadAccess()
@@ -767,13 +768,29 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
 
   const loadAccess = async () => {
-    if (accessAbort) {
-      accessAbort.abort()
-    }
-    const controller = new AbortController()
-    const epoch = contextEpoch
+    if (disposed) return
     const requestActor = getTelegramContext().telegramUserId
     const account = captureTelegramAccount()
+    if (!sameAccount()) {
+      // Only standalone legacy Venue can revalidate in place. Home owns its mode grants.
+      if (managedWork || options.onAccountChanged || !requestActor || !account() || hasStaffRecord()) {
+        handleStaffAccountChange()
+        return
+      }
+      invalidateVenueContext(false)
+      // Keep the explicit access refresh screen, never reopen another actor's operational
+      // route (e.g. menu can automatically POST a bootstrap for the next venue).
+      if (window.location.hash !== '#/ownership') {
+        window.history.replaceState(window.history.state, '', '#/dashboard')
+        renderedUrl = window.location.href
+      }
+      disposeStaffSurface()
+      disposeStaffSurface = beginStaffSurface(false)
+      sameAccount = account
+    }
+    accessAbort?.abort()
+    const controller = new AbortController()
+    const epoch = contextEpoch
     const deps = scopedApiDeps(isDebug, () => !disposed && !controller.signal.aborted && contextEpoch === epoch && account())
     accessAbort = controller
     clearAccessError()
@@ -786,6 +803,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (disposed || accessAbort !== controller || contextEpoch !== epoch) return
     accessAbort = null
     if (!account() || (result.ok && (!deps.hasCurrentToken() || (requestActor != null && result.data.userId !== requestActor)))) {
+      if (!account() && options.onAccountChanged) { handleStaffAccountChange(); return }
       if (result.ok && result.data.userId !== requestActor) deps.clearSession(undefined, 'venue')
       invalidateVenueContext(false)
       refs.accessState.textContent = 'Аккаунт изменился. Обновите доступ или откройте Mini App заново.'
@@ -815,6 +833,11 @@ export function mountVenueApp(options: VenueAppOptions) {
       if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) deps.clearSession(undefined, 'venue')
       invalidateVenueContext(currentRole !== null || eventRoot.hasChildNodes())
       showAccessError(result.error)
+      return
+    }
+    if (!managedWork && hasStaffRecord()) {
+      // Authentication established a working session. Its lifecycle requires a fresh mount.
+      handleStaffAccountChange()
       return
     }
     if (result.data.venues.length && getStoredSession()?.staffSessionSupported && !hasStaffCredential()) {
@@ -937,7 +960,9 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
 
   function handleStaffAccountChange() {
+    if (disposed) return
     invalidateVenueContext(false)
+    if (options.onAccountChanged) { options.onAccountChanged(); return }
     connectionNotice.hidden = true
     showAccessError({ status: 401, code: ApiErrorCodes.UNAUTHORIZED, message: 'Аккаунт изменился.' })
     refs.errorTitle.textContent = 'Аккаунт изменился'
