@@ -109,12 +109,13 @@ PRODUCTION_CONTROLLER_PATHS = {
 }
 
 
-# Both strict releases change the CI helpers. Only V151 to V155 changes the Vite input.
+# Only V151 to V155 changes the Vite input.
 COMPOSE_CI_POSTGRES_PATHS = {
     "scripts/install-compose-ci-postgres.py",
     "scripts/test_install_compose_ci_postgres.py",
 }
 V155_RELEASE_PATHS = COMPOSE_CI_POSTGRES_PATHS | {"miniapp/vite.config.ts"}
+SPLIT_RELEASES = (profile.SPLIT_BILLS_TRANSITION, profile.STAFF_SESSIONS_TRANSITION)
 
 
 def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair=None):
@@ -129,7 +130,7 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
     permitted_tooling = RELEASE_TOOLING_PATHS
     if migrating and strict_pair == profile.OPERATIONAL_ORDERS_TRANSITION:
         permitted_tooling = permitted_tooling | V155_RELEASE_PATHS
-    elif migrating and strict_pair == profile.SPLIT_BILLS_TRANSITION:
+    elif migrating and strict_pair in SPLIT_RELEASES:
         permitted_tooling = permitted_tooling | COMPOSE_CI_POSTGRES_PATHS
     for path in paths:
         if path.startswith(allowed) or path in ("", "PROJECT_STATUS.md"):
@@ -143,9 +144,9 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
             continue
         raise Refused("strict procedure required: changes outside ordinary application scope")
     controller_paths = PRODUCTION_CONTROLLER_PATHS
-    if strict_pair == profile.SPLIT_BILLS_TRANSITION:
+    if strict_pair in SPLIT_RELEASES:
         # V155 images preceding #345 also pick up its media registry. Only the
-        # separately enrolled, restore-qualified operator supplies the V156 extension.
+        # separately enrolled, restore-qualified operator supplies the reviewed schema extensions.
         controller_paths = controller_paths | {"deploy/production/media_backup.py", "scripts/test_production_media_backup.py"}
     if migrating and controller_paths.intersection(tooling):
         # A separately qualified strict controller may follow the already approved application image.
@@ -1116,7 +1117,7 @@ def mac(args, release):
     if operator_sha:
         require(output("git", "--no-optional-locks", "rev-parse", "HEAD") == operator_sha,
                 "run from the exact approved operator checkout")
-        if cumulative:
+        if cumulative or strict == "155:158":
             subprocess.run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", args.approved_sha, operator_sha],
                            check=True)
         require(not output("git", "--no-optional-locks", "status", "--porcelain", "--",
