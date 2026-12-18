@@ -15,6 +15,14 @@ import com.hookah.platform.backend.miniapp.guest.api.GuestTabInviteTarget
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabResponse
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabSharePreview
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabShareRequest
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferContext
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferDecision
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferJoined
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferList
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferPreview
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferScope
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferStart
+import com.hookah.platform.backend.miniapp.guest.api.GuestTabTransferView
 import com.hookah.platform.backend.miniapp.guest.api.GuestTabsResponse
 import com.hookah.platform.backend.miniapp.guest.api.JoinTabRequest
 import com.hookah.platform.backend.miniapp.guest.api.TableResolveResponse
@@ -26,8 +34,13 @@ import com.hookah.platform.backend.miniapp.guest.db.sharePersonalTab
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingCommand
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingPaymentInput
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingReport
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingRepository
+import com.hookah.platform.backend.miniapp.venue.accounting.AccountingState
+import com.hookah.platform.backend.miniapp.venue.seating.HallState
 import com.hookah.platform.backend.miniapp.venue.seating.OWNER
+import com.hookah.platform.backend.miniapp.venue.seating.cmd
 import com.hookah.platform.backend.miniapp.venue.seating.insert
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.seatingClock
@@ -49,6 +62,9 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import java.time.Duration
 import javax.sql.DataSource
 import kotlin.test.Test
@@ -549,6 +565,957 @@ class GuestTabSharingPostgresTest {
                 val original =
                     assertNotNull(Json.decodeFromString<ActiveOrderResponse>(request(exact + third.id)).order)
                 assertEquals(100L, original.finalPayableTotalMinor)
+            }
+        }
+
+    @Test
+    fun `approved transfer preserves both guest authors and one sale through payment`() = transferScenario("APPROVE")
+
+    @Test
+    fun `declined transfer leaves the personal bill and common ordering available`() = transferScenario("DECLINE")
+
+    @Test
+    fun `withdrawn and expired requests cannot be applied`() = transferScenario("WITHDRAW")
+
+    @Test
+    fun `a frozen or changed source cannot be transferred`() = transferScenario("BLOCKED")
+
+    @Test
+    fun `legacy join with an existing personal order never creates a transfer`() = transferScenario("NO_TRANSFER")
+
+    @Test
+    fun `concurrent proposals and payment serialize with approval`() = transferScenario("RACE")
+
+    @Test
+    fun `platform guest context rotation revokes pending proposal visibility`() = transferScenario("PLATFORM")
+
+    @Test
+    fun `an isolated extension charge cannot be moved to an empty receiving bill`() = transferScenario("CHARGE")
+
+    private fun transferScenario(outcome: String) =
+        testApplication {
+            val database = PostgresTestEnv.createDatabase()
+            val config = PostgresTestEnv.buildConfig(database)
+            if (outcome == "PLATFORM") config.put("platform.ownerUserId", "1004")
+            environment { this.config = config }
+            application {
+                moduleWithOverrides(ModuleOverrides(seatingClock = seatingClock, tableSessionCleanupEnabled = false))
+            }
+            val auth = SessionTokenService(SessionTokenConfig.from(config, "test"))
+            assertEquals(HttpStatusCode.OK, client.get("/health").status)
+            PostgresTestEnv.createDataSource(database).use { ds ->
+                val (venue, tables) = seedSeating(ds)
+                val table = tables.first()
+                val organizer = 1003L
+                val friend = 1004L
+                val third = 1005L
+                val menu =
+                    ds.connection.use { c ->
+                        c.write("INSERT INTO users(telegram_user_id) VALUES (?),(?)", friend, third)
+                        c.write(
+                            "INSERT INTO venue_subscriptions(venue_id,status,paid_start) VALUES (?,'ACTIVE',now())",
+                            venue,
+                        )
+                        c.write("UPDATE table_tokens SET token='transfer-qr' WHERE table_id=? AND is_active", table)
+                        val category = c.insert("INSERT INTO menu_categories(venue_id,name) VALUES (?,'Drinks')", venue)
+                        listOf(
+                            "Tea" to 330000L,
+                            "Food" to (if (outcome == "APPROVE") 90000L else 170000L),
+                            "Mors" to 20000L,
+                            "Staff drink" to 70000L,
+                        ).map { (name, price) ->
+                            c.insert(
+                                "INSERT INTO menu_items(venue_id,category_id,name,price_minor) VALUES (?,?,?,?)",
+                                venue,
+                                category,
+                                name,
+                                price,
+                            )
+                        }
+                    }
+
+                val (tea, food, mors) = menu
+
+                suspend fun request(
+                    path: String,
+                    actor: Long,
+                    body: String? = null,
+                    status: HttpStatusCode = HttpStatusCode.OK,
+                ): String {
+                    val jwt = auth.issueToken(actor).token
+                    val apiPath = if (path.startsWith("venue/")) "/api/$path" else "/api/guest/$path"
+                    val response =
+                        if (body == null) {
+                            client.get(apiPath) { bearerAuth(jwt) }
+                        } else {
+                            client.post(apiPath) {
+                                bearerAuth(jwt)
+                                contentType(ContentType.Application.Json)
+                                setBody(body)
+                            }
+                        }
+                    val result = response.bodyAsText()
+                    assertEquals(status, response.status, "$path: $result")
+                    return result
+                }
+
+                val scan = "table/resolve?tableToken=transfer-qr&resolveMode=create"
+                val session = Json.decodeFromString<TableResolveResponse>(request(scan, organizer)).tableSessionId
+                if (outcome == "PLATFORM") {
+                    ds.connection.use { c ->
+                        c.write(
+                            "INSERT INTO telegram_chat_context(chat_id,user_id,venue_id,table_id,table_token," +
+                                "table_session_id) " +
+                                "VALUES (1004,1004,?,?,?,?)",
+                            venue,
+                            table,
+                            "transfer-qr",
+                            session,
+                        )
+                    }
+                }
+                request(scan, friend)
+                request(scan, third)
+
+                suspend fun tabs(actor: Long) =
+                    Json.decodeFromString<GuestTabsResponse>(
+                        request("tabs?table_session_id=$session", actor),
+                    ).tabs
+                val personal = tabs(organizer).single().id
+                val friendTab = tabs(friend).single().id
+                val scope = GuestTabTransferScope(session, "0")
+
+                suspend fun order(
+                    actor: Long,
+                    tab: Long,
+                    item: Long,
+                    key: String,
+                    comment: String? = null,
+                ): AddBatchResponse {
+                    val items = listOf(AddBatchItemDto(itemId = item, qty = 1))
+                    val cart =
+                        CartPreviewRequest(
+                            "transfer-qr",
+                            session,
+                            tab,
+                            items,
+                            comment = comment,
+                            expectedVisitGeneration = "0",
+                        )
+                    val preview =
+                        Json.decodeFromString<CartPreviewResponse>(
+                            request("order/preview", actor, Json.encodeToString(cart)),
+                        )
+                    return Json.decodeFromString(
+                        request(
+                            "order/add-batch",
+                            actor,
+                            Json.encodeToString(
+                                AddBatchRequest(
+                                    "transfer-qr",
+                                    session,
+                                    tab,
+                                    key,
+                                    items,
+                                    comment = comment,
+                                    expectedVisitGeneration = "0",
+                                    previewFingerprint = preview.preview.pricingFingerprint,
+                                ),
+                            ),
+                        ),
+                    )
+                }
+
+                suspend fun active(
+                    actor: Long,
+                    tab: Long,
+                ) = assertNotNull(
+                    Json.decodeFromString<ActiveOrderResponse>(
+                        request("order/active?tableToken=transfer-qr&tableSessionId=$session&tabId=$tab", actor),
+                    ).order,
+                )
+                val first = order(organizer, personal, tea, "organizer-personal-order")
+                val sharing = GuestTabShareRequest(session, "0", personal)
+                val sharingPreview =
+                    Json.decodeFromString<GuestTabSharePreview>(
+                        request("tabs/share-preview", organizer, Json.encodeToString(sharing)),
+                    )
+                val shared =
+                    Json.decodeFromString<GuestTabResponse>(
+                        request(
+                            "tabs/share",
+                            organizer,
+                            Json.encodeToString(
+                                sharing.copy(
+                                    expectedOrderId = sharingPreview.orderId,
+                                    expectedVersion = sharingPreview.version,
+                                    consent = true,
+                                ),
+                            ),
+                        ),
+                    ).tab.id
+                val invite =
+                    Json.decodeFromString<CreateTabInviteResponse>(
+                        request(
+                            "tabs/$shared/invite",
+                            organizer,
+                            Json.encodeToString(CreateTabInviteRequest(session, expectedVisitGeneration = "0")),
+                        ),
+                    )
+
+                suspend fun context(actor: Long): GuestTabTransferContext {
+                    val target =
+                        Json.decodeFromString<GuestTabInviteTarget>(
+                            request(
+                                "tabs/join-target",
+                                actor,
+                                Json.encodeToString(
+                                    JoinTabRequest(session, invite.token, expectedVisitGeneration = "0"),
+                                ),
+                            ),
+                        )
+                    return GuestTabTransferContext(session, "0", target.tabId, target.inviteId, invite.token)
+                }
+
+                suspend fun preview(
+                    actor: Long,
+                    ctx: GuestTabTransferContext,
+                ) = Json.decodeFromString<GuestTabTransferPreview>(
+                    request("tabs/transfer-preview", actor, Json.encodeToString(ctx)),
+                )
+
+                suspend fun requests(actor: Long) =
+                    Json.decodeFromString<GuestTabTransferList>(
+                        request("tabs/transfer-requests", actor, Json.encodeToString(scope)),
+                    ).requests
+                val thirdContext = context(third)
+                assertEquals("EMPTY", preview(third, thirdContext).status)
+                // Existing command is explicit membership only, even with the new storage installed.
+                request(
+                    "tabs/join",
+                    third,
+                    Json.encodeToString(
+                        JoinTabRequest(
+                            session,
+                            invite.token,
+                            true,
+                            thirdContext.inviteId,
+                            shared,
+                            "0",
+                        ),
+                    ),
+                )
+                assertTrue(requests(third).isEmpty())
+
+                val second = order(friend, friendTab, food, "friend-personal-order", "Private friend note")
+                assertEquals(first.orderId, second.orderId)
+
+                suspend fun hall() = Json.decodeFromString<HallState>(request("venue/$venue/hall", OWNER))
+                val statusPath = "venue/orders/${first.orderId}/status?venueId=$venue"
+
+                fun transition(
+                    batch: Long,
+                    tab: Long,
+                    from: String,
+                    to: String,
+                ) = """{"batchId":$batch,"expectedTabId":$tab,"expectedStatus":"$from","nextStatus":"$to"}"""
+                val staffBatch =
+                    if (outcome == "APPROVE") {
+                        val seat =
+                            cmd("SEAT").copy(
+                                tableId = table,
+                                partySize = 3,
+                                reconcileLegacySession = true,
+                                expectedSessionId = session,
+                            )
+                        request("venue/$venue/hall/commands", OWNER, Json.encodeToString(seat))
+                        val visit = hall().visits.single { it.seating?.tableSessionId == session }
+                        val reply =
+                            request(
+                                "venue/visits/${visit.id}/order-submissions?venueId=$venue",
+                                OWNER,
+                                """{"requestId":"staff-source-before-transfer",
+                                    "items":[{"itemId":${menu[3]},"qty":1}],"tabId":$friendTab}""",
+                            )
+                        val receipt = Json.parseToJsonElement(reply).jsonObject
+                        assertEquals(first.orderId, receipt.getValue("orderId").jsonPrimitive.long)
+                        receipt.getValue("batchId").jsonPrimitive.long
+                    } else {
+                        null
+                    }
+                val serviceCharge =
+                    if (outcome == "APPROVE") {
+                        request(statusPath, OWNER, transition(second.batchId, friendTab, "new", "accepted"))
+                        request(statusPath, OWNER, transition(second.batchId, friendTab, "accepted", "delivered"))
+                        ds.connection.use { c ->
+                            c.insert(
+                                "INSERT INTO order_service_charges(order_id,venue_id,table_session_id,tab_id," +
+                                    "source,label,unit_price_minor,total_minor) " +
+                                    "VALUES (?,?,?,?,'SHIFT_EXTENSION','Extension',10000,10000)",
+                                first.orderId,
+                                venue,
+                                session,
+                                friendTab,
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                if (outcome == "CHARGE") {
+                    val emptyTarget =
+                        Json.decodeFromString<GuestTabResponse>(
+                            request(
+                                "tabs/shared",
+                                third,
+                                Json.encodeToString(CreateSharedTabRequest(session, "0", "third-empty-account")),
+                            ),
+                        ).tab.id
+                    val emptyInvite =
+                        Json.decodeFromString<CreateTabInviteResponse>(
+                            request(
+                                "tabs/$emptyTarget/invite",
+                                third,
+                                Json.encodeToString(CreateTabInviteRequest(session, expectedVisitGeneration = "0")),
+                            ),
+                        )
+                    val emptyRef =
+                        Json.decodeFromString<GuestTabInviteTarget>(
+                            request(
+                                "tabs/join-target",
+                                friend,
+                                Json.encodeToString(
+                                    JoinTabRequest(session, emptyInvite.token, expectedVisitGeneration = "0"),
+                                ),
+                            ),
+                        )
+                    ds.connection.use { c ->
+                        c.write("UPDATE order_batches SET status='REJECTED' WHERE id=?", second.batchId)
+                        c.write(
+                            "INSERT INTO order_service_charges(order_id,venue_id,table_session_id,tab_id," +
+                                "source,label,unit_price_minor,total_minor) " +
+                                "VALUES (?,?,?,?,'SHIFT_EXTENSION','Extension',170000,170000)",
+                            first.orderId,
+                            venue,
+                            session,
+                            friendTab,
+                        )
+                    }
+                    val blocked =
+                        preview(
+                            friend,
+                            GuestTabTransferContext(session, "0", emptyTarget, emptyRef.inviteId, emptyInvite.token),
+                        )
+                    assertEquals("BLOCKED", blocked.status)
+                    assertEquals(true, blocked.canJoin)
+                    assertTrue(blocked.reason.orEmpty().contains("сверки"))
+                    assertTrue(requests(third).isEmpty())
+                    ds.connection.use { c ->
+                        assertEquals(
+                            friendTab,
+                            c.rows(
+                                "SELECT tab_id FROM order_service_charges WHERE order_id=?",
+                                first.orderId,
+                            ) {
+                                it.getLong(1)
+                            }.single(),
+                        )
+                        assertEquals(
+                            "ACTIVE",
+                            c.rows("SELECT status FROM tab WHERE id=?", friendTab) { it.getString(1) }.single(),
+                        )
+                    }
+                    return@use
+                }
+                val ctx = context(friend)
+                val proposed = preview(friend, ctx)
+                assertEquals("AVAILABLE", proposed.status)
+                if (outcome == "APPROVE") {
+                    val draft =
+                        CartPreviewRequest(
+                            "transfer-qr",
+                            session,
+                            friendTab,
+                            listOf(AddBatchItemDto(itemId = mors, qty = 1)),
+                            expectedVisitGeneration = "0",
+                        )
+                    val estimate =
+                        Json.decodeFromString<CartPreviewResponse>(
+                            request("order/preview", friend, Json.encodeToString(draft)),
+                        )
+                    assertEquals(20000L, estimate.preview.finalPayableTotalMinor)
+                    assertEquals(170000L, active(friend, friendTab).finalPayableTotalMinor)
+                }
+                if (outcome == "NO_TRANSFER") {
+                    val (foreignVenue, foreignTables) = seedSeating(ds)
+                    ds.connection.use { c ->
+                        c.write(
+                            "INSERT INTO venue_subscriptions(venue_id,status,paid_start) VALUES (?,'ACTIVE',now())",
+                            foreignVenue,
+                        )
+                        c.write(
+                            "UPDATE table_tokens SET token='foreign-transfer-qr' WHERE table_id=? AND is_active",
+                            foreignTables.first(),
+                        )
+                    }
+                    val foreignSession =
+                        Json.decodeFromString<TableResolveResponse>(
+                            request("table/resolve?tableToken=foreign-transfer-qr&resolveMode=create", third),
+                        ).tableSessionId
+                    request(
+                        "tabs/transfer-preview",
+                        third,
+                        Json.encodeToString(ctx.copy(tableSessionId = foreignSession)),
+                        HttpStatusCode.NotFound,
+                    )
+                }
+                assertEquals(170000L, proposed.totalMinor)
+                assertEquals(listOf(friendTab), tabs(friend).map { it.id })
+                assertTrue(requests(organizer).isEmpty())
+                assertFalse(Json.encodeToString(proposed).contains("Private friend note"))
+                if (outcome == "NO_TRANSFER") {
+                    request(
+                        "tabs/join",
+                        friend,
+                        Json.encodeToString(
+                            JoinTabRequest(
+                                session,
+                                invite.token,
+                                true,
+                                ctx.inviteId,
+                                shared,
+                                "0",
+                            ),
+                        ),
+                    )
+                    assertTrue(requests(organizer).isEmpty())
+                    assertEquals(setOf(friendTab, shared), tabs(friend).map { it.id }.toSet())
+                    order(friend, shared, mors, "friend-no-transfer-order")
+                    assertEquals(350000L, active(organizer, shared).finalPayableTotalMinor)
+                    assertEquals(170000L, active(friend, friendTab).finalPayableTotalMinor)
+                    return@use
+                }
+                val start =
+                    GuestTabTransferStart(
+                        ctx,
+                        friendTab,
+                        second.orderId,
+                        assertNotNull(proposed.sourceVersion),
+                        "request-friend-transfer-001",
+                        true,
+                    )
+                val joined =
+                    Json.decodeFromString<GuestTabTransferJoined>(
+                        request("tabs/join-transfer", friend, Json.encodeToString(start)),
+                    )
+                assertTrue(joined.joined)
+                assertEquals("PENDING", joined.transfer.status)
+                assertEquals(setOf(friendTab, shared), tabs(friend).map { it.id }.toSet())
+                assertEquals(null, tabs(friend).single { it.id == shared }.ownerUserId)
+                assertEquals(330000L, active(organizer, shared).finalPayableTotalMinor)
+                assertEquals(170000L, active(friend, friendTab).finalPayableTotalMinor)
+                assertFalse(Json.encodeToString(active(organizer, shared)).contains("Private friend note"))
+                assertTrue(requests(third).isEmpty())
+                val id = joined.transfer.id
+                request(
+                    "tabs/transfer-decision",
+                    third,
+                    Json.encodeToString(GuestTabTransferDecision(scope, id, "APPROVE")),
+                    HttpStatusCode.NotFound,
+                )
+                request(
+                    "tabs/join-transfer",
+                    friend,
+                    Json.encodeToString(start.copy(requestId = "different-transfer-identifier")),
+                    HttpStatusCode.Conflict,
+                )
+                val organizerView = requests(organizer).single()
+                assertEquals(330000L, organizerView.sharedTotalMinor)
+                assertEquals(500000L, organizerView.combinedTotalMinor)
+                assertFalse(Json.encodeToString(organizerView).contains("Private friend note"))
+                val approve = GuestTabTransferDecision(scope, id, "APPROVE", organizerView.expectedVersion)
+
+                suspend fun decide(
+                    actor: Long,
+                    decision: GuestTabTransferDecision,
+                ) = Json.decodeFromString<GuestTabTransferView>(
+                    request("tabs/transfer-decision", actor, Json.encodeToString(decision)),
+                )
+
+                suspend fun verifyApprove() {
+                    // A target edit with identical total changes the organizer's version.
+                    ds.connection.use { c ->
+                        c.write(
+                            "UPDATE order_batch_items SET item_name_snapshot='Tea updated' WHERE order_batch_id=?",
+                            first.batchId,
+                        )
+                        c.write("UPDATE tab_invite SET expires_at=now()-interval '1 hour' WHERE tab_id=?", shared)
+                    }
+                    assertEquals(
+                        id,
+                        Json.decodeFromString<GuestTabTransferJoined>(
+                            request("tabs/join-transfer", friend, Json.encodeToString(start)),
+                        ).transfer.id,
+                    )
+                    val refreshed = decide(organizer, approve)
+                    assertEquals("PENDING", refreshed.status)
+                    assertNotEquals(approve.expectedVersion, refreshed.expectedVersion)
+                    val confirm = approve.copy(expectedVersion = refreshed.expectedVersion)
+                    coroutineScope {
+                        List(2) { async { decide(organizer, confirm) } }.forEach {
+                            assertEquals("APPLIED", it.await().status)
+                        }
+                    }
+                    assertEquals("APPLIED", decide(organizer, confirm).status)
+                    assertEquals(listOf(shared), tabs(friend).map { it.id })
+                    val combined = active(third, shared)
+                    assertEquals(500000L, combined.finalPayableTotalMinor)
+                    assertEquals(
+                        setOf(first.batchId, second.batchId, assertNotNull(staffBatch)),
+                        combined.batches.map { it.batchId }.toSet(),
+                    )
+                    assertEquals(
+                        "accepted",
+                        combined.batches.single { it.batchId == staffBatch }.status.lowercase(),
+                    )
+                    assertEquals("Сотрудник", combined.batches.single { it.batchId == staffBatch }.authorLabel)
+                    assertEquals(
+                        organizerView.requesterLabel,
+                        combined.batches.single { it.batchId == second.batchId }.authorLabel,
+                    )
+                    assertTrue(Json.encodeToString(combined).contains("Private friend note"))
+                    assertNotEquals(combined.batches[0].authorLabel, combined.batches[1].authorLabel)
+                    val newBatch = order(friend, shared, mors, "friend-shared-late-order")
+                    assertEquals(520000L, active(friend, shared).finalPayableTotalMinor)
+                    val ids = setOf(first.batchId, second.batchId, newBatch.batchId, assertNotNull(staffBatch))
+                    // The staff batch is already accepted. The old personal target is stale.
+                    request(
+                        statusPath,
+                        OWNER,
+                        transition(staffBatch, friendTab, "accepted", "delivered"),
+                        HttpStatusCode.Conflict,
+                    )
+                    assertEquals(
+                        "delivered",
+                        combined.batches.single { it.batchId == second.batchId }.status.lowercase(),
+                    )
+                    for (batch in ids - second.batchId) {
+                        if (batch != staffBatch) {
+                            request(
+                                statusPath,
+                                OWNER,
+                                transition(batch, shared, "new", "accepted"),
+                            )
+                        }
+                        request(statusPath, OWNER, transition(batch, shared, "accepted", "delivered"))
+                    }
+                    ds.connection.use { c ->
+                        assertEquals(
+                            shared,
+                            c.rows(
+                                "SELECT tab_id FROM order_service_charges WHERE id=?",
+                                serviceCharge,
+                            ) { it.getLong(1) }.single(),
+                        )
+                        assertEquals(
+                            1,
+                            c.rows(
+                                "SELECT count(*) FROM orders WHERE table_session_id=?",
+                                session,
+                            ) { it.getInt(1) }.single(),
+                        )
+                        assertEquals(
+                            4,
+                            c.rows(
+                                "SELECT count(*) FROM order_batches WHERE order_id=?",
+                                first.orderId,
+                            ) { it.getInt(1) }.single(),
+                        )
+                        assertEquals(
+                            ids,
+                            c.rows(
+                                "SELECT id FROM order_batches WHERE order_id=? AND tab_id=?",
+                                first.orderId,
+                                shared,
+                            ) { it.getLong(1) }.toSet(),
+                        )
+                    }
+
+                    suspend fun report() =
+                        assertNotNull(
+                            Json.decodeFromString<AccountingState>(request("venue/$venue/accounting", OWNER)).current,
+                        )
+
+                    suspend fun settle(command: AccountingCommand) =
+                        Json.decodeFromString<AccountingReport>(
+                            request("venue/$venue/accounting/commands", OWNER, Json.encodeToString(command)),
+                        )
+                    val shift = report()
+                    val sale = shift.sales.single()
+                    assertEquals(520000L, sale.payable)
+                    val freeze =
+                        AccountingCommand(
+                            requestId = "freeze-after-transfer",
+                            action = "FREEZE_TAB",
+                            shiftId = shift.shiftId,
+                            saleId = "order:${first.orderId}",
+                            tabId = shared,
+                            expectedTabVersion = 0,
+                            expectedTabPayableMinor = 520000L,
+                            expectedTabLines = sale.lines.filter { it.tabId == shared },
+                        )
+                    settle(freeze)
+                    val partial =
+                        freeze.copy(
+                            requestId = "partial-after-transfer",
+                            action = "PAY",
+                            expectedTabVersion = 1,
+                            expectedTabPayableMinor = null,
+                            expectedTabLines = null,
+                            paymentMethod = "CASH",
+                            amountMinor = 20000L,
+                        )
+                    settle(partial)
+                    val mixed =
+                        partial.copy(
+                            requestId = "mixed-after-transfer-001",
+                            action = "PAY_SPLIT",
+                            expectedTabVersion = 2,
+                            paymentMethod = null,
+                            amountMinor = null,
+                            paymentComponents =
+                                listOf(
+                                    AccountingPaymentInput("CARD", 250000),
+                                    AccountingPaymentInput("CASH", 250000),
+                                ),
+                        )
+                    val paid = settle(mixed).sales.single()
+                    assertEquals(520000L, paid.paid)
+                    assertEquals(3, paid.payments.size)
+                    assertTrue(paid.tabSettlements.single().closed)
+                    assertEquals(paid, settle(mixed).sales.single())
+                    val seat = assertNotNull(hall().tables.single { it.id == table }.seating)
+                    val close = """{"expectedBatchIds":[${ids.joinToString(",")}],"expectedSessionId":$session}"""
+                    request("venue/orders/${first.orderId}/close?venueId=$venue", OWNER, close)
+                    val release =
+                        cmd(
+                            "RELEASE",
+                        ).copy(id = seat.id, revision = seat.revision, expectedSessionId = session)
+                    request("venue/$venue/hall/commands", OWNER, Json.encodeToString(release))
+                    assertEquals("FREE", hall().tables.single { it.id == table }.state)
+                    assertEquals(520000L, report().sales.single().paid)
+                    val history = VisitRepository(ds)
+
+                    suspend fun items(actor: Long): Set<String> {
+                        val visit = assertNotNull(history.listGuestVisitHistory(actor).singleOrNull())
+                        return assertNotNull(history.getGuestVisitDetail(actor, visit.visitId)).orders
+                            .flatMap { it.items }.map { it.itemName }.toSet()
+                    }
+                    assertEquals(setOf("Food", "Staff drink", "Mors"), items(friend))
+                    assertEquals(setOf("Tea updated"), items(organizer))
+                    assertTrue(history.listGuestVisitHistory(third).isEmpty())
+                    ds.connection.use { c ->
+                        assertEquals(
+                            "CLOSED",
+                            c.rows(
+                                "SELECT status FROM orders WHERE id=?",
+                                first.orderId,
+                            ) { it.getString(1) }.single(),
+                        )
+                        assertEquals(
+                            1,
+                            c.rows(
+                                "SELECT count(*) FROM audit_log WHERE action='PERSONAL_TAB_SHARED' AND entity_id=?",
+                                friendTab,
+                            ) {
+                                it.getInt(1)
+                            }.single(),
+                        )
+                    }
+                }
+
+                suspend fun verifyDecline() {
+                    assertEquals("DECLINED", decide(organizer, approve.copy(action = "DECLINE")).status)
+                    assertEquals("DECLINED", decide(organizer, approve).status)
+                    order(friend, shared, mors, "friend-shared-after-decline")
+                    assertEquals(350000L, active(organizer, shared).finalPayableTotalMinor)
+                    assertEquals(170000L, active(friend, friendTab).finalPayableTotalMinor)
+                }
+
+                suspend fun verifyPlatform() {
+                    // The peer cannot bypass a locked or revoked confirmed Platform Guest context.
+                    ds.connection.use { blocker ->
+                        blocker.autoCommit = false
+                        blocker.rows(
+                            "SELECT chat_id FROM telegram_chat_context WHERE user_id=? FOR UPDATE",
+                            friend,
+                        ) { it.getLong(1) }
+                        request(
+                            "tabs/transfer-requests",
+                            organizer,
+                            Json.encodeToString(scope),
+                            HttpStatusCode.ServiceUnavailable,
+                        )
+                        blocker.rollback()
+                    }
+                    assertEquals("PENDING", requests(organizer).single().status)
+                    ds.connection.use { c ->
+                        c.autoCommit = false
+                        c.write("UPDATE table_tokens SET is_active=FALSE,revoked_at=now() WHERE table_id=?", table)
+                        c.write("INSERT INTO table_tokens(token,table_id) VALUES ('rotated-transfer-qr',?)", table)
+                        c.commit()
+                    }
+                    val stale = decide(organizer, approve)
+                    assertEquals("STALE", stale.status)
+                    assertTrue(stale.personalItems.isEmpty())
+                    assertEquals(null, stale.personalTotalMinor)
+                    ds.connection.use { c ->
+                        assertEquals(
+                            friendTab,
+                            c.rows(
+                                "SELECT tab_id FROM order_batches WHERE id=?",
+                                second.batchId,
+                            ) {
+                                it.getLong(1)
+                            }.single(),
+                        )
+                    }
+                }
+
+                suspend fun verifyRace() {
+                    // Ordinary delivery is permitted while the request waits. Renew source consent.
+                    ds.connection.use { c ->
+                        c.write("UPDATE order_batches SET status='DELIVERED' WHERE order_id=?", first.orderId)
+                    }
+                    assertEquals("STALE", decide(organizer, approve).status)
+                    val memberContext = ctx.copy(inviteId = null, token = null)
+                    val fresh =
+                        start.copy(
+                            context = memberContext,
+                            sourceVersion = assertNotNull(preview(friend, memberContext).sourceVersion),
+                            requestId = "concurrent-friend-transfer-002",
+                        )
+                    val offers =
+                        coroutineScope {
+                            listOf(fresh, fresh.copy(requestId = "concurrent-friend-transfer-003")).map { command ->
+                                async {
+                                    client.post("/api/guest/tabs/join-transfer") {
+                                        bearerAuth(auth.issueToken(friend).token)
+                                        contentType(ContentType.Application.Json)
+                                        setBody(Json.encodeToString(command))
+                                    }.status
+                                }
+                            }.map { it.await() }
+                        }
+                    assertEquals(setOf(HttpStatusCode.OK, HttpStatusCode.Conflict), offers.toSet())
+                    val current = requests(organizer).single { it.status == "PENDING" }
+                    val accounting = AccountingRepository(ds)
+                    val shift = assertNotNull(accounting.state(venue, OWNER).current)
+                    val sale = shift.sales.single()
+                    val freeze =
+                        AccountingCommand(
+                            requestId = "concurrent-freeze-friend",
+                            action = "FREEZE_TAB",
+                            shiftId = shift.shiftId,
+                            saleId = sale.id,
+                            tabId = friendTab,
+                            expectedTabVersion = 0,
+                            expectedTabPayableMinor = 170000L,
+                            expectedTabLines = sale.lines.filter { it.tabId == friendTab },
+                        )
+                    val result =
+                        coroutineScope {
+                            val transfer =
+                                async {
+                                    decide(
+                                        organizer,
+                                        approve.copy(id = current.id, expectedVersion = current.expectedVersion),
+                                    )
+                                }
+                            val payment =
+                                async { runCatching { accounting.execute(venue, OWNER, freeze) }.isSuccess }
+                            transfer.await() to payment.await()
+                        }
+                    if (result.second) {
+                        assertEquals("BLOCKED", result.first.status)
+                        assertEquals(170000L, active(friend, friendTab).finalPayableTotalMinor)
+                    } else {
+                        assertEquals("APPLIED", result.first.status)
+                        assertEquals(500000L, active(organizer, shared).finalPayableTotalMinor)
+                    }
+                }
+
+                suspend fun verifyWithdraw() {
+                    assertEquals("WITHDRAWN", decide(friend, approve.copy(action = "WITHDRAW")).status)
+                    assertEquals("WITHDRAWN", decide(organizer, approve).status)
+                    val memberContext = ctx.copy(inviteId = null, token = null)
+                    val next = assertNotNull(preview(friend, memberContext).sourceVersion)
+                    val again =
+                        Json.decodeFromString<GuestTabTransferJoined>(
+                            request(
+                                "tabs/join-transfer",
+                                friend,
+                                Json.encodeToString(
+                                    start.copy(
+                                        context = memberContext,
+                                        sourceVersion = next,
+                                        requestId = "next-friend-transfer-002",
+                                    ),
+                                ),
+                            ),
+                        )
+                    ds.connection.use { c ->
+                        c.write(
+                            "UPDATE guest_tab_transfer_requests SET expires_at=now()-interval '1 hour' WHERE id=?",
+                            again.transfer.id,
+                        )
+                    }
+                    assertEquals("EXPIRED", decide(organizer, approve.copy(id = again.transfer.id)).status)
+                    val freshVersion = assertNotNull(preview(friend, memberContext).sourceVersion)
+                    val forBill =
+                        start.copy(
+                            context = memberContext,
+                            sourceVersion = freshVersion,
+                            requestId = "legacy-bill-friend-transfer",
+                        )
+                    val blockedRequest =
+                        Json.decodeFromString<GuestTabTransferJoined>(
+                            request("tabs/join-transfer", friend, Json.encodeToString(forBill)),
+                        )
+                    val callId =
+                        ds.connection.use { c ->
+                            c.insert(
+                                "INSERT INTO staff_calls(venue_id,table_id,table_session_id,created_by_user_id," +
+                                    "reason,status,order_id) VALUES (?,?,?,?,'BILL','NEW',?)",
+                                venue,
+                                table,
+                                session,
+                                friend,
+                                first.orderId,
+                            )
+                        }
+                    assertEquals("BLOCKED", decide(organizer, approve.copy(id = blockedRequest.transfer.id)).status)
+                    ds.connection.use { c -> c.write("UPDATE staff_calls SET status='DONE' WHERE id=?", callId) }
+                    val revoked =
+                        Json.decodeFromString<GuestTabTransferJoined>(
+                            request(
+                                "tabs/join-transfer",
+                                friend,
+                                Json.encodeToString(
+                                    start.copy(
+                                        context = memberContext,
+                                        sourceVersion = freshVersion,
+                                        requestId = "revoke-friend-transfer-005",
+                                    ),
+                                ),
+                            ),
+                        )
+                    ds.connection.use { c ->
+                        c.write("DELETE FROM tab_member WHERE tab_id=? AND user_id=?", shared, friend)
+                    }
+                    val lost = decide(organizer, approve.copy(id = revoked.transfer.id))
+                    assertEquals("STALE", lost.status)
+                    assertTrue(lost.personalItems.isEmpty())
+                    assertEquals(null, lost.personalTotalMinor)
+                    request(
+                        "tabs/join",
+                        friend,
+                        Json.encodeToString(
+                            JoinTabRequest(
+                                session,
+                                invite.token,
+                                true,
+                                ctx.inviteId,
+                                shared,
+                                "0",
+                            ),
+                        ),
+                    )
+                    assertEquals("STALE", decide(organizer, approve.copy(id = revoked.transfer.id)).status)
+                    assertEquals(170000L, active(friend, friendTab).finalPayableTotalMinor)
+                }
+
+                suspend fun verifyBlocked() {
+                    ds.connection.use { c ->
+                        c.write(
+                            "UPDATE order_batch_items SET item_name_snapshot='Food changed' WHERE order_batch_id=?",
+                            second.batchId,
+                        )
+                    }
+                    assertEquals("STALE", decide(organizer, approve).status)
+                    val memberContext = ctx.copy(inviteId = null, token = null)
+                    val next = assertNotNull(preview(friend, memberContext).sourceVersion)
+                    val again =
+                        Json.decodeFromString<GuestTabTransferJoined>(
+                            request(
+                                "tabs/join-transfer",
+                                friend,
+                                Json.encodeToString(
+                                    start.copy(
+                                        context = memberContext,
+                                        sourceVersion = next,
+                                        requestId = "next-friend-transfer-003",
+                                    ),
+                                ),
+                            ),
+                        )
+                    ds.connection.use { c ->
+                        c.write("UPDATE order_batches SET status='DELIVERED' WHERE order_id=?", first.orderId)
+                    }
+                    val accounting = AccountingRepository(ds)
+                    val shift = assertNotNull(accounting.state(venue, OWNER).current)
+                    val split = shift.sales.single()
+                    val fresh = requests(organizer).single { it.id == again.transfer.id }
+                    // Delivery changed the proposed state; a stale request cannot execute.
+                    assertEquals("STALE", fresh.status)
+                    val last = assertNotNull(preview(friend, memberContext).sourceVersion)
+                    val lastRequest =
+                        Json.decodeFromString<GuestTabTransferJoined>(
+                            request(
+                                "tabs/join-transfer",
+                                friend,
+                                Json.encodeToString(
+                                    start.copy(
+                                        context = memberContext,
+                                        sourceVersion = last,
+                                        requestId = "last-friend-transfer-004",
+                                    ),
+                                ),
+                            ),
+                        )
+                    val lastView = requests(organizer).single { it.id == lastRequest.transfer.id }
+                    val freeze =
+                        AccountingCommand(
+                            requestId = "freeze-friend-before-merge",
+                            action = "FREEZE_TAB",
+                            shiftId = shift.shiftId,
+                            saleId = split.id,
+                            tabId = friendTab,
+                            expectedTabVersion = 0,
+                            expectedTabPayableMinor = 170000L,
+                            expectedTabLines = split.lines.filter { it.tabId == friendTab },
+                        )
+                    accounting.execute(venue, OWNER, freeze)
+                    assertEquals(
+                        "BLOCKED",
+                        decide(
+                            organizer,
+                            approve.copy(
+                                id = lastView.id,
+                                expectedVersion = lastView.expectedVersion,
+                            ),
+                        ).status,
+                    )
+                    assertEquals(170000L, active(friend, friendTab).finalPayableTotalMinor)
+                }
+
+                when (outcome) {
+                    "APPROVE" -> verifyApprove()
+                    "DECLINE" -> verifyDecline()
+                    "PLATFORM" -> verifyPlatform()
+                    "RACE" -> verifyRace()
+                    "WITHDRAW" -> verifyWithdraw()
+                    else -> verifyBlocked()
+                }
             }
         }
 

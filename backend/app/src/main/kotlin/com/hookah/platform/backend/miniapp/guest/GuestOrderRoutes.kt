@@ -870,6 +870,7 @@ private fun com.hookah.platform.backend.telegram.db.ActiveOrderDetails.toDto(
                     batchId = batch.batchId,
                     status = batch.status,
                     comment = batch.comment,
+                    authorLabel = batch.authorLabel,
                     items =
                         batch.items.map { item ->
                             OrderBatchItemDto(

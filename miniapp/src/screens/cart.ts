@@ -1,3 +1,4 @@
+import { createGuestTransfers } from './guestBillRequests'
 import { createTabJoin, invitationFrom, joinedTabMessage } from './guestTabJoin'
 import { renderTabSharing, requestTabShare } from './cartTabSharing'
 import { clearSession, getAccessToken, scopedApiDeps } from '../shared/api/auth'
@@ -72,6 +73,7 @@ type CartRefs = {
   heading: HTMLHeadingElement
   items: HTMLDivElement
   emptyState: HTMLParagraphElement
+  tabCard: HTMLDivElement
   previewCard: HTMLDivElement
   previewContent: HTMLDivElement
   commentInput: HTMLTextAreaElement
@@ -220,6 +222,7 @@ function buildCartDom(root: HTMLDivElement): CartRefs {
     heading: title,
     items,
     emptyState,
+    tabCard,
     previewCard,
     previewContent,
     commentInput,
@@ -769,6 +772,23 @@ export function renderCartScreen(options: CartScreenOptions) {
     updateSubmitState()
   }
 
+  // Preserve the height of the selector and the focused draft while the
+  // existing resume check revalidates access. Never reveal a pre-resume read.
+  let maskedAt: typeof tableSnapshot | null = null
+  function maskBills(snapshot: typeof tableSnapshot | null) {
+    maskedAt = snapshot
+    for (const panel of [refs.tabCard, refs.checkoutAccount]) {
+      panel.style.visibility = snapshot && tabState.tabs.length ? 'hidden' : ''
+      panel.inert = !!snapshot && tabState.tabs.length > 0
+    }
+    if (snapshot) {
+      refs.sendButton.disabled = true
+      refs.chatButton.disabled = true
+      refs.personalButton.disabled = true
+      retryCheckout.disabled = true
+    }
+  }
+
   let loadedTabsSession: number | null = null
   const updateTabsUi = () => {
     const readableTabs = guestReadableTabs(tabState.tabs, tableSnapshot.tableSessionId)
@@ -793,7 +813,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     refs.tabSelector.hidden = !needsChoice && activeTabs.length <= 1
     refs.tabSelector.disabled = tabState.loading || tabState.creatingTab || !activeTabs.length
     refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || readableTabs.some(tab => tab.type === 'PERSONAL')
-    const changingTabs = !!tabsAbort || tabState.loading || tabState.creatingTab
+    const changingTabs = !!maskedAt || !!tabsAbort || tabState.loading || tabState.creatingTab
     const personal = activeTabs.find(tab => tab.type === 'PERSONAL' && tab.ownerUserId === currentTelegramUserId)
     const owned = readableTabs.filter(tab => tab.type === 'SHARED' && tab.ownerUserId === currentTelegramUserId)
     if (!isTableReady() || !currentTelegramUserId || currentTelegramUserId !== getTelegramContext().telegramUserId ||
@@ -813,7 +833,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     refs.tabSelector.disabled ||= !!sharePreview
     refs.personalButton.disabled = changingTabs
-    join.update(isTableReady() && !sharePreview && loadedTabsSession === tableSnapshot.tableSessionId, busy)
+    join.update(isTableReady() && !sharePreview && loadedTabsSession === tableSnapshot.tableSessionId, busy || !!maskedAt)
     const showInvite = sharedInvite != null && isCurrentSharedOwner && sharedInvite.tabId === selectedTab?.id
     refs.inviteSummary.hidden = !showInvite
     refs.inviteToken.hidden = !showInvite
@@ -833,8 +853,15 @@ export function renderCartScreen(options: CartScreenOptions) {
     if (!selected && getActiveTabs().length) refs.tabDisclosure.open = true
   }
 
-  const reloadTabs = async (failedPreview?: { tabId: number; fingerprint: string; message: string }, background = false) => {
-    if (!background) loadedTabsSession = null
+  const reloadTabs = async (
+    failedPreview?: { tabId: number; fingerprint: string; message: string }, background = false,
+    afterRead?: (tabs: GuestTabDto[]) => void
+  ) => {
+    if (maskedAt === tableSnapshot) return
+    if (!background) {
+      transfers.reset()
+      loadedTabsSession = null
+    }
     if (tableSnapshot.status !== 'resolved' || !tableSnapshot.tableSessionId || tableSnapshot.billVerificationPending) {
       tabState.tabs = []
       tabState.selectedTabId = null
@@ -863,10 +890,12 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     tabsAbort = null
     tabState.loading = false
+    maskBills(null)
     if (!result.ok) {
       loadedTabsSession = null
       tabState.tabs = []
       tabState.selectedTabId = null
+      transfers.reset()
       setTabMessage('Не удалось загрузить счета. Попробуйте снова.', 'error')
       updateSubmitState()
       return
@@ -878,10 +907,13 @@ export function renderCartScreen(options: CartScreenOptions) {
     loadedTabsSession = tableSessionId
     if (background && JSON.stringify(tabState.tabs) === JSON.stringify(result.data.tabs)) {
       updateSubmitState(true)
+      void transfers.reload()
       return
     }
     tabState.tabs = result.data.tabs
+    afterRead?.(guestReadableTabs(tabState.tabs, tableSessionId))
     syncDefaultTabSelection()
+    void transfers.reload()
     if (failedPreview && tabState.selectedTabId === failedPreview.tabId) {
       previewFingerprint = failedPreview.fingerprint
       previewFailed = true
@@ -1467,13 +1499,13 @@ export function renderCartScreen(options: CartScreenOptions) {
     refs.disabledReason.hidden = !submitDisabledReason
     const pending = cartSnapshot.checkout
     checkoutHint.hidden = retryCheckout.hidden = !pending
-    retryCheckout.disabled = !tableReady || !!storageHint || isSubmitting || isChatSending
+    retryCheckout.disabled = !!maskedAt || !tableReady || !!storageHint || isSubmitting || isChatSending
     if (pending) {
       const qty = pending.payload.items.reduce((sum, line) => sum + line.qty, 0)
       checkoutHint.textContent = `Ожидается результат отправки в счёт №${pending.payload.tabId}. Количество — ${qty}. Повтор отправит исходный состав с тем же ключом. Новые правки останутся в корзине.`
     }
     refs.sendButton.disabled =
-      reviewing || !!pending || !!tabsAbort || !!storageHint ||
+      !!maskedAt || reviewing || !!pending || !!tabsAbort || !!storageHint ||
       isSubmitting ||
       isChatSending ||
       !hasItems ||
@@ -1484,7 +1516,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       previewTimer !== null ||
       hasUnresolvedMenuSelections ||
       giftDecisionRequired(previewData)
-    refs.chatButton.disabled = reviewing || !!pending || !!tabsAbort || !!storageHint || isSubmitting || isChatSending || !hasItems || !tableReady || hasUnresolvedMenuSelections || !selectedTab
+    refs.chatButton.disabled = !!maskedAt || reviewing || !!pending || !!tabsAbort || !!storageHint || isSubmitting || isChatSending || !hasItems || !tableReady || hasUnresolvedMenuSelections || !selectedTab
     updateTabsUi()
   }
 
@@ -1772,7 +1804,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
   const handleSubmit = async (retry = cartSnapshot.checkout) => {
-    if (sharePreview || tabState.creatingTab || isSubmitting || !isTableReady() || (!retry && (tabsAbort || expireGift()))) return
+    if (maskedAt || sharePreview || tabState.creatingTab || isSubmitting || !isTableReady() || (!retry && (tabsAbort || expireGift()))) return
     setMessage('')
     setChatMessage('')
     hideSubmitError()
@@ -1951,7 +1983,7 @@ export function renderCartScreen(options: CartScreenOptions) {
   }
 
   const handleChatOrder = () => {
-    if (sharePreview || tabState.creatingTab || isSubmitting || isChatSending || tabsAbort) return
+    if (maskedAt || sharePreview || tabState.creatingTab || isSubmitting || isChatSending || tabsAbort) return
     setMessage('')
     setChatMessage('')
     hideSubmitError()
@@ -2099,19 +2131,44 @@ export function renderCartScreen(options: CartScreenOptions) {
     updateSubmitState()
   }
 
-  const join = createTabJoin(backendUrl, isDebug, async id => {
+  const join = createTabJoin(backendUrl, isDebug, () => guestReadableTabs(tabState.tabs, tableSnapshot.tableSessionId), async (id, maySelect, announce) => {
     setSharedInvite(null)
-    await reloadTabs()
-    if (disposed || !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId ||
+    let refreshed = false
+    await reloadTabs(undefined, false, available => {
+      refreshed = true
+      if (maySelect(available)) setSelectedTabId(id)
+    })
+    if (!refreshed || disposed || !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId ||
         currentTelegramUserId !== getTelegramContext().telegramUserId) return false
     const readable = guestReadableTabs(tabState.tabs, tableSnapshot.tableSessionId)
     const tab = readable.find(item => item.id === id && item.type === 'SHARED')
     if (!tab) return false
     refs.tabDisclosure.open = true
-    setTabMessage(joinedTabMessage(tab, readable), 'success')
+    if (announce) setTabMessage(joinedTabMessage(tab, readable), 'success')
     return true
   })
-  refs.tabDisclosure.after(join.root)
+  const transfers = createGuestTransfers(backendUrl, isDebug,
+    () => guestReadableTabs(tabState.tabs, tableSnapshot.tableSessionId), () => tabState.selectedTabId,
+    () => { if (!disposed && !isSubmitting && !tabState.creatingTab) void reloadTabs(undefined, true) })
+  disposables.push(transfers.protect(() => {
+    join.reset()
+    if (!isTableReady()) return
+    maskBills(tableSnapshot)
+    updateTabsUi()
+    tabsAbort?.abort()
+    tabsAbort = null
+    tabState.loading = false
+    inviteRestoreAbort?.abort()
+    inviteRestoreAbort = null
+    inviteRestoreTabId = null
+    tabActionAbort?.abort()
+    tabActionAbort = null
+    tabState.creatingTab = false
+    sharePreview = null
+    setSharedInvite(null)
+    setTabMessage('')
+  }))
+  refs.tabDisclosure.after(transfers.root, join.root)
 
   updateSubmitState()
   renderItems()
@@ -2132,6 +2189,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       const parsed = Number(refs.tabSelector.value)
       if (!getActiveTabs().some(tab => tab.id === parsed)) return
       setSelectedTabId(parsed)
+      void transfers.reload()
       setTabMessage('')
       updateSubmitState()
     }),
@@ -2183,9 +2241,10 @@ export function renderCartScreen(options: CartScreenOptions) {
     ) {
       pendingItemMenuRecovery = null
     }
+    if (tableSnapshot !== snapshot) transfers.reset()
     tableSnapshot = snapshot
     if (rechecked) {
-      if (!tabState.creatingTab && !isSubmitting) void reloadTabs(undefined, !tabState.loading)
+      if (maskedAt || (!tabState.creatingTab && !isSubmitting)) void reloadTabs(undefined, !tabState.loading)
       return
     }
     if (
@@ -2214,7 +2273,8 @@ export function renderCartScreen(options: CartScreenOptions) {
         (previousStatus !== 'resolved' || generationChanged || snapshot.tableSessionId !== previousTableSessionId)) {
       void reloadTabs()
     }
-    if (snapshot.status !== 'resolved' || snapshot.billVerificationPending) {
+    if (snapshot.status !== 'resolved' || !snapshot.orderAllowed || snapshot.billVerificationPending) {
+      maskBills(null)
       loadedTabsSession = null
       setTabMessage('')
       tabsAbort?.abort()
@@ -2237,6 +2297,7 @@ export function renderCartScreen(options: CartScreenOptions) {
 
   return () => {
     disposed = true
+    transfers.reset()
     join.reset()
     pendingItemMenuRecovery = null
     submitAbort?.abort()

@@ -1,5 +1,7 @@
 package com.hookah.platform.backend.miniapp.guest.api
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -49,12 +51,15 @@ data class ActiveOrderServiceChargeDto(
     val currency: String,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class OrderBatchDto(
     val batchId: Long,
     val status: String,
     val comment: String?,
     val items: List<OrderBatchItemDto>,
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val authorLabel: String? = null,
 )
 
 @Serializable

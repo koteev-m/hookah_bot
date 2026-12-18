@@ -89,8 +89,16 @@ class SplitBillMigrationPostgresTest {
                 assertEquals("0", activePredecessors)
             }
             val migration = flyway(successor).load()
-            assertEquals(listOf("V156__split_bill_accounts.sql"), migration.info().pending().map { it.script })
-            assertEquals(1, migration.migrate().migrationsExecuted)
+            assertEquals(
+                listOf(
+                    "V156__split_bill_accounts.sql",
+                    "V157__guest_tab_transfer_requests.sql",
+                ),
+                migration.info().pending().map {
+                    it.script
+                },
+            )
+            assertEquals(2, migration.migrate().migrationsExecuted)
             migration.validate()
             successor.connection.use { c ->
                 assertEquals(before, c.history())

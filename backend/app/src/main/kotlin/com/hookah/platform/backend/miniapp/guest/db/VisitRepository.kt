@@ -881,21 +881,23 @@ class VisitRepository(private val dataSource: DataSource?) {
             }
         }
 
-    private fun originalGuestTab(
+    private fun originalGuestTabOwner(
         tab: String,
         batch: String,
     ): String =
         """
-        ($tab.type = 'PERSONAL' OR (
-            $tab.type = 'SHARED' AND $batch.source = 'STAFF' AND $batch.author_user_id IS NULL
-            AND EXISTS (
-                SELECT 1 FROM audit_log origin, orders original_order
-                WHERE origin.entity_type = 'order_batch' AND origin.entity_id = $batch.id
-                  AND origin.action = '$SHARED_STAFF_ORIGIN' AND origin.actor_user_id = $tab.owner_user_id
-                  AND original_order.id = $batch.order_id AND original_order.venue_id = $tab.venue_id
-                  AND original_order.table_session_id = $tab.table_session_id
-            )
-        ))
+        CASE WHEN $tab.type = 'PERSONAL' THEN $tab.owner_user_id
+        WHEN $tab.type = 'SHARED' AND $batch.source = 'STAFF' AND $batch.author_user_id IS NULL THEN (
+            SELECT origin.actor_user_id FROM audit_log origin
+            JOIN tab source_tab ON source_tab.owner_user_id=origin.actor_user_id
+            JOIN orders original_order ON original_order.id=$batch.order_id
+            WHERE origin.entity_type='order_batch' AND origin.entity_id=$batch.id
+              AND origin.action='$SHARED_STAFF_ORIGIN'
+              AND source_tab.type='PERSONAL' AND source_tab.venue_id=$tab.venue_id
+              AND source_tab.table_session_id=$tab.table_session_id
+              AND original_order.venue_id=$tab.venue_id AND original_order.table_session_id=$tab.table_session_id
+            LIMIT 1
+        ) END
         """.trimIndent()
 
     private fun validGuestBatchPredicate(batchAlias: String): String =
@@ -913,8 +915,7 @@ class VisitRepository(private val dataSource: DataSource?) {
                 SELECT 1
                 FROM tab t_valid
                 WHERE t_valid.id = $batchAlias.tab_id
-                  AND ${originalGuestTab("t_valid", batchAlias)}
-                  AND t_valid.owner_user_id = ?
+                  AND (${originalGuestTabOwner("t_valid", batchAlias)}) = ?
             )
         )
         """.trimIndent()
@@ -1065,12 +1066,11 @@ class VisitRepository(private val dataSource: DataSource?) {
 
                 UNION
 
-                SELECT t.owner_user_id AS user_id
+                SELECT (${originalGuestTabOwner("t", "ob")}) AS user_id
                 FROM order_batches ob
                 JOIN tab t ON t.id = ob.tab_id
                 WHERE ob.order_id = ?
-                  AND ${originalGuestTab("t", "ob")}
-                  AND t.owner_user_id IS NOT NULL
+                  AND (${originalGuestTabOwner("t", "ob")}) IS NOT NULL
                   AND ob.status NOT IN ('REJECTED', 'CANCELED', 'CANCELLED')
                   AND ob.rejected_reason_code IS NULL
                   AND ob.rejected_reason_text IS NULL

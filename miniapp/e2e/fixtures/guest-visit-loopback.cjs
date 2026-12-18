@@ -7,11 +7,11 @@ const origin = new URL('http://127.0.0.1')
 origin.port = process.argv[2]
 const withBill = process.argv[3] === 'true'
 
-function signedLaunch() {
+function signedLaunch(id) {
   const fields = {
     auth_date: String(Math.floor(Date.now() / 1000)),
     query_id: randomUUID(),
-    user: JSON.stringify({ id: 501, first_name: 'Test' })
+    user: JSON.stringify({ id, first_name: 'Test' })
   }
   const key = createHmac('sha256', 'WebAppData').update('123456:local-visit-test').digest()
   const check = Object.entries(fields).map(([key, value]) => key + '=' + value).join('\n')
@@ -19,15 +19,15 @@ function signedLaunch() {
   return new URLSearchParams({ ...fields, hash }).toString()
 }
 
-async function newWebView(browser, storageState) {
+async function newWebView(browser, storageState, id = 501) {
   const context = await browser.newContext({ storageState })
   await context.route(url => url.origin !== origin.origin, route => route.abort())
-  await context.addInitScript(initData => {
+  await context.addInitScript(({initData, id}) => {
     window.Telegram = { WebApp: {
-      initData, initDataUnsafe: { user: { id: 501 } }, ready() {}, expand() {},
+      initData, initDataUnsafe: { user: { id } }, ready() {}, expand() {},
       showScanQrPopup(_options, scan) { scan('availability-token') }
     } }
-  }, signedLaunch())
+  }, { initData: signedLaunch(id), id })
   return context
 }
 
@@ -205,6 +205,56 @@ async function checkCommittedResponseLoss(phase, engine, stateFile) {
   }
 }
 
+// Two independent synthetic Telegram launches on the same fixture table.
+// Use the UI and real routes. Never attach an invitation or auth data to diagnostics.
+async function checkPlainJoin(engine, browser) {
+  const actor = engine === chromium ? 510 : 520
+  const button = (page, name) => page.getByRole('button', { name, exact: true })
+  async function enter(id) {
+    const context = await newWebView(browser, undefined, id)
+    const page = await context.newPage()
+    const checked = page.waitForResponse(r => new URL(r.url()).pathname === '/api/guest/table/resolve')
+    await page.goto(new URL('/miniapp/?mode=guest', origin).href)
+    await button(page, 'QR').click()
+    const visit = await (await checked).json()
+    expect(visit.tableSessionId).toBe(301)
+    expect(visit.tableSessionActive).toBe(true)
+    await button(page, 'Корзина').first().click()
+    const accounts = page.locator('.cart-accounts')
+    if (!await accounts.evaluate(node => node.open)) await accounts.locator('summary').click()
+    return page
+  }
+  const host = await enter(actor)
+  await button(host, 'Сделать счёт общим').click()
+  await button(host, 'Сделать общим').click()
+  const created = host.waitForResponse(r => /^\/api\/guest\/tabs\/\d+\/invite$/.test(new URL(r.url()).pathname))
+  await button(host, 'Пригласить').click()
+  const { tabId, token } = await (await created).json()
+  if (!tabId || !/^\d{4}$/.test(token)) throw Error('Missing invitation')
+  const guest = await enter(actor + 1)
+  let joins = 0, inspections = 0, orders = 0
+  guest.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/tabs/join')) joins++
+    if (path.endsWith('/tabs/join-target')) inspections++
+    if (path.endsWith('/order/add-batch')) orders++
+  })
+  await button(guest, 'Присоединиться по коду').click()
+  await guest.getByPlaceholder('Код приглашения').fill(token)
+  await expect(guest.getByRole('dialog')).toHaveAccessibleName('Общий счёт по приглашению')
+  expect([inspections, joins, orders]).toEqual([1, 0, 0])
+  await button(guest, 'Вступить').click()
+  const choice = guest.getByLabel('Выберите счёт')
+  await expect(choice).toHaveValue(String(tabId))
+  await guest.reload()
+  await expect(guest.locator('.cart-accounts').or(button(guest, 'Корзина')).first()).toBeVisible()
+  if (!await choice.count()) await button(guest, 'Корзина').first().click()
+  await expect(choice).toHaveValue(String(tabId))
+  expect([inspections, joins, orders]).toEqual([1, 1, 0])
+  await guest.context().close()
+  await host.context().close()
+}
+
 async function checkCheckout(engine) {
   const browser = await engine.launch()
   const requestPath = '**/api/guest/order/add-batch'
@@ -223,6 +273,7 @@ async function checkCheckout(engine) {
     await expect(send).toBeEnabled()
   }
   try {
+    await checkPlainJoin(engine, browser)
     const firstView = await newWebView(browser)
     const page = await firstView.newPage()
     await addItem(page)
