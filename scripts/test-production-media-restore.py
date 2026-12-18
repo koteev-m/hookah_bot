@@ -662,6 +662,83 @@ def rehearse_billing_corrections(root, image):
     print("PASS V150→V151 preserved history, catalog proof, unchanged media and encrypted restore of populated ledger")
 
 
+def rehearse_staff_sessions(root, image):
+    from test_participation_cutover import SEED
+
+    contract = strict_transition(155, 158)
+    identity = root / "staff-fixture.agekey"
+    subprocess.run(["age-keygen", "-o", identity], check=True, stderr=subprocess.DEVNULL)
+    recipient = subprocess.check_output(["age-keygen", "-y", identity], text=True).strip()
+    cold, closed, populated = (root / name for name in ("cold155", "closed158", "populated158"))
+    options = {"env": dict(os.environ, XDG_STATE_HOME=str(root)), "check": True}
+
+    with migrated_source(root, image, 155) as cid:
+        sql(cid, SEED + """
+            INSERT INTO venue_accounting_shifts(id, venue_id, status, open_slot, timezone, opened_at)
+              OVERRIDING SYSTEM VALUE VALUES(17001,17001,'OPEN',1,'UTC',now());
+            INSERT INTO venue_accounting_sales VALUES('history',17001,'{"paid":170000}');
+            INSERT INTO venue_accounting_events(shift_id,sale_id,actor_user_id,created_at,action,old_json,new_json)
+              VALUES(17001,'history',17001,now(),'PAYMENT','{}','{"paid":170000}');
+            INSERT INTO visits(id,venue_id,user_id,source,occurred_at,operational_arrived_at,operational_party_size)
+              VALUES(17001,17001,17001,'ORDER_CLOSED',now(),now(),2);
+            UPDATE orders SET operational_visit_id=17001 WHERE id=17001;
+            INSERT INTO staff_order_submissions VALUES (17001,17001,'staff-history','fixture-hash',17001);
+        """)
+        def inventory(version):
+            return sql(cid, f"\\set cutover_from {version}\n" + (PROFILE / contract.inventory_sql).read_text())
+
+        before = inventory(155)
+        cold_pin = capture(cold, cid, recipient, image, include_bytes=True, schema=155)
+        migrate_source(root, cid, 158)
+        pristine = (PROFILE / contract.pristine_sql).read_text()
+        require(inventory(155) == before and sql(cid, pristine) == "t", "V158 changed history or created new state")
+        for table, name in (("guest_tab_transfer_requests", "tab-transfer-schema.sql"),
+                            ("staff_work_sessions", "staff-sessions-schema.sql")):
+            proof = (PROFILE / name).read_text()
+            require(sql(cid, proof) == "t", f"{name} rejected the migrated schema")
+            sql(cid, f"ALTER TABLE {table} ADD COLUMN unexpected bigint NOT NULL")
+            require(sql(cid, proof) == "f", f"{name} accepted an extra required column")
+            sql(cid, f"ALTER TABLE {table} DROP COLUMN unexpected")
+        full = inventory(158)
+        closed_pin = capture(closed, cid, recipient, image, include_bytes=True, schema=158)
+        require(inventory(158) == full, "closed inventory changed during target capture")
+
+        sql(cid, """
+            INSERT INTO users(telegram_user_id) VALUES(17002);
+            INSERT INTO tab(id,venue_id,table_session_id,type,owner_user_id,status)
+              VALUES(17002,17001,17001,'SHARED',17002,'ACTIVE');
+            INSERT INTO order_tab_settlement_locks VALUES (17001,17001,true);
+            INSERT INTO guest_tab_transfer_requests(table_session_id,order_id,personal_tab_id,shared_tab_id,
+              requester_id,organizer_id,requester_generation,organizer_generation,request_id,source_version,
+              rights_version,expires_at,status)
+              VALUES(17001,17001,17001,17002,17001,17002,1,1,'transfer','fixture','fixture',now(),'DECLINED');
+            INSERT INTO staff_work_sessions(session_id,user_id,launch_hash,membership_hash,proof_hash,
+              created_epoch,last_contact_epoch,issued_epoch,jwt_id,revoked)
+              VALUES('session',17001,'launch','membership','proof',1,2,2,'fixture',true);
+        """)
+        require(sql(cid, pristine) == "f", "populated state accepted as a fresh migration")
+        assertions = root / "staff-restored.sql"
+        assertions.write_text("""DO $$ BEGIN
+            IF NOT EXISTS (SELECT FROM venue_accounting_sales WHERE id='history' AND snapshot_json='{"paid":170000}')
+               OR NOT EXISTS (SELECT FROM venue_accounting_events WHERE sale_id='history' AND tab_id IS NULL)
+               OR NOT EXISTS (SELECT FROM staff_order_submissions WHERE request_id='staff-history' AND batch_id=17001)
+               OR NOT EXISTS (SELECT FROM order_tab_settlement_locks WHERE tab_id=17001 AND fully_paid)
+               OR NOT EXISTS (SELECT FROM guest_tab_transfer_requests WHERE request_id='transfer' AND status='DECLINED')
+               OR NOT EXISTS (SELECT FROM staff_work_sessions WHERE session_id='session' AND revoked)
+            THEN RAISE EXCEPTION 'restored history or rights differ'; END IF;
+        END $$;""")
+        populated_pin = capture(populated, cid, recipient, image, include_bytes=True, schema=158)
+        sql(cid, "DROP INDEX idx_guest_tab_transfer_source; ALTER TABLE staff_work_sessions DROP CONSTRAINT staff_work_sessions_launch_hash_key")
+        for name in ("tab-transfer-schema.sql", "staff-sessions-schema.sql"):
+            require(sql(cid, (PROFILE / name).read_text()) == "f", f"{name} accepted catalog drift")
+    # The source container must be gone before the isolated restore admission.
+    for point, pin, extra in ((cold, cold_pin, "--release-json"), (closed, closed_pin, "--release-json"),
+                              (populated, populated_pin, assertions)):
+        subprocess.run(["bash", PROFILE / "restore-test.sh", point, identity, image,
+                        extra, "--point-sha256", pin], **options)
+    print("PASS V155→V158 cold, closed and populated encrypted restore with financial and access history")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("postgres_image", help="locally cached official PostgreSQL 17 linux/amd64 digest")
@@ -675,6 +752,7 @@ if __name__ == "__main__":
         if not args.branding_only and not args.billing_only:
             rehearse(Path(temp), image)
             rehearse_menu_photos(Path(temp), image)
+            rehearse_staff_sessions(Path(temp), image)
         if not args.billing_only:
             rehearse_branding(Path(temp), image)
         if not args.branding_only:

@@ -446,6 +446,66 @@ class ProductionProfileTest(unittest.TestCase):
             self.assertIn(table, (p.PROFILE / transition.pristine_sql).read_text())
             self.assertNotIn(table, p.recovery_admission_sql(156))
 
+    def test_cumulative_staff_sessions_exact_pair_interrupted_history_and_restore(self):
+        source = json.loads(p.render(self.values, self.release))
+        target = json.loads(p.render(self.values, dict(self.release, revision="4"*40,
+                            image="ghcr.io/koteev-m/hookah_bot/backend@sha256:" + "4"*64)))
+        source.update({"x-hookah-schema": 155, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[155],
+                       "x-hookah-transition": {"from": p.CUMULATIVE_TARGET, "to": p.release_identity(source)}})
+        target.update({"x-hookah-schema": 158, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[158],
+                       "x-hookah-transition": {"from": p.release_identity(source), "to": p.release_identity(target)}})
+        self.path.write_text(json.dumps(source))
+        new = self.folder / "target"
+        new.write_text(json.dumps(target))
+        p.confirm_transition(self.path, new.read_bytes(), offline=True)
+        for offline in (False, True):
+            with self.assertRaises(p.Refused):
+                p.confirm_transition(new, self.path.read_bytes(), offline=offline)
+        with self.assertRaisesRegex(p.Refused, "offline cutover"):
+            p.confirm_transition(self.path, new.read_bytes())
+        for pair in ((151, 158), (155, 157), (156, 158), (157, 158), (158, 158), (155, 159)):
+            with self.subTest(pair=pair), self.assertRaises(p.Refused):
+                p.strict_transition(*pair)
+        successor = source | {"x-hookah-schema": 158, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[158],
+                              "x-hookah-transition": {"from": p.release_identity(target), "to": p.release_identity(source)}}
+        p.confirm_transition(new, json.dumps(successor).encode())
+        self.assertNotIn(157, p.RESTORABLE_SCHEMAS)
+        self.assertNotIn(157, p.ORDINARY_SCHEMAS)
+        with self.assertRaises(p.Refused):
+            p.plan_schema(target | {"x-hookah-sql-manifest": p.RESTORE_MANIFESTS[156]})
+        rows = p.source_manifest(restore_schema=158)
+        self.assertEqual(rows[:156], p.source_manifest(restore_schema=156))
+        self.assertEqual(rows[156:], [
+            dict(version=157, script="V157__guest_tab_transfer_requests.sql", checksum=-1716503771,
+                 sha256="6c103548bbab13a28733da95619c372671ec5394fb3b86a8593369e35c0af71b"),
+            dict(version=158, script="V158__staff_work_sessions.sql", checksum=308549610,
+                 sha256="c15d8914b7708aeec717f2a725ea148ca0cc1c9fa34e9253318d8b8ceae31959")])
+        history = [dict(row, success=True) for row in p.history_for(rows)]
+        self.assertEqual(p.schema_contracts(158), p.schema_contracts(156) +
+                         ("tab-transfer-schema.sql", "staff-sessions-schema.sql"))
+        for n in range(155, 159):
+            with self.subTest(prefix=n), patch.object(p, "cluster_identity", return_value={"container": "test"}), \
+                    patch.object(p, "pg_query") as query:
+                contracts = p.schema_contracts(n)
+                query.side_effect = [json.dumps(history[:n])] + ["t"] * len(contracts)
+                p.database_identity(new, self.path)
+                self.assertEqual(query.call_count, 1 + len(contracts))
+                if n < 158:
+                    query.side_effect = [json.dumps(history[:n])]
+                    with self.assertRaisesRegex(p.Refused, "Flyway"):
+                        p.database_identity(new)
+                else:
+                    query.side_effect = [json.dumps(history)] + ["t"] * len(contracts)
+                    p.database_identity(new)
+                query.side_effect = [json.dumps(history[:n])] + ["t"] * (len(contracts)-1) + ["f"]
+                with self.assertRaisesRegex(p.Refused, contracts[-1]):
+                    p.database_identity(new, self.path)
+                with self.assertRaisesRegex(p.Refused, "Flyway"):
+                    p.check_history(json.dumps(history[:n-1] + [history[n-1] | {"checksum": 0}]), range(155, 159))
+        self.assertIn("staff_work_sessions", p.recovery_admission_sql(158))
+        self.assertIn("guest_tab_transfer_requests WHERE status = 'PENDING'", p.recovery_admission_sql(158))
+        self.assertNotIn("staff_work_sessions", p.recovery_admission_sql(156))
+
     def test_rejects_green_ci_for_other_branch_without_downloading(self):
         run = {"id": 10, "repository": {"full_name": p.REPO}, "head_repository": {"full_name": p.REPO},
                "event": "push", "head_branch": "other", "head_sha": self.release["revision"],

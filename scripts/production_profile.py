@@ -140,8 +140,12 @@ OPERATIONAL_ORDERS_TRANSITION = (BILLING_CORRECTIONS_SCHEMA, OPERATIONAL_ORDERS_
 SPLIT_BILLS_SCHEMA = 156
 SPLIT_BILLS_CONTRACT = "split-bills-schema.sql"
 SPLIT_BILLS_TRANSITION = (OPERATIONAL_ORDERS_SCHEMA, SPLIT_BILLS_SCHEMA)
+TAB_TRANSFER_SCHEMA = 157  # Interrupted migration only, never a serving plan.
+STAFF_SESSIONS_SCHEMA = 158
+STAFF_SESSIONS_TRANSITION = (OPERATIONAL_ORDERS_SCHEMA, STAFF_SESSIONS_SCHEMA)
 BRANDING_TRANSITION = (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA)
 RESTORE_MANIFESTS = {
+    STAFF_SESSIONS_SCHEMA: "78b9188b054152bcbd1ac77767b86184a8262f74e8319b76ecd941d8e6b8ffee",
     148: "7882faeef2425d232f8dba0e543cacac22c3e52a513d75f2e52dc83cf383e915",
     MENU_ITEM_PHOTO_SCHEMA: "9ed6dee1ac62ff7731a7f1ebeb2a72c203eb24749e7ea9ee32b8c725ca9486df",
     VENUE_BRANDING_SCHEMA: "8ff21a3406525783f8b71064b9f6208fce6c4eb960bed0a1d2595b3fd2694164",
@@ -154,7 +158,7 @@ RESTORABLE_SCHEMAS = (142, 143, 147, *RESTORE_MANIFESTS)
 # an explicit transition profile before production can execute them.
 ORDINARY_SCHEMAS = (
     143, 147, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA,
-    OPERATIONAL_ORDERS_SCHEMA, SPLIT_BILLS_SCHEMA,
+    OPERATIONAL_ORDERS_SCHEMA, SPLIT_BILLS_SCHEMA, STAFF_SESSIONS_SCHEMA,
 )
 
 
@@ -166,6 +170,8 @@ class StrictTransition:
 
 
 STRICT_TRANSITIONS = {
+    STAFF_SESSIONS_TRANSITION: StrictTransition(
+        "staff-sessions-inventory.sql", "staff-sessions-pristine.sql", opening_clearance=True),
     BRANDING_TRANSITION: StrictTransition(
         "participation-inventory.sql", "branding-pristine.sql"),
     (VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA): StrictTransition(
@@ -185,6 +191,8 @@ RECOVERY_PRISTINE = {
     OPERATIONAL_ORDERS_SCHEMA: (),
     # Paid tabs and their idempotency and freeze records belong to the restored state.
     SPLIT_BILLS_SCHEMA: (),
+    # A replacement must never import staff access from a quarantined archive.
+    STAFF_SESSIONS_SCHEMA: ("staff_work_sessions",),
 }
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",
@@ -659,6 +667,8 @@ def schema_contracts(schema):
         (BILLING_CORRECTIONS_SCHEMA, BILLING_CORRECTIONS_CONTRACT),
         (OPERATIONAL_ORDERS_SCHEMA, OPERATIONAL_ORDERS_CONTRACT),
         (SPLIT_BILLS_SCHEMA, SPLIT_BILLS_CONTRACT),
+        (TAB_TRANSFER_SCHEMA, "tab-transfer-schema.sql"),
+        (STAFF_SESSIONS_SCHEMA, "staff-sessions-schema.sql"),
     ) if version <= schema)
 
 
@@ -711,6 +721,8 @@ def recovery_admission_sql(schema):
     for introduced, tables in sorted(RECOVERY_PRISTINE.items()):
         if introduced <= schema:
             sql += "".join(f" AND NOT EXISTS (SELECT FROM {table})" for table in tables)
+    if schema >= STAFF_SESSIONS_SCHEMA:
+        sql += " AND NOT EXISTS (SELECT FROM guest_tab_transfer_requests WHERE status = 'PENDING')"
     return sql + ";"
 
 

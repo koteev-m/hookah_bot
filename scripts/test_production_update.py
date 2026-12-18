@@ -219,6 +219,9 @@ class OrdinaryUpdateTest(Fixture):
     def test_resumed_v156_requires_fresh_admission_before_fencing_an_open_v155(self):
         self.check_resumed_fence("155:156")
 
+    def test_resumed_v158_requires_fresh_admission_before_fencing_an_open_v155(self):
+        self.check_resumed_fence("155:158")
+
     def check_resumed_fence(self, transition):
         self.args.strict_transition = transition
         self.args.operator_sha = "c"*40
@@ -257,6 +260,9 @@ class OrdinaryUpdateTest(Fixture):
     def test_v156_opening_rechecks_custodian_hold_without_requiring_another_backup(self):
         self.check_opening_hold("155:156")
 
+    def test_v158_opening_rechecks_custodian_hold_without_requiring_another_backup(self):
+        self.check_opening_hold("155:158")
+
     def check_opening_hold(self, transition):
         instance = "reviewed-instance"
         receipts = self.root / "receipts"
@@ -286,14 +292,15 @@ class OrdinaryUpdateTest(Fixture):
         with self.assertRaisesRegex(u.Refused, "unexpected opening request"):
             u.handle_request(dict(request, instance="other"), {"receipts": str(receipts)}, args, 0, self.release)
 
-    def split_cutover(self):
-        self.args.strict_transition = "155:156"
+    def split_cutover(self, target):
+        self.args.strict_transition = f"155:{target}"
+        prefix = {156: "split-bills", 158: "staff-sessions"}[target]
         self.args.operator_sha = "c"*40
         self.args.accept_jvm = None
         op = u.StrictCutover(self.args, u.flags(self.args))
-        self.assertEqual(op.maintenance, "strict-155-156")
-        self.assertEqual(op.inventory_file, "split-bills-inventory.sql")
-        self.assertEqual(op.pristine_sql, (p.PROFILE / "split-bills-pristine.sql").read_text())
+        self.assertEqual(op.maintenance, f"strict-155-{target}")
+        self.assertEqual(op.inventory_file, f"{prefix}-inventory.sql")
+        self.assertEqual(op.pristine_sql, (p.PROFILE / f"{prefix}-pristine.sql").read_text())
         self.gate.unlink()
         self.timer = False
         self.replace(op, "plans")
@@ -302,7 +309,13 @@ class OrdinaryUpdateTest(Fixture):
         return op
 
     def test_split_cutover_does_not_replace_writers_without_quiet_database_and_exact_cold_restore(self):
-        op = self.split_cutover()
+        self.check_cold_restore(156)
+
+    def test_staff_sessions_cold_restore(self):
+        self.check_cold_restore(158)
+
+    def check_cold_restore(self, target):
+        op = self.split_cutover(target)
         op.phase("cold-backup")
         self.backend = "OLD stopped"
         op.config["AGE_RECIPIENT_FILE"].write_text("test-recipient")
@@ -329,14 +342,20 @@ class OrdinaryUpdateTest(Fixture):
         self.assertEqual(u.private_json(op.journal)["phase"], "cold-backup")
 
     def test_split_closed_acceptance_requires_pristine_target_restore_same_jvm_and_mac_clearance(self):
-        op = self.split_cutover()
+        self.check_closed_acceptance(156)
+
+    def test_staff_sessions_closed_acceptance(self):
+        self.check_closed_acceptance(158)
+
+    def check_closed_acceptance(self, target):
+        op = self.split_cutover(target)
         op.record.update(target_id="target", phase="acceptance")
         self.backend = "NEW running"
         self.replace(p, "verified_database", return_value="pg")
         query = self.replace(p, "pg_query", return_value="f")
         self.replace(u.traffic, "image_assets", return_value={})
         self.replace(u.traffic, "await_readiness", return_value="instance")
-        self.replace(op, "inventory", side_effect=lambda cid, schema=None: {None: "before", 156: "full"}[schema])
+        self.replace(op, "inventory", side_effect=lambda cid, schema=None: {None: "before", target: "full"}[schema])
         qualify = self.replace(op, "qualify_point", side_effect=u.Refused("restore mismatch"))
         arm = self.replace(op, "arm_backups", side_effect=KeyboardInterrupt)
         with self.assertRaisesRegex(u.Refused, "migration data changed"):
@@ -345,9 +364,9 @@ class OrdinaryUpdateTest(Fixture):
         query.return_value = "t"
         with self.assertRaisesRegex(u.Refused, "restore mismatch"):
             op.run()
-        qualify.assert_called_once_with(self.new, "pg", op.point("target_point"), 156, online=True)
+        qualify.assert_called_once_with(self.new, "pg", op.point("target_point"), target, online=True)
         self.args.accept_jvm = "instance"
-        with self.assertRaisesRegex(u.Refused, "qualify V156"):
+        with self.assertRaisesRegex(u.Refused, f"qualify V{target}"):
             op.run()
         self.args.accept_jvm = None
         qualify.side_effect = None
@@ -925,7 +944,8 @@ class BoundariesTest(Fixture):
                    "deploy/production/backup_points.py", "settings.gradle.kts"]
         with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as paths:
             paths.return_value = ("\0".join(payload) + "\0").encode()
-            for pair, descendant in (((155, 156), True), ((151, 155), True), ((155, 156), False)):
+            for pair, descendant in (((155, 156), True), ((151, 155), True), ((155, 156), False),
+                                     ((155, 158), True), ((155, 158), False)):
                 with self.subTest(pair=pair, descendant=descendant):
                     runner.return_value.returncode = 0 if descendant else 1
                     if descendant:
@@ -933,7 +953,7 @@ class BoundariesTest(Fixture):
                     else:
                         with self.assertRaisesRegex(u.Refused, "differs from the enrolled"):
                             u.compatible_diff(OLD, NEW, "c"*40, migrating=True, strict_pair=pair)
-                    checked = payload[2:] if pair == (155, 156) and descendant else payload
+                    checked = payload[2:] if pair in ((155, 156), (155, 158)) and descendant else payload
                     args = runner.call_args.args[0]
                     self.assertEqual(args[args.index("--")+1:], [":(literal)" + path for path in checked])
 
@@ -954,13 +974,19 @@ class BoundariesTest(Fixture):
                 u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(151, 155))
 
     def test_split_cutover_checks_both_compose_helpers_even_with_descendant_controller(self):
+        self.check_compose_helpers((155, 156))
+
+    def test_staff_sessions_checks_both_compose_helpers_even_with_descendant_controller(self):
+        self.check_compose_helpers((155, 158))
+
+    def check_compose_helpers(self, pair):
         helpers = ["scripts/install-compose-ci-postgres.py", "scripts/test_install_compose_ci_postgres.py"]
         operator = "c" * 40
         paths = ["scripts/production_update.py", *helpers]
         with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as changes:
             changes.return_value = ("\0".join(paths) + "\0").encode()
             runner.return_value.returncode = 0
-            u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(155, 156))
+            u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=pair)
             self.assertEqual(runner.call_args_list[1].args[0][-3:], ["--is-ancestor", NEW, operator])
             self.assertEqual(runner.call_args.args[0][-6:],
                              ["--quiet", operator, NEW, "--", *[":(literal)" + path for path in helpers]])
@@ -969,7 +995,7 @@ class BoundariesTest(Fixture):
                     changes.return_value = (helper + "\0").encode()
                     runner.return_value.returncode = 1
                     with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
-                        u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(155, 156))
+                        u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=pair)
 
     def test_split_compose_exception_requires_exact_paths_pair_and_operator(self):
         operator = "c" * 40
