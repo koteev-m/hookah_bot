@@ -1,7 +1,7 @@
 import { clearSession, getAccessToken } from './api/auth'
 import { venueGetDashboard, type AttentionEvent, type DashboardSnapshot } from './api/venueDashboardApi'
 import type { VenueAccessDto } from './api/venueDtos'
-import { getTelegramContext } from './telegram'
+import { captureTelegramAccount, getTelegramContext } from './telegram'
 import { eventTableHref, tableSend } from './venueTableEvents'
 import { append, el } from './ui/dom'
 import { EVENT_CAPACITY, VenueEventLedger, VenueLedgerBusyError, VenueLedgerCapacityError, type DeliveryLease } from './venueEventLedger'
@@ -44,6 +44,7 @@ export function mountVenueEventMonitor(options: {
   let uncertain = false
   const audioKey = `hookah:venue-audio:v1:${JSON.stringify([backendUrl, userId])}`
   const telegram = getTelegramContext()
+  const sameAccount = captureTelegramAccount()
   const listeners = new Set<(snapshot: DashboardSnapshot | null, stale: boolean) => void>()
   let snapshot: DashboardSnapshot | null = null
   let disposed = false
@@ -165,7 +166,7 @@ export function mountVenueEventMonitor(options: {
     try { localStorage.setItem(audioKey, JSON.stringify({ volume, enabled: soundWanted })) } catch { /* no automatic audio without ledger */ }
   }
   const foreground = () => active && !document.hidden && navigator.onLine
-  const currentIdentity = () => getTelegramContext().telegramUserId === telegram.telegramUserId
+  const currentIdentity = () => sameAccount() && getTelegramContext().telegramUserId === telegram.telegramUserId
   const audioAllowed = () => !disposed && !denied && foreground() && currentIdentity()
   const canPlaySound = () => audioAllowed() && soundWanted && audioReady && volume > 0 && audio?.state === 'running' && hasLocks
   const paintAudio = () => {
@@ -408,6 +409,9 @@ export function mountVenueEventMonitor(options: {
   const clearSnapshot = () => { snapshot = null; muted = []; recent.textContent = ''; paintList(); notify() }
   const poll = async () => {
     if (disposed || denied || controller || !foreground()) return
+    if (lastSuccess != null && Date.now() - lastSuccess > POLL_MS * 3) {
+      uncertain = true; paintList(); notify()
+    }
     if (!currentIdentity()) { denied = true; interruptAudio(true); clearSnapshot(); options.onAccessChanged('changed'); return }
     await (async () => {
       if (disposed || denied || controller || !foreground()) return

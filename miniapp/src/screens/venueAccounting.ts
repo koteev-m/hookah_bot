@@ -1,3 +1,4 @@
+import { registerVenueRecovery } from '../shared/venueRecovery'
 import { hallOrderContextKeys } from './venueHallWorkspace'
 import { accountingShiftEntries, type ShiftView } from './accountingShiftEntries'
 import { accountingStamp, orderedSales, paymentOperations, venueDay, type PaymentOperation } from './accountingPresentation'
@@ -250,7 +251,7 @@ export function renderVenueAccountingScreen(options: Options) {
       }
       else { successNotice = 'Изменения сохранены.'; render() }
     } else {
-      if ([400, 401, 403, 404, 409, 422].includes(result.error.status)) removeUnchanged(pendingCopy)
+      if ([400, 404, 409, 422].includes(result.error.status)) removeUnchanged(pendingCopy)
       if (disposed) return
       if ([401, 403].includes(result.error.status)) { loseAccess(); showError(result.error); return }
       if ([400, 404, 409, 422].includes(result.error.status) && editor) editor.showError(result.error)
@@ -676,12 +677,12 @@ export function renderVenueAccountingScreen(options: Options) {
     const version = ++loadVersion
     if (viewState && content.querySelector('[data-accounting-section=entries]')) { viewState.scroll = window.scrollY; saveView() }
     const state = await accountingState(backendUrl, venueId, deps, abort.signal)
-    if (disposed || version !== loadVersion) return
-    if (!currentActor()) { loseAccess(); return }
+    if (disposed || version !== loadVersion) return false
+    if (!currentActor()) { loseAccess(); return false }
     if (!state.ok) {
       if ([401, 403].includes(state.error.status)) { loseAccess(); showError(state.error) }
       else showError(new Error(report ? 'Не удалось обновить отчёт. Показаны прежние данные; их актуальность не подтверждена. Повторите обновление.' : 'Не удалось загрузить отчёт. Повторно откройте раздел.'))
-      return
+      return false
     }
     history = state.data.history
     nextHistoryBeforeId = state.data.nextHistoryBeforeId ?? null
@@ -689,12 +690,13 @@ export function renderVenueAccountingScreen(options: Options) {
     if (report && !storageRead(pendingKey)) adoptFirstDraft(report.shiftId)
     if (requestedShift && requestedShift !== report?.shiftId) {
       const result = await accountingReport(backendUrl, venueId, requestedShift, deps, abort.signal)
-      if (disposed || version !== loadVersion) return
-      if (!result.ok) { if ([401, 403].includes(result.error.status)) loseAccess(); showError(result.error); return }
+      if (disposed || version !== loadVersion) return false
+      if (!result.ok) { if ([401, 403].includes(result.error.status)) loseAccess(); showError(result.error); return false }
       report = result.data
     }
     if (!catalogUnavailable) error.hidden = true
     render(); checkCalendar()
+    return true
   }
   void Promise.all([venueGetTables(backendUrl, venueId, deps, abort.signal), venueGetMenu(backendUrl, venueId, deps, abort.signal)]).then(([t, m]) => {
     if (disposed) return
@@ -704,6 +706,7 @@ export function renderVenueAccountingScreen(options: Options) {
     if (catalogUnavailable) showError(new Error('Не удалось загрузить столы или меню. Обновите раздел перед добавлением продажи.'))
     void load()
   })
+  const unregisterRecovery = registerVenueRecovery(load)
   const identityWatch = window.setInterval(() => { if (!currentActor()) loseAccess() }, 1000)
   const telegramApp = getTelegramContext().webApp
   const webApp = telegramApp?.onEvent && telegramApp.offEvent ? telegramApp : null
@@ -711,6 +714,7 @@ export function renderVenueAccountingScreen(options: Options) {
   window.addEventListener('pageshow', checkCalendar); window.addEventListener('pagehide', pauseCalendar)
   webApp?.onEvent?.('activated', checkCalendar); webApp?.onEvent?.('deactivated', pauseCalendar)
   return () => {
+    unregisterRecovery()
     disposed = true; abort.abort(); window.clearInterval(identityWatch); pauseCalendar()
     document.removeEventListener('visibilitychange', checkCalendar)
     window.removeEventListener('pageshow', checkCalendar); window.removeEventListener('pagehide', pauseCalendar)

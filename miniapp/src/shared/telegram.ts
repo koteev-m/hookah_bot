@@ -23,6 +23,7 @@ type TelegramScanQrPopup = (
 ) => void
 
 export type TelegramWebAppLike = {
+  isActive?: boolean
   colorScheme?: 'light' | 'dark'
   themeParams?: Partial<Record<'bg_color' | 'secondary_bg_color' | 'text_color' | 'hint_color' | 'button_color' | 'button_text_color', string>>
   initData?: string

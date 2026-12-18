@@ -8313,6 +8313,8 @@ extra = {
     'h2/V157__split_bill_accounts.sql': 'b20d30c682381cd52c41dbba977f434653dc15df215e21e5342f1a1c2c672a2e',
     'postgresql/V157__guest_tab_transfer_requests.sql': '6c103548bbab13a28733da95619c372671ec5394fb3b86a8593369e35c0af71b',
     'h2/V158__guest_tab_transfer_requests.sql': '6c103548bbab13a28733da95619c372671ec5394fb3b86a8593369e35c0af71b',
+    'postgresql/V158__staff_work_sessions.sql': 'c15d8914b7708aeec717f2a725ea148ca0cc1c9fa34e9253318d8b8ceae31959',
+    'h2/V159__staff_work_sessions.sql': 'c15d8914b7708aeec717f2a725ea148ca0cc1c9fa34e9253318d8b8ceae31959',
 }
 paths = {p.relative_to(root).as_posix(): p for p in root.rglob('*') if not p.is_dir() or p.is_symlink()}
 if set(paths) != set(historical) | set(extra):
@@ -8461,7 +8463,9 @@ PY
     postgresql/V156__split_bill_accounts.sql \
     h2/V157__split_bill_accounts.sql \
     postgresql/V157__guest_tab_transfer_requests.sql \
-    h2/V158__guest_tab_transfer_requests.sql; do
+    h2/V158__guest_tab_transfer_requests.sql \
+    postgresql/V158__staff_work_sessions.sql \
+    h2/V159__staff_work_sessions.sql; do
     printf '\n-- forbidden reviewed tail drift\n' >> "${fixture}/${addition}"
     expect_failure "changed reviewed tail SQL rejects lineage: ${addition}" 'reviewed migration drift' \
       verify_current_migration_lineage "${fixture}"
@@ -8515,7 +8519,9 @@ PY
     postgresql/V156__split_bill_accounts.sql \
     h2/V157__split_bill_accounts.sql \
     postgresql/V157__guest_tab_transfer_requests.sql \
-    h2/V158__guest_tab_transfer_requests.sql; do
+    h2/V158__guest_tab_transfer_requests.sql \
+    postgresql/V158__staff_work_sessions.sql \
+    h2/V159__staff_work_sessions.sql; do
     rm "${fixture}/${addition}"
     expect_failure "missing reviewed SQL rejects lineage: ${addition}" 'migration inventory drift' \
       verify_current_migration_lineage "${fixture}"

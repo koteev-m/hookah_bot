@@ -150,7 +150,7 @@ export function renderVenueStatsScreen(options: VenueStatsOptions) {
   }
   const fail = (info: ApiErrorInfo, timedOut = false, preserveProducts = false, retryRequest = () => void load()) => {
     if (!preserveProducts) clearView(); stopLoading(); status.textContent = ''
-    if (info.status === 401 || info.code === 'UNAUTHORIZED' || info.code === 'INITDATA_INVALID') { clearSession(); loseAccess('changed'); return }
+    if (info.status === 401 || info.code === 'UNAUTHORIZED' || info.code === 'INITDATA_INVALID') { clearSession(undefined, 'venue'); loseAccess('changed'); return }
     if (info.status === 403 || info.code === 'FORBIDDEN') { loseAccess('denied'); return }
     const message = timedOut ? 'Сервер не успел ответить. Можно повторить запрос или выбрать другой период.'
       : info.code === 'STATS_CONTRACT_UNAVAILABLE' ? 'Получены неподдерживаемые данные статистики. Обновите приложение и повторите запрос.'

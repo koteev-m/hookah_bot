@@ -16,6 +16,7 @@ const backendUrl = getBackendBaseUrl()
 const searchParams = new URLSearchParams(window.location.search)
 const mode = searchParams.get('mode')
 const screen = searchParams.get('screen')
+const venueEntry = mode === 'venue' && screen !== 'catalog' || searchParams.get('entry') === 'venue'
 let dispose: (() => void) | null = null
 
 const telegramContext = getTelegramContext()
@@ -34,6 +35,7 @@ if (!mode || !['guest', 'venue', 'platform'].includes(mode) ||
     getExplicitVenueBrowsePayload() !== null || (mode !== 'guest' && telegramContext.tableTokenAutoResolve)) {
   dispose = mountAuthGate({
     root,
+    scope: venueEntry && !telegramContext.tableTokenAutoResolve && getExplicitVenueBrowsePayload() === null ? 'venue' : 'general',
     onReady: () => {
       dispose?.()
       dispose = mountHomeApp({ root, backendUrl })
@@ -50,6 +52,7 @@ if (!mode || !['guest', 'venue', 'platform'].includes(mode) ||
 } else if (mode === 'venue' && screen !== 'catalog') {
   dispose = mountAuthGate({
     root,
+    scope: 'venue',
     onReady: () => {
       dispose?.()
       dispose = mountVenueApp({ root, backendUrl })

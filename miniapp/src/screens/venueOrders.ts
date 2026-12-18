@@ -1,3 +1,4 @@
+import { registerVenueRecovery } from '../shared/venueRecovery'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
@@ -199,7 +200,7 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
   const showError = (error: ApiErrorInfo) => {
     const normalized = normalizeErrorCode(error)
     if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
+      clearSession(undefined, 'venue')
     }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.error.dataset.severity = presentation.severity
@@ -232,9 +233,9 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
       setStatus('Недостаточно прав для просмотра очереди.')
       refs.list.replaceChildren()
       refs.empty.hidden = true
-      return
+      return false
     }
-    if (inFlight && !filterChanged) return
+    if (inFlight && !filterChanged) return false
     inFlight = true
     refs.refreshButton.disabled = true
     refs.refreshButton.setAttribute('aria-busy', 'true')
@@ -257,21 +258,22 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
       deps,
       controller.signal
     )
-    if (disposed || loadSeq !== seq) return
+    if (disposed || loadSeq !== seq) return false
     inFlight = false
     refs.refreshButton.disabled = false
     refs.refreshButton.removeAttribute('aria-busy')
     loadAbort = null
-    if (!response.ok && response.error.code === REQUEST_ABORTED_CODE) return
+    if (!response.ok && response.error.code === REQUEST_ABORTED_CODE) return false
     if (!response.ok) {
       showError(response.error)
       setStatus('')
-      return
+      return false
     }
     results = dedupeByOrderId(sortByCreatedAt(response.data.items))
 
     renderOrders(results)
     setStatus(`Обновлено: ${new Date().toLocaleTimeString('ru-RU')}`, true)
+    return true
   }
 
   const startPolling = () => {
@@ -286,6 +288,7 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
   const disposables: Array<() => void> = []
   disposables.push(on(refs.refreshButton, 'click', () => void load()))
   disposables.push(on(refs.filter, 'change', () => void load(true)))
+  disposables.push(registerVenueRecovery(async () => { if (inFlight) { loadAbort?.abort(); inFlight = false }; return load() }))
 
   void load()
   startPolling()

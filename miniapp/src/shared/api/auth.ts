@@ -11,12 +11,19 @@ import { bindSessionActor, boundSessionActor, sessionStorageKey } from './sessio
 import { isDebugEnabled } from '../debug'
 import { normalizeBotUsername } from '../validation/tableToken'
 import { getTelegramContext } from '../telegram'
+import {
+  currentStaffSessionId, getStaffAccessToken, hasStaffRecord,
+  installStaffCredential, invalidateStaffAccess, shouldStartStaffSession, prepareStaffInitialProof, staffSurfaceAccountIsCurrent, type AccessToken
+} from './staffSession'
+
+export type AuthScope = 'general' | 'venue'
 
 export type SessionToken = {
   userId?: number
   token: string
   botUsername?: string | null
   expiresAtEpochSeconds: number
+  staffSessionSupported?: boolean
 }
 
 type TelegramAuthResponse = {
@@ -26,13 +33,15 @@ type TelegramAuthResponse = {
   user?: {
     telegramUserId?: number
   }
+  staffSession?: unknown
+  staffSessionSupported?: boolean
 }
 
 const isDebug = isDebugEnabled()
 const sessionSafetySkewSeconds = 20
 let inMemorySession: SessionToken | null = null
 let inMemorySessionUserId: number | null = null
-let pendingAuth: Promise<ApiResult<{ token: string }>> | null = null
+let pendingAuth: { actor: number | null; initData: string; request: Promise<ApiResult<AccessToken>> } | null = null
 
 function nowEpochSeconds() {
   return Math.floor(Date.now() / 1000)
@@ -128,7 +137,11 @@ export function storeSession(session: SessionToken): void {
   persistSession(session)
 }
 
-export function clearSession(expectedToken?: string): void {
+export function clearSession(expectedToken?: string, scope: AuthScope = 'general'): void {
+  if (scope === 'venue' && hasStaffRecord()) {
+    invalidateStaffAccess(expectedToken)
+    return
+  }
   const actor = getCurrentTelegramUserId()
   if (expectedToken !== undefined) {
     if (getStoredSession()?.token !== expectedToken) return
@@ -145,26 +158,31 @@ export function clearSession(expectedToken?: string): void {
   inMemorySession = null
   inMemorySessionUserId = null
   safeRemoveItem(key)
-  bindSessionActor(null)
+  if (!hasStaffRecord()) bindSessionActor(null)
 }
 
 // One instance per request. The HTTP client can process a 401 before the
 // caller sees the result, including after a different session has started.
 export function scopedApiDeps(isDebug: boolean, current: () => boolean) {
   let token: string | undefined
-  const hasCurrentToken = () => token !== undefined && getStoredSession()?.token === token
+  let staffSessionId: string | undefined
+  let scope: AuthScope = 'general'
+  const hasCurrentToken = () => token !== undefined && (staffSessionId
+    ? currentStaffSessionId() === staffSessionId : getStoredSession()?.token === token)
   return {
     isDebug,
     hasCurrentToken,
-    getAccessToken: async () => {
+    getAccessToken: async (requestedScope: AuthScope = 'general') => {
       if (!current()) throw new DOMException('Context changed', 'AbortError')
-      const result = await getAccessToken()
+      const result = await getAccessToken(requestedScope)
       if (!current()) throw new DOMException('Context changed', 'AbortError')
+      scope = requestedScope
       token = result.ok ? result.data.token : undefined
+      staffSessionId = result.ok ? result.data.staffSessionId : undefined
       return result
     },
-    clearSession: (expectedToken = token) => {
-      if (current() && token && expectedToken === token) clearSession(token)
+    clearSession: (expectedToken = token, expectedScope = scope) => {
+      if (current() && token && expectedToken === token && expectedScope === scope) clearSession(token, scope)
     }
   }
 }
@@ -173,16 +191,21 @@ export function getSessionBotUsername(): string | null {
   return normalizeBotUsername(getStoredSession()?.botUsername)
 }
 
-export async function authenticate(initData: string): Promise<SessionToken> {
+export async function authenticate(initData: string): Promise<SessionToken & { staffSession?: unknown }> {
   const backendUrl = getBackendBaseUrl()
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 10000)
   try {
+    const staffSession = await shouldStartStaffSession(initData)
+    const staffInitialProof = staffSession ? await prepareStaffInitialProof(initData) : undefined
     const response = await fetch(`${backendUrl}/api/auth/telegram`, {
       method: 'POST',
       redirect: 'error',
+      signal: controller.signal,
       headers: {
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ initData })
+      body: JSON.stringify({ initData, staffSession, staffInitialProof })
     })
 
     if (!response.ok) {
@@ -208,7 +231,9 @@ export async function authenticate(initData: string): Promise<SessionToken> {
       userId: data.user?.telegramUserId,
       token: data.token,
       botUsername: normalizeBotUsername(data.botUsername),
-      expiresAtEpochSeconds: data.expiresAtEpochSeconds
+      expiresAtEpochSeconds: data.expiresAtEpochSeconds,
+      staffSession: data.staffSession,
+      staffSessionSupported: data.staffSessionSupported
     }
   } catch (error) {
     if (error instanceof AuthError) {
@@ -219,6 +244,8 @@ export async function authenticate(initData: string): Promise<SessionToken> {
       code: ApiErrorCodes.NETWORK_ERROR,
       message: 'Нет соединения / ошибка сети'
     })
+  } finally {
+    window.clearTimeout(timeout)
   }
 }
 
@@ -231,15 +258,15 @@ class AuthError extends Error {
   }
 }
 
-export async function getAccessToken(): Promise<ApiResult<{ token: string }>> {
+async function getGeneralAccessToken(force = false): Promise<ApiResult<AccessToken>> {
   const launch = getTelegramContext()
   const storedSession = loadStoredSession()
   const rebindLegacy = Boolean(launch.initData) && !!storedSession && (!storedSession.userId || storedSession.userId !== launch.telegramUserId)
-  if (!rebindLegacy && !storedSession && inMemorySession && isInMemorySessionForCurrentUser() && isSessionValid(inMemorySession)) {
+  if (!force && !rebindLegacy && !storedSession && inMemorySession && isInMemorySessionForCurrentUser() && isSessionValid(inMemorySession)) {
     return { ok: true, data: { token: inMemorySession.token } }
   }
 
-  if (!rebindLegacy && storedSession) {
+  if (!force && !rebindLegacy && storedSession) {
     inMemorySession = storedSession
     inMemorySessionUserId = getCurrentTelegramUserId()
     return { ok: true, data: { token: storedSession.token } }
@@ -259,22 +286,22 @@ export async function getAccessToken(): Promise<ApiResult<{ token: string }>> {
     }
   }
 
-  if (pendingAuth) {
-    try {
-      return await pendingAuth
-    } finally {
-      pendingAuth = null
-    }
-  }
+  const actor = getCurrentTelegramUserId()
+  if (pendingAuth?.actor === actor && pendingAuth.initData === initData) return pendingAuth.request
 
-  pendingAuth = (async () => {
+  const request = (async (): Promise<ApiResult<AccessToken>> => {
     try {
       const session = await authenticate(initData)
       if (!session.token || !isSessionValid(session) || (rebindLegacy && !session.userId) || getTelegramContext().initData !== initData ||
           (session.userId != null && session.userId !== getCurrentTelegramUserId())) {
         return { ok: false, error: { status: 401, code: ApiErrorCodes.UNAUTHORIZED, message: 'Аккаунт изменился. Откройте Mini App заново.' } }
       }
-      persistSession(session)
+      const { staffSession, ...generalSession } = session
+      await installStaffCredential(staffSession, initData, session.userId)
+      if (getTelegramContext().initData !== initData || getCurrentTelegramUserId() !== actor) {
+        return { ok: false, error: { status: 401, code: ApiErrorCodes.UNAUTHORIZED, message: 'Аккаунт изменился.' } }
+      }
+      persistSession(generalSession)
       return { ok: true, data: { token: session.token } }
     } catch (error) {
       if (error instanceof AuthError) {
@@ -291,9 +318,35 @@ export async function getAccessToken(): Promise<ApiResult<{ token: string }>> {
     }
   })()
 
+  pendingAuth = { actor, initData, request }
   try {
-    return await pendingAuth
+    return await request
   } finally {
-    pendingAuth = null
+    if (pendingAuth?.request === request) pendingAuth = null
   }
+}
+
+export async function getAccessToken(scope: AuthScope = 'general'): Promise<ApiResult<AccessToken>> {
+  if (!staffSurfaceAccountIsCurrent()) return { ok: false, error: { status: 0, code: ApiErrorCodes.REQUEST_ABORTED } }
+  if (scope === 'general') return getGeneralAccessToken()
+  const work = await getStaffAccessToken()
+  if (work?.ok) return work
+  if (work && (work.error.status !== 401 && work.error.status !== 403)) return work
+  const initData = getTelegramContext().initData
+  if (work && (!initData || !await shouldStartStaffSession(initData))) return work
+  const general = await getGeneralAccessToken(Boolean(work))
+  if (!general.ok) return general
+  return await getStaffAccessToken() ?? general
+}
+
+// An explicit entry to Venue may follow approval of a new role while the old
+// general session is still valid. Exchange this launch once at the entry boundary.
+export async function getVenueEntryToken(): Promise<ApiResult<AccessToken>> {
+  const launch = getTelegramContext()
+  const existing = getStoredSession()
+  if (launch.initData && new URLSearchParams(launch.initData).has('auth_date') && await shouldStartStaffSession(launch.initData) && (existing || hasStaffRecord())) {
+    const general = await getGeneralAccessToken(true)
+    if (!general.ok) return general
+  }
+  return getAccessToken('venue')
 }

@@ -9,7 +9,7 @@ test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 
 for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'unresolved call', 'two bills', 'one ready', 'late batch', 'lost payment',
   'lost release', 'moved', 'same names', 'staff first', 'staff draft before QR', 'split cash card', 'split cash transfer', 'split card transfer',
-  'split three', 'split previous', 'split partial', 'split retry', 'split invalid', 'split edited elsewhere', 'split late order',
+  'split three', 'split previous', 'split partial', 'split retry', 'split invalid', 'split edited elsewhere', 'split late order', 'split recover session',
   'prior balance', 'late balance', 'other visit', 'staff catalog phone', 'staff catalog 360', 'staff catalog narrow', 'staff catalog wide', 'staff catalog late tabs', 'other partially paid', 'card beside empty bill'] as const) test(
   scenario === 'accounts' ? 'opens visit bills, creates an anonymous bill and settles only the selected bill'
     : `HT-SPLIT-BILLS-001 table checkout · ${scenario}`, async ({ page }, info) => {
@@ -23,6 +23,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   let releaseInitialAccounting: () => void = () => {}
   const initialAccounting = new Promise<void>(resolve => { releaseInitialAccounting = resolve })
   let financeReadable = true
+  let failRecoveryRead = false
   let legacyOrder = scenario === 'accounts'
   let interruptPayment = false
   const paymentReceipts = new Set<string>()
@@ -134,20 +135,33 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     }, ...(prior || scenario === 'other visit' ? [previousSale()] : [])]
   })
   await page.addInitScript(({ userId, dark, desktop }) => {
+    const listeners = new Map<string,Set<() => void>>()
     Object.assign(window, { Telegram: { WebApp: {
       ...(desktop ? { platform: 'tdesktop' } : {}),
       initData: 'synthetic', initDataUnsafe: { user: { id: userId } }, colorScheme: dark ? 'dark' : 'light',
       themeParams: {}, ready() {}, expand() {}, BackButton: { show() {}, hide() {}, onClick() {}, offClick() {} },
-      onEvent() {}, offEvent() {}
-    } } })
+      onEvent(name: string, fn: () => void) {
+        if (!listeners.has(name)) listeners.set(name,new Set())
+        listeners.get(name)?.add(fn)
+      },
+      offEvent(name: string, fn: () => void) { listeners.get(name)?.delete(fn) }
+    } }, staffRecoveryEvent: (name: string) => [...(listeners.get(name) ?? [])].forEach(fn=>fn()) })
   }, { userId: dashboard.userId, dark: info.project.name === 'webkit', desktop: scenario.endsWith('wide') })
   await page.route('https://telegram.org/js/telegram-web-app.js', route => route.fulfill({ body: '' }))
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
     const { pathname } = new URL(request.url())
-    if (pathname === '/api/auth/telegram') return route.fulfill({ json: {
-      token: 'synthetic', user: { telegramUserId: dashboard.userId }, expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600
-    } })
+    if (pathname === '/api/auth/telegram') {
+      const now = Math.floor(Date.now() / 1000)
+      return route.fulfill({ json: {
+        token: 'synthetic', user: { telegramUserId: dashboard.userId }, expiresAtEpochSeconds: now + 3600,
+        ...(scenario === 'split recover session' ? { staffSessionSupported: true, staffSession: {
+          token: 'synthetic-work', userId: dashboard.userId, sessionId: '50000000-0000-4000-8000-000000000001',
+          expiresAtEpochSeconds: now + 600, absoluteExpiresAtEpochSeconds: now + 86400,
+          refreshToken: request.postDataJSON().staffInitialProof, monitorOnly: false
+        } } : {})
+      } })
+    }
     if (pathname === '/api/platform/me') return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
     if (pathname === '/api/guest/table/restore') return route.fulfill({ json: { visitProtocol: 1, context: null } })
     if (pathname === '/api/venue/me') return route.fulfill({ json: { userId: dashboard.userId, venues: [
@@ -245,6 +259,10 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     } } })
     if (pathname === '/api/venue/1/accounting/11') {
       await initialAccounting
+      if (failRecoveryRead) {
+        failRecoveryRead = false
+        return route.fulfill({ status: 503, json: { error: { code: 'DATABASE_UNAVAILABLE' } } })
+      }
       return financeReadable
         ? route.fulfill({ json: report() })
         : route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
@@ -661,6 +679,22 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       await cash.fill('500')
       await card.fill('500')
       await transfer.fill('0')
+      if (scenario === 'split recover session') {
+        failRecoveryRead = true
+        const failed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/venue/1/accounting/11' && response.status() === 503)
+        await page.evaluate(() => { (window as any).staffRecoveryEvent('deactivated'); (window as any).staffRecoveryEvent('activated') })
+        await failed
+        await expect(page.locator('.venue-staff-session-notice')).toBeVisible()
+        await expect(cash).toHaveValue('500')
+        await expect(card).toHaveValue('500')
+        await expect(transfer).toHaveValue('0')
+        expect(commands).toHaveLength(0)
+        await expect(page.locator('.venue-staff-session-notice')).toBeHidden({ timeout: 12000 })
+        await expect(radio('Смешанная')).toBeChecked()
+        await expect(cash).toHaveValue('500')
+        await expect(card).toHaveValue('500')
+        await expect(transfer).toHaveValue('0')
+      }
       await expect(leave).toBeChecked()
       await expect(send).toHaveText(finish)
       if (scenario === 'split invalid') {

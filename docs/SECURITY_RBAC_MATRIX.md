@@ -257,6 +257,53 @@ validated and unique within request and venue. Tables, tokens and one successful
 one JDBC transaction; conflicts and audit failures roll back all batch writes. No migration or changes
 to existing table IDs, tokens, sessions or RBAC grants are introduced.
 
+
+### HT-STAFF-SESSION-001 — Venue working session
+
+A verified fresh Telegram launch may create a server-backed Venue session for an actor with
+current venue membership. The initial proof still uses the existing signature and 300-second
+freshness check. Every new general JWT retains the ordinary configured expiry, independent of
+the Venue session; it may discover venue memberships or accept an authorized invitation.
+The dedicated work JWT is restricted to Venue API and never authorizes Guest or Platform API.
+Previously issued unscoped JWTs retain their bounded original expiry during client transition.
+
+Work JWT validity is ten minutes, capped by the server's absolute 24-hour working-session expiry.
+The release client refreshes before expiry (75 seconds) with a one-time 32-byte cryptographically
+random proof stored per browser session and Telegram actor. The server stores only proof hashes.
+The bootstrap is bound to a canonical digest of verified launch data; an exact retry needs the
+original bootstrap proof. Refresh atomically exchanges the old proof for a client-generated
+successor; only the exact old/successor pair can retrieve a committed rotation after response loss.
+A different successor or reuse of a consumed launch cannot silently create another work session.
+Token/proof responses are private and non-cacheable. Proofs, JWTs and raw initData stay out of logs.
+
+Four hours without an active Venue contact expire the session at the server. A visible, active,
+online Venue access/dashboard request with the foreground signal advances this deadline; token
+refresh, hidden background polling and Guest/Platform requests do not. Waiting at an open active
+hall remains legitimate monitoring. No activity can extend the absolute 24-hour deadline.
+
+All work requests recheck the current server session and membership binding as well as the
+existing route-level tenant and role predicates. Role mutations revoke the affected working
+sessions; previously issued work JWTs cannot bypass session revocation. A session can be
+explicitly ended. The optional monitoring-only action irreversibly limits that session to its
+access check and dashboard reads while preserving operational notifications; a new verified
+Telegram launch is needed for working actions. Use device locking when a workstation must hide
+even the incoming-event display. No additional PIN or automatic interruption of an active shift.
+
+The client keeps the general and work credentials separate, checks the Telegram actor and
+captured launch before and after authenticated requests, and avoids clearing a newer token on a
+late 401. On recovery it revalidates the actor/venue, reloads the existing projections and prevents
+work writes until their recovery is confirmed. It can retry a safe read within the same session;
+business writes are never blindly replayed. Pending order/payment commands retain the original
+context, request id and payload for reconciliation. Stale financial drafts are accepted only
+after verifying the exact current account context.
+
+On a detected Telegram account change, discard private Venue state and the previous Home mode
+grants. A working session cannot move to the new actor. Standalone legacy Venue can recheck
+`/api/venue/me` in place after clearing the prior context. Require a matching actor and token
+before showing the dashboard or the explicit ownership refresh screen. Never resume an old
+operational route or apply responses from the replaced context, even on a switch back.
+
+
 ## Public-pilot admission boundary
 
 - `ALLOWLIST` is retained as exact, static, fail-closed implementation/test compatibility. Its

@@ -11,11 +11,17 @@ export function sessionStorageKey(userId: number | null): string {
   }
 }
 
+export function staffSessionStorageKey(userId: number): string {
+  return sessionStorageKey(userId).replace('hookah_session_token:', 'hookah_staff_session:')
+}
+
 export function bindSessionActor(userId: number | null): void {
   try {
     const previous = Number(sessionStorage.getItem(actorKey))
     if (Number.isSafeInteger(previous) && previous > 0 && previous !== userId) {
       sessionStorage.removeItem(sessionStorageKey(previous))
+      sessionStorage.removeItem(staffSessionStorageKey(previous))
+      sessionStorage.removeItem(staffSessionStorageKey(previous) + ':bootstrap')
     }
     if (userId === null) sessionStorage.removeItem(actorKey)
     else sessionStorage.setItem(actorKey, String(userId))
@@ -27,10 +33,13 @@ export function boundSessionActor(): number | null {
     const id = Number(sessionStorage.getItem(actorKey))
     if (!Number.isSafeInteger(id) || id <= 0) return null
     const raw = sessionStorage.getItem(sessionStorageKey(id))
-    if (!raw) return null
-    const session = JSON.parse(raw)
-    return session.userId === id && typeof session.token === 'string' && session.token &&
-      Number.isFinite(session.expiresAtEpochSeconds) && Date.now() / 1000 + 20 < session.expiresAtEpochSeconds ? id : null
+    const session = raw ? JSON.parse(raw) : null
+    if (session?.userId === id && typeof session.token === 'string' && session.token &&
+        Number.isFinite(session.expiresAtEpochSeconds) && Date.now() / 1000 + 20 < session.expiresAtEpochSeconds) return id
+    const work = JSON.parse(sessionStorage.getItem(staffSessionStorageKey(id)) ?? 'null')
+    return work?.kind === 'active' && work.userId === id && !work.logoutPending &&
+      typeof work.refreshToken === 'string' && Number.isFinite(work.absoluteExpiresAtEpochSeconds) &&
+      Date.now() / 1000 < work.absoluteExpiresAtEpochSeconds ? id : null
   } catch {
     return null
   }

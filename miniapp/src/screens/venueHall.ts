@@ -1,3 +1,5 @@
+import { registerVenueRecovery } from '../shared/venueRecovery'
+import { hasStaffRecord } from '../shared/api/staffSession'
 import { bookingTableAvailability, hallRead, hallCommand, seatingDeps, currentQrOrder, qrOrderLabel, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type OperationalVisit, type TableWork, type Layout } from '../shared/api/seating'
 import { venueCloseOrder, venueConfirmBooking, venueGetOrderDetail } from '../shared/api/venueApi'
 import { requestApi } from '../shared/api/request'
@@ -184,8 +186,9 @@ export function renderVenueHall(options: Options) {
   function revokeAccess() {
     disposeStaffOrder?.()
     disposeVisitBills?.()
+    if (hasStaffRecord()) persist()
     revoked = true; ++loadVersion; state = null; draft = { values: {} }
-    if (key) sessionStorage.removeItem(key)
+    if (key && !hasStaffRecord()) sessionStorage.removeItem(key)
     if (mode === 'settings') header.after(status, conflictNotice)
     planDispose(); content.replaceChildren(); form.replaceChildren(); conflictNotice.replaceChildren()
   }
@@ -382,11 +385,21 @@ export function renderVenueHall(options: Options) {
       badge.hidden = !text
     }
   }
-  async function load(background = false) {
-    if (busy || finishing || !currentActor()) return
+  function workspaceSnapshot(hall: HallState): string {
+    if (!workspace) return JSON.stringify(hall)
+    const tableId = workspace.tableId
+    return JSON.stringify([
+      hall.rules, hall.tables.find(item => item.id === tableId),
+      hall.visits?.filter(item => item.id === workspace.visitId || (tableId !== null && item.seating?.tableId === tableId)),
+      hall.unseatedWork?.filter(item => item.tableId === tableId),
+      hall.bookings.filter(item => item.tableId === tableId)
+    ])
+  }
+  async function load(background = false, recovery = false) {
+    if (busy || finishing || !currentActor()) return false
     const version = ++loadVersion
     const result = await hallRead(backendUrl, venueId, controller.signal)
-    if (!currentActor() || version !== loadVersion) return
+    if (!currentActor() || version !== loadVersion) return false
     if (!result.ok) {
       status.textContent = result.error.message ?? 'Не удалось обновить. Черновик сохранён.'
       if (result.error.status === 401 || result.error.status === 403) { revokeAccess() }
@@ -394,9 +407,13 @@ export function renderVenueHall(options: Options) {
       if (mode === 'settings' && !revoked) {
         status.append(' ', button('Повторить', () => void load()))
       }
-      return
+      return false
     }
-    if (result.data.venueId !== venueId) { revokeAccess(); return }
+    if (result.data.venueId !== venueId) { revokeAccess(); return false }
+    if (recovery && state && workspaceSnapshot(result.data) === workspaceSnapshot(state)) {
+      state = result.data
+      return true
+    }
     if (background) {
       // The monitor updates badges in place. A stale event must not replace an unchanged
       // hall and detach the focused visit (including between render and the focus frame).
@@ -431,6 +448,7 @@ export function renderVenueHall(options: Options) {
     if (draft.form && !draft.attempt && draft.form !== 'plan') form.replaceChildren()
     render(); showConflict(true)
     if (draft.attempt) { status.textContent = 'Результат предыдущего действия неизвестен. Повтор использует тот же ключ.'; status.append(button('Проверить результат повтором', () => { if (draft.attempt) void send(draft.attempt) })) }
+    return true
   }
   function showConflict(loaded: boolean) {
     conflictNotice.replaceChildren()
@@ -2103,8 +2121,10 @@ export function renderVenueHall(options: Options) {
       return !table || currentTableOrder(hall, table) !== event.orderId
     })) void load(Boolean(hall))
   }) : undefined
+  const unregisterRecovery = registerVenueRecovery(() => load(false, true))
   void load()
   return () => {
+    unregisterRecovery()
     if (focusedAction === 'new') root.classList.remove('hall-manual-screen')
     disposed = true
     unsubscribe?.()

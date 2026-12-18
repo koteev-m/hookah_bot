@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.platform
 
+import com.hookah.platform.backend.miniapp.session.revokeStaffSessions
 import com.hookah.platform.backend.miniapp.venue.staff.invalidateStaffPhotosForMember
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -158,6 +159,7 @@ class PlatformVenueMemberRepository(private val dataSource: DataSource?) {
                                 }
                             }
                         }
+                        revokeStaffSessions(connection, userId)
                         invalidateStaffPhotosForMember(connection, venueId, userId)
                         connection.commit()
                         PlatformOwnerRevokeResult.Success(
@@ -289,6 +291,7 @@ class PlatformVenueMemberRepository(private val dataSource: DataSource?) {
             statement.setLong(2, venueId)
             statement.setLong(3, userId)
             statement.executeUpdate()
+            revokeStaffSessions(connection, userId)
             invalidateStaffPhotosForMember(connection, venueId, userId)
         }
     }

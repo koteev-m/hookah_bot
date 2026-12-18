@@ -1274,7 +1274,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
   const showError = (error: ApiErrorInfo) => {
     const normalized = normalizeErrorCode(error)
     if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
+      clearSession(undefined, 'venue')
     }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.error.dataset.severity = presentation.severity
@@ -2559,7 +2559,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
   const showShiftCheckError = (error: ApiErrorInfo) => {
     const normalized = normalizeErrorCode(error)
     if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
-      clearSession()
+      clearSession(undefined, 'venue')
     }
 
     let title = 'Ошибка'

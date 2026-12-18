@@ -33,6 +33,7 @@ import com.hookah.platform.backend.miniapp.guest.db.previewTabShare
 import com.hookah.platform.backend.miniapp.guest.db.sharePersonalTab
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
+import com.hookah.platform.backend.miniapp.session.StaffWorkSessions
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingCommand
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingPaymentInput
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingReport
@@ -65,6 +66,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import java.time.Clock
 import java.time.Duration
 import javax.sql.DataSource
 import kotlin.test.Test
@@ -635,6 +637,10 @@ class GuestTabSharingPostgresTest {
                     }
 
                 val (tea, food, mors) = menu
+                val ownerWork =
+                    assertNotNull(
+                        StaffWorkSessions(ds, auth, Clock.systemUTC()).open(OWNER, "transfer-fixture-$outcome", null),
+                    )
 
                 suspend fun request(
                     path: String,
@@ -642,7 +648,13 @@ class GuestTabSharingPostgresTest {
                     body: String? = null,
                     status: HttpStatusCode = HttpStatusCode.OK,
                 ): String {
-                    val jwt = auth.issueToken(actor).token
+                    val jwt =
+                        if (path.startsWith("venue/")) {
+                            assertEquals(OWNER, actor)
+                            ownerWork.token
+                        } else {
+                            auth.issueToken(actor, generalOnly = true).token
+                        }
                     val apiPath = if (path.startsWith("venue/")) "/api/$path" else "/api/guest/$path"
                     val response =
                         if (body == null) {
@@ -1299,7 +1311,7 @@ class GuestTabSharingPostgresTest {
                             listOf(fresh, fresh.copy(requestId = "concurrent-friend-transfer-003")).map { command ->
                                 async {
                                     client.post("/api/guest/tabs/join-transfer") {
-                                        bearerAuth(auth.issueToken(friend).token)
+                                        bearerAuth(auth.issueToken(friend, generalOnly = true).token)
                                         contentType(ContentType.Application.Json)
                                         setBody(Json.encodeToString(command))
                                     }.status

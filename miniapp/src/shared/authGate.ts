@@ -1,4 +1,5 @@
-import { getAccessToken } from './api/auth'
+import { getAccessToken, getVenueEntryToken, type AuthScope } from './api/auth'
+import { hasStaffRecord } from './api/staffSession'
 import { boundSessionActor } from './api/sessionBinding'
 import type { ApiErrorInfo } from './api/types'
 import { isDebugEnabled } from './debug'
@@ -9,6 +10,7 @@ import { presentApiError } from './ui/apiErrorPresenter'
 export type AuthGateOptions = {
   root: HTMLDivElement | null
   onReady: () => void
+  scope?: AuthScope
 }
 
 type AuthGateRefs = {
@@ -47,6 +49,8 @@ export function mountAuthGate(options: AuthGateOptions) {
   const refs = buildAuthGateDom(root)
   const isDebug = isDebugEnabled()
   let disposed = false
+  let running = false
+  let retryTimer: number | undefined
 
   const renderError = (error: ApiErrorInfo) => {
     const presentation = presentApiError(error, { isDebug })
@@ -87,25 +91,44 @@ export function mountAuthGate(options: AuthGateOptions) {
   }
 
   const runAuth = async () => {
+    if (disposed || running) return
+    window.clearTimeout(retryTimer)
     const ctx = getTelegramContext()
     if (!ctx.initData && !(ctx.telegramUserId && boundSessionActor() === ctx.telegramUserId)) {
       renderTelegramRequired()
       return
     }
+    running = true
     renderLoading()
-    const result = await getAccessToken()
+    const result = await (options.scope === 'venue' ? getVenueEntryToken() : getAccessToken())
+    running = false
     if (disposed) return
     if (!result.ok) {
-      // getAccessToken already cleared the previous session before starting the exchange.
-      renderError(result.error)
+      if (options.scope === 'venue' && hasStaffRecord() &&
+          (result.error.status === 0 || result.error.status >= 500 || result.error.status === 429)) {
+        refs.title.textContent = 'Восстанавливаем связь'
+        refs.message.textContent = 'Рабочий кабинет откроется автоматически после восстановления соединения.'
+        refs.actions.replaceChildren()
+        retryTimer = window.setTimeout(() => { if (!document.hidden && navigator.onLine) void runAuth() }, 3000)
+      } else renderError(result.error)
       return
     }
     onReady()
   }
 
+  const recover = () => { if (options.scope === 'venue' && hasStaffRecord() && !document.hidden && navigator.onLine) void runAuth() }
+  if (options.scope === 'venue') {
+    window.addEventListener('online', recover)
+    document.addEventListener('visibilitychange', recover)
+    getTelegramContext().webApp?.onEvent?.('activated', recover)
+  }
   void runAuth()
 
   return () => {
     disposed = true
+    window.clearTimeout(retryTimer)
+    window.removeEventListener('online', recover)
+    document.removeEventListener('visibilitychange', recover)
+    getTelegramContext().webApp?.offEvent?.('activated', recover)
   }
 }

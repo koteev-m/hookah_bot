@@ -1,6 +1,7 @@
 import { guestModeExitIssue, openHomeMode, returnToGuestApplication } from '../shared/homeMode'
 import { getExplicitVenueBrowsePayload } from '../shared/state/venueBrowseContext'
-import { clearSession, getAccessToken } from '../shared/api/auth'
+import { clearSession, getAccessToken, getStoredSession, getVenueEntryToken } from '../shared/api/auth'
+import { hasStaffCredential, hasStaffRecord, shouldStartStaffSession } from '../shared/api/staffSession'
 import { platformGetMe } from '../shared/api/platformApi'
 import { isVenueAccessForUser, venueGetMe } from '../shared/api/venueApi'
 import { isDebugEnabled } from '../shared/debug'
@@ -22,6 +23,7 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
   let disposeApp: (() => void) | undefined
   let unsubscribe: (() => void) | undefined
   let disposed = false
+  let retryTimer: number | undefined
   let canLeaveMode = () => true
   const status = el('p', { text: 'Проверяем доступ и текущее посещение…' })
   const actions = el('nav', { className: 'home-modes' })
@@ -72,15 +74,23 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
     }
   }
   const start = async () => {
+    window.clearTimeout(retryTimer)
+    const workResume = !directGuest && requested === 'venue' && hasStaffCredential() && !getStoredSession() &&
+      !getTelegramContext().tableTokenAutoResolve && getExplicitVenueBrowsePayload() === null
     const [venue, platform, visit] = await Promise.all([
-      venueGetMe(backendUrl, deps, controller.signal),
-      platformGetMe(backendUrl, deps, controller.signal),
-      directGuest ? null : checkGuestVisit(backendUrl, controller.signal)
+      venueGetMe(backendUrl, requested === 'venue' || (!requested && !directGuest) ? deps : { ...deps, authScope: 'general' }, controller.signal),
+      workResume ? Promise.resolve({ ok: false, error: { status: 403 } } as const) : platformGetMe(backendUrl, deps, controller.signal),
+      directGuest || workResume ? null : checkGuestVisit(backendUrl, controller.signal)
     ])
     if (disposed) return
     const launch = getTelegramContext()
     const explicitQr = launch.tableTokenStatus === 'valid' && launch.tableTokenAutoResolve
-    if ((visit === 'unknown' && !explicitQr && window.location.hash !== '#/account/venue-application' &&
+    if (workResume && !venue.ok && (venue.error.status === 0 || venue.error.status >= 500 || venue.error.status === 429)) {
+      status.textContent = 'Восстанавливаем связь. Рабочий кабинет откроется автоматически.'
+      retryTimer = window.setTimeout(() => void start(), 3000)
+      return
+    }
+    if ((workResume && !venue.ok) || (visit === 'unknown' && !explicitQr && window.location.hash !== '#/account/venue-application' &&
         !window.history.state?.hookahGuestNavigation) || (!venue.ok && venue.error.status !== 403) || (!platform.ok && platform.error.status !== 403)) {
       if (directGuest) fail('Не удалось проверить доступ к рабочим режимам.', true)
       else fail('Не удалось проверить доступ или посещение. Повторите попытку; если сессия истекла, откройте приложение из Telegram заново.')
@@ -94,7 +104,10 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
       return
     }
     const allowed: Mode[] = ['guest']
-    if (venue.ok && venue.data.venues.length) allowed.push('venue')
+    const workCanOpen = hasStaffCredential() || !hasStaffRecord() ||
+      Boolean(launch.initData && await shouldStartStaffSession(launch.initData))
+    if (disposed || actor !== getTelegramContext().telegramUserId) return
+    if (venue.ok && venue.data.venues.length && (requested === 'venue' || workCanOpen)) allowed.push('venue')
     if (platform.ok && platform.data.ok) allowed.push('platform')
     const explicitTable = getTelegramContext().tableTokenStatus !== 'missing'
     const activeVisit = visit === 'active'
@@ -108,7 +121,7 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
       return
     }
     const workModes = allowed.filter(mode => mode !== 'guest')
-    const selected: Mode | null = visit === 'unknown' || explicitTable || (activeVisit && !resumeWork) || getExplicitVenueBrowsePayload() !== null ||
+    const selected: Mode | null = workResume && allowed.includes('venue') ? 'venue' : visit === 'unknown' || explicitTable || (activeVisit && !resumeWork) || getExplicitVenueBrowsePayload() !== null ||
       window.location.hash === '#/account/venue-application' ? 'guest'
       : requested && allowed.includes(requested as Mode) ? requested as Mode
       : workModes.length > 1 ? null : workModes[0] ?? 'guest'
@@ -188,9 +201,25 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
     } else if (selected === 'guest') {
       disposeApp = mountGuestApp({ root: content, onVisitAccountChanged })
     } else if (selected === 'venue') {
+      if (!hasStaffCredential() && getStoredSession()?.staffSessionSupported) {
+        const work = await getVenueEntryToken()
+        if (disposed) return
+        if (!work.ok || !work.data.staffSessionId) {
+          fail('Для входа в рабочий кабинет откройте Mini App заново в Telegram.')
+          return
+        }
+      }
+      if (hasStaffCredential() && !params.has('entry')) {
+        const destination = new URL(window.location.href)
+        destination.searchParams.set('mode', 'home')
+        destination.searchParams.set('entry', 'venue')
+        destination.searchParams.set('visit', 'restore')
+        window.history.replaceState(window.history.state, '', destination.href)
+      }
       disposeApp = mountVenueApp({
         root: content, backendUrl,
         modeControls: pinnedModes ? undefined : actions,
+        onAccountChanged: onVisitAccountChanged,
         registerModeExitGuard: guard => { canLeaveMode = guard }
       })
     } else {
@@ -215,6 +244,7 @@ export function mountHomeApp({ root, backendUrl, directGuest = false }: { root: 
     if (disposed) return
     disposed = true
     controller.abort()
+    window.clearTimeout(retryTimer)
     unsubscribe?.()
     disposeApp?.()
   }
