@@ -1362,11 +1362,18 @@ internal fun manual(shift: Long) =
         lines = listOf(AccountingLineInput(name = "Чай", qty = 1, unitPriceMinor = 10000)),
     )
 
-internal fun seedAccounting(ds: HikariDataSource) =
+internal fun seedAccounting(
+    ds: HikariDataSource,
+    legacyUserSchema: Boolean = false,
+) {
     ds.connection.use { c ->
         c.exec(
-            "INSERT INTO users (telegram_user_id, telegram_subject) " +
-                "VALUES (101,101), (102,102), (103,103), (201,201), (301,301)",
+            if (legacyUserSchema) {
+                "INSERT INTO users (telegram_user_id) VALUES (101), (102), (103), (201), (301)"
+            } else {
+                "INSERT INTO users (telegram_user_id, telegram_subject) " +
+                    "VALUES (101,101), (102,102), (103,103), (201,201), (301,301)"
+            },
         )
         c.exec(
             "INSERT INTO venues (id, name, status) OVERRIDING SYSTEM VALUE VALUES (1, " +
@@ -1392,6 +1399,7 @@ internal fun seedAccounting(ds: HikariDataSource) =
                 "10000, 'RUB', TRUE), (22, 2, 22, 'B', 10000, 'RUB', TRUE)",
         )
     }
+}
 
 internal fun seedDigitalOrder(
     ds: HikariDataSource,

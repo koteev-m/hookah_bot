@@ -105,8 +105,8 @@ class SeatingMigrationTest {
 
         fun history(flyway: Flyway) = flyway.info().applied().map { Triple(it.version, it.script, it.checksum) }
         val before = history(old)
-        val (venue, table) = seedSeating(ds)
-        val (other, _) = seedSeating(ds)
+        val (venue, table) = seedSeating(ds, legacyUserSchema = true)
+        val (other, _) = seedSeating(ds, legacyUserSchema = true)
         ds.connection.use { c ->
             val session =
                 c.insert(
@@ -185,7 +185,7 @@ class SeatingMigrationTest {
         fun history(flyway: Flyway) = flyway.info().applied().map { Triple(it.version, it.script, it.checksum) }
 
         val before = history(earlier)
-        val (venue, _) = seedSeating(ds)
+        val (venue, _) = seedSeating(ds, legacyUserSchema = true)
         ds.connection.use { c ->
             val id =
                 c.insert(
@@ -228,7 +228,7 @@ class SeatingMigrationTest {
 
         val existingHistory = history(before)
         assertEquals(previous.toInt(), existingHistory.size)
-        val (venue, tables) = seedSeating(ds)
+        val (venue, tables) = seedSeating(ds, legacyUserSchema = true)
         val finite = "TIMESTAMP '2030-01-10 20:00:00'"
         val start = "TIMESTAMP '2030-01-10 18:00:00'"
 

@@ -35,7 +35,10 @@ internal fun h2Seating(): HikariDataSource =
         },
     ).also { Flyway.configure().dataSource(it).locations("classpath:db/migration/h2").load().migrate() }
 
-internal suspend fun seedSeating(ds: HikariDataSource): Pair<Long, List<Long>> {
+internal suspend fun seedSeating(
+    ds: HikariDataSource,
+    legacyUserSchema: Boolean = false,
+): Pair<Long, List<Long>> {
     val venue =
         ds.connection.use { c ->
             for (actor in listOf(OWNER, STAFF, 1003L)) {
@@ -43,7 +46,11 @@ internal suspend fun seedSeating(ds: HikariDataSource): Pair<Long, List<Long>> {
                         it.getLong(1)
                     }.isEmpty()
                 ) {
-                    c.write("INSERT INTO users(telegram_user_id,telegram_subject) VALUES (?,?)", actor, actor)
+                    if (legacyUserSchema) {
+                        c.write("INSERT INTO users(telegram_user_id) VALUES (?)", actor)
+                    } else {
+                        c.write("INSERT INTO users(telegram_user_id,telegram_subject) VALUES (?,?)", actor, actor)
+                    }
                 }
             }
             val id =
