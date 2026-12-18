@@ -219,7 +219,7 @@ class VenuePromotionOpenEndPostgresTest {
                     INSERT INTO venues(id,name,city,address,status) OVERRIDING SYSTEM VALUE VALUES
                     (101,'Promotion fixture','City','Fixture A','PUBLISHED'),
                     (102,'Other fixture','City','Fixture B','PUBLISHED');
-                    INSERT INTO users(telegram_user_id) VALUES ($OWNER),($GUEST),($STAFF),($OTHER_OWNER),($MANAGER);
+                    INSERT INTO users(telegram_user_id, telegram_subject) VALUES ($OWNER,$OWNER),($GUEST,$GUEST),($STAFF,$STAFF),($OTHER_OWNER,$OTHER_OWNER),($MANAGER,$MANAGER);
                     INSERT INTO venue_members(venue_id,user_id,role) VALUES
                     (101,$OWNER,'OWNER'),(101,$MANAGER,'MANAGER'),(101,$STAFF,'STAFF'),(102,$OTHER_OWNER,'OWNER');
                     INSERT INTO venue_subscriptions(venue_id,status) VALUES (101,'ACTIVE'),(102,'ACTIVE');

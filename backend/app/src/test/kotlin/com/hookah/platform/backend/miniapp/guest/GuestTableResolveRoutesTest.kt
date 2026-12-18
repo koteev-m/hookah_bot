@@ -11,6 +11,7 @@ import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
@@ -67,13 +68,7 @@ class GuestTableResolveRoutesTest {
     fun `invalid token format returns invalid input without resolve`() =
         testApplication {
             var resolveCalls = 0
-            val config =
-                MapApplicationConfig(
-                    "app.env" to appEnv,
-                    "api.session.jwtSecret" to "test-secret",
-                    "db.jdbcUrl" to "",
-                )
-
+            val config = buildConfig(buildJdbcUrl("validated-actor"))
             environment { this.config = config }
             application {
                 moduleWithOverrides(
@@ -86,6 +81,7 @@ class GuestTableResolveRoutesTest {
                 )
             }
 
+            startApplication()
             val token = issueToken(config)
             val invalidTokens =
                 listOf(
@@ -112,13 +108,7 @@ class GuestTableResolveRoutesTest {
     fun `missing table token returns invalid input without resolve`() =
         testApplication {
             var resolveCalls = 0
-            val config =
-                MapApplicationConfig(
-                    "app.env" to appEnv,
-                    "api.session.jwtSecret" to "test-secret",
-                    "db.jdbcUrl" to "",
-                )
-
+            val config = buildConfig(buildJdbcUrl("validated-actor"))
             environment { this.config = config }
             application {
                 moduleWithOverrides(
@@ -131,6 +121,7 @@ class GuestTableResolveRoutesTest {
                 )
             }
 
+            startApplication()
             val token = issueToken(config)
             val response =
                 client.get("/api/guest/table/resolve") {
@@ -146,13 +137,7 @@ class GuestTableResolveRoutesTest {
     fun `blank table token returns invalid input without resolve`() =
         testApplication {
             var resolveCalls = 0
-            val config =
-                MapApplicationConfig(
-                    "app.env" to appEnv,
-                    "api.session.jwtSecret" to "test-secret",
-                    "db.jdbcUrl" to "",
-                )
-
+            val config = buildConfig(buildJdbcUrl("validated-actor"))
             environment { this.config = config }
             application {
                 moduleWithOverrides(
@@ -165,6 +150,7 @@ class GuestTableResolveRoutesTest {
                 )
             }
 
+            startApplication()
             val token = issueToken(config)
             val encoded = "   ".encodeURLParameter()
             val response =
@@ -1918,6 +1904,7 @@ class GuestTableResolveRoutesTest {
         userId: Long = TELEGRAM_USER_ID,
     ): String {
         val service = SessionTokenService(SessionTokenConfig.from(config, appEnv))
+        seedH2TelegramActor(config, userId)
         return service.issueToken(userId).token
     }
 
@@ -1928,11 +1915,12 @@ class GuestTableResolveRoutesTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                INSERT INTO users (telegram_user_id, first_name)
-                VALUES (?, ?)
+                INSERT INTO users (telegram_user_id, first_name, telegram_subject)
+                VALUES (?, ?, ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(3, userId)
                 statement.setString(2, "Guest $userId")
                 statement.executeUpdate()
             }

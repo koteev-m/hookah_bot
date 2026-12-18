@@ -6,6 +6,7 @@ import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InitDataInvalidException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.MaintenanceUnavailableException
+import com.hookah.platform.backend.identity.TelegramIdentity
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.miniapp.api.MiniAppUserDto
 import com.hookah.platform.backend.miniapp.api.StaffLogoutRequest
@@ -115,7 +116,7 @@ internal fun Route.miniAppAuthRoutes(
                     staffSession =
                         if (request.staffSession == true) {
                             workSessions.open(
-                                result.user.id,
+                                result.actor.userId.value,
                                 buildDataCheckString(parseInitData(initData)),
                                 request.staffInitialProof,
                             )
@@ -126,7 +127,7 @@ internal fun Route.miniAppAuthRoutes(
                     expiresAtEpochSeconds = result.token.expiresAtEpochSeconds,
                     user =
                         MiniAppUserDto(
-                            telegramUserId = result.user.id,
+                            telegramUserId = result.actor.telegramId.value,
                             username = result.user.username,
                             firstName = result.user.first_name,
                             lastName = result.user.last_name,
@@ -197,7 +198,7 @@ private class TelegramAuthService(
         }
         afterIdentityValidation(validated.user.id)
 
-        val upsertedId =
+        val actor =
             try {
                 userRepository.upsert(
                     User(
@@ -209,16 +210,11 @@ private class TelegramAuthService(
                 )
             } catch (e: SQLException) {
                 throw DatabaseUnavailableException()
-            }
-
-        if (upsertedId == null) {
-            throw DatabaseUnavailableException()
-        }
-
+            } ?: throw ForbiddenException()
         val issuedToken =
-            sessionTokenService.issueToken(validated.user.id, now = tokenClock.instant(), generalOnly = true)
+            sessionTokenService.issueToken(actor.userId.value, now = tokenClock.instant(), generalOnly = true)
 
-        return TelegramAuthResult(token = issuedToken, user = validated.user)
+        return TelegramAuthResult(actor = actor, token = issuedToken, user = validated.user)
     }
 }
 
@@ -237,6 +233,7 @@ private fun findTelegramBotToken(config: ApplicationConfig): String? {
 }
 
 private data class TelegramAuthResult(
+    val actor: TelegramIdentity,
     val token: com.hookah.platform.backend.miniapp.session.IssuedToken,
     val user: TelegramWebAppUser,
 )

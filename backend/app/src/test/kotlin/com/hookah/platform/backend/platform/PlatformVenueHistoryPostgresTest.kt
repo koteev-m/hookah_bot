@@ -36,7 +36,8 @@ class PlatformVenueHistoryPostgresTest {
                 val empty = dbConnection.insertId("INSERT INTO venues (name, status) VALUES ('History C', 'DRAFT')")
                 for (user in 1001L..1005L) {
                     dbConnection.execute(
-                        "INSERT INTO users (telegram_user_id, first_name) VALUES ($user, 'private-name')",
+                        "INSERT INTO users (telegram_user_id, telegram_subject, first_name) " +
+                            "VALUES ($user,$user, 'private-name')",
                     )
                 }
                 for ((role, user) in listOf("OWNER" to 1002, "MANAGER" to 1003, "STAFF" to 1004)) {

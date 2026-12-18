@@ -68,7 +68,7 @@ test('orders keeps active statuses and selects a new filter during a delayed ref
   }
   await filter.selectOption('delivered')
   const delivered = list.locator('.venue-order-row').filter({ hasText: 'Заказ №19' })
-  await expect(delivered).toContainText('Статус: доставлен')
+  await expect(delivered).toContainText('Выдан')
   await expect(delivered.getByRole('button', { name: 'Открыть' })).toBeVisible()
 })
 

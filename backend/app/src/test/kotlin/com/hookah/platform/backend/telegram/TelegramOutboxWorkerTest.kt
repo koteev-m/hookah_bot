@@ -67,8 +67,8 @@ class TelegramOutboxWorkerTest {
 
             DriverManager.getConnection(database.jdbcUrl, database.user, database.password).use { connection ->
                 connection.prepareStatement(
-                    "INSERT INTO users (telegram_user_id, first_name) " +
-                        "VALUES (123, 'Allowed'), (888, 'Denied'), (999, 'Denied')",
+                    "INSERT INTO users (telegram_user_id, telegram_subject, first_name) " +
+                        "VALUES (123, 123, 'Allowed'), (888, 888, 'Denied'), (999, 999, 'Denied')",
                 ).use { it.executeUpdate() }
                 connection.prepareStatement(
                     """
@@ -261,6 +261,38 @@ class TelegramOutboxWorkerTest {
         }
 
     @Test
+    fun `raw address policies cannot deliver to a disconnected internal id`() =
+        runBlocking {
+            val db = PostgresTestEnv.createDatabase()
+            PostgresTestEnv.createDataSource(db).use { source ->
+                val allowlist =
+                    TelegramTrafficPolicy.from(
+                        MapApplicationConfig(
+                            "telegram.trafficPolicy" to "ALLOWLIST",
+                            "telegram.allowedUserIds" to "123",
+                            "telegram.allowedChatIds" to "123",
+                        ),
+                        appEnv = "staging",
+                    )
+                val repositories = listOf(allowlist, trafficPolicy).map { TelegramOutboxRepository(source, it) }
+                source.connection.use { connection ->
+                    connection.createStatement().use { statement ->
+                        statement.executeUpdate(
+                            "INSERT INTO users(telegram_user_id, telegram_subject) VALUES (123, 123)",
+                        )
+                        assertTrue(repositories.first().enqueue(123, "sendMessage", "{}"))
+                        statement.executeUpdate("UPDATE users SET telegram_subject = NULL WHERE telegram_user_id = 123")
+                    }
+                }
+                for (repository in repositories) {
+                    assertFalse(repository.enqueue(123, "sendMessage", "{}"))
+                    assertFalse(repository.isRecipientAuthorized(123))
+                    assertTrue(repository.claimBatch(1, Instant.now(), java.time.Duration.ofMinutes(2)).isEmpty())
+                }
+            }
+        }
+
+    @Test
     fun `product mode enqueues and claims only database-authorized recipients`() =
         runBlocking {
             val database = PostgresTestEnv.createDatabase()
@@ -275,6 +307,15 @@ class TelegramOutboxWorkerTest {
             val userChatId = 910_001L
             val staffChatId = -100_910_001L
 
+            dataSource.connection.use { connection ->
+                connection.createStatement().use {
+                    it.executeUpdate("INSERT INTO users (telegram_user_id) VALUES (910002)")
+                }
+            }
+            assertEquals(
+                TelegramOutboxEnqueueOutcome.SKIPPED_TRAFFIC_POLICY,
+                enqueuer.enqueueSendMessage(910002L, "unbound internal user"),
+            )
             assertEquals(
                 TelegramOutboxEnqueueOutcome.SKIPPED_TRAFFIC_POLICY,
                 enqueuer.enqueueSendMessage(userChatId, "unknown user"),
@@ -299,9 +340,10 @@ class TelegramOutboxWorkerTest {
             val staffVenueId =
                 DriverManager.getConnection(database.jdbcUrl, database.user, database.password).use { connection ->
                     connection.prepareStatement(
-                        "INSERT INTO users (telegram_user_id, first_name) VALUES (?, 'Guest')",
+                        "INSERT INTO users (telegram_user_id, telegram_subject, first_name) VALUES (?, ?, 'Guest')",
                     ).use { statement ->
                         statement.setLong(1, userChatId)
+                        statement.setLong(2, userChatId)
                         statement.executeUpdate()
                     }
                     connection.prepareStatement(
@@ -481,9 +523,10 @@ class TelegramOutboxWorkerTest {
             val userChatId = 915_002L
             DriverManager.getConnection(database.jdbcUrl, database.user, database.password).use { connection ->
                 connection.prepareStatement(
-                    "INSERT INTO users (telegram_user_id, first_name) VALUES (?, 'Guest')",
+                    "INSERT INTO users (telegram_user_id, telegram_subject, first_name) VALUES (?, ?, 'Guest')",
                 ).use { statement ->
                     statement.setLong(1, userChatId)
+                    statement.setLong(2, userChatId)
                     statement.executeUpdate()
                 }
             }

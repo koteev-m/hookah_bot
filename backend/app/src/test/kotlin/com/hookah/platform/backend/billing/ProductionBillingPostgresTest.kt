@@ -135,7 +135,7 @@ class ProductionBillingPostgresTest {
             PostgresTestEnv.createDataSource(db, migrate = false).use { ds ->
                 val v = ds.venue()
                 val other = ds.venue()
-                for (id in 7001..7005) ds.exec("INSERT INTO users(telegram_user_id) VALUES ($id)")
+                for (id in 7001..7005) ds.exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES ($id,$id)")
                 for ((id, role) in listOf(7002 to "OWNER", 7003 to "MANAGER", 7004 to "STAFF")) {
                     ds.exec("INSERT INTO venue_members(venue_id,user_id,role) VALUES ($v,$id,'$role')")
                 }
@@ -225,8 +225,8 @@ class ProductionBillingPostgresTest {
             upgraded.validate()
             assertEquals(0, upgraded.migrate().migrationsExecuted)
             val current = flyway().load()
-            assertEquals(15, current.migrate().migrationsExecuted)
-            assertEquals("158", current.info().current().version.version)
+            assertEquals(16, current.migrate().migrationsExecuted)
+            assertEquals("159", current.info().current().version.version)
             current.validate()
             assertEquals(0, current.migrate().migrationsExecuted)
             assertEquals(3L, ds.number("SELECT sum(days) FROM billing_adjustments WHERE operation_key IS NULL"))
@@ -307,7 +307,7 @@ class ProductionBillingPostgresTest {
             val tokens = SessionTokenService(SessionTokenConfig.from(config, "test"))
             val owner = tokens.issueToken(7001).token
             PostgresTestEnv.createDataSource(database, migrate = false).use { ds ->
-                ds.exec("INSERT INTO users(telegram_user_id) VALUES (7001)")
+                ds.exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7001,7001),(7002,7002)")
                 val v = ds.venue()
                 val last = java.time.LocalDate.now().plusDays(2)
                 ds.invoice(v, last.minusDays(30).toString(), last.toString(), "PAID")
@@ -371,7 +371,7 @@ class ProductionBillingPostgresTest {
             PostgresTestEnv.createDataSource(database, migrate = false).use { ds ->
                 val venue = ds.venue()
                 val foreign = ds.venue()
-                ds.exec("INSERT INTO users(telegram_user_id) VALUES (7001),(7002)")
+                ds.exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7001,7001),(7002,7002)")
                 ds.exec(
                     "INSERT INTO venue_subscription_settings(venue_id,paid_start_date,base_price_minor," +
                         "currency,updated_by_user_id) VALUES ($venue,'2026-07-02',210,'RUB',7001)",
@@ -501,7 +501,7 @@ class ProductionBillingPostgresTest {
             client.get("/health")
             val owner = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(7001).token
             PostgresTestEnv.createDataSource(database, migrate = false).use { ds ->
-                ds.exec("INSERT INTO users(telegram_user_id) VALUES (7001)")
+                ds.exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7001,7001)")
                 repeat(3) { index ->
                     val venue = ds.venue()
                     ds.exec(
@@ -590,7 +590,7 @@ class ProductionBillingPostgresTest {
             client.get("/health")
             val owner = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(7001).token
             PostgresTestEnv.createDataSource(database, migrate = false).use { ds ->
-                ds.exec("INSERT INTO users(telegram_user_id) VALUES (7001)")
+                ds.exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7001,7001)")
                 val venue = ds.venue()
                 ds.exec(
                     "INSERT INTO venue_subscription_settings(venue_id,paid_start_date,base_price_minor," +
@@ -633,7 +633,9 @@ class ProductionBillingPostgresTest {
         resumeApiTest { ds, tokens ->
             val venue = ds.venue()
             val foreign = ds.venue()
-            ds.exec("INSERT INTO users(telegram_user_id) SELECT generate_series(7001,7003)")
+            ds.exec(
+                "INSERT INTO users(telegram_user_id, telegram_subject) SELECT id,id FROM generate_series(7001,7003) id",
+            )
             ds.exec("INSERT INTO venue_members(venue_id,user_id,role) VALUES ($venue,7002,'OWNER')")
             ds.exec(
                 "INSERT INTO venue_subscription_settings(venue_id,paid_start_date,base_price_minor,currency," +
@@ -744,7 +746,7 @@ class ProductionBillingPostgresTest {
     @Test
     fun `venue and platform overview each keep one snapshot across a concurrent mark paid`() =
         resumeApiTest { ds, tokens ->
-            ds.exec("INSERT INTO users(telegram_user_id) VALUES (7001),(7002)")
+            ds.exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7001,7001),(7002,7002)")
             val venue = ds.venue()
             ds.exec("INSERT INTO venue_members(venue_id,user_id,role) VALUES ($venue,7002,'OWNER')")
             ds.exec("INSERT INTO venue_subscriptions(venue_id,status) VALUES ($venue,'SUSPENDED_BY_PLATFORM')")
@@ -858,7 +860,9 @@ class ProductionBillingPostgresTest {
     fun `manual resume guards roles and guest access and rolls status back on audit failure`() =
         resumeApiTest { ds, tokens ->
             val owner = tokens.issueToken(7001).token
-            ds.exec("INSERT INTO users(telegram_user_id) SELECT generate_series(7001,7005)")
+            ds.exec(
+                "INSERT INTO users(telegram_user_id, telegram_subject) SELECT id,id FROM generate_series(7001,7005) id",
+            )
             val venue = ds.venue()
             ds.exec("INSERT INTO venue_subscriptions(venue_id,status) VALUES ($venue,'SUSPENDED_BY_PLATFORM')")
             listOf("OWNER", "MANAGER", "STAFF").forEachIndexed { i, role ->
@@ -957,7 +961,7 @@ class ProductionBillingPostgresTest {
     fun `resume accepts a live trial or confirmed courtesy covering today only`() =
         resumeApiTest { ds, tokens ->
             val token = tokens.issueToken(7001).token
-            ds.exec("INSERT INTO users(telegram_user_id) VALUES (7001)")
+            ds.exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7001,7001)")
             val venue = ds.venue()
             ds.exec("UPDATE venues SET status='HIDDEN' WHERE id=$venue")
             ds.exec("INSERT INTO venue_subscriptions(venue_id,status) VALUES ($venue,'SUSPENDED_BY_PLATFORM')")

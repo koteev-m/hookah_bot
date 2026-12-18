@@ -8,20 +8,28 @@ import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import { append, el, on } from '../shared/ui/dom'
 import { presentApiError, type ApiErrorAction } from '../shared/ui/apiErrorPresenter'
 import { renderErrorDetails } from '../shared/ui/errorDetails'
+import { loyaltyAmount } from '../shared/ui/loyaltyAmount'
 import './venueRootLists.css'
 
 const POLL_INTERVAL_MS = 12000
 const orderCreatedAt = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
 const STATUS_LABELS: Record<OrderQueueItemDto['status'], string> = {
-  new: 'новый',
-  accepted: 'принят',
-  cooking: 'готовится',
-  delivering: 'доставляется',
-  delivered: 'доставлен',
-  closed: 'закрыт'
+  new: 'Новый',
+  accepted: 'Принят',
+  cooking: 'Готовится',
+  delivering: 'Выдаётся',
+  delivered: 'Выдан',
+  closed: 'Закрыт'
 }
 
+export type QueuePosition = { mobileOrderId?: number; filter: string; top: number; storageKey: string }
+
 type OrdersScreenOptions = {
+  position: QueuePosition
+  selectedOrderId: number | null
+  onSelectedTotal: (amount?: number | null, currency?: string | null) => void
+  onDenied: (error: ApiErrorInfo) => void
+  registerRefresh: (refresh: () => void) => void
   root: HTMLDivElement | null
   backendUrl: string
   isDebug: boolean
@@ -65,8 +73,9 @@ function buildOrdersDom(root: HTMLDivElement): OrdersRefs {
   const header = el('header', { className: 'venue-root-list-header venue-orders-header' })
   const heading = el('div', { className: 'venue-root-list-heading' })
   const title = el('h2', { text: 'Заказы' })
-  const controls = el('label', { className: 'venue-root-list-filter', text: 'Статус' })
+  const controls = el('label', { className: 'venue-root-list-filter' })
   const filter = document.createElement('select')
+  filter.setAttribute('aria-label', 'Статус')
   filter.className = 'venue-select'
   filter.appendChild(new Option('Все', 'all'))
   filter.appendChild(new Option('Новые', 'new'))
@@ -79,11 +88,11 @@ function buildOrdersDom(root: HTMLDivElement): OrdersRefs {
   refreshButton.setAttribute('aria-label', 'Обновить')
   refreshButton.title = 'Обновить'
   append(controls, filter)
-  append(heading, title, refreshButton)
+  append(heading, title, controls, refreshButton)
 
   const status = el('p', { className: 'venue-root-list-status', text: '' })
   status.setAttribute('role', 'status')
-  append(header, heading, controls, status)
+  append(header, heading, status)
   const list = el('div', { className: 'venue-orders-list' })
   const empty = el('p', { className: 'venue-empty', text: 'Очередь пуста.' })
   empty.hidden = true
@@ -136,41 +145,50 @@ function orderStatusLabel(status: OrderQueueItemDto['status']) {
   return STATUS_LABELS[status] ?? status
 }
 
-function renderOrderRow(item: OrderQueueItemDto, onOpenOrder: (orderId: number, batchId: number) => void) {
+function renderOrderRow(item: OrderQueueItemDto, latest: boolean, onOpenOrder: (orderId: number, batchId: number) => void) {
   const row = el('div', { className: 'venue-order-row' })
-  const meta = el('div', { className: 'venue-order-meta' })
-  const title = el('strong', { text: orderNumberLabel(item) })
-  const table = el('p', { className: 'venue-order-sub', text: item.tableNumber ? `Стол: ${item.tableLabel || item.tableNumber}` : 'Без стола' })
-  const activeBatchesCount = Math.max(1, item.activeBatchesCount ?? 1)
-  const compositionLabel =
-    activeBatchesCount > 1
-      ? `Заявок: ${activeBatchesCount} · Позиций в последней заявке: ${item.itemsCount}`
-      : `Состав: ${item.itemsCount} поз.`
-  const details = el('p', {
-    className: 'venue-order-sub',
-    text: `Статус: ${orderStatusLabel(item.status)} · ${compositionLabel}`
-  })
-  const created = el('p', { className: 'venue-order-sub', text: 'Создан: ' })
-  const createdAt = new Date(item.createdAt)
-  if (Number.isNaN(createdAt.getTime())) created.append('—')
-  else {
-    const time = el('time', { text: orderCreatedAt.format(createdAt) })
+  const open = el('button', { className: 'queue-ticket' })
+  open.type = 'button'
+  open.setAttribute('aria-label', 'Открыть')
+  open.addEventListener('click', () => onOpenOrder(item.orderId, item.batchId))
+  const meta = el('span', { className: 'venue-order-meta' })
+  meta.id = 'order-summary-' + item.orderId
+  open.setAttribute('aria-describedby', meta.id)
+  const table = item.tableLabel || item.tableNumber
+  const label = /^\d+$/.test(table) ? 'Стол №' + table : table || 'Без стола'
+  const count = Math.max(1, item.activeBatchesCount ?? 1)
+  const top = el('span', { className: 'ticket-line' })
+  const status = el('span', { className: 'service-state', text: item.status === 'new' && latest && count > 1 ? 'Дозаказ' : orderStatusLabel(item.status) })
+  status.dataset.state = item.status
+  append(top, el('strong', { text: label }), status)
+  const amount = item.orderTotalMinor
+  if (amount != null && Number.isSafeInteger(amount) && amount >= 0 && item.currency?.trim()) {
+    const total = el('span', { className: 'ticket-total', text: loyaltyAmount(amount, item.currency).replace(/,00(?=\s*₽$)/, '') })
+    total.title = 'Итог заказа с учётом скидок, без вычета оплат'
+    total.prepend(el('span', { className: 'order-sr', text: 'Итого по заказу ' }))
+    top.append(total)
+  }
+  const info = el('span', { className: 'ticket-line ticket-info' })
+  info.append(el('span', { text: orderNumberLabel(item) }))
+  const created = new Date(item.createdAt)
+  if (Number.isFinite(created.getTime())) {
+    const time = el('time', { text: orderCreatedAt.format(created) })
     time.dateTime = item.createdAt
-    created.append(time)
+    info.append(time)
   }
-  const comment = el('p', { className: 'venue-order-sub', text: item.comment ? `Комментарий: ${item.comment}` : 'Комментарий: —' })
-  append(meta, title)
+  // The status filter may select an earlier batch. Its count is never the order total.
+  const composition = count > 1
+    ? 'Отправок: ' + count + (latest ? ' · В последней: ' : ' · В этой: ') + item.itemsCount + ' поз.'
+    : item.itemsCount + ' поз.'
+  const contents = el('span', { className: 'ticket-contents', text: composition })
+  if (count === 1) info.prepend(contents)
+  append(meta, top, count > 1 ? contents : null, info)
+  if (item.comment?.trim()) meta.append(el('span', { className: 'ticket-comment', text: item.comment.trim() }))
   if (item.pendingShiftExtension) {
-    meta.appendChild(el('span', { className: 'venue-order-extension-badge', text: 'Запрос на продление' }))
+    meta.append(el('span', { className: 'venue-order-extension-badge', text: 'Запрос на продление' }))
   }
-  append(meta, table, details, created, comment)
-
-  const actions = el('div', { className: 'venue-order-actions' })
-  const openButton = el('button', { className: 'button-small', text: 'Открыть' }) as HTMLButtonElement
-  openButton.addEventListener('click', () => onOpenOrder(item.orderId, item.batchId))
-  append(actions, openButton)
-
-  append(row, meta, actions)
+  open.append(meta)
+  row.append(open)
   return row
 }
 
@@ -178,6 +196,13 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
   const { root, backendUrl, isDebug, venueId, access, onOpenOrder } = options
   if (!root) return () => undefined
   const refs = buildOrdersDom(root)
+  const { position, selectedOrderId } = options
+  if (!position.filter) {
+    try { position.filter = sessionStorage.getItem(position.storageKey) ?? '' } catch { /* Memory only. */ }
+  }
+  refs.filter.value = position.filter
+  if (refs.filter.selectedIndex === -1) refs.filter.value = 'all'
+  position.filter = refs.filter.value
   const deps = buildApiDeps(isDebug)
 
   let disposed = false
@@ -217,6 +242,11 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
   }
 
   const renderOrders = (items: OrderQueueItemDto[]) => {
+    const returning = !refs.list.childElementCount && !selectedOrderId && position.mobileOrderId
+    const selected = items.find(item => item.orderId === selectedOrderId)
+    options.onSelectedTotal(selected?.orderTotalMinor, selected?.currency)
+    const focused = document.activeElement?.closest<HTMLElement>('.venue-order-row')?.dataset.orderId
+    const top = refs.list.childElementCount ? refs.list.scrollTop : position.top
     refs.list.replaceChildren()
     if (!items.length) {
       refs.empty.hidden = false
@@ -224,8 +254,29 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     }
     refs.empty.hidden = true
     items.forEach((item) => {
-      refs.list.appendChild(renderOrderRow(item, onOpenOrder))
+      const row = renderOrderRow(item, position.filter === 'all', (orderId, batchId) => {
+        position.mobileOrderId = root.classList.contains('queue-scroll') ? undefined : orderId
+        onOpenOrder(orderId, batchId)
+      })
+      row.dataset.orderId = String(item.orderId)
+      const button = row.querySelector('button')!
+      if (item.orderId === selectedOrderId) {
+        row.classList.add('queue-selected')
+        button.setAttribute('aria-current', 'true')
+        button.setAttribute('aria-label', 'Открыт')
+      }
+      refs.list.append(row)
+      if (focused === row.dataset.orderId) button.focus({ preventScroll: true })
     })
+    refs.list.scrollTop = top
+    if (returning) {
+      position.mobileOrderId = undefined
+      if (!root.classList.contains('queue-scroll')) {
+        const target = refs.list.querySelector<HTMLButtonElement>('[data-order-id="' + returning + '"] button')
+        target?.focus({ preventScroll: true })
+        target?.scrollIntoView({ block: 'nearest' })
+      }
+    }
   }
 
   const load = async (filterChanged = false) => {
@@ -239,10 +290,13 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     inFlight = true
     refs.refreshButton.disabled = true
     refs.refreshButton.setAttribute('aria-busy', 'true')
-    if (filterChanged) refs.list.replaceChildren()
+    if (filterChanged) {
+      options.onSelectedTotal()
+      refs.list.replaceChildren()
+    }
     refs.empty.hidden = true
     hideError()
-    setStatus('Загрузка...')
+    if (!refs.list.childElementCount) setStatus('Загрузка...')
     if (loadAbort) {
       loadAbort.abort()
     }
@@ -265,14 +319,18 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     loadAbort = null
     if (!response.ok && response.error.code === REQUEST_ABORTED_CODE) return false
     if (!response.ok) {
+      if ([401, 403].includes(response.error.status)) {
+        options.onDenied(response.error)
+        return false
+      }
       showError(response.error)
-      setStatus('')
+      setStatus(refs.list.childElementCount ? 'Очередь не обновлена' : '')
       return false
     }
     results = dedupeByOrderId(sortByCreatedAt(response.data.items))
 
     renderOrders(results)
-    setStatus(`Обновлено: ${new Date().toLocaleTimeString('ru-RU')}`, true)
+    setStatus(`Время устройства · Обновлено ${new Date().toLocaleTimeString('ru-RU')}`, true)
     return true
   }
 
@@ -286,14 +344,29 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
   }
 
   const disposables: Array<() => void> = []
+  disposables.push(on(refs.list, 'scroll', () => {
+    if (refs.list.childElementCount && refs.list.clientHeight > 0) position.top = refs.list.scrollTop
+  }))
   disposables.push(on(refs.refreshButton, 'click', () => void load()))
-  disposables.push(on(refs.filter, 'change', () => void load(true)))
+  disposables.push(on(refs.filter, 'change', () => {
+    position.filter = refs.filter.value
+    try { sessionStorage.setItem(position.storageKey, position.filter) } catch { /* Memory only. */ }
+    position.mobileOrderId = undefined
+    position.top = 0
+    void load(true)
+  }))
+  options.registerRefresh(() => {
+    if (disposed) return
+    if (refs.list.childElementCount) position.top = refs.list.scrollTop
+    void load(true)
+  })
   disposables.push(registerVenueRecovery(async () => { if (inFlight) { loadAbort?.abort(); inFlight = false }; return load() }))
 
   void load()
   startPolling()
 
   return () => {
+    if (refs.list.childElementCount && refs.list.clientHeight > 0) position.top = refs.list.scrollTop
     disposed = true
     if (pollTimer) {
       window.clearInterval(pollTimer)

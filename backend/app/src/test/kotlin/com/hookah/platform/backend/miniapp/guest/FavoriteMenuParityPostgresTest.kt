@@ -189,7 +189,7 @@ class FavoriteMenuParityPostgresTest {
             INSERT INTO venues(id,name,city,address,status) OVERRIDING SYSTEM VALUE VALUES
                 (101,'Чайная тестового меню','Город','Адрес','PUBLISHED'),
                 (102,'Другое заведение','Город','Другой адрес','PUBLISHED');
-            INSERT INTO users(telegram_user_id) VALUES ($OWNER),($GUEST),($OTHER_GUEST);
+            INSERT INTO users(telegram_user_id, telegram_subject) VALUES ($OWNER,$OWNER),($GUEST,$GUEST),($OTHER_GUEST,$OTHER_GUEST);
             INSERT INTO venue_members(venue_id,user_id,role) VALUES (101,$OWNER,'OWNER');
             INSERT INTO venue_subscriptions(venue_id,status) VALUES (101,'ACTIVE'),(102,'ACTIVE');
             INSERT INTO menu_categories(id,venue_id,name) OVERRIDING SYSTEM VALUE VALUES (201,101,'Чай'),(202,102,'Чай');

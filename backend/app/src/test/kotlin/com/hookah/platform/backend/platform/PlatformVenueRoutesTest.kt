@@ -6,6 +6,7 @@ import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
@@ -1031,6 +1032,7 @@ class PlatformVenueRoutesTest {
         userId: Long,
     ): String {
         val service = SessionTokenService(SessionTokenConfig.from(config, appEnv))
+        seedH2TelegramActor(config, userId)
         return service.issueToken(userId).token
     }
 
@@ -1063,11 +1065,12 @@ class PlatformVenueRoutesTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                INSERT INTO users (telegram_user_id, username, first_name, last_name, created_at, updated_at)
-                VALUES (?, ?, 'Test', 'User', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                INSERT INTO users (telegram_user_id, username, first_name, last_name, created_at, updated_at, telegram_subject)
+                VALUES (?, ?, 'Test', 'User', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(3, userId)
                 statement.setString(2, "user$userId")
                 statement.executeUpdate()
             }

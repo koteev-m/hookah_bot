@@ -5,6 +5,7 @@ import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.parameter
@@ -262,6 +263,7 @@ class PlatformRoutesTest {
 
             client.get("/health")
 
+            seedUser(jdbcUrl, ownerId, "Platform", "Owner")
             seedUser(jdbcUrl, 9001L, "first", "User")
             seedUser(jdbcUrl, 9002L, "second", "User")
             val token = issueToken(config, userId = ownerId)
@@ -361,6 +363,7 @@ class PlatformRoutesTest {
         userId: Long,
     ): String {
         val service = SessionTokenService(SessionTokenConfig.from(config, appEnv))
+        seedH2TelegramActor(config, userId)
         return service.issueToken(userId).token
     }
 
@@ -373,11 +376,12 @@ class PlatformRoutesTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                INSERT INTO users (telegram_user_id, username, first_name, last_name, created_at, updated_at)
-                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                INSERT INTO users (telegram_user_id, username, first_name, last_name, created_at, updated_at, telegram_subject)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(5, userId)
                 statement.setString(2, "user$userId")
                 statement.setString(3, firstName)
                 statement.setString(4, lastName)

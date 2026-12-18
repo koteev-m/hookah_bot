@@ -624,10 +624,10 @@ open class StaffChatNotificationRepository(
         connection: java.sql.Connection,
         chatId: Long,
     ): Boolean {
-        if (!trafficPolicy.productMode) return true
+        if (!trafficPolicy.productMode) return connection.permitsTelegramAddress(chatId)
         val sql =
             if (chatId > 0) {
-                "SELECT 1 FROM users WHERE telegram_user_id = ? LIMIT 1 FOR SHARE"
+                "SELECT 1 FROM users WHERE telegram_subject = ? LIMIT 1 FOR SHARE"
             } else {
                 "SELECT 1 FROM venues WHERE staff_chat_id = ? LIMIT 1 FOR SHARE"
             }
@@ -642,7 +642,7 @@ open class StaffChatNotificationRepository(
         venueId: Long,
         chatId: Long,
     ): Boolean {
-        if (!trafficPolicy.productMode) return true
+        if (!trafficPolicy.productMode) return connection.permitsTelegramAddress(chatId)
         return connection.prepareStatement(
             """
             SELECT 1

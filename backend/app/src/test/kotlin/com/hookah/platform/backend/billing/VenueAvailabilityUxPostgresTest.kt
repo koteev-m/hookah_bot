@@ -301,8 +301,9 @@ class VenueAvailabilityUxPostgresTest {
         dataSource.connection.use { connection ->
             connection.createStatement().use { sql ->
                 sql.executeUpdate(
-                    "INSERT INTO users(telegram_user_id) VALUES ($OWNER),($GUEST),($MANAGER),($STAFF)," +
-                        "($PLATFORM),($FOREIGN_OWNER)",
+                    "INSERT INTO users(telegram_user_id, telegram_subject) " +
+                        "VALUES ($OWNER,$OWNER),($GUEST,$GUEST),($MANAGER,$MANAGER),($STAFF,$STAFF)," +
+                        "($PLATFORM,$PLATFORM),($FOREIGN_OWNER,$FOREIGN_OWNER)",
                 )
                 for (fixture in fixtures) {
                     val venue = fixture.id

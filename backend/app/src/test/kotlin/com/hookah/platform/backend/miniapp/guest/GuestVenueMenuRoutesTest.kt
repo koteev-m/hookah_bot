@@ -7,6 +7,7 @@ import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.statement.bodyAsText
@@ -193,6 +194,7 @@ class GuestVenueMenuRoutesTest {
 
     private fun issueToken(config: MapApplicationConfig): String {
         val service = SessionTokenService(SessionTokenConfig.from(config, appEnv))
+        seedH2TelegramActor(config, TELEGRAM_USER_ID)
         return service.issueToken(TELEGRAM_USER_ID).token
     }
 

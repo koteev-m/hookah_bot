@@ -3121,8 +3121,10 @@ for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
         'STAFF_CHAT_LINK', 'SHIFT_EXTENSION_SETTINGS', 'STAFF_MODULE_SETTINGS_MANAGE'] : [])
     ] }, homeHall)
     const nav = page.getByRole('navigation', { name: 'Основная навигация' })
-    await expect(nav.getByRole('button')).toHaveCount(4)
-    for (const name of ['Главная', 'Брони', 'Заказы', 'Ещё']) {
+    const wide = page.viewportSize()!.width >= 1100
+    const shortcuts = wide ? ['Зал', 'Вызовы', ...(manages ? ['Переписки'] : [])] : []
+    await expect(nav.getByRole('button')).toHaveCount(4 + shortcuts.length)
+    for (const name of ['Главная', 'Брони', 'Заказы', ...shortcuts, 'Ещё']) {
       await expect(nav.getByRole('button', { name, exact: true })).toBeVisible()
     }
     await nav.getByRole('button', { name: 'Ещё', exact: true }).click()

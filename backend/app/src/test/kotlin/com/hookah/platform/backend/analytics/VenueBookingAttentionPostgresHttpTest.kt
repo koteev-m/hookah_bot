@@ -53,7 +53,7 @@ class VenueBookingAttentionPostgresHttpTest {
                 }
             val venue = insert("INSERT INTO venues(name,status) VALUES ('Attention fixture','PUBLISHED')")
             val foreign = insert("INSERT INTO venues(name,status) VALUES ('Foreign','PUBLISHED')")
-            exec("INSERT INTO users(telegram_user_id) VALUES (7),(8),(9),(10),(99)")
+            exec("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7),(8,8),(9,9),(10,10),(99,99)")
             exec(
                 "INSERT INTO venue_members(venue_id,user_id,role) VALUES ($venue,7,'OWNER'),($venue,9," +
                     "'MANAGER'),($venue,10,'STAFF')",

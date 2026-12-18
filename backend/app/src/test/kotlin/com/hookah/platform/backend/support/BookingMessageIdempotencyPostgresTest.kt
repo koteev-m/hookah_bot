@@ -1006,10 +1006,11 @@ class BookingMessageIdempotencyPostgresTest {
             userId: Long,
         ) {
             connection.prepareStatement(
-                "INSERT INTO users (telegram_user_id, username) VALUES (?, ?)",
+                "INSERT INTO users (telegram_user_id, telegram_subject, username) VALUES (?, ?, ?)",
             ).use { statement ->
                 statement.setLong(1, userId)
-                statement.setString(2, "message$userId")
+                statement.setLong(2, userId)
+                statement.setString(3, "message$userId")
                 statement.executeUpdate()
             }
         }

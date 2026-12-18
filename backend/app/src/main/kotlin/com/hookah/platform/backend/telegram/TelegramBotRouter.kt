@@ -27,6 +27,7 @@ import com.hookah.platform.backend.billing.BillingOverview
 import com.hookah.platform.backend.billing.BillingOverviewService
 import com.hookah.platform.backend.billing.InvoiceStatus
 import com.hookah.platform.backend.booking.formatBookingDisplayLabel
+import com.hookah.platform.backend.identity.TelegramUserId
 import com.hookah.platform.backend.location.VenueGeography
 import com.hookah.platform.backend.location.VenueLocationDisplay
 import com.hookah.platform.backend.location.buildYandexVenueRouteUrl
@@ -290,6 +291,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 private val botGiftCallbackRandom = SecureRandom()
 private val platformGuestQrCallbackRandom = SecureRandom()
@@ -406,6 +408,10 @@ class TelegramBotRouter internal constructor(
     private val recipientLocks: TelegramRecipientLockRegistry = TelegramRecipientLockRegistry(),
 ) {
     private val logger = LoggerFactory.getLogger(TelegramBotRouter::class.java)
+
+    // A single ordered poller may retry only the exact delivery already charged
+    // to the limiter. Never retain raw input or skip traffic, membership or DB checks.
+    private val pendingDatabaseRetry = AtomicReference<String?>(null)
     private val bookingMessageStaffChatNotifier =
         BookingMessageStaffChatNotifier(
             outboxEnqueuer = outboxEnqueuer,
@@ -909,7 +915,8 @@ class TelegramBotRouter internal constructor(
                 return
             }
         }
-        if (trafficPolicy.productMode) {
+        val retry = pendingDatabaseRetry.getAndSet(null)
+        if (trafficPolicy.productMode && (retry == null || retry != productAbuseLimiter.deliveryFingerprint(update))) {
             when (val decision = productAbuseLimiter.evaluate(update)) {
                 TelegramProductAbuseLimiter.Decision.Allowed -> Unit
                 is TelegramProductAbuseLimiter.Decision.Denied -> {
@@ -920,25 +927,22 @@ class TelegramBotRouter internal constructor(
                     return
                 }
             }
-            if (!isProductInboundAuthorized(update)) {
+        }
+        try {
+            if (trafficPolicy.productMode && !isProductInboundAuthorized(update)) {
                 logger.info("Telegram inbound update denied source=router reason=PRODUCT_AUTHORITY_REQUIRED")
                 return
             }
-        }
-        val chatId = update.message?.chat?.id ?: update.callbackQuery?.message?.chat?.id
-        val messageId = update.message?.messageId
-        val acquired =
-            try {
-                idempotencyRepository.tryAcquire(update.updateId, chatId, messageId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: DatabaseUnavailableException) {
-                if (chatId != null) {
-                    enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                }
-                return
+            val chatId = update.message?.chat?.id ?: update.callbackQuery?.message?.chat?.id
+            val messageId = update.message?.messageId
+            val sender = update.message?.fromUser ?: update.callbackQuery?.from
+            if (!idempotencyRepository.tryAcquire(update.updateId, chatId, messageId, sender)) return
+        } catch (error: DatabaseUnavailableException) {
+            if (trafficPolicy.productMode && config.mode == TelegramBotConfig.Mode.LONG_POLLING) {
+                pendingDatabaseRetry.set(productAbuseLimiter.deliveryFingerprint(update))
             }
-        if (!acquired) return
+            throw error
+        }
 
         when {
             update.message != null -> handleMessage(update.message)
@@ -958,10 +962,11 @@ class TelegramBotRouter internal constructor(
             val actorId = message.fromUser?.id ?: return false
             val command = parseCommand(message.text)
             if (command?.name == "/link") return true
+            val memberId = userRepository.resolveTelegram(TelegramUserId(actorId))?.userId ?: return false
             val venue = venueRepository.findVenueByStaffChatId(chat.id) ?: return false
             return when (command?.name) {
-                "/unlink" -> venueAccessRepository.hasVenueOwner(actorId, venue.id)
-                "/link_test" -> venueAccessRepository.hasVenueAdminOrOwner(actorId, venue.id)
+                "/unlink" -> venueAccessRepository.hasVenueOwner(memberId.value, venue.id)
+                "/link_test" -> venueAccessRepository.hasVenueAdminOrOwner(memberId.value, venue.id)
                 else -> false
             }
         }
@@ -973,7 +978,8 @@ class TelegramBotRouter internal constructor(
                 ?: return false
         val linkedVenue = venueRepository.findVenueByStaffChatId(chat.id) ?: return false
         if (linkedVenue.id != venueId) return false
-        return venueAccessRepository.findVenueMembership(actorId, venueId) != null
+        val memberId = userRepository.resolveTelegram(TelegramUserId(actorId))?.userId ?: return false
+        return venueAccessRepository.findVenueMembership(memberId.value, venueId) != null
     }
 
     private suspend fun productFeedbackCallbackVenueId(data: String?): Long? {
@@ -1023,9 +1029,6 @@ class TelegramBotRouter internal constructor(
 
     private suspend fun handleMessage(message: Message) {
         val from = message.fromUser
-        if (from != null) {
-            safeUpsertUser(from)
-        }
         val chatId = message.chat.id
         val text = message.text?.trim()
         val isPlatformOwnerUser = isPlatformOwner(from?.id)
@@ -1539,7 +1542,6 @@ class TelegramBotRouter internal constructor(
         val chat = callbackQuery.message?.chat
         val data = callbackQuery.data
         if (chat != null && data?.startsWith(guestQrRejoinPrefix) == true) {
-            safeUpsertUser(callbackQuery.from)
             confirmGuestQrRejoin(chat.id, callbackQuery, data.removePrefix(guestQrRejoinPrefix))
             return
         }
@@ -1859,7 +1861,6 @@ class TelegramBotRouter internal constructor(
             enqueueCallbackAnswer(null, callbackQuery.id)
             return
         }
-        safeUpsertUser(callbackQuery.from)
         val data = callbackQuery.data
         val sourceMessageId = callbackQuery.message?.messageId
         val sourceMessageText = callbackQuery.message?.text ?: callbackQuery.message?.caption
@@ -37160,11 +37161,6 @@ class TelegramBotRouter internal constructor(
     private fun parseStaffCallReason(value: String): StaffCallReason =
         runCatching { StaffCallReason.valueOf(value.uppercase(Locale.ROOT)) }
             .getOrDefault(StaffCallReason.OTHER)
-
-    private suspend fun safeUpsertUser(user: User) {
-        runCatching { userRepository.upsert(user) }
-            .onFailure { logBestEffort("user upsert", it) }
-    }
 
     private suspend fun enqueueMessage(
         chatId: Long,

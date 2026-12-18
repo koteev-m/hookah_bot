@@ -614,11 +614,12 @@ class GuestVisitRoutesTest {
             userIds.forEach { userId ->
                 connection.prepareStatement(
                     """
-                    INSERT INTO users (telegram_user_id, username, first_name)
-                    VALUES (?, ?, ?)
+                    INSERT INTO users (telegram_user_id, username, first_name, telegram_subject)
+                    VALUES (?, ?, ?, ?)
                     """.trimIndent(),
                 ).use { statement ->
                     statement.setLong(1, userId)
+                    statement.setLong(4, userId)
                     statement.setString(2, "user$userId")
                     statement.setString(3, "User $userId")
                     statement.executeUpdate()

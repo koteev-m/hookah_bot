@@ -144,8 +144,9 @@ class PlatformAnalyticsUiContractTest {
                     if (name == "active") body else JsonObject(body + ("asOf" to JsonPrimitive("2026-11-12T12:00:00Z")))
                 assertEquals(before, rows(), "analytics GET must not write any domain table")
             }
+            sql("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (99,99)")
             capture("empty")
-            sql("INSERT INTO users(telegram_user_id) VALUES (7),(8),(9),(10),(99)")
+            sql("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (7,7),(8,8),(9,9),(10,10)")
             val statuses =
                 listOf("PUBLISHED", "PUBLISHED", "DRAFT", "HIDDEN", "PAUSED", "SUSPENDED", "ARCHIVED", "DELETED")
             for ((index, status) in statuses.withIndex()) {

@@ -443,11 +443,12 @@ class StaffProfileLinkConcurrencyPostgresTest {
     ) {
         connection.prepareStatement(
             """
-            INSERT INTO users (telegram_user_id, username, first_name, last_name)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
+            VALUES (?, ?, ?, ?, ?)
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, userId)
+            statement.setLong(5, userId)
             statement.setString(2, username)
             statement.setString(3, firstName)
             statement.setString(4, lastName)

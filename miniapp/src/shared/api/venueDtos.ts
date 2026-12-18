@@ -1060,6 +1060,9 @@ export type VenueUpdateOptionRequest = {
 }
 
 export type OrderQueueItemDto = {
+  /** Entire order, including posted services. Not a balance due. */
+  orderTotalMinor?: number | null
+  currency?: string | null
   orderId: number
   batchId: number
   displayNumber?: number | null

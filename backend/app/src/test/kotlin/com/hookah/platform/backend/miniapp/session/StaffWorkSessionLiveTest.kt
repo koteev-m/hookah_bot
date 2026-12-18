@@ -56,7 +56,7 @@ class StaffWorkSessionLiveTest {
                         """
                         INSERT INTO venues(id,name,city,address,status) OVERRIDING SYSTEM VALUE
                         VALUES (101,'Смена','Москва','Локальный зал','PUBLISHED');
-                        INSERT INTO users(telegram_user_id) VALUES (8101),(8102);
+                        INSERT INTO users(telegram_user_id,telegram_subject) VALUES (8101,8101),(8102,8102);
                         INSERT INTO venue_members(venue_id,user_id,role) VALUES (101,8101,'OWNER');
                         INSERT INTO venue_subscriptions(venue_id,status) VALUES (101,'ACTIVE');
                         INSERT INTO venue_settings(venue_id,timezone) VALUES (101,'Europe/Moscow');

@@ -251,7 +251,7 @@ class VenueNotificationParityPostgresTest {
                     INSERT INTO venues(id,name,city,address,status,staff_chat_id) OVERRIDING SYSTEM VALUE VALUES
                     (101,'Notification fixture','City','Fixture','PUBLISHED',$STAFF_CHAT),
                     (102,'Other fixture','City','Fixture','PUBLISHED',NULL);
-                    INSERT INTO users(telegram_user_id) VALUES (8101),(8102),(8103),(8104),(8105);
+                    INSERT INTO users(telegram_user_id, telegram_subject) VALUES (8101,8101),(8102,8102),(8103,8103),(8104,8104),(8105,8105);
                     INSERT INTO venue_members(venue_id,user_id,role) VALUES
                     (101,8101,'OWNER'),(102,8101,'OWNER'),(101,8103,'MANAGER'),(101,8104,'STAFF'),(102,8105,'OWNER');
                     INSERT INTO venue_subscriptions(venue_id,status) VALUES (101,'ACTIVE');

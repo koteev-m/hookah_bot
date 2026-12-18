@@ -49,7 +49,8 @@ class GuestExperienceRoutesTest {
             val venue =
                 database.connect().use { connection ->
                     connection.update(
-                        "INSERT INTO users (telegram_user_id, first_name) VALUES (1001, 'First'), (1002, 'Second')",
+                        "INSERT INTO users (telegram_user_id, telegram_subject, first_name) " +
+                            "VALUES (1001,1001, 'First'), (1002,1002, 'Second')",
                     )
                     connection.insert("INSERT INTO venues (name, status) VALUES ('Venue', 'PUBLISHED')")
                 }
@@ -346,7 +347,7 @@ class GuestExperienceRoutesTest {
         }
 
     private fun seedRetention(connection: Connection): RetentionFixture {
-        connection.update("INSERT INTO users (telegram_user_id) VALUES (1001), (1002)")
+        connection.update("INSERT INTO users (telegram_user_id, telegram_subject) VALUES (1001,1001), (1002,1002)")
         val listed = connection.insert("INSERT INTO venues (name, status) VALUES ('Listed', 'PUBLISHED')")
         val unlisted =
             connection.insert(

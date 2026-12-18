@@ -138,7 +138,7 @@ test('venue order batches keep event focus and scope across a later submission a
   await expect(page.getByText(/Сначала завершите расчёт по отдельным счетам/)).toBeVisible()
   await expect(close).toHaveCount(0)
   order.hasUnsettledSplitBill = false
-  await page.getByRole('button', { name: '🔄 Обновить' }).click()
+  await page.locator('.order-refresh-panel').getByRole('button', { name: 'Обновить заказ' }).click()
   page.once('dialog', dialog => void dialog.accept())
   await close.click()
   await expect(page.getByText('Заказ завершён', { exact: true }).first()).toBeVisible()
@@ -153,7 +153,7 @@ test('batch issue distinguishes excluded lines from units still in the bill', as
   second.items.push({ ...first.items[0], batchItemId: 999, name: 'Вода' })
   order.bill.finalPayableTotalMinor = 25000
   order.bill.grossTotalMinor = 75000
-  await page.getByRole('button', { name: '🔄 Обновить' }).click()
+  await page.locator('.order-refresh-panel').getByRole('button', { name: 'Обновить заказ' }).click()
   const empty = page.locator('[data-batch-id="81"]')
   await expect(empty).toContainText('Проверьте фактическую выдачу')
   await expect(empty.getByRole('button', { name: 'Подтвердить выдачу отправки' })).toBeVisible()
@@ -168,7 +168,7 @@ test('venue order batches refuse stale actions without redirecting staff to newe
   const card = page.locator('[data-batch-id="81"]')
   await card.getByRole('button', { name: 'Принять позиции' }).click()
   await expect(page.getByText(/Отправка изменилась/)).toBeVisible()
-  await page.getByRole('button', { name: 'Обновить заказ' }).click()
+  await page.locator('.error-card').getByRole('button', { name: 'Обновить заказ' }).click()
   await expect(card.getByRole('button', { name: 'Выдать', exact: true })).toBeVisible()
   await expect(page.locator('[data-batch-id="82"]').getByRole('button', { name: 'Принять позиции' })).toBeVisible()
   expect(requests).toHaveLength(1)
@@ -184,13 +184,13 @@ test('venue order batches explain an expired event without choosing another batc
 test('venue order batches stay read-only when the backend lacks addressed actions', async ({ page }) => {
   const { order, requests } = await fixture(page, 'OWNER', 81)
   order.supportsBatchActions = false
-  await page.getByRole('button', { name: '🔄 Обновить' }).click()
+  await page.locator('.order-refresh-panel').getByRole('button', { name: 'Обновить заказ' }).click()
   await expect(page.getByText(/Сервер ещё не поддерживает обработку/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Принять позиции' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Отклонить отправку' })).toHaveCount(0)
   for (const batch of order.batches) batch.status = 'delivered'
   order.hasUnsettledSplitBill = false
-  await page.getByRole('button', { name: '🔄 Обновить' }).click()
+  await page.locator('.order-refresh-panel').getByRole('button', { name: 'Обновить заказ' }).click()
   await expect(page.locator('[data-batch-id="81"]')).toContainText('Выдана')
   await expect(page.getByRole('button', { name: 'Завершить весь заказ' })).toHaveCount(0)
   expect(requests).toHaveLength(0)

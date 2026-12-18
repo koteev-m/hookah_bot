@@ -3,6 +3,7 @@ package com.hookah.platform.backend.miniapp.session
 import com.hookah.platform.backend.api.ApiErrorCodes
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
@@ -23,10 +24,15 @@ import kotlin.test.fail
 
 class SessionAuthTest {
     private val appEnv = "test"
+    private val jdbcUrl =
+        "jdbc:h2:mem:jwt-${java.util.UUID.randomUUID()};MODE=PostgreSQL;" +
+            "DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1"
 
     private fun buildConfig(): MapApplicationConfig =
         MapApplicationConfig(
             "app.env" to appEnv,
+            "db.jdbcUrl" to jdbcUrl,
+            "db.user" to "sa",
             "api.session.jwtSecret" to "test-secret",
             "api.session.ttlSeconds" to "7200",
             "api.session.issuer" to "test-issuer",
@@ -50,6 +56,8 @@ class SessionAuthTest {
                         "api.session.ttlSeconds" to "7200",
                         "api.session.issuer" to "test-issuer",
                         "api.session.audience" to "test-audience",
+                        "db.jdbcUrl" to jdbcUrl,
+                        "db.user" to "sa",
                         "telegram.trafficPolicy" to "PRODUCT",
                         "staging.maintenance.mode" to "V126_SMOKE",
                         "staging.maintenance.allowedUserIds" to TELEGRAM_USER_ID.toString(),
@@ -58,6 +66,8 @@ class SessionAuthTest {
             }
             application { module() }
 
+            startApplication()
+            seedH2TelegramActor(tokenConfig, TELEGRAM_USER_ID)
             val allowedResponse =
                 client.get("/api/guest/_ping") {
                     headers { append(HttpHeaders.Authorization, "Bearer $allowedToken") }
@@ -116,6 +126,8 @@ class SessionAuthTest {
 
             application { module() }
 
+            startApplication()
+            seedH2TelegramActor(config, TELEGRAM_USER_ID)
             val sessionTokenService = SessionTokenService(SessionTokenConfig.from(config, appEnv))
             val issuedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS)
             val issuedToken = sessionTokenService.issueToken(TELEGRAM_USER_ID, now = issuedAt)
@@ -223,6 +235,8 @@ class SessionAuthTest {
 
             application { module() }
 
+            startApplication()
+            seedH2TelegramActor(config, TELEGRAM_USER_ID)
             val sessionTokenService = SessionTokenService(SessionTokenConfig.from(config, appEnv))
             val issuedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS)
             val issuedToken = sessionTokenService.issueToken(TELEGRAM_USER_ID, now = issuedAt)

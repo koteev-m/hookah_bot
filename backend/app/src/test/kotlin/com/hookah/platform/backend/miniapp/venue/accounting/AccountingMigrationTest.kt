@@ -52,7 +52,7 @@ class AccountingMigrationTest {
         next: String,
     ) {
         Flyway.configure().dataSource(ds).locations("classpath:db/migration/$dialect").target(previous).load().migrate()
-        seedAccounting(ds)
+        seedAccounting(ds, legacyUserSchema = true)
         ds.connection.use { c ->
             c.exec(
                 "INSERT INTO venue_accounting_shifts (venue_id,status,open_slot,timezone,opened_at) " +
@@ -99,7 +99,7 @@ class AccountingMigrationTest {
         next: String,
     ) {
         Flyway.configure().dataSource(ds).locations("classpath:db/migration/$dialect").target(previous).load().migrate()
-        seedAccounting(ds)
+        seedAccounting(ds, legacyUserSchema = true)
         seedDigitalOrder(ds, 31, closed = true)
         ds.connection.use { c ->
             val oldHistory = history(c)

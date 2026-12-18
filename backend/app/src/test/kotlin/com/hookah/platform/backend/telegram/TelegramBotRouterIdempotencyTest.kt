@@ -43,7 +43,7 @@ class TelegramBotRouterIdempotencyTest {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk()
             val dialogStateRepository: DialogStateRepository = mockk(relaxed = true)
@@ -60,7 +60,7 @@ class TelegramBotRouterIdempotencyTest {
             val tableSessionRepository: TableSessionRepository = mockk(relaxed = true)
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } returnsMany listOf(true, false)
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returnsMany listOf(true, false)
 
             val trafficPolicy = TelegramTrafficPolicy.product()
             val maintenancePolicy =
@@ -174,20 +174,20 @@ class TelegramBotRouterIdempotencyTest {
             runWorkerUntilRedeliveryIsHandled()
             runWorkerUntilRedeliveryIsHandled()
 
-            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(100, any(), any()) }
-            coVerify(exactly = 2) { idempotencyRepository.tryAcquire(101, 200, 11) }
+            coVerify(exactly = 0) { idempotencyRepository.tryAcquire(100, any(), any(), any()) }
+            coVerify(exactly = 2) { idempotencyRepository.tryAcquire(101, 200, 11, any()) }
             coVerify(exactly = 1) {
                 outboxEnqueuer.enqueueSendMessage(200, "Эту команду нужно отправить в групповом чате персонала.", any())
             }
         }
 
     @Test
-    fun `database unavailable during idempotency acquire sends safe message`() =
+    fun `database unavailable during idempotency acquire leaves update retryable`() =
         runBlocking {
             val apiClient: TelegramApiClient = mockk(relaxed = true)
             val outboxEnqueuer: TelegramOutboxEnqueuer = mockk(relaxed = true)
             val idempotencyRepository: IdempotencyRepository = mockk()
-            val userRepository: UserRepository = mockk(relaxed = true)
+            val userRepository: UserRepository = telegramUsers()
             val tableTokenRepository: TableTokenRepository = mockk()
             val chatContextRepository: ChatContextRepository = mockk()
             val dialogStateRepository: DialogStateRepository = mockk(relaxed = true)
@@ -204,7 +204,8 @@ class TelegramBotRouterIdempotencyTest {
             val tableSessionRepository: TableSessionRepository = mockk(relaxed = true)
             val guestTabsRepository: GuestTabsRepository = mockk(relaxed = true)
 
-            coEvery { idempotencyRepository.tryAcquire(any(), any(), any()) } throws DatabaseUnavailableException()
+            coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } throws
+                DatabaseUnavailableException()
 
             val router =
                 TelegramBotRouter(
@@ -259,9 +260,8 @@ class TelegramBotRouterIdempotencyTest {
                         ),
                 )
 
-            router.process(update)
-
-            coVerify { outboxEnqueuer.enqueueSendMessage(201, "База недоступна, попробуйте позже.", any()) }
+            kotlin.test.assertFailsWith<DatabaseUnavailableException> { router.process(update) }
+            coVerify(exactly = 0) { outboxEnqueuer.enqueueSendMessage(any(), any(), any()) }
             coVerify(exactly = 0) { userRepository.upsert(any()) }
         }
 }

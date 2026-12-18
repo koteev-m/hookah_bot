@@ -264,6 +264,9 @@ open class GuestTableResolveAvailabilityTest {
         withFixture("ACTIVE") { connection, token ->
             seedSession(connection, "ACTIVE")
 
+            connection.createStatement().use {
+                it.executeUpdate("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (503,503)")
+            }
             val exact = "?tableToken=availability-token&tableSessionId=301"
             assertNull(restore(token, exact).context)
             assertNull(restore(token, "").context)
@@ -1191,7 +1194,9 @@ open class GuestTableResolveAvailabilityTest {
             val otherTab = if (limit == 1) 403 else 402
             connection.createStatement().use { sql ->
                 sql.executeUpdate("DELETE FROM guest_table_session_exits WHERE table_session_id=301")
-                sql.executeUpdate("INSERT INTO users(telegram_user_id,first_name) VALUES (503,'Staff')")
+                sql.executeUpdate(
+                    "INSERT INTO users(telegram_user_id, telegram_subject,first_name) VALUES (503,503,'Staff')",
+                )
                 sql.executeUpdate("INSERT INTO venue_members(venue_id,user_id,role) VALUES (101,503,'STAFF')")
                 sql.executeUpdate(
                     "INSERT INTO tab(id,venue_id,table_session_id,type,owner_user_id,status) " +
@@ -2600,7 +2605,8 @@ open class GuestTableResolveAvailabilityTest {
                     )
                 }
                 statement.executeUpdate(
-                    "INSERT INTO users (telegram_user_id, first_name) VALUES (501, 'Guest'), (502, 'Other')",
+                    "INSERT INTO users (telegram_user_id, telegram_subject, first_name) " +
+                        "VALUES (501,501, 'Guest'), (502,502, 'Other')",
                 )
                 statement.executeUpdate(
                     "INSERT INTO venues (id, name, city, address, status) " +

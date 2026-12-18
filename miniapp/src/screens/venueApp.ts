@@ -25,8 +25,9 @@ import { renderVenueFeedbackScreen } from './venueFeedback'
 import { renderVenueGuestPreviewScreen } from './venueGuestPreview'
 import { renderVenueMenuScreen } from './venueMenu'
 import { renderVenueMessagesScreen } from './venueMessages'
-import { renderVenueOrderDetailScreen } from './venueOrderDetail'
-import { renderVenueOrdersScreen } from './venueOrders'
+import { renderVenueOrderWorkspace } from './venueOrderWorkspace'
+import type { QueuePosition } from './venueOrders'
+import './venueAdaptive.css'
 import { renderVenueOwnershipScreen } from './venueOwnership'
 import { renderVenueLoyalty } from './venueLoyalty'
 import { renderVenuePromotionsScreen } from './venuePromotions'
@@ -482,7 +483,19 @@ export function mountVenueApp(options: VenueAppOptions) {
   const isDebug = isDebugEnabled()
   let sameAccount = captureTelegramAccount()
   const refs = buildVenueShell(root, options.modeControls)
+  const desktop = window.matchMedia('(min-width: 1100px)')
+  const shortcuts = [refs.navButtons.hall, refs.navButtons.calls, refs.navButtons.messages]
   const managedWork = hasStaffRecord()
+  const accountMenu = el('details', { className: 'work-account' })
+  const accountName = el('summary')
+  const lock = el('button', { className: 'button-secondary', text: 'Заблокировать и выйти' })
+  lock.type = 'button'
+  lock.onclick = () => void finishStaffSession()
+  append(accountMenu, accountName, el('p', {
+    text: 'Рабочая сессия завершится. Для смены сотрудника заново откройте Mini App из его аккаунта.'
+  }), lock)
+  accountMenu.hidden = true
+  refs.header.after(accountMenu)
   let disposeStaffSurface = beginStaffSurface(managedWork)
   const connectionNotice = el('p', { className: 'venue-staff-session-notice' })
   connectionNotice.setAttribute('role', 'status')
@@ -502,6 +515,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   let currentPermissions: string[] = []
   let currentUserId: number | null = null
   let unavailableVenueRequested = false
+  const queuePositions = new Map<string, QueuePosition>()
   const homePositions = new Map<string, NonNullable<Parameters<typeof renderVenueDashboardScreen>[0]['position']>>()
   let eventMonitor: VenueMonitor | null = null
   let unsubscribeEvents: (() => void) | undefined
@@ -521,7 +535,27 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (summary) refs.navButtons.dashboard.setAttribute('aria-description', summary.description)
     else refs.navButtons.dashboard.removeAttribute('aria-description')
   }
+  const orderBadge = el('span', { className: 'nav-unread-badge' })
+  const callBadge = el('span', { className: 'nav-unread-badge' })
+  const menuCallBadge = el('span', { className: 'nav-unread-badge' })
+  for (const badge of [orderBadge, callBadge, menuCallBadge]) {
+    badge.hidden = true
+    badge.setAttribute('aria-hidden', 'true')
+  }
+  refs.navButtons.orders.append(orderBadge)
+  refs.navButtons.calls.append(callBadge)
+  const paintQueueBadges = (orders = '', calls = '') => {
+    for (const [badge, text, label] of [
+      [orderBadge, orders, 'Новые отправки'], [callBadge, calls, 'Новые вызовы'], [menuCallBadge, calls, 'Новые вызовы']
+    ] as const) {
+      badge.textContent = text
+      badge.hidden = !text
+      if (text) badge.parentElement?.setAttribute('aria-description', text === '?' ? 'Данные неполные' : label + ': ' + text)
+      else badge.parentElement?.removeAttribute('aria-description')
+    }
+  }
   const disposeEventMonitor = () => {
+    paintQueueBadges()
     unsubscribeEvents?.()
     unsubscribeEvents = undefined
     eventMonitor?.dispose()
@@ -558,8 +592,16 @@ export function mountVenueApp(options: VenueAppOptions) {
         if (hasStaffCredential() && stale) markRecovery()
         else if (hasStaffCredential() && snapshot && recoveryPending && isStaffForeground()) void recoverWork()
         if (!snapshot || stale) {
+          paintQueueBadges()
           eventSummary = { badge: '?', description: 'События всего заведения: данные пока недоступны' }
         } else {
+          const countLabel = (count: number) => snapshot.attentionComplete
+            ? count ? String(count) : ''
+            : count ? '≥' + count : '?'
+          paintQueueBadges(
+            countLabel(snapshot.attention.filter(event => ['ORDER_CREATED', 'BATCH_ADDED', 'ORDER_SEND_UNKNOWN'].includes(event.kind)).length),
+            countLabel(snapshot.attention.filter(event => event.kind === 'STAFF_CALL_CREATED').length)
+          )
           const count = snapshot.attentionComplete ? snapshot.attention.length : snapshot.attentionTotalAtLeast
           eventSummary = snapshot.attentionComplete
             ? { badge: count ? (count > 99 ? '99+' : String(count)) : '', description: `Ожидают действия во всём заведении: ${count}` }
@@ -600,7 +642,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   refs.content.before(draftNotice)
   let draftNoticeContent = ''
   const needsRetention = (draft: SettingsDraft) => draft.state.hasFormDraft() || draft.state.hasPendingMedia() || draft.state.isSaving()
-  options.registerModeExitGuard?.(() => {
+  const canExitWork = () => {
     const guards = new Set<() => boolean>([
       ...[...drafts.values(), ...(currentSettings ? [currentSettings] : [])].map(draft => draft.guard),
       ...[...scheduleSessions.values(), ...(currentSchedule ? [currentSchedule] : [])].map(session => session.controller.guard),
@@ -608,7 +650,8 @@ export function mountVenueApp(options: VenueAppOptions) {
       ...(canLeaveScreen ? [canLeaveScreen] : [])
     ])
     return [...guards].every(guard => guard())
-  })
+  }
+  options.registerModeExitGuard?.(canExitWork)
   const updateDraftNotice = () => {
     if (disposed) return
     for (const [key, session] of photoSessions) {
@@ -693,6 +736,12 @@ export function mountVenueApp(options: VenueAppOptions) {
     refs.subtitle.textContent = hasVenue
       ? [access?.venueCity?.trim(), venueStatusLabel(access?.venueStatus) || 'Статус не указан'].filter(Boolean).join(' · ')
       : 'Операционный режим'
+    accountMenu.open = false
+    accountMenu.hidden = !hasVenue || !hasStaffCredential() || isStaffMonitorOnly()
+    // Display only. The role and actor have already been verified by /venue/me.
+    const user = getTelegramContext().webApp?.initDataUnsafe?.user
+    const firstName = user?.id === currentUserId && typeof user?.first_name === 'string' ? user.first_name.trim() : ''
+    accountName.textContent = accountMenu.hidden ? '' : firstName || 'Рабочая сессия'
     refs.ownerNav.hidden = !hasVenue
     refs.ownerPortfolio.hidden = !hasVenue
     refs.navSections.forEach((section) => {
@@ -701,7 +750,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     })
     if (hasVenue) {
       refs.ownerPortfolio.appendChild(refs.navButtons.ownership)
-      append(refs.ownerNav, refs.navButtons.dashboard, refs.navButtons.bookings, refs.navButtons.orders, refs.moreButton)
+      append(refs.ownerNav, refs.navButtons.dashboard, refs.navButtons.bookings, refs.navButtons.orders,
+        ...(desktop.matches ? shortcuts : []), refs.moreButton)
     }
     if (selectedVenueId && currentRole) {
       refs.accessState.replaceChildren(el('span', { className: 'venue-role-prefix', text: 'Роль: ' }), venueRoleLabel(currentRole))
@@ -745,7 +795,10 @@ export function mountVenueApp(options: VenueAppOptions) {
       ...[...photoSessions.values(), ...(currentPhotos ? [currentPhotos] : [])].map(session => session.dispose)
     ])
     privateDisposables.forEach(dispose => dispose())
-    drafts.clear(); scheduleSessions.clear(); photoSessions.clear()
+    for (const position of queuePositions.values()) {
+      try { sessionStorage.removeItem(position.storageKey) } catch { /* Memory only. */ }
+    }
+    drafts.clear(); scheduleSessions.clear(); photoSessions.clear(); queuePositions.clear()
     currentSettings = null; currentSchedule = null; currentPhotos = null; canLeaveScreen = null
     accessList = []; selectedVenueId = null; currentUserId = null; currentRole = null; currentPermissions = []
     refs.content.replaceChildren()
@@ -977,17 +1030,21 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
 
   async function finishStaffSession() {
-    if (logoutInProgress || !hasStaffRecord()) return
+    if (logoutInProgress || disposed) return
+    if (!sameAccount()) { handleStaffAccountChange(); return }
+    if (!hasStaffRecord() || !canExitWork()) return
     logoutInProgress = true
     setStaffRecoveryRequired(true)
     refs.content.inert = true
     connectionNotice.textContent = 'Завершаем рабочую сессию…'
     connectionNotice.hidden = false
     const account = captureTelegramAccount()
-    const result = await endStaffSession()
-    if (disposed || !account()) { logoutInProgress = false; return }
-    logoutInProgress = false
+    const request = endStaffSession()
     invalidateVenueContext(false)
+    const result = await request
+    logoutInProgress = false
+    if (disposed) return
+    if (!account()) { handleStaffAccountChange(); return }
     connectionNotice.hidden = false
     if (result.ok) {
       connectionNotice.textContent = 'Рабочая сессия завершена. Для новой работы откройте Mini App в Telegram.'
@@ -1008,6 +1065,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     currentDispose = null
     refs.content.replaceChildren()
     refs.content.inert = false
+    accountMenu.hidden = true
+    accountName.textContent = ''
     refs.ownerNav.hidden = true
     refs.nav.hidden = true
     refs.venueSelect.hidden = true
@@ -1120,6 +1179,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     refs.navButtons.bookings.hidden = !hasPermission('BOOKING_VIEW')
     refs.navButtons.messages.hidden = !hasPermission('SUPPORT_MANAGE')
     refs.navButtons.support.hidden = !hasPermission('SUPPORT_MANAGE')
+    refs.navButtons.hall.hidden = !hasPermission('TABLE_VIEW')
     refs.navButtons.calls.hidden = !hasPermission('ORDER_QUEUE_VIEW')
     refs.navButtons.extensions.hidden = !hasPermission('SHIFT_EXTENSION_VIEW')
     refs.navButtons.menu.hidden = !hasPermission('MENU_VIEW')
@@ -1376,6 +1436,11 @@ export function mountVenueApp(options: VenueAppOptions) {
             const link = el('a', { className: 'venue-owner-action', text: label })
             link.href = name === 'settings' ? '#/settings?fromMore=1' : `#/${name}`
             if (name === 'messages') link.dataset.ownerMessages = 'true'
+            if (name === 'calls') {
+              link.append(menuCallBadge)
+              const description = refs.navButtons.calls.getAttribute('aria-description')
+              if (description) link.setAttribute('aria-description', description)
+            }
             links.append(link)
           }
           if (links.childElementCount) append(screenRoot, el('h3', { text: title }), links)
@@ -1404,26 +1469,28 @@ export function mountVenueApp(options: VenueAppOptions) {
         })
       }
       case 'orders':
-        return renderVenueOrdersScreen({
-          root: screenRoot,
-          backendUrl,
-          isDebug,
-          venueId,
-          access,
-          onOpenOrder: (orderId, batchId) => navigate(`#/order/${orderId}${batchId ? `?batchId=${batchId}` : ''}`)
-        })
-      case 'order':
-        return renderVenueOrderDetailScreen({
-          onProcessed: () => eventMonitor?.refreshAfterChange(),
-          root: screenRoot,
-          backendUrl,
-          isDebug,
-          venueId,
+      case 'order': {
+        const key = accessContextKey(currentUserId!, access)
+        const position = queuePositions.get(key) ?? {
+          filter: '', top: 0, storageKey: `hookah:queue-filter:${currentUserId}:${venueId}:${access.role}`
+        }
+        queuePositions.set(key, position)
+        return renderVenueOrderWorkspace({
+          root: screenRoot, backendUrl, isDebug, venueId, access, position,
+          showDetails: route.name === 'order',
           orderId: route.orderId,
-          access,
+          onProcessed: () => eventMonitor?.refreshAfterChange(),
+          onDenied: (error, guidance) => {
+            invalidateVenueContext(false)
+            connectionNotice.hidden = true
+            showAccessError(error)
+            if (guidance) refs.errorMessage.textContent = guidance
+          },
+          onOpenOrder: (orderId, batchId) => navigate(`#/order/${orderId}${batchId ? `?batchId=${batchId}` : ''}`),
           onBack: () => navigate(orderBackTarget(route).hash),
           backLabel: orderBackTarget(route).label
         })
+      }
       case 'calls':
         return renderVenueCallsScreen({
           root: screenRoot, backendUrl, isDebug, venueId, access, sameAccount,
@@ -1703,6 +1770,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   disposables.push(on(refs.navButtons.orders, 'click', () => navigate('#/orders')))
   disposables.push(on(refs.navButtons.bookings, 'click', () => navigate('#/bookings')))
   disposables.push(on(refs.navButtons.messages, 'click', () => navigate('#/messages')))
+  disposables.push(on(refs.navButtons.hall, 'click', () => navigate('#/hall')))
   disposables.push(on(refs.navButtons.calls, 'click', () => navigate('#/calls')))
   disposables.push(on(refs.navButtons.extensions, 'click', () => navigate('#/extensions')))
   disposables.push(on(refs.navButtons['guest-preview'], 'click', () => navigate('#/guest-preview')))
@@ -1829,9 +1897,28 @@ export function mountVenueApp(options: VenueAppOptions) {
     }
   }
 
+  const syncDesktopNav = () => {
+    if (refs.ownerNav.hidden) return
+    for (const button of shortcuts) {
+      if (desktop.matches === refs.ownerNav.contains(button)) continue
+      if (desktop.matches) refs.ownerNav.insertBefore(button, refs.moreButton)
+      else {
+        const home = refs.navSections.find(section => section.buttons.includes(button))
+        home?.element.querySelector('.venue-nav-section-actions')?.append(button)
+      }
+    }
+    const direct = desktop.matches && shortcuts.some(button => !button.hidden && button.dataset.active === 'true')
+    for (const parent of [refs.navButtons.dashboard, refs.moreButton]) {
+      if (direct) parent.removeAttribute('aria-current')
+      else if (parent.dataset.active === 'true') parent.setAttribute('aria-current', 'page')
+    }
+  }
+  desktop.addEventListener('change', syncDesktopNav)
+  disposables.push(() => desktop.removeEventListener('change', syncDesktopNav))
   const unbindBackButton = bindTelegramBackButton(router)
 
   const render = () => {
+    if (logoutInProgress) return
     if (isStaffMonitorOnly()) { showMonitorOnly(); return }
     const route = resolveRoute()
     const previousRoute = currentRoute
@@ -1864,6 +1951,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     refs.moreButton.dataset.active = String(moreActive)
     if (moreActive) refs.moreButton.setAttribute('aria-current', 'page')
     else refs.moreButton.removeAttribute('aria-current')
+    accountMenu.open = false
+    syncDesktopNav()
     refs.backButton.hidden = true
     if (accessAbort && !owner) return
     const scheduleAccess = selectedAccess()
@@ -1924,7 +2013,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     void refreshConversationUnreadCount()
     if ((owner && routeChanged) || (previousRoute.name === 'ownership' && route.name === 'dashboard')) {
       if (owner) window.scrollTo(0, 0)
-      const heading = owner && route.name === 'dashboard' ? refs.title : refs.content.querySelector<HTMLElement>('h2')
+      const heading = owner && route.name === 'dashboard' ? refs.title : refs.content.querySelector<HTMLElement>(route.name === 'order' ? '.detail-pane h2' : 'h2')
       if (heading && !refs.content.querySelector('[role="alert"]')) {
         heading.tabIndex = -1
         heading.focus({ preventScroll: true })

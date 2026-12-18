@@ -1,9 +1,15 @@
 package com.hookah.platform.backend.telegram.db
 
+import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.identity.TelegramIdentity
+import com.hookah.platform.backend.identity.TelegramUserId
+import com.hookah.platform.backend.identity.UserId
 import com.hookah.platform.backend.telegram.User
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.sql.Connection
 import java.sql.ResultSet
+import java.sql.SQLException
 import java.sql.Timestamp
 import java.time.DateTimeException
 import java.time.Instant
@@ -26,47 +32,43 @@ data class TelegramUserContact(
 )
 
 class UserRepository(private val dataSource: DataSource?) {
-    suspend fun upsert(user: User): Long? {
-        val ds = dataSource ?: return null
+    /** A collision with an internal account is never a request to link it. */
+    internal suspend fun upsert(user: User): TelegramIdentity? {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        if (user.id <= 0) return null
         return withContext(Dispatchers.IO) {
             ds.connection.use { connection ->
-                if (isH2(connection.metaData.databaseProductName)) {
-                    val sql =
-                        """
-                        MERGE INTO users (telegram_user_id, username, first_name, last_name, updated_at)
-                        KEY (telegram_user_id)
-                        VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-                        """.trimIndent()
-                    connection.prepareStatement(sql).use { statement ->
-                        statement.setLong(1, user.id)
-                        statement.setString(2, user.username)
-                        statement.setString(3, user.firstName)
-                        statement.setString(4, user.lastName)
-                        statement.executeUpdate()
-                        user.id
-                    }
-                } else {
-                    val sql =
-                        """
-                        INSERT INTO users (telegram_user_id, username, first_name, last_name, updated_at)
-                        VALUES (?, ?, ?, ?, now())
-                        ON CONFLICT (telegram_user_id) DO UPDATE SET
-                            username = EXCLUDED.username,
-                            first_name = EXCLUDED.first_name,
-                            last_name = EXCLUDED.last_name,
-                            updated_at = now()
-                        RETURNING telegram_user_id
-                        """.trimIndent()
-                    connection.prepareStatement(sql).use { statement ->
-                        statement.setLong(1, user.id)
-                        statement.setString(2, user.username)
-                        statement.setString(3, user.firstName)
-                        statement.setString(4, user.lastName)
-                        statement.executeQuery().use { rs ->
-                            if (rs.next()) rs.getLong(1) else null
+                resolveSenderOnConnection(connection, user)
+            }
+        }
+    }
+
+    internal suspend fun resolveTelegram(subject: TelegramUserId): TelegramIdentity? =
+        identity("SELECT telegram_user_id, telegram_subject FROM users WHERE telegram_subject = ?", subject.value)
+
+    internal suspend fun telegramIdentity(userId: UserId): TelegramIdentity? =
+        identity("SELECT telegram_user_id, telegram_subject FROM users WHERE telegram_user_id = ?", userId.value)
+
+    private suspend fun identity(
+        sql: String,
+        key: Long,
+    ): TelegramIdentity? {
+        val ds = dataSource ?: throw DatabaseUnavailableException()
+        return withContext(Dispatchers.IO) {
+            try {
+                ds.connection.use { connection ->
+                    connection.prepareStatement(sql).use { query ->
+                        query.setLong(1, key)
+                        query.executeQuery().use { rows ->
+                            if (!rows.next()) return@withContext null
+                            val subject = rows.getLong(2)
+                            if (rows.wasNull()) return@withContext null
+                            TelegramIdentity.linked(UserId(rows.getLong(1)), TelegramUserId(subject))
                         }
                     }
                 }
+            } catch (_: SQLException) {
+                throw DatabaseUnavailableException()
             }
         }
     }
@@ -97,9 +99,9 @@ class UserRepository(private val dataSource: DataSource?) {
             ds.connection.use { connection ->
                 connection.prepareStatement(
                     """
-                    SELECT telegram_user_id, username, first_name, last_name
+                    SELECT telegram_subject AS telegram_user_id, username, first_name, last_name
                     FROM users
-                    WHERE telegram_user_id = ?
+                    WHERE telegram_user_id = ? AND telegram_subject IS NOT NULL
                     """.trimIndent(),
                 ).use { statement ->
                     statement.setLong(1, telegramUserId)
@@ -220,3 +222,63 @@ private fun ResultSet.getNullableInt(column: String): Int? {
 private fun Timestamp.toInstantCompat(): Instant = toInstant()
 
 private fun isH2(databaseProductName: String?): Boolean = databaseProductName?.equals("H2", ignoreCase = true) == true
+
+internal fun resolveSenderOnConnection(
+    connection: Connection,
+    user: User,
+): TelegramIdentity? {
+    if (user.id <= 0) return null
+    val h2 = isH2(connection.metaData.databaseProductName)
+    val mutation =
+        if (h2) {
+            """
+            MERGE INTO users u
+            USING (VALUES (CAST(? AS BIGINT), CAST(? AS VARCHAR), CAST(? AS VARCHAR), CAST(? AS VARCHAR)))
+                AS incoming(id, username, first_name, last_name)
+            ON u.telegram_user_id = incoming.id
+            WHEN MATCHED AND u.telegram_subject = incoming.id THEN UPDATE SET
+                username = incoming.username, first_name = incoming.first_name,
+                last_name = incoming.last_name, updated_at = CURRENT_TIMESTAMP
+            WHEN NOT MATCHED THEN INSERT (telegram_user_id, telegram_subject, username, first_name, last_name)
+                VALUES (incoming.id, incoming.id, incoming.username, incoming.first_name, incoming.last_name)
+            """.trimIndent()
+        } else {
+            """
+            INSERT INTO users (telegram_user_id, telegram_subject, username, first_name, last_name)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (telegram_user_id) DO UPDATE SET
+                username = EXCLUDED.username, first_name = EXCLUDED.first_name,
+                last_name = EXCLUDED.last_name, updated_at = CURRENT_TIMESTAMP
+            WHERE users.telegram_subject = EXCLUDED.telegram_subject
+            """.trimIndent()
+        }
+    val sql =
+        if (h2) {
+            "SELECT telegram_user_id, telegram_subject FROM FINAL TABLE ($mutation)"
+        } else {
+            "$mutation RETURNING telegram_user_id, telegram_subject"
+        }
+    return connection.prepareStatement(sql).use { statement ->
+        statement.setLong(1, user.id)
+        if (!h2) statement.setLong(2, user.id)
+        val start = if (h2) 2 else 3
+        statement.setString(start, user.username)
+        statement.setString(start + 1, user.firstName)
+        statement.setString(start + 2, user.lastName)
+        statement.executeQuery().use { rows ->
+            if (!rows.next()) return null
+            TelegramIdentity.linked(UserId(rows.getLong(1)), TelegramUserId(rows.getLong(2)))
+                ?.takeIf { it.telegramId.value == user.id }
+        }
+    }
+}
+
+// Non-product policies may explicitly permit raw test chat addresses. A domain
+// record without Telegram must never implicitly occupy such an address.
+internal fun Connection.permitsTelegramAddress(chatId: Long): Boolean {
+    if (chatId <= 0) return true
+    return prepareStatement("SELECT telegram_subject FROM users WHERE telegram_user_id = ?").use { statement ->
+        statement.setLong(1, chatId)
+        statement.executeQuery().use { rows -> !rows.next() || rows.getLong(1) == chatId }
+    }
+}

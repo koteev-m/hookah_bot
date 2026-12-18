@@ -173,7 +173,7 @@ class QrVisitAcceptancePostgresTest {
                 val other = 1004L
                 val menu =
                     ds.connection.use { c ->
-                        c.write("INSERT INTO users(telegram_user_id) VALUES (?)", other)
+                        c.write("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (?,?)", other, other)
                         c.write("UPDATE venues SET staff_chat_id=-601 WHERE id=?", venue)
                         c.write(
                             "INSERT INTO venue_subscriptions(venue_id,status,paid_start) VALUES (?,'ACTIVE',now())",

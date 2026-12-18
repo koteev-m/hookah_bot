@@ -20,6 +20,7 @@ import com.hookah.platform.backend.telegram.db.le
 import com.hookah.platform.backend.telegram.db.li
 import com.hookah.platform.backend.telegram.db.lq
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.hookah.platform.backend.test.seedH2TelegramActor
 import io.ktor.client.request.get
 import io.ktor.client.request.headers
 import io.ktor.client.request.post
@@ -550,7 +551,9 @@ class VenueOrderRoutesTest {
                     user = "sa"
                     password = ""
                 }
-            ds.connection.use { c -> c.le("INSERT INTO users(telegram_user_id) VALUES (9910002),(9910003)") }
+            ds.connection.use { c ->
+                c.le("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (9910002,9910002),(9910003,9910003)")
+            }
             val repo = com.hookah.platform.backend.telegram.db.LoyaltyRepository(ds)
             val program = repo.createProgram(venue, 3, TELEGRAM_USER_ID).id
             repo.setProgramStatus(venue, program, com.hookah.platform.backend.telegram.db.LoyaltyProgramStatus.ACTIVE)
@@ -1147,6 +1150,7 @@ class VenueOrderRoutesTest {
             val item = seedBatchItem(jdbcUrl, batch, menuItem)
             val managerToken = issueToken(config, manager)
             val ownerToken = issueToken(config, foreignOwner)
+            seedH2TelegramActor(config, platformOwner)
             val platformToken = issueToken(config, platformOwner)
 
             suspend fun read(
@@ -1385,7 +1389,21 @@ class VenueOrderRoutesTest {
             val orderId = seedOrder(jdbcUrl, venueId, tableId, "ACTIVE", displayNumber = 77)
             val firstBatchId = seedBatch(jdbcUrl, orderId, "NEW", Instant.now().minusSeconds(60))
             val secondBatchId = seedBatch(jdbcUrl, orderId, "ACCEPTED", Instant.now())
-            seedBatchItem(jdbcUrl, firstBatchId)
+            seedBatchItem(jdbcUrl, firstBatchId, qty = 2, discountPercent = 10)
+            seedBatchItem(jdbcUrl, firstBatchId, isExcluded = true)
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.prepareStatement(
+                    """
+                    INSERT INTO order_service_charges
+                        (order_id, venue_id, table_session_id, source, label, unit_price_minor, total_minor)
+                    SELECT id, venue_id, table_session_id, 'SHIFT_EXTENSION', 'Продление', 500, 500
+                    FROM orders WHERE id = ?
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setLong(1, orderId)
+                    statement.executeUpdate()
+                }
+            }
             seedBatchItem(jdbcUrl, secondBatchId)
             val token = issueToken(config)
 
@@ -1402,6 +1420,14 @@ class VenueOrderRoutesTest {
             assertEquals(secondBatchId, item.batchId)
             assertEquals(77, item.displayNumber)
             assertEquals(2, item.activeBatchesCount)
+            val detail =
+                client.get("/api/venue/orders/$orderId?venueId=$venueId") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                }
+            val bill = json.decodeFromString(OrderDetailResponse.serializer(), detail.bodyAsText()).order.bill
+            assertEquals(780L, item.orderTotalMinor)
+            assertEquals(bill.finalPayableTotalMinor, item.orderTotalMinor)
+            assertEquals(bill.currency, item.currency)
         }
 
     @Test
@@ -1708,6 +1734,13 @@ class VenueOrderRoutesTest {
                 )
             assertEquals(0, excluded.order.bill.finalPayableTotalMinor)
             assertEquals(10_000, excluded.order.bill.excludedTotalMinor)
+            val queue =
+                client.get("/api/venue/orders/queue?venueId=$venueId&status=all") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                }
+            val row = json.decodeFromString(OrdersQueueResponse.serializer(), queue.bodyAsText()).items.single()
+            assertEquals(0L, row.orderTotalMinor)
+            assertEquals(excluded.order.bill.currency, row.currency)
             val excludedItem = excluded.order.batches.single().items.single()
             assertTrue(excludedItem.isExcluded)
             assertEquals("Гость попросил убрать", excludedItem.excludedReasonText)
@@ -2242,12 +2275,13 @@ class VenueOrderRoutesTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                MERGE INTO users (telegram_user_id, username, first_name, last_name)
+                MERGE INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
                 KEY (telegram_user_id)
-                VALUES (?, 'user', 'Test', 'User')
+                VALUES (?, 'user', 'Test', 'User', ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(2, userId)
                 statement.executeUpdate()
             }
         }
@@ -2957,6 +2991,8 @@ class VenueOrderRoutesTest {
         val batchId: Long,
         val displayNumber: Int? = null,
         val activeBatchesCount: Int = 1,
+        val orderTotalMinor: Long? = null,
+        val currency: String? = null,
         val pendingShiftExtension: OrderPendingShiftExtensionDto? = null,
     )
 

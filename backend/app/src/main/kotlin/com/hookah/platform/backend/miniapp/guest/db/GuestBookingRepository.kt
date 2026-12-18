@@ -2313,7 +2313,7 @@ class GuestBookingRepository(
             }
         val recipientPredicate =
             eligibleUserIds?.let { ids ->
-                "AND b.user_id IN (${ids.joinToString(",") { "?" }})"
+                "AND recipient.telegram_subject IN (${ids.joinToString(",") { "?" }})"
             }.orEmpty()
         return connection.prepareStatement(
             """
@@ -2323,7 +2323,7 @@ class GuestBookingRepository(
                    br.scheduled_for,
                    br.attempts,
                    b.venue_id,
-                   b.user_id,
+                   recipient.telegram_subject AS user_id,
                    b.scheduled_at,
                    b.party_size,
                    b.display_number,
@@ -2333,6 +2333,7 @@ class GuestBookingRepository(
                    v.name AS venue_name
             FROM booking_reminders br
             JOIN bookings b ON b.id = br.booking_id
+            JOIN users recipient ON recipient.telegram_user_id = b.user_id AND recipient.telegram_subject IS NOT NULL
             JOIN venues v ON v.id = b.venue_id
             LEFT JOIN venue_booking_settings vbs ON vbs.venue_id = b.venue_id
             WHERE br.policy_version = ?

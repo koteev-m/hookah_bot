@@ -233,7 +233,7 @@ class SeatingHttpContractTest {
                 send(cmd("RULES").copy(revision = ready.rules.revision, rules = ready.rules.copy(usePlan = false)))
                 val manager = 1004L
                 ds.connection.use { c ->
-                    c.write("INSERT INTO users(telegram_user_id) VALUES (?)", manager)
+                    c.write("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (?,?)", manager, manager)
                     c.write("INSERT INTO venue_members(venue_id,user_id,role) VALUES (?,?,'MANAGER')", venue, manager)
                 }
                 val (foreignVenue, foreignTables) = seedSeating(ds)

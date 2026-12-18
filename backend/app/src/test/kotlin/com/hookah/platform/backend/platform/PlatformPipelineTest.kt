@@ -129,7 +129,10 @@ class PlatformPipelineTest {
         }
 
     private fun Connection.seed() {
-        exec("INSERT INTO users (telegram_user_id) VALUES (1001), (1002), (1003), (1004), (1005)")
+        exec(
+            "INSERT INTO users (telegram_user_id, telegram_subject) " +
+                "VALUES (1001,1001), (1002,1002), (1003,1003), (1004,1004), (1005,1005)",
+        )
         exec(
             """
             INSERT INTO venues (id, name, status) OVERRIDING SYSTEM VALUE VALUES
@@ -160,7 +163,7 @@ class PlatformPipelineTest {
         exec("$prefix VALUES (1004, 'Other', 'City', 'private-contact', 'REJECTED', NULL)")
         exec("$prefix VALUES (1004, 'Other', 'City', 'private-contact', 'CANCELLED', NULL)")
         repeat(21) {
-            exec("INSERT INTO users (telegram_user_id) VALUES (90$it)")
+            exec("INSERT INTO users (telegram_user_id, telegram_subject) VALUES (90$it,90$it)")
             exec("$prefix VALUES (90$it, 'New', 'Other', 'private-contact', 'PENDING', NULL)")
         }
         for (n in 1..5) {

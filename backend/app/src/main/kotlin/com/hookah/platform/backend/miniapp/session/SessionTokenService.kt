@@ -88,12 +88,12 @@ class SessionTokenService(private val config: SessionTokenConfig) {
     private val algorithm = Algorithm.HMAC256(config.jwtSecret)
 
     fun issueToken(
-        subjectTelegramUserId: Long,
+        userId: Long,
         now: Instant = Instant.now(),
         generalOnly: Boolean = false,
     ): IssuedToken =
         sign(
-            subjectTelegramUserId,
+            userId,
             now,
             now.plusSeconds(config.ttlSeconds),
             UUID.randomUUID().toString(),
@@ -109,7 +109,7 @@ class SessionTokenService(private val config: SessionTokenConfig) {
     ): IssuedToken = sign(userId, issuedAt, expiresAt, jwtId, "staff", sessionId)
 
     private fun sign(
-        subjectTelegramUserId: Long,
+        userId: Long,
         issuedAt: Instant,
         expiresAt: Instant,
         jwtId: String,
@@ -118,7 +118,7 @@ class SessionTokenService(private val config: SessionTokenConfig) {
     ): IssuedToken {
         val token =
             JWT.create()
-                .withSubject(subjectTelegramUserId.toString())
+                .withSubject(userId.toString())
                 .withIssuer(config.issuer)
                 .withAudience(config.audience)
                 .withIssuedAt(Date.from(issuedAt))

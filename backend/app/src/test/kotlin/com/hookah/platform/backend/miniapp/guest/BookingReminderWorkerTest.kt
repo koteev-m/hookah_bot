@@ -592,11 +592,12 @@ class BookingReminderWorkerTest {
         val userId = 424242L
         connection.prepareStatement(
             """
-            INSERT INTO users (telegram_user_id, username, first_name, updated_at)
-            VALUES (?, 'guest', 'Guest', CURRENT_TIMESTAMP)
+            INSERT INTO users (telegram_user_id, telegram_subject, username, first_name, updated_at)
+            VALUES (?, ?, 'guest', 'Guest', CURRENT_TIMESTAMP)
             """.trimIndent(),
         ).use { statement ->
             statement.setLong(1, userId)
+            statement.setLong(2, userId)
             statement.executeUpdate()
         }
         return BookingFixture(venueId = venueId, userId = userId)
@@ -609,11 +610,12 @@ class BookingReminderWorkerTest {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                INSERT INTO users (telegram_user_id, username, first_name, updated_at)
-                VALUES (?, 'allowed_guest', 'Allowed Guest', CURRENT_TIMESTAMP)
+                INSERT INTO users (telegram_user_id, telegram_subject, username, first_name, updated_at)
+                VALUES (?, ?, 'allowed_guest', 'Allowed Guest', CURRENT_TIMESTAMP)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(2, userId)
                 statement.executeUpdate()
             }
         }

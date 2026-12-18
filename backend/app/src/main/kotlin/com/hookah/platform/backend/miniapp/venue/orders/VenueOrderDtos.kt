@@ -27,6 +27,8 @@ data class OrderQueueItemDto(
     val itemsCount: Int,
     val status: String,
     val pendingShiftExtension: OrderPendingShiftExtensionDto? = null,
+    val orderTotalMinor: Long? = null,
+    val currency: String? = null,
 )
 
 @Serializable

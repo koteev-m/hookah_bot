@@ -9,6 +9,7 @@ type TelegramInitDataUnsafe = {
   startParam?: string
   user?: {
     id?: number
+    first_name?: string
   }
 }
 

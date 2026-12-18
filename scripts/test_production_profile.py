@@ -506,6 +506,16 @@ class ProductionProfileTest(unittest.TestCase):
         self.assertIn("guest_tab_transfer_requests WHERE status = 'PENDING'", p.recovery_admission_sql(158))
         self.assertNotIn("staff_work_sessions", p.recovery_admission_sql(156))
 
+    def test_identity_restore_preserves_history_and_does_not_grant_deployment(self):
+        rows = p.source_manifest(restore_schema=159)
+        self.assertEqual(rows[:-1], p.source_manifest(restore_schema=158))
+        self.assertEqual(rows[-1]["script"], "V159__user_identity.sql")
+        self.assertEqual(p.schema_contracts(159), p.schema_contracts(158) + ("user-identity-schema.sql",))
+        self.assertEqual(p.recovery_admission_sql(159), p.recovery_admission_sql(158))
+        self.assertNotIn(159, p.ORDINARY_SCHEMAS)
+        with self.assertRaises(p.Refused):
+            p.strict_transition(158, 159)
+
     def test_rejects_green_ci_for_other_branch_without_downloading(self):
         run = {"id": 10, "repository": {"full_name": p.REPO}, "head_repository": {"full_name": p.REPO},
                "event": "push", "head_branch": "other", "head_sha": self.release["revision"],

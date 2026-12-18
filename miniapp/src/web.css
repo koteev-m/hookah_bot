@@ -1,0 +1,33 @@
+@import './theme.css';
+
+body { margin: 0; }
+.browser-entry {
+  box-sizing: border-box;
+  max-width: 46rem;
+  margin: auto;
+  padding: max(12svh, var(--app-safe-top)) max(1.25rem, var(--app-safe-right)) 2rem max(1.25rem, var(--app-safe-left));
+}
+.web-brand { font-weight: 700; color: var(--app-accent); }
+.browser-entry h1 { margin: 1.5rem 0; font-size: clamp(1.65rem, 4vw, 2rem); line-height: 1.2; }
+.browser-entry h1:focus { outline: none; }
+.browser-entry nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 1rem; }
+.browser-entry a {
+  display: grid;
+  align-items: center;
+  min-height: 44px;
+  color: var(--app-accent);
+  text-decoration: none;
+  font-weight: 600;
+}
+.browser-entry nav a {
+  grid-template-columns: 1fr auto;
+  gap: .5rem;
+  padding: 1.35rem;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+}
+.browser-entry nav a::after { content: '›'; grid-area: 1/2/3; font-size: 1.6rem; }
+.browser-entry a:hover { border-color: currentColor; text-decoration: underline; }
+.browser-entry strong { font-size: 1.15rem; }
+.browser-entry span, .browser-entry p { font-weight: 400; color: var(--app-muted); line-height: 1.5; }

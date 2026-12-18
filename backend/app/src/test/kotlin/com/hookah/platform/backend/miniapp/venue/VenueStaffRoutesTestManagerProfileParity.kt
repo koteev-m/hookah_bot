@@ -1214,12 +1214,13 @@ class VenueStaffRoutesTestManagerProfileParity {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                MERGE INTO users (telegram_user_id, username, first_name, last_name)
+                MERGE INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
                 KEY (telegram_user_id)
-                VALUES (?, 'user', 'Test', 'User')
+                VALUES (?, 'user', 'Test', 'User', ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(2, userId)
                 statement.executeUpdate()
             }
         }
@@ -1499,12 +1500,13 @@ class VenueStaffRoutesTestManagerProfileParity {
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             connection.prepareStatement(
                 """
-                MERGE INTO users (telegram_user_id, username, first_name, last_name)
+                MERGE INTO users (telegram_user_id, username, first_name, last_name, telegram_subject)
                 KEY (telegram_user_id)
-                VALUES (?, 'user', 'Test', 'User')
+                VALUES (?, 'user', 'Test', 'User', ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setLong(1, userId)
+                statement.setLong(2, userId)
                 statement.executeUpdate()
             }
             val resolvedVenueId =
