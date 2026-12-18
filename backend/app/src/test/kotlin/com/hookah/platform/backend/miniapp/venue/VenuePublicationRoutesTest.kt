@@ -38,6 +38,8 @@ class VenuePublicationRoutesTest {
                         "db.password" to "",
                         "api.session.jwtSecret" to "publication-test-secret",
                         "telegram.enabled" to "false",
+                        // The fixture creates SUSPENDED explicitly. A startup billing tick can insert TRIAL first.
+                        "billing.subscription.intervalSeconds" to "0",
                         "telegram.webAppPublicUrl" to "https://stage.example.org/miniapp/",
                         "telegram.botUsername" to "ExampleBot",
                         "platform.ownerUserId" to "404",
