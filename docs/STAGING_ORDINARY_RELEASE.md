@@ -864,7 +864,7 @@ Future recovery plan, after publication and separate execution authorization:
 
 HT70 refuses ordinary deployments crossing V144–V147 (guest participation),
 V151 (billing), V153 (open reservations), V154–V155 (operational visits and
-orders) or V156 (split bills). Ordinary compatibility attestations do not
+orders), V156 (split bills) or V159–V160 (browser access). Ordinary compatibility attestations do not
 override these checks. Compatible additions outside that set keep the
 exact-manifest attestation requirement. Ordinary rollback requires identical manifests.
 
@@ -1072,3 +1072,28 @@ HTTPS, polling, PDF worker и прежний runtime. Следующие V151 �
    повторного запуска и требования пустых новых таблиц. Запуск V155 поверх V156
    запрещён. После возможных записей сохраняйте их при исправлении вперёд
    или отдельно согласованном восстановлении.
+
+### Строгий staging-переход V158 → V160
+
+Применяйте тот же порядок, что для V155 → V156, с парой `158:160`. Убедитесь,
+что исходная версия действительно V158. Рядом с контроллером разместите с
+теми же правами `0600` файлы из `BROWSER_SQL` принятой ревизии. Из
+`deploy/production/` нужны проверки схем `billing-corrections`, `operational-orders`,
+`split-bills`, `tab-transfer`, `staff-sessions`, `user-identity` с суффиксом
+`-schema.sql` и три файла `browser-access-{inventory,schema,pristine}.sql`.
+
+До начала в приватный `config.json` добавьте в `runtime` только
+`WEB_AUTH_ORIGIN=https://staging.hookahtootah.club` и `WEB_AUTH_SECRET`.
+Сгенерируйте отдельный ключ HT70 и проверьте восстановимость его защищённой
+копии по [правилам хранения](PRODUCTION_PILOT.md#строгий-переход-v158--v160).
+Старый backend сверяется с прежней конфигурацией. Для новой операции пара
+фиксируется вместе с остальными настройками. Код приложения отключает
+браузерный доступ в закрытом режиме.
+
+После внешнего восстановления холодной V158 продолжайте по ID операции
+с подтверждённым SHA-256 дампа. При обрыве START после V159 повторно проверьте
+состояние процесса и БД. Контроллер разрешает продолжить только на прежнем
+закрытом целевом контейнере с тем же ID, привязкой, точной историей, описью
+и физическими проверками. Запрещены параллельный писатель и возврат V158.
+После ACCEPTANCE требуется отдельный `participation-open`. Проверьте оба
+интерфейса через HTTPS, права, привязку к правильному origin и штатный выход.

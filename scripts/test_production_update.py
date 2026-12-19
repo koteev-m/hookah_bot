@@ -222,6 +222,9 @@ class OrdinaryUpdateTest(Fixture):
     def test_resumed_v158_requires_fresh_admission_before_fencing_an_open_v155(self):
         self.check_resumed_fence("155:158")
 
+    def test_browser_requires_readmission_before_fencing(self):
+        self.check_resumed_fence("158:160")
+
     def check_resumed_fence(self, transition):
         self.args.strict_transition = transition
         self.args.operator_sha = "c"*40
@@ -242,7 +245,7 @@ class OrdinaryUpdateTest(Fixture):
             self.backup.side_effect = u.Refused("expired outside point")
             with self.assertRaisesRegex(u.Refused, "expired outside point"):
                 op.run()
-            self.staging.assert_called_once_with(self.release)
+            self.staging.assert_called_once_with(self.release, **({"browser": True} if transition == "158:160" else {}))
             fence.assert_not_called()
             self.assertTrue(self.gate.exists())
             self.assertTrue(self.timer)
@@ -262,6 +265,9 @@ class OrdinaryUpdateTest(Fixture):
 
     def test_v158_opening_rechecks_custodian_hold_without_requiring_another_backup(self):
         self.check_opening_hold("155:158")
+
+    def test_browser_requires_opening_clearance(self):
+        self.check_opening_hold("158:160")
 
     def check_opening_hold(self, transition):
         instance = "reviewed-instance"
@@ -293,12 +299,13 @@ class OrdinaryUpdateTest(Fixture):
             u.handle_request(dict(request, instance="other"), {"receipts": str(receipts)}, args, 0, self.release)
 
     def split_cutover(self, target):
-        self.args.strict_transition = f"155:{target}"
-        prefix = {156: "split-bills", 158: "staff-sessions"}[target]
+        source = 158 if target == 160 else 155
+        self.args.strict_transition = f"{source}:{target}"
+        prefix = {156: "split-bills", 158: "staff-sessions", 160: "browser-access"}[target]
         self.args.operator_sha = "c"*40
         self.args.accept_jvm = None
         op = u.StrictCutover(self.args, u.flags(self.args))
-        self.assertEqual(op.maintenance, f"strict-155-{target}")
+        self.assertEqual(op.maintenance, f"strict-{source}-{target}")
         self.assertEqual(op.inventory_file, f"{prefix}-inventory.sql")
         self.assertEqual(op.pristine_sql, (p.PROFILE / f"{prefix}-pristine.sql").read_text())
         self.gate.unlink()
@@ -313,6 +320,9 @@ class OrdinaryUpdateTest(Fixture):
 
     def test_staff_sessions_cold_restore(self):
         self.check_cold_restore(158)
+
+    def test_browser_cold_restore(self):
+        self.check_cold_restore(160)
 
     def check_cold_restore(self, target):
         op = self.split_cutover(target)
@@ -333,7 +343,7 @@ class OrdinaryUpdateTest(Fixture):
         query.return_value = "t"
         with self.assertRaisesRegex(u.Refused, "restore did not match"):
             op.run()
-        qualify.assert_called_once_with(self.old, "pg", op.point(), 155, online=False)
+        qualify.assert_called_once_with(self.old, "pg", op.point(), 158 if target == 160 else 155, online=False)
         qualify.side_effect = None
         self.replace(op, "inventory", return_value="changed")
         with self.assertRaisesRegex(u.Refused, "source changed during backup"):
@@ -346,6 +356,9 @@ class OrdinaryUpdateTest(Fixture):
 
     def test_staff_sessions_closed_acceptance(self):
         self.check_closed_acceptance(158)
+
+    def test_browser_closed_acceptance(self):
+        self.check_closed_acceptance(160)
 
     def check_closed_acceptance(self, target):
         op = self.split_cutover(target)
@@ -389,6 +402,26 @@ class OrdinaryUpdateTest(Fixture):
             arm.assert_called_once()
         self.assertFalse(self.gate.exists())
         self.assertEqual(qualify.call_count, 2)
+
+    def test_browser_reacceptance_after_traffic_preserves_new_accounts_and_requalifies(self):
+        op = self.split_cutover(160)
+        op.record.update(target_id="target", phase="opening", accepted_jvm="prior",
+                         target_restore={"pin": "prior"}, target_point="prior-point")
+        self.backend = "NEW running"
+        self.replace(p, "verified_database", return_value="pg")
+        query = self.replace(p, "pg_query", side_effect=AssertionError("pristine after activation"))
+        self.replace(u.traffic, "image_assets", return_value={})
+        self.replace(u.traffic, "await_readiness", return_value="new-instance")
+        self.replace(op, "inventory", side_effect=lambda cid, schema: "populated" if schema == 160 else None)
+        proof = dict(pin="fresh", result="PASS", tools=u.media_backup.recovery_tools(p.ROOT))
+        qualify = self.replace(op, "qualify_point", return_value=proof)
+        self.assertEqual(op.run(), "acceptance")
+        self.assertEqual(op.record["target_inventory"], "populated")
+        self.assertEqual(op.record["restore_jvm"], "new-instance")
+        self.assertEqual(op.record["target_restore"], proof)
+        qualify.assert_called_once_with(self.new, "pg", op.point("target_point"), 160, online=True)
+        query.assert_not_called()
+        self.assertFalse(self.gate.exists())
 
     def test_failure_while_closed_restores_predecessor_and_timer(self):
         self.smoke.side_effect = [u.Refused("new failed"), None]
@@ -938,6 +971,44 @@ class BoundariesTest(Fixture):
             with self.assertRaisesRegex(u.Refused, "differs from the enrolled operator"):
                 u.compatible_diff(OLD, NEW, operator, migrating=True)
             self.assertIn(":(literal)scripts/production_update.py", runner.call_args.args[0])
+
+    def test_browser_release_pins_every_build_input_and_only_this_transition(self):
+        operator = "c"*40
+        with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as changes:
+            runner.return_value.returncode = 0
+            changes.return_value = b"miniapp/web.html\0scripts/simple_staging.py\0backend/app/build.gradle.kts\0"
+            u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(158, 160))
+            expected = {"backend/app/src/main/resources/application.conf", "miniapp/package.json",
+                        "miniapp/package-lock.json", "miniapp/vite.config.ts", "miniapp/web.html",
+                        "backend/app/build.gradle.kts"}
+            argv = runner.call_args.args[0]
+            self.assertEqual(set(argv[argv.index("--")+1:]), {":(literal)" + path for path in expected})
+            runner.return_value.returncode = 1
+            with self.assertRaisesRegex(u.Refused, "differs from the enrolled"):
+                u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(158, 160))
+            for pair in (None, (155, 158), (158, 159)):
+                with self.assertRaisesRegex(u.Refused, "outside ordinary"):
+                    u.compatible_diff(OLD, NEW, operator, migrating=bool(pair), strict_pair=pair)
+            changes.return_value = b"miniapp/index.html\0"
+            with self.assertRaisesRegex(u.Refused, "outside ordinary"):
+                u.compatible_diff(OLD, NEW, operator, migrating=True, strict_pair=(158, 160))
+
+    def test_browser_requires_a_different_staging_key_on_the_same_image(self):
+        release = {"image": "fixture", "revision": NEW}
+        key = u.base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+        runtime = {"WEB_AUTH_ORIGIN": p.PRODUCTION_WEB_ORIGIN, "WEB_AUTH_SECRET": key}
+        origin = u.STAGING_WEB_ORIGIN
+        env = ["CORS_ALLOWED_HOSTS=" + origin, "WEB_AUTH_ORIGIN=" + origin]
+        version = json.dumps({"env": "staging", "version": release["revision"]})
+        other = u.base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("=")
+        with patch.object(u, "private_json", return_value={"status": "SUCCESS", "target": release}), \
+                patch.object(p, "runtime", return_value=runtime), patch.object(u, "output") as read:
+            for extras in ([], ["WEB_AUTH_SECRET=" + key], ["WEB_AUTH_SECRET=" + other]*2):
+                read.side_effect = ["id", release["image"], version, json.dumps(env + extras)]
+                with self.assertRaises(u.Refused):
+                    u.staging(release, browser=True)
+            read.side_effect = ["id", release["image"], version, json.dumps(env + ["WEB_AUTH_SECRET=" + other])]
+            u.staging(release, browser=True)
 
     def test_only_split_cutover_may_use_descendant_media_registry_without_other_tool_drift(self):
         payload = ["deploy/production/media_backup.py", "scripts/test_production_media_backup.py",

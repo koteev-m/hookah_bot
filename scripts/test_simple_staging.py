@@ -881,9 +881,9 @@ class DeploymentTests(unittest.TestCase):
             self.assertLess(commands.index(['docker', 'rm', 'closed']), commands.index(['docker', 'start', 'product']))
             self.assertEqual(verify.call_count, 3)
 
-    def install_split_sql(self):
+    def install_split_sql(self, pins=s.SPLIT_BILLS_SQL):
         source = Path(s.__file__).resolve().parents[1] / 'deploy/production'
-        for name in s.SPLIT_BILLS_SQL:
+        for name in pins:
             path = self.root / name
             path.write_bytes((source / name).read_bytes())
             path.chmod(0o600)
@@ -946,13 +946,42 @@ class DeploymentTests(unittest.TestCase):
             path.write_bytes(original)
 
     def test_split_bills_fences_v155_until_restore_then_requires_separate_open(self):
+        self.check_offline_product(155, 156)
+
+    def test_browser_requires_closed_resume_after_v159_and_exact_open(self):
+        self.check_offline_product(158, 160)
+
+    def test_browser_manifests_refuse_review_shortcuts_and_wrong_environment(self):
+        rows = real_manifest()
+        s.browser_cutover_manifests(rows[:158], rows[:160])
+        for version in (1, 158, 159, 160):
+            changed = copy.deepcopy(rows[:160])
+            changed[version-1]['checksum'] += 1
+            with self.assertRaisesRegex(s.Refused, 'BROWSER_CUTOVER_MANIFEST'):
+                s.browser_cutover_manifests(changed[:158], changed)
+        for before, after in ((158, 159), (158, 160), (159, 160)):
+            old, new = rows[:before], rows[:after]
+            with self.assertRaisesRegex(s.Refused, 'BROWSER_OFFLINE'):
+                s.compatibility(old, new, dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
+                                               backward_compatible=True, reason='This must never authorize mixed writers'))
+        fixture = config()
+        fixture['runtime'].update(WEB_AUTH_ORIGIN=s.STAGING_WEB_ORIGIN,
+                                  WEB_AUTH_SECRET=s.base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('='))
+        s.validate_config(fixture)
+        fixture['runtime']['WEB_AUTH_ORIGIN'] = 'https://hookahtootah.club'
+        with self.assertRaisesRegex(s.Refused, 'WEB_AUTH_SETTINGS_INVALID'):
+            s.validate_config(fixture)
+
+    def check_offline_product(self, previous, current):
         self.install()
-        self.install_split_sql()
+        browser = current == 160
+        pins = s.BROWSER_SQL if browser else s.SPLIT_BILLS_SQL
+        self.install_split_sql(pins)
         runner = self.r
         runner.config['runtime'][s.PDF_FLAG] = 'true'
         rows = real_manifest()
         old, new = image('a'), image('b')
-        old['manifest'], new['manifest'] = rows[:155], rows[:156]
+        old['manifest'], new['manifest'] = rows[:previous], rows[:current]
         runner.rows = s.history_for(old['manifest'])
         product = runner.document(old)
         s.atomic(runner.compose_file, product)
@@ -964,14 +993,17 @@ class DeploymentTests(unittest.TestCase):
         opened = {'Id': 'opened', 'State': {'Status': 'created', 'Running': False}}
         metadata = {'Id': old['id'], 'Config': {'Labels': {'org.opencontainers.image.revision': old['revision'],
                                                             'org.opencontainers.image.source': s.SOURCE}}}
-        files = runner.cutover_files(s.SPLIT_BILLS_SQL, 'SPLIT_BILLS')
+        if browser:
+            runner.config['runtime'].update(WEB_AUTH_ORIGIN=s.STAGING_WEB_ORIGIN,
+                                            WEB_AUTH_SECRET=s.base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('='))
+        files = runner.cutover_files(pins, 'BROWSER' if browser else 'SPLIT_BILLS')
         answers = {sql: b't\n' for sql in files.values()}
-        inventory = files['split-bills-inventory.sql']
+        inventory = files['browser-access-inventory.sql' if browser else 'split-bills-inventory.sql']
         answers[inventory] = b'original\n'
 
         def compose(*args, payload=None, **kwargs):
             if 'psql' in args:
-                self.assertIn('cutover_from=155', args)
+                self.assertIn(f'cutover_from={previous}', args)
                 return answers[payload]
             if 'pg_dump' in args:
                 return b'synthetic-dump'
@@ -983,7 +1015,8 @@ class DeploymentTests(unittest.TestCase):
 
             mock('require_free_smoke_port')
             mock('inspect_image', return_value=metadata)
-            mock('db', side_effect=lambda sql: '170011' if sql.startswith('SHOW') else '0')
+            mock('db', side_effect=lambda sql: '170011' if sql.startswith('SHOW') else
+                 ('t' if 'pg_is_in_recovery' in sql else '0'))
             mock('compose', side_effect=compose)
             mock('backup', wraps=s.Staging.backup.__get__(runner))
             mock('ready')
@@ -993,7 +1026,10 @@ class DeploymentTests(unittest.TestCase):
             mock('cutover_backend', side_effect=lambda _, user=None, port=None: smoke if user else opened)
             docker = mock('run', return_value=b'[{"Containers":{"db-original":{}}}]')
             start = ('participation-cutover', record(new), '123', None)
-            options = dict(strict='155:156', smoke_port=28080, attempt=2)
+            options = dict(strict=f'{previous}:{current}', smoke_port=28080, attempt=2)
+            if browser:
+                with patch.dict(runner.config['runtime'], API_SESSION_JWT_SECRET='r'*40),                         self.assertRaisesRegex(s.Refused, 'CUTOVER_CONFIG_CHANGED'):
+                    runner.participation(*start, **options)
             answers[files['operational-orders-schema.sql']] = b'f'
             with self.assertRaisesRegex(s.Refused, 'SCHEMA_OR_OPERATIONS_CHANGED'):
                 runner.participation(*start, **options)
@@ -1017,6 +1053,23 @@ class DeploymentTests(unittest.TestCase):
                 runner.participation(*resume, restored_backup_sha256=result['sha256'])
             self.assertEqual(runner.state()['phase'], 'PREPARE')
             answers[inventory] = b'original\n'
+            if browser:
+                with patch.object(runner, 'ready', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    runner.participation(*resume)
+                self.assertEqual(runner.state()['phase'], 'START')
+                smoke['State'].update(Status='exited', Running=False)
+                runner.rows = s.history_for(rows[:159])
+                runner.rows[-1]['checksum'] += 1
+                with self.assertRaisesRegex(s.Refused, 'SOURCE_DATABASE_CHANGED'):
+                    runner.participation(*resume)
+                runner.rows = s.history_for(rows[:159])
+                partial = b'\\set browser_partial_159 1\n' + files['browser-access-pristine.sql']
+                answers[partial] = b'f'
+                with self.assertRaisesRegex(s.Refused, 'SCHEMA_OR_OPERATIONS_CHANGED'):
+                    runner.participation(*resume)
+                answers[partial] = b't'
+                with patch.dict(smoke, Id='other'), self.assertRaisesRegex(s.Refused, 'START_ID_CHANGED'):
+                    runner.participation(*resume)
             self.assertEqual(runner.participation(*resume)['phase'], 'ACCEPTANCE')
             self.assertEqual(runner.state()['restored_backup_sha256'], result['sha256'])
             runner.rows = s.history_for(new['manifest'])
@@ -1028,7 +1081,9 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(s.Refused, 'CUTOVER_BACKUP_CHANGED'):
                 runner.participation(*opening)
             dump.write_bytes(saved)
-            for name in (*s.SPLIT_BILLS_SOURCE_CHECKS, 'split-bills-schema.sql', 'split-bills-pristine.sql'):
+            checks = s.BROWSER_TARGET_CHECKS if browser else (
+                *s.SPLIT_BILLS_SOURCE_CHECKS, 'split-bills-schema.sql', 'split-bills-pristine.sql')
+            for name in checks:
                 answers[files[name]] = b'f'
                 with self.subTest(name=name), self.assertRaisesRegex(s.Refused, 'SCHEMA_OR_OPERATIONS_CHANGED'):
                     runner.participation(*opening)
@@ -1065,6 +1120,7 @@ class DeploymentTests(unittest.TestCase):
             commands = [c.args[0] for c in docker.call_args_list]
             self.assertEqual([cmd for cmd in commands if cmd[1] in ('rm', 'start')],
                              [['docker', 'rm', 'old'], ['docker', 'start', 'closed'],
+                              *([['docker', 'start', 'closed']] if browser else []),
                               ['docker', 'rm', 'closed'], ['docker', 'start', 'opened']])
             self.assertEqual(runner.state()['binding'], state['binding'])
             self.assertEqual(s.private_json(runner.compose_file), runner.document(new))
