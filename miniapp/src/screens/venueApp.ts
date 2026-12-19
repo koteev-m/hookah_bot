@@ -1,3 +1,4 @@
+import { browserActor } from '../shared/api/webDevice'
 import { returnToGuestApplication } from '../shared/homeMode'
 import { renderOwnStaffPhotoScreen, type StaffPhotoNavigation } from './staffPhoto'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
@@ -51,6 +52,7 @@ export type VenueAppOptions = {
   onAccountChanged?: () => void
   registerModeExitGuard?: (guard: () => boolean) => void
   modeControls?: HTMLElement
+  browser?: { name: string; finish: () => void; switchAccount: () => void }
 }
 
 type RouteName =
@@ -490,17 +492,29 @@ export function mountVenueApp(options: VenueAppOptions) {
   const accountName = el('summary')
   const lock = el('button', { className: 'button-secondary', text: 'Заблокировать и выйти' })
   lock.type = 'button'
-  lock.onclick = () => void finishStaffSession()
+  if (options.browser) lock.textContent = 'Выйти и сменить аккаунт'
+  lock.onclick = () => {
+    if (options.browser) { if (canExitWork()) options.browser.switchAccount() }
+    else void finishStaffSession()
+  }
   append(accountMenu, accountName, el('p', {
-    text: 'Рабочая сессия завершится. Для смены сотрудника заново откройте Mini App из его аккаунта.'
+    text: options.browser ? 'На этом устройстве закроются личный и рабочий кабинеты.' : 'Рабочая сессия завершится. Для смены сотрудника заново откройте Mini App из его аккаунта.'
   }), lock)
+  if (options.browser) {
+    const personal = el('button', { text: 'Завершить работу' })
+    personal.onclick = () => void finishStaffSession()
+    accountMenu.append(personal)
+  }
   accountMenu.hidden = true
   refs.header.after(accountMenu)
   let disposeStaffSurface = beginStaffSurface(managedWork)
   const connectionNotice = el('p', { className: 'venue-staff-session-notice' })
   connectionNotice.setAttribute('role', 'status')
   connectionNotice.hidden = true
-  refs.content.before(connectionNotice)
+  // A personal cookie can outlive a venue grant. During revalidation only show the notice.
+  if (options.browser) refs.app.before(connectionNotice)
+  else refs.content.before(connectionNotice)
+  let browserPause = 0
   let recoveryPending = false
   let recoveryRunning = false
   let recoveryTimer: number | undefined
@@ -750,7 +764,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     // Display only. The role and actor have already been verified by /venue/me.
     const user = getTelegramContext().webApp?.initDataUnsafe?.user
     const firstName = user?.id === currentUserId && typeof user?.first_name === 'string' ? user.first_name.trim() : ''
-    accountName.textContent = accountMenu.hidden ? '' : firstName || 'Рабочая сессия'
+    accountName.textContent = accountMenu.hidden ? '' : options.browser?.name || firstName || 'Рабочая сессия'
     refs.ownerNav.hidden = !hasVenue
     refs.ownerPortfolio.hidden = !hasVenue
     refs.navSections.forEach((section) => {
@@ -813,6 +827,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     refs.content.replaceChildren()
     refs.content.inert = false
     recoveryPending = false
+    if (options.browser) refs.app.hidden = false
     setStaffRecoveryRequired(false)
     draftNotice.replaceChildren(); draftNotice.hidden = true
     refs.venueSelect.replaceChildren(); refs.venueSelect.disabled = true; refs.venueSelect.hidden = true
@@ -831,7 +846,7 @@ export function mountVenueApp(options: VenueAppOptions) {
 
   const loadAccess = async () => {
     if (disposed) return
-    const requestActor = getTelegramContext().telegramUserId
+    const requestActor = browserActor() ?? getTelegramContext().telegramUserId
     const account = captureTelegramAccount()
     if (!sameAccount()) {
       // Only standalone legacy Venue can revalidate in place. Home owns its mode grants.
@@ -910,6 +925,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     clearAccessError()
     if (recoveryPending) {
       recoveryPending = false
+      if (options.browser) refs.app.hidden = false
       refs.content.inert = false
       setStaffRecoveryRequired(false)
       connectionNotice.hidden = true
@@ -962,6 +978,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   function markRecovery() {
     if (!hasStaffCredential() || logoutInProgress) return
     recoveryPending = true
+    if (options.browser) refs.app.hidden = true
     setStaffRecoveryRequired(true)
     refs.content.inert = true
     connectionNotice.textContent = navigator.onLine ? 'Восстанавливаем связь…' : 'Нет связи. Обновим данные автоматически.'
@@ -978,13 +995,14 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (!currentUserId) { if (!accessAbort) void loadAccess(); return }
     if (!sameAccount()) { invalidateVenueContext(); void loadAccess(); return }
     recoveryRunning = true
+    const started = browserPause
     const epoch = contextEpoch
     const actor = currentUserId
     const venue = selectedVenueId
     const access = accessList.find(item => item.venueId === venue)
     const account = captureTelegramAccount()
     const current = () => !disposed && contextEpoch === epoch && sameAccount() && account() &&
-      currentUserId === actor && selectedVenueId === venue && isStaffForeground()
+      started === browserPause && currentUserId === actor && selectedVenueId === venue && isStaffForeground()
     const deps = scopedApiDeps(isDebug, current)
     try {
       const result = await venueGetMe(backendUrl, deps)
@@ -1008,6 +1026,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         if (!current()) return
         if (!synced) { markRecovery(); scheduleRecovery(); return }
         recoveryPending = false
+        if (options.browser) refs.app.hidden = false
         setStaffRecoveryRequired(false)
         refs.content.inert = false
         connectionNotice.hidden = true
@@ -1018,6 +1037,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       if (current()) { markRecovery(); scheduleRecovery() }
     } finally {
       recoveryRunning = false
+      if (!disposed && started !== browserPause && recoveryPending) scheduleRecovery()
     }
   }
 
@@ -1030,11 +1050,20 @@ export function mountVenueApp(options: VenueAppOptions) {
     refs.errorTitle.textContent = 'Аккаунт изменился'
   }
 
+  const pauseBrowserWork = () => {
+    if (disposed || logoutInProgress || !hasStaffCredential()) return
+    browserPause++
+    accessAbort?.abort()
+    accessAbort = null
+    markRecovery()
+  }
+
   const workLifecycle = () => {
     if (logoutInProgress) return
     if (!sameAccount()) { handleStaffAccountChange(); return }
     if (!hasStaffCredential()) return
-    if (!isStaffForeground()) markRecovery()
+    if (options.browser && !isStaffForeground()) pauseBrowserWork()
+    else if (!isStaffForeground()) markRecovery()
     else if (recoveryPending) void recoverWork()
   }
 
@@ -1055,6 +1084,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (disposed) return
     if (!account()) { handleStaffAccountChange(); return }
     connectionNotice.hidden = false
+    if (options.browser && (result.ok || [401, 403].includes(result.error.status))) { options.browser.finish(); return }
     if (result.ok) {
       connectionNotice.textContent = 'Рабочая сессия завершена. Для новой работы откройте Mini App в Telegram.'
       const close = el('button', { className: 'button-secondary', text: 'Закрыть Mini App' })
@@ -1082,7 +1112,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     const modeControls = options.modeControls ?? refs.app.closest('.home-entry')?.querySelector<HTMLElement>('.home-modes')
     if (modeControls) modeControls.hidden = true
     connectionNotice.hidden = false
-    connectionNotice.textContent = 'Режим наблюдения. События продолжают обновляться. Для работы откройте Mini App заново в Telegram.'
+    connectionNotice.textContent = options.browser ? 'Режим наблюдения. Для возврата завершите работу и снова подтвердите вход.' : 'Режим наблюдения. События продолжают обновляться. Для работы откройте Mini App заново в Telegram.'
     const finish = el('button', { className: 'button-secondary', text: 'Завершить рабочую сессию' })
     finish.type = 'button'
     finish.onclick = () => void finishStaffSession()
@@ -1453,6 +1483,22 @@ export function mountVenueApp(options: VenueAppOptions) {
             links.append(link)
           }
           if (links.childElementCount) append(screenRoot, el('h3', { text: title }), links)
+        }
+        if (!options.browser && getTelegramContext().initData && currentUserId) {
+          const connect = el('button', { className: 'button-secondary', text: 'Вход в браузере' })
+          const help = el('p')
+          help.hidden = true
+          connect.onclick = () => {
+            if (!sameAccount() || !currentUserId) return
+            help.hidden = false
+            try {
+              localStorage.setItem('ht-connect-browser:' + currentUserId, String(Date.now() + 600000))
+              help.textContent = 'Закройте и откройте Mini App из бота в течение 10 минут. Выберите «Подключить вход» до начала работы.'
+            } catch {
+              help.textContent = 'Разрешите хранение настроек в приложении и повторите попытку.'
+            }
+          }
+          screenRoot.append(connect, help)
         }
         if (hasStaffCredential()) {
           if (eventMonitor) {
@@ -2117,6 +2163,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     window.addEventListener('online', workLifecycle)
     window.addEventListener('offline', workLifecycle)
     window.addEventListener('pageshow', workLifecycle)
+    if (options.browser) window.addEventListener('pagehide', pauseBrowserWork)
     workWebApp?.onEvent?.('activated', workLifecycle)
     workWebApp?.onEvent?.('deactivated', workLifecycle)
   }
@@ -2138,6 +2185,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     window.removeEventListener('online', workLifecycle)
     window.removeEventListener('offline', workLifecycle)
     window.removeEventListener('pageshow', workLifecycle)
+    if (options.browser) window.removeEventListener('pagehide', pauseBrowserWork)
     workWebApp?.offEvent?.('activated', workLifecycle)
     workWebApp?.offEvent?.('deactivated', workLifecycle)
     disposeStaffSurface()

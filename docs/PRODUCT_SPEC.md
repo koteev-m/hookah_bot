@@ -1,5 +1,13 @@
 # Product Spec v1 — Telegram Hookah Platform (Multi-tenant)
 
+## Browser access for staff · HT-WEB-001 stage 2
+
+The same backend and internal user can serve Telegram and a standalone staff browser. The
+[staff access contract](WEB_STAFF_AUTH.md) specifies enrollment, personal access outside work,
+work credentials, recovery and revocation. Browser access is opt-in. The
+[staff entry point](VENUE_OPERATIONS.md) uses the same Mini App build. Anonymous browser
+guests remain separate work.
+
 ## Automatic venue time zone
 
 Bot and Mini App use the same server catalogue to resolve the venue’s country, city and optional

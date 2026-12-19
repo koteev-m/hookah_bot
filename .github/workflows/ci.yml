@@ -621,6 +621,9 @@ jobs:
             --tests "com.hookah.platform.backend.miniapp.venue.staff.VenueStaffMutationConcurrencyPostgresTest" \
             --tests "com.hookah.platform.backend.miniapp.session.StaffWorkSessionPostgresTest" \
             --tests "com.hookah.platform.backend.miniapp.session.StaffWorkSessionMigrationTest" \
+            --tests "com.hookah.platform.backend.web.BrowserAccessPostgresTest" \
+            --tests "com.hookah.platform.backend.web.BrowserPasskeyPostgresTest" \
+            --tests "com.hookah.platform.backend.web.PasskeysTest" \
             --tests "com.hookah.platform.backend.telegram.db.VenueOnboardingConcurrencyPostgresTest" \
             --tests "com.hookah.platform.backend.telegram.db.GuestOrderIdempotencyConcurrencyPostgresTest" \
             --tests "com.hookah.platform.backend.support.BookingConversationConcurrencyPostgresTest" \
@@ -674,6 +677,21 @@ jobs:
                   "staff work session migration preservation",
                   report_dir / "TEST-com.hookah.platform.backend.miniapp.session.StaffWorkSessionMigrationTest.xml",
                   2,
+              ),
+              (
+                  "browser authentication BrowserAccessPostgresTest",
+                  report_dir / "TEST-com.hookah.platform.backend.web.BrowserAccessPostgresTest.xml",
+                  10,
+              ),
+              (
+                  "browser authentication BrowserPasskeyPostgresTest",
+                  report_dir / "TEST-com.hookah.platform.backend.web.BrowserPasskeyPostgresTest.xml",
+                  2,
+              ),
+              (
+                  "browser authentication PasskeysTest",
+                  report_dir / "TEST-com.hookah.platform.backend.web.PasskeysTest.xml",
+                  5,
               ),
               (
                   "staff membership concurrency",

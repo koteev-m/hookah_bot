@@ -95,12 +95,13 @@ class SplitBillMigrationPostgresTest {
                     "V157__guest_tab_transfer_requests.sql",
                     "V158__staff_work_sessions.sql",
                     "V159__user_identity.sql",
+                    "V160__browser_access.sql",
                 ),
                 migration.info().pending().map {
                     it.script
                 },
             )
-            assertEquals(4, migration.migrate().migrationsExecuted)
+            assertEquals(5, migration.migrate().migrationsExecuted)
             migration.validate()
             successor.connection.use { c ->
                 assertEquals(before, c.history())

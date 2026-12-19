@@ -1,3 +1,4 @@
+import { browserActor, captureDevice, isBrowserEntry, webHeaders, reportWebDenial } from './webDevice'
 import { getBackendBaseUrl } from './backend'
 import { staffSessionStorageKey } from './sessionBinding'
 import { ApiErrorCodes, type ApiErrorEnvelope, type ApiErrorInfo, type ApiResult } from './types'
@@ -29,7 +30,21 @@ let surfaceAccount: (() => boolean) | null = null
 let telegramActive = true
 let recoveryRequired = false
 
+export function clearBrowserWork() {
+  if (!isBrowserEntry()) return
+  memory = null
+  pending = pendingEnd = pendingLock = null
+  observedActor = null
+}
+
+export function installBrowserWork(value: StaffCredential, proof: string) {
+  const actor = browserActor()
+  if (!actor || !validateCredential(value, actor) || value.refreshToken !== proof) throw new Error('Invalid work session')
+  writeRecord({ ...value, kind: 'active', launchKey: '' })
+}
+
 function currentActor(): number | null {
+  if (isBrowserEntry()) return browserActor()
   const actor = getTelegramContext().telegramUserId
   if (observedActor !== actor) {
     if (observedActor !== null) {
@@ -55,6 +70,7 @@ function readRecord(): Record | null {
   const actor = currentActor()
   if (actor === null) return null
   if (memory?.userId === actor) return memory
+  if (isBrowserEntry()) return null
   try {
     const raw = sessionStorage.getItem(staffSessionStorageKey(actor))
     if (!raw) return null
@@ -70,6 +86,7 @@ function readRecord(): Record | null {
 function writeRecord(record: Record) {
   if (currentActor() !== record.userId) return
   memory = record
+  if (isBrowserEntry()) return
   try { sessionStorage.setItem(staffSessionStorageKey(record.userId), JSON.stringify(record)) } catch { /* Document-scoped fallback. */ }
 }
 
@@ -144,9 +161,12 @@ async function authPost<T>(path: string, body: object): Promise<ApiResult<T>> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 8000)
   try {
-    const response = await fetch(getBackendBaseUrl() + path, {
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    if (isBrowserEntry()) webHeaders(headers)
+    const response = await fetch((isBrowserEntry() ? location.origin : getBackendBaseUrl()) + path, {
+      credentials: 'same-origin',
       method: 'POST', redirect: 'error', cache: 'no-store', signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      headers, body: JSON.stringify(body)
     })
     if (response.ok) return { ok: true, data: await response.json() as T }
     const envelope = await response.json().catch(() => null) as ApiErrorEnvelope | null
@@ -166,6 +186,11 @@ function isCurrent(record: ActiveRecord): boolean {
 
 function ended(record: ActiveRecord, error: ApiErrorInfo) {
   if (isCurrent(record)) writeRecord({ kind: 'ended', userId: record.userId, launchKey: record.launchKey, error })
+}
+
+export function matchesStaffToken(token: string) {
+  const record = readRecord()
+  return record?.kind === 'active' && !record.logoutPending && record.token === token
 }
 
 export function invalidateStaffAccess(token: string | undefined) {
@@ -205,7 +230,7 @@ export async function getStaffAccessToken(): Promise<ApiResult<AccessToken> | nu
     })
     if (!account() || !isCurrent(attempt)) return { ok: false, error: { status: 0, code: ApiErrorCodes.REQUEST_ABORTED } }
     if (!result.ok) {
-      if ([401, 403].includes(result.error.status)) ended(attempt, result.error)
+      if ([401, 403].includes(result.error.status)) { ended(attempt, result.error); reportWebDenial(result.error.status) }
       return result
     }
     if (!validateCredential(result.data, actor) || result.data.sessionId !== attempt.sessionId ||
@@ -251,6 +276,10 @@ export function staffSurfaceAccountIsCurrent(): boolean {
 // Pin in-flight work to the original surface, even across an A → B → A switch.
 export function captureStaffSurface() {
   const account = surfaceAccount
+  if (isBrowserEntry()) {
+    const valid = captureDevice()
+    return () => valid() && account === surfaceAccount
+  }
   return account ? () => account === surfaceAccount && account() : staffSurfaceAccountIsCurrent
 }
 

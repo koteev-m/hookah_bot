@@ -1,3 +1,4 @@
+import { browserActor } from './api/webDevice'
 import { getTelegramContext } from './telegram'
 
 export type BookingMessageAttemptScope = {
@@ -34,7 +35,7 @@ function generateOpaqueUuid(): string {
 
 function buildScopeKey(scope: BookingMessageAttemptScope): string {
   return JSON.stringify([
-    getTelegramContext().telegramUserId,
+    browserActor() ?? getTelegramContext().telegramUserId,
     scope.venueId,
     scope.threadId ?? null,
     scope.bookingId ?? null

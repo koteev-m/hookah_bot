@@ -1,3 +1,4 @@
+import { isBrowserEntry, webHeaders } from './webDevice'
 import { clearSession, getAccessToken } from './auth'
 import { authScopeForPath } from './request'
 import { captureStaffSurface, isStaffForeground } from './staffSession'
@@ -12,6 +13,10 @@ export async function loadInfoMediaContent(backendUrl: string, path: string, sig
     const session = await getAccessToken(scope)
     signal.throwIfAborted()
     if (!session.ok || !current()) throw new Error('Media access unavailable')
+    if (isBrowserEntry()) {
+      if (backendUrl !== location.origin) throw new Error('Media access unavailable')
+      webHeaders(headers)
+    }
     token = session.data.token
     headers.set('Authorization', `Bearer ${token}`)
     if (session.data.staffSessionId && isStaffForeground()) headers.set('X-Staff-Foreground', '1')

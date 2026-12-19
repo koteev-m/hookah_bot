@@ -76,12 +76,13 @@ class StaffWorkSessionMigrationTest {
                     "created_epoch,last_contact_epoch,issued_epoch,jwt_id) VALUES ('s',7,'a','b','c',10,10,10,'j')",
             )
         }
-        val identity = Flyway.configure().dataSource(source).locations(location).load()
         val expected = targetVersion.toInt() + 1
+        val identity = Flyway.configure().dataSource(source).locations(location).target(expected.toString()).load()
         val originalHistory = target.info().applied().map { Triple(it.version, it.script, it.checksum) }
         assertEquals(listOf("V${expected}__user_identity.sql"), identity.info().pending().map { it.script })
         assertEquals(1, identity.migrate().migrationsExecuted)
         identity.validate()
+        assertEquals(expected.toString(), identity.info().current().version.version)
         val migratedHistory = identity.info().applied().dropLast(1).map { Triple(it.version, it.script, it.checksum) }
         assertEquals(originalHistory, migratedHistory)
         assertEquals(0, identity.migrate().migrationsExecuted)
@@ -120,6 +121,52 @@ class StaffWorkSessionMigrationTest {
         source.connection.use { connection ->
             val name = connection.rows("SELECT first_name FROM users WHERE telegram_user_id=9") { it.getString(1) }
             assertEquals("Internal", name.single())
+        }
+        val identityHistory = identity.info().applied().map { Triple(it.version, it.script, it.checksum) }
+        val browser = Flyway.configure().dataSource(source).locations(location).load()
+        assertEquals(listOf("V${expected + 1}__browser_access.sql"), browser.info().pending().map { it.script })
+        assertEquals(1, browser.migrate().migrationsExecuted)
+        browser.validate()
+        assertEquals((expected + 1).toString(), browser.info().current().version.version)
+        assertEquals(
+            identityHistory,
+            browser.info().applied().dropLast(1).map { Triple(it.version, it.script, it.checksum) },
+        )
+        assertEquals(0, browser.migrate().migrationsExecuted)
+        source.connection.use { connection ->
+            assertEquals(before, snapshot(connection))
+            verifyBrowserUpgrade(connection)
+        }
+    }
+
+    private fun verifyBrowserUpgrade(connection: Connection) {
+        assertEquals(
+            listOf(7L to 7L, 8L to 8L, 9L to null, 10L to null, 11L to 11L),
+            connection.rows("SELECT telegram_user_id,telegram_subject FROM users ORDER BY telegram_user_id") {
+                it.getLong(1) to it.getString(2)?.toLong()
+            },
+        )
+        assertEquals(
+            listOf(7L),
+            connection.rows(
+                "SELECT m.user_id FROM venue_members m JOIN staff_work_sessions s ON s.user_id=m.user_id " +
+                    "WHERE m.role='OWNER' AND s.session_id='s' AND s.jwt_id='j' AND s.browser_device_id IS NULL " +
+                    "AND NOT s.revoked AND NOT s.monitor_only AND NOT s.browser_logged_out",
+            ) { it.getLong(1) },
+        )
+        val tables =
+            listOf(
+                "browser_accounts",
+                "browser_passkeys",
+                "browser_recovery_codes",
+                "browser_sessions",
+                "browser_challenges",
+            )
+        for (table in tables) {
+            assertEquals(0, connection.rows("SELECT COUNT(*) FROM $table") { it.getInt(1) }.single(), table)
+        }
+        assertFailsWith<SQLException> {
+            connection.write("UPDATE staff_work_sessions SET browser_device_id='unknown' WHERE session_id='s'")
         }
     }
 

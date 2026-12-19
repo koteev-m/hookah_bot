@@ -1235,7 +1235,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 160)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 161)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -1290,6 +1290,7 @@ class ContractTests(unittest.TestCase):
             'V157__guest_tab_transfer_requests.sql',
             'V158__staff_work_sessions.sql',
             'V159__user_identity.sql',
+            'V160__browser_access.sql',
         ])
 
         self.assertEqual(current[147], {
@@ -1363,6 +1364,12 @@ class ContractTests(unittest.TestCase):
             'checksum': -774029112,
         })
 
+        self.assertEqual(current[159], {
+            'version': 160, 'script': 'V160__browser_access.sql',
+            'sha256': '322ae2c1a5f66d9fc6413a10c6afb97ed48326b644a9b2109d83650b0a88ccfd',
+            'checksum': 1703332064,
+        })
+
         def reviewed(old, new):
             return dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
                         backward_compatible=True, reason='Synthetic exact compatibility fixture only.')
@@ -1386,7 +1393,7 @@ class ContractTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaisesRegex(s.Refused, 'MANIFEST_MISMATCH'):
                 s.operational_visit_cutover_manifests(current[:153], drift)
         v155 = current[:155]
-        for target in (current[:156], current[:157], current[:158], current):
+        for target in (current[:156], current[:157], current[:158], current[:159], current):
             s.compatibility(target, target)
             for attestation in (None, reviewed(v155, target)):
                 with self.subTest(end=len(target), reviewed=bool(attestation)), self.assertRaisesRegex(

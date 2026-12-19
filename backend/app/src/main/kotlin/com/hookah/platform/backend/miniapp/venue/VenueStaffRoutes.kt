@@ -36,6 +36,7 @@ import com.hookah.platform.backend.platform.VenueOwnerAccountRepository
 import com.hookah.platform.backend.telegram.buildTelegramStartUrl
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
+import com.hookah.platform.backend.web.browserWork
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
@@ -392,6 +393,7 @@ internal fun Route.venueStaffRoutes(
         }
 
         post("/staff/invites/accept") {
+            if (call.attributes.getOrNull(browserWork) == true) throw ForbiddenException()
             val userId = call.requireUserId()
             val request =
                 call.receiveBoundedJson<StaffInviteAcceptRequest>(

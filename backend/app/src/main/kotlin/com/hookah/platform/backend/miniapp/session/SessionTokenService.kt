@@ -100,6 +100,14 @@ class SessionTokenService(private val config: SessionTokenConfig) {
             if (generalOnly) "general" else null,
         )
 
+    internal fun personalToken(
+        user: Long,
+        deviceId: String,
+        now: Instant,
+        expiry: Instant,
+    ): IssuedToken =
+        sign(user, now, minOf(now.plusSeconds(600), expiry), UUID.randomUUID().toString(), "personal", deviceId)
+
     internal fun staffToken(
         userId: Long,
         sessionId: String,

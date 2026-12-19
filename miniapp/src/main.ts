@@ -31,7 +31,26 @@ try {
   // ignore WebApp expand errors
 }
 
-if (!mode || !['guest', 'venue', 'platform'].includes(mode) ||
+// A signed launch can be used for browser setup or a Telegram work session, never both.
+// The short-lived preference only offers a choice. It conveys no grant or launch data.
+function offerBrowserSetup() {
+  if (!telegramContext.initData || !telegramContext.telegramUserId || telegramContext.tableTokenAutoResolve ||
+      telegramContext.tableTokenFromUrl || getExplicitVenueBrowsePayload() !== null || mode === 'platform') return false
+  const key = 'ht-connect-browser:' + telegramContext.telegramUserId
+  try {
+    const until = Number(localStorage.getItem(key))
+    if (!until) return false
+    localStorage.removeItem(key)
+    return until > Date.now() && until <= Date.now() + 600000
+  } catch { return false }
+}
+
+if (root && offerBrowserSetup()) {
+  void import('./screens/webAccess').then(({ mountWebAccess }) => {
+    const flow = mountWebAccess(root, true)
+    dispose = flow.dispose
+  })
+} else if (!mode || !['guest', 'venue', 'platform'].includes(mode) ||
     getExplicitVenueBrowsePayload() !== null || (mode !== 'guest' && telegramContext.tableTokenAutoResolve)) {
   dispose = mountAuthGate({
     root,

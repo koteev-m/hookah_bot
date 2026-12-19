@@ -1,0 +1,628 @@
+package com.hookah.platform.backend.web
+
+import com.eatthepath.otp.TimeBasedOneTimePasswordGenerator
+import com.hookah.platform.backend.ModuleOverrides
+import com.hookah.platform.backend.miniapp.auth.buildDataCheckString
+import com.hookah.platform.backend.miniapp.auth.calculateTelegramInitDataHash
+import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.seating.insert
+import com.hookah.platform.backend.miniapp.venue.seating.rows
+import com.hookah.platform.backend.miniapp.venue.seating.write
+import com.hookah.platform.backend.miniapp.venue.staff.StaffInviteRepository
+import com.hookah.platform.backend.moduleWithOverrides
+import com.hookah.platform.backend.test.PostgresTestEnv
+import io.ktor.client.HttpClient
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.delete
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.apache.commons.codec.binary.Base32
+import java.net.URLEncoder
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.UUID
+import javax.crypto.spec.SecretKeySpec
+import javax.sql.DataSource
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+private const val ORIGIN = "https://venue.example"
+private const val PASSWORD = "synthetic passphrase 2030"
+
+private class WebClock : Clock() {
+    var second = Instant.now().epochSecond + 3
+
+    override fun instant(): Instant = Instant.ofEpochSecond(second)
+
+    override fun getZone(): ZoneId = ZoneOffset.UTC
+
+    override fun withZone(zone: ZoneId): Clock = this
+}
+
+private fun json(vararg values: Pair<String, String>) =
+    JsonObject(
+        values.associate {
+            it.first to JsonPrimitive(it.second)
+        },
+    )
+
+private fun JsonObject.value(key: String) = getValue(key).jsonPrimitive.content
+
+private suspend fun HttpResponse.read(): JsonObject {
+    assertEquals(200, status.value)
+    return Json.parseToJsonElement(bodyAsText()).jsonObject
+}
+
+private class Device(val cookie: String, val data: JsonObject) {
+    val id = data.value("deviceId")
+    val token = data.value("token")
+    val user = data.value("userId").toLong()
+    val codes get() = data.getValue("recoveryCodes").jsonArray.map { it.jsonPrimitive.content }
+}
+
+private suspend fun HttpResponse.device(): Device {
+    val body = read()
+    val cookie = assertNotNull(headers[HttpHeaders.SetCookie])
+    assertTrue(cookie.startsWith("__Host-ht-device="))
+    for (flag in listOf("HttpOnly", "Secure", "SameSite=Strict", "Path=/")) assertTrue(cookie.contains(flag))
+    assertTrue(headers[HttpHeaders.CacheControl].orEmpty().contains("no-store"))
+    assertFalse(body.toString().contains(cookie.substringBefore(';').substringAfter('=')))
+    return Device(cookie.substringBefore(';'), body)
+}
+
+private class WebFixture(
+    val client: HttpClient,
+    val db: DataSource,
+    val clock: WebClock,
+    val venue: Long,
+    val other: Long,
+) {
+    suspend fun post(
+        action: String,
+        data: JsonObject = json(),
+        device: Device? = null,
+        origin: String = ORIGIN,
+        headerId: String? = device?.id,
+    ): HttpResponse =
+        client.post("/api/auth/$action") {
+            contentType(ContentType.Application.Json)
+            header("X-HT-Web", "1")
+            header(HttpHeaders.Origin, origin)
+            if (device != null) header(HttpHeaders.Cookie, device.cookie)
+            if (headerId != null) header("X-HT-Device", headerId)
+            setBody(data.toString())
+        }
+
+    suspend fun get(
+        url: String,
+        d: Device,
+        jwt: String = d.token,
+    ): HttpResponse =
+        client.get("/api/$url") {
+            header("X-HT-Web", "1")
+            header(HttpHeaders.Cookie, d.cookie)
+            header("X-HT-Device", d.id)
+            bearerAuth(jwt)
+        }
+
+    fun signed(
+        user: Long,
+        age: Long = 0,
+    ): String {
+        val fields =
+            linkedMapOf(
+                "user" to """{"id":$user,"first_name":"Fixture"}""",
+                "auth_date" to (Instant.now().epochSecond - age).toString(),
+                "query_id" to UUID.randomUUID().toString(),
+            )
+        fields["hash"] = calculateTelegramInitDataHash("synthetic-bot", buildDataCheckString(fields))
+        return fields.entries.joinToString("&") { (key, value) -> "$key=${URLEncoder.encode(value, Charsets.UTF_8)}" }
+    }
+
+    suspend fun telegram(user: Long = 7) = post("web/telegram", json("initData" to signed(user))).device()
+
+    suspend fun invite(
+        role: String = "STAFF",
+        target: Long = venue,
+    ): String =
+        checkNotNull(
+            StaffInviteRepository(db, "test-invite-secret").createInvite(target, 7, role, 300, AuditLogRepository(db)),
+        ).code
+
+    fun otp(start: JsonObject): String {
+        val raw = start.value("otpauth").substringAfter("secret=").substringBefore("&")
+        val generator = TimeBasedOneTimePasswordGenerator()
+        val key = SecretKeySpec(Base32().decode(raw), generator.algorithm)
+        return generator.generateOneTimePasswordString(key, clock.instant())
+    }
+
+    suspend fun begin(
+        via: String,
+        proof: String = "",
+        d: Device? = null,
+        name: String = "test-login",
+    ): JsonObject =
+        post(
+            "web/setup/start",
+            json(
+                "via" to via,
+                "method" to "PASSWORD",
+                "inviteCode" to proof,
+                "recoveryCode" to proof,
+                "login" to name,
+                "password" to PASSWORD,
+            ),
+            d,
+        ).read()
+
+    suspend fun finish(
+        start: JsonObject,
+        proof: String = "",
+        d: Device? = null,
+    ): HttpResponse =
+        post(
+            "web/setup/finish",
+            json(
+                "challenge" to start.value("challenge"),
+                "totp" to otp(start),
+                "inviteCode" to proof,
+                "recoveryCode" to proof,
+            ),
+            d,
+        )
+
+    suspend fun login(
+        start: JsonObject,
+        name: String = "test-login",
+        trusted: Boolean = false,
+    ): HttpResponse =
+        post(
+            "web/password",
+            JsonObject(
+                json("login" to name, "password" to PASSWORD, "totp" to otp(start)) +
+                    ("trusted" to JsonPrimitive(trusted)),
+            ),
+        )
+
+    suspend fun open(d: Device): JsonObject = post("web/work", json("initialProof" to opaque()), d).read()
+
+    suspend fun rotate(
+        work: JsonObject,
+        d: Device?,
+    ): HttpResponse =
+        post(
+            "staff/refresh",
+            json(
+                "sessionId" to work.value("sessionId"),
+                "refreshToken" to work.value("refreshToken"),
+                "nextRefreshToken" to opaque(),
+            ),
+            d,
+        )
+}
+
+private fun browserFixture(block: suspend WebFixture.() -> Unit) =
+    testApplication {
+        val database = PostgresTestEnv.createDatabase()
+        val clock = WebClock()
+        environment {
+            config =
+                PostgresTestEnv.buildConfig(database).apply {
+                    put("telegram.token", "synthetic-bot")
+                    put("telegram.trafficPolicy", "PRODUCT")
+                    put("venue.staffInviteSecretPepper", "test-invite-secret")
+                    put("api.browser.origin", ORIGIN)
+                    put("cors.allowedHosts", ORIGIN)
+                    put("api.browser.secret", opaque())
+                }
+        }
+        application { moduleWithOverrides(ModuleOverrides(staffSessionClock = clock, staffScheduleClock = clock)) }
+        assertEquals(200, client.get("/health").status.value)
+        PostgresTestEnv.createDataSource(database, migrate = false).use { db ->
+            val (venue, other) =
+                db.connection.use { c ->
+                    val v = c.insert("INSERT INTO venues(name,status) VALUES ('Primary','PUBLISHED')")
+                    val other = c.insert("INSERT INTO venues(name,status) VALUES ('Foreign','PUBLISHED')")
+                    c.write("INSERT INTO users(telegram_user_id,telegram_subject) VALUES (7,7),(8,8),(9,NULL)")
+                    c.write(
+                        "INSERT INTO venue_members(venue_id,user_id,role) " +
+                            "VALUES (?,7,'OWNER'),(?,8,'MANAGER'),(?,9,'OWNER')",
+                        v,
+                        v,
+                        v,
+                    )
+                    c.write("INSERT INTO venue_settings(venue_id,timezone) VALUES (?, 'UTC'), (?, 'UTC')", v, other)
+                    v to other
+                }
+            WebFixture(client, db, clock, venue, other).block()
+        }
+    }
+
+class BrowserAccessPostgresTest {
+    @Test
+    fun `Telegram holder explicitly enrolls and off-duty personal access remains narrow`() =
+        browserFixture {
+            val proof = json("initData" to signed(7))
+            val owner = post("web/telegram", proof).device()
+            assertEquals(409, post("web/telegram", proof).status.value)
+            assertEquals(401, post("web/telegram", json("initData" to signed(9))).status.value)
+            assertTrue(post("web/telegram", json("initData" to signed(7, 360))).status.value in 400..403)
+            val start = begin("SESSION", d = owner)
+            assertEquals(10, finish(start, d = owner).read().getValue("recoveryCodes").jsonArray.size)
+            assertEquals(409, finish(start, d = owner).status.value)
+            assertEquals(401, login(start).status.value)
+            clock.second += 30
+            val login = login(start, trusted = true)
+            assertTrue(login.headers[HttpHeaders.SetCookie].orEmpty().contains("Max-Age=7776000"))
+            val web = login.device()
+            assertEquals(owner.user, web.user)
+            assertEquals(7L, web.user)
+            assertEquals(200, get("venue/$venue/stats", web).status.value)
+            assertEquals(403, get("venue/$other/stats", web).status.value)
+            assertEquals(403, get("venue/$venue/dashboard", web).status.value)
+            assertEquals(403, get("platform/me", web).status.value)
+            assertEquals(401, get("venue/me", owner, web.token).status.value)
+            assertEquals(403, post("web/logout", device = web, origin = "https://other.example").status.value)
+            assertEquals(401, post("web/logout", device = web, headerId = owner.id).status.value)
+            val otherDevice = telegram(8)
+            assertEquals(200, get("venue/$venue/stats", otherDevice).status.value)
+            assertEquals(200, post("web/devices/revoke", json("deviceId" to otherDevice.id), web).status.value)
+            assertEquals(200, post("web/session", device = otherDevice).status.value)
+            assertEquals(2, post("web/devices", device = web).read().getValue("devices").jsonArray.size)
+            assertEquals(200, post("web/devices/revoke", json("deviceId" to owner.id), web).status.value)
+            assertEquals(401, post("web/session", device = owner).status.value)
+            clock.second += 301
+            assertEquals(403, post("web/work", json("initialProof" to opaque()), web).status.value)
+            assertEquals(403, post("web/codes", device = web).status.value)
+            val confirmed =
+                post(
+                    "web/password",
+                    JsonObject(
+                        json("login" to "test-login", "password" to PASSWORD, "totp" to otp(start)) +
+                            ("confirm" to JsonPrimitive(true)),
+                    ),
+                    web,
+                ).device()
+            assertEquals(web.id, confirmed.id)
+            assertEquals(401, post("web/session", device = web).status.value)
+            assertEquals(200, post("web/codes", device = confirmed).status.value)
+            clock.second += 89 * 86400L
+            val renewed = post("web/session", device = confirmed, headerId = null).read()
+            assertEquals(clock.second + TRUST_SECONDS, renewed.value("expiresAt").toLong())
+            clock.second += TRUST_SECONDS
+            assertEquals(401, post("web/session", device = confirmed).status.value)
+        }
+
+    @Test
+    fun `authorized staff invite creates one independent actor and shows only their own future shift`() =
+        browserFixture {
+            val code = invite()
+            val start = begin("INVITE", code)
+            val actor = finish(start, code).device()
+            assertTrue(actor.user in (1L shl 52) until (1L shl 53))
+            assertEquals(401, post("web/telegram", json("initData" to signed(actor.user))).status.value)
+            assertEquals(409, finish(start, code).status.value)
+            val tomorrow = LocalDate.now(clock).plusDays(1)
+            db.connection.use { c ->
+                assertEquals(
+                    null,
+                    c.rows("SELECT telegram_subject FROM users WHERE telegram_user_id=?", actor.user) {
+                        it.getObject(1)
+                    }.single(),
+                )
+                val profile =
+                    c.insert(
+                        "INSERT INTO staff_profiles(venue_id,linked_user_id,display_name,created_by_user_id) " +
+                            "VALUES (?,?,'Actor',7)",
+                        venue,
+                        actor.user,
+                    )
+                c.write(
+                    "INSERT INTO staff_shifts(venue_id,staff_profile_id,shift_date,starts_at," +
+                        "ends_at,status,created_by_user_id) " +
+                        "VALUES (?,?,?,TIME '12:00',TIME '17:00','scheduled',7)",
+                    venue,
+                    profile,
+                    tomorrow,
+                )
+            }
+            val schedule = get("venue/$venue/staff/shifts/me?from=$tomorrow&to=$tomorrow", actor).read()
+            assertEquals(1, schedule.getValue("shifts").jsonArray.size)
+            assertEquals(403, get("venue/$venue/stats", actor).status.value)
+            db.connection.use {
+                    c ->
+                c.write("UPDATE venue_settings SET team_schedule_module_enabled=FALSE WHERE venue_id=?", venue)
+            }
+            val work = open(actor)
+            assertEquals(actor.user, work.value("userId").toLong())
+            assertEquals(clock.second + 600, work.value("expiresAtEpochSeconds").toLong())
+            assertEquals(clock.second + 86400, work.value("absoluteExpiresAtEpochSeconds").toLong())
+            assertEquals(200, get("venue/$venue/dashboard", actor, work.value("token")).status.value)
+            assertEquals(403, get("venue/$other/dashboard", actor, work.value("token")).status.value)
+            assertEquals(401, rotate(work, null).status.value)
+            assertEquals(200, get("venue/orders/queue?venueId=$venue", actor, work.value("token")).status.value)
+            val pending = begin("SESSION", d = actor)
+            val rotated = rotate(work, actor).read()
+            assertEquals(
+                200,
+                post(
+                    "staff/monitor-only",
+                    json(
+                        "sessionId" to rotated.value("sessionId"),
+                        "refreshToken" to rotated.value("refreshToken"),
+                    ),
+                    actor,
+                ).status.value,
+            )
+            assertEquals(200, get("venue/$venue/dashboard", actor, work.value("token")).status.value)
+            assertEquals(403, get("venue/orders/queue?venueId=$venue", actor, work.value("token")).status.value)
+            assertEquals(403, post("web/codes", device = actor).status.value)
+            assertEquals(403, finish(pending, d = actor).status.value)
+            assertEquals(403, post("web/work", json("initialProof" to opaque()), actor).status.value)
+            db.connection.use { it.write("DELETE FROM venue_members WHERE user_id=?", actor.user) }
+            assertEquals(403, get("venue/me", actor, work.value("token")).status.value)
+            assertEquals(403, get("venue/me", actor).status.value)
+            assertEquals(200, post("web/logout", device = actor).status.value)
+            assertEquals(401, rotate(rotated, actor).status.value)
+        }
+
+    @Test
+    fun `one TOTP wins across concurrent devices and recovery revokes all earlier proofs`() =
+        browserFixture {
+            val code = invite("MANAGER")
+            val start = begin("INVITE", code)
+            val first = finish(start, code).device()
+            val work = open(first)
+            val recovery = first.codes.first()
+            assertEquals(10, first.codes.toSet().size)
+            clock.second += 30
+            val attempts = coroutineScope { List(2) { async { login(start) } }.awaitAll() }
+            assertEquals(listOf(200, 401), attempts.map { it.status.value }.sorted())
+            val second = attempts.single { it.status.value == 200 }.device()
+            val replacement = begin("RECOVERY", recovery, name = "recovered")
+            val newDevice = finish(replacement, recovery).device()
+            assertEquals(first.user, newDevice.user)
+            assertFalse(newDevice.codes.any { it in first.codes })
+            assertEquals(401, get("venue/me", first, work.value("token")).status.value)
+            assertEquals(401, rotate(work, first).status.value)
+            assertEquals(401, post("web/session", device = second).status.value)
+            assertEquals(
+                401,
+                post(
+                    "web/setup/start",
+                    json(
+                        "via" to "RECOVERY",
+                        "method" to "PASSKEY",
+                        "recoveryCode" to first.codes.last(),
+                    ),
+                ).status.value,
+            )
+            clock.second += 30
+            assertEquals(401, login(start).status.value)
+            val recovered = login(replacement, "recovered").device()
+            assertEquals(first.user, recovered.user)
+            val work2 = open(recovered)
+            clock.second += 14400
+            assertEquals(401, rotate(work2, recovered).status.value)
+            assertEquals(200, post("web/session", device = recovered).status.value)
+            assertEquals(200, post("web/logout-all", device = login(replacement, "recovered").device()).status.value)
+            assertEquals(401, post("web/session", device = newDevice).status.value)
+        }
+
+    @Test
+    fun `expired or revoked invitation and mismatched confirmation never create users`() =
+        browserFixture {
+            val code = invite()
+            val start = begin("INVITE", code)
+            val second = begin("INVITE", code)
+            val third = begin("INVITE", code)
+            assertEquals(401, finish(start, "ABCDEFGHJK").status.value)
+            db.connection.use { it.write("UPDATE venue_staff_invites SET revoked_at=CURRENT_TIMESTAMP") }
+            assertEquals(409, finish(second, code).status.value)
+            clock.second += 300
+            assertEquals(409, finish(third, code).status.value)
+            db.connection.use {
+                assertEquals(3L, it.rows("SELECT COUNT(*) FROM users") { rs -> rs.getLong(1) }.single())
+                assertEquals(0L, it.rows("SELECT COUNT(*) FROM browser_accounts") { rs -> rs.getLong(1) }.single())
+            }
+        }
+
+    @Test
+    fun `one signed Telegram launch has at most one staff bootstrap across both channels`() =
+        browserFixture {
+            suspend fun legacy(raw: String): Boolean {
+                val payload =
+                    JsonObject(
+                        json("initData" to raw, "staffInitialProof" to opaque()) +
+                            ("staffSession" to JsonPrimitive(true)),
+                    )
+                return post("telegram", payload).read()["staffSession"] is JsonObject
+            }
+            val first = signed(7)
+            assertTrue(legacy(first))
+            assertEquals(409, post("web/telegram", json("initData" to first)).status.value)
+            val second = signed(7)
+            post("web/telegram", json("initData" to second)).device()
+            assertFalse(legacy(second))
+            val third = signed(7)
+            val results =
+                coroutineScope {
+                    listOf(
+                        async { legacy(third) },
+                        async {
+                            val result = post("web/telegram", json("initData" to third)).status.value
+                            assertTrue(result == 200 || result == 409)
+                            result == 200
+                        },
+                    ).awaitAll()
+                }
+            assertEquals(1, results.count { it })
+        }
+
+    @Test
+    fun `fresh owner invitation creates a commercial owner but no platform privileges`() =
+        browserFixture {
+            val code = invite("OWNER", other)
+            val start = begin("INVITE", code)
+            val owner = finish(start, code).device()
+            assertEquals(200, get("venue/$other/stats", owner).status.value)
+            assertEquals(403, get("venue/$venue/stats", owner).status.value)
+            assertEquals(403, get("platform/me", owner).status.value)
+            db.connection.use { c ->
+                assertEquals(
+                    1,
+                    c.rows("SELECT 1 FROM venues WHERE id=? AND owner_account_id IS NOT NULL", other) { true }.size,
+                )
+            }
+            val work = open(owner)
+            val next = invite("STAFF")
+            clock.second += 301
+            val legacy =
+                client.post("/api/venue/staff/invites/accept") {
+                    contentType(ContentType.Application.Json)
+                    header(HttpHeaders.Cookie, owner.cookie)
+                    header(HttpHeaders.Origin, ORIGIN)
+                    header("X-HT-Web", "1")
+                    header("X-HT-Device", owner.id)
+                    bearerAuth(work.value("token"))
+                    setBody(json("inviteCode" to next).toString())
+                }
+            assertEquals(403, legacy.status.value)
+            assertEquals(403, post("web/invites/accept", json("inviteCode" to next), owner).status.value)
+            val fresh = login(start).device()
+            val membership = post("web/invites/accept", json("inviteCode" to next), fresh).read()
+            assertEquals(venue, membership.value("venueId").toLong())
+            assertEquals("STAFF", membership.value("role"))
+            assertEquals(409, post("web/invites/accept", json("inviteCode" to next), fresh).status.value)
+            assertEquals(403, get("venue/$venue/stats", fresh).status.value)
+            assertEquals(200, get("venue/$other/stats", fresh).status.value)
+        }
+
+    @Test
+    fun `deleted venue cannot mint credentials and rejected removal keeps other devices`() =
+        browserFixture {
+            val code = invite()
+            val start = begin("INVITE", code)
+            db.connection.use { it.write("UPDATE venues SET status='DELETED' WHERE id=?", venue) }
+            assertEquals(409, finish(start, code).status.value)
+            db.connection.use { c ->
+                assertEquals(0L, c.rows("SELECT COUNT(*) FROM browser_accounts") { it.getLong(1) }.single())
+                assertEquals(3L, c.rows("SELECT COUNT(*) FROM users") { it.getLong(1) }.single())
+                assertEquals(
+                    1L,
+                    c.rows("SELECT COUNT(*) FROM venue_staff_invites WHERE used_at IS NULL") { it.getLong(1) }.single(),
+                )
+                c.write("UPDATE venues SET status='PUBLISHED' WHERE id=?", venue)
+            }
+            val personal = finish(begin("INVITE", code), code).device()
+            assertEquals(404, post("web/passkey/remove", json("keyId" to opaque()), personal).status.value)
+            assertEquals(200, post("web/session", device = personal).status.value)
+        }
+
+    @Test
+    fun `rehire keeps one personal identity and never revives revoked working credentials`() =
+        browserFixture {
+            val code = invite()
+            val start = begin("INVITE", code)
+            val first = finish(start, code).device()
+            val work = open(first)
+            clock.second += 30
+            val beforeRemoval =
+                JsonObject(
+                    json("login" to "test-login", "password" to PASSWORD, "totp" to otp(start)) +
+                        ("confirm" to JsonPrimitive(true)),
+                )
+            val user = post("web/password", beforeRemoval, first).device()
+            val owner = telegram()
+            val admin = open(owner)
+            val removed =
+                client.delete("/api/venue/$venue/staff/${user.user}") {
+                    header(HttpHeaders.Cookie, owner.cookie)
+                    header(HttpHeaders.Origin, ORIGIN)
+                    header("X-HT-Web", "1")
+                    header("X-HT-Device", owner.id)
+                    bearerAuth(admin.value("token"))
+                }
+            assertEquals(200, removed.status.value)
+            // Do not present the old work JWT until the exact same role has already been restored.
+            clock.second += 30
+            val again = login(start).device()
+            assertEquals(user.user, again.user)
+            assertEquals(403, get("venue/me", again).status.value)
+            assertEquals(409, post("web/work", json("initialProof" to opaque()), again).status.value)
+            val rehire = invite("STAFF", venue)
+            assertEquals(200, post("web/invites/accept", json("inviteCode" to rehire), again).status.value)
+            val current = open(again)
+            assertEquals(200, get("venue/$venue/dashboard", again, current.value("token")).status.value)
+            assertEquals(403, get("venue/$other/dashboard", again, current.value("token")).status.value)
+            assertEquals(401, get("venue/me", user, work.value("token")).status.value)
+            val leave = json("sessionId" to work.value("sessionId"), "refreshToken" to work.value("refreshToken"))
+            assertEquals(200, post("staff/logout", leave, user).status.value)
+            assertEquals(403, post("web/codes", device = user).status.value)
+            clock.second += 30
+            val confirmation =
+                JsonObject(
+                    json("login" to "test-login", "password" to PASSWORD, "totp" to otp(start)) +
+                        ("confirm" to JsonPrimitive(true)),
+                )
+            val fresh = post("web/password", confirmation, user).device()
+            assertEquals(200, post("staff/logout", leave, fresh).status.value)
+            assertEquals(200, post("web/codes", device = fresh).status.value)
+        }
+
+    @Test
+    fun `a simultaneous work retry cannot undo monitoring or deadlock the device lock`() =
+        browserFixture {
+            val owner = telegram()
+            val request = json("initialProof" to opaque())
+            val work = post("web/work", request, owner).read()
+            val leave = json("sessionId" to work.value("sessionId"), "refreshToken" to work.value("refreshToken"))
+            coroutineScope {
+                val retry = async { post("web/work", request, owner) }
+                val monitor = async { post("staff/monitor-only", leave, owner) }
+                assertEquals(200, monitor.await().status.value)
+                val response = retry.await()
+                if (response.status.value == 200) {
+                    assertEquals(work.value("sessionId"), response.read().value("sessionId"))
+                } else {
+                    assertEquals(403, response.status.value)
+                }
+            }
+            assertEquals(403, get("venue/orders/queue?venueId=$venue", owner, work.value("token")).status.value)
+            assertEquals(403, post("web/codes", device = owner).status.value)
+        }
+
+    @Test
+    fun `password attempts are bounded per normalized login and stale challenges are rejected`() =
+        browserFixture {
+            val owner = telegram()
+            val setup = begin("SESSION", d = owner)
+            clock.second += 300
+            assertEquals(409, finish(setup, d = owner).status.value)
+            repeat(10) { assertEquals(401, login(setup).status.value) }
+            assertEquals(429, login(setup, " TEST-LOGIN ").status.value)
+        }
+}

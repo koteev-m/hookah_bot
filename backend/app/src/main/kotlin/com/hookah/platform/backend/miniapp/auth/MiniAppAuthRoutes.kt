@@ -21,6 +21,7 @@ import com.hookah.platform.backend.miniapp.session.StaffWorkSessions
 import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
 import com.hookah.platform.backend.telegram.User
 import com.hookah.platform.backend.telegram.db.UserRepository
+import com.hookah.platform.backend.web.BrowserConfig
 import io.ktor.http.HttpHeaders
 import io.ktor.server.application.call
 import io.ktor.server.config.ApplicationConfig
@@ -49,6 +50,7 @@ internal fun Route.miniAppAuthRoutes(
     maintenancePolicy: StagingMaintenancePolicy = StagingMaintenancePolicy.off(),
     abuseProtection: MiniAppAbuseProtection,
     botUsername: String? = null,
+    browser: BrowserConfig? = null,
 ) {
     val initDataConfig = initDataValidationConfig(appConfig)
     val requestJson = Json { ignoreUnknownKeys = true }
@@ -68,7 +70,7 @@ internal fun Route.miniAppAuthRoutes(
             enforceMiniAppRateLimit(call, abuseProtection.tryAuthPreValidation(call.request.local.remoteHost))
             val request = call.receiveBoundedJson<StaffRefreshRequest>(requestJson, 1024)
             val renewed =
-                workSessions.rotate(request) { userId ->
+                workSessions.rotate(request, browser?.device(call)) { userId ->
                     if (!maintenancePolicy.allowsMiniAppUser(userId)) throw MaintenanceUnavailableException()
                     if (!telegramTrafficPolicy.allowsMiniAppUser(userId)) throw ForbiddenException()
                     enforceMiniAppRateLimit(call, abuseProtection.tryAuthPostValidation(userId))
@@ -78,13 +80,21 @@ internal fun Route.miniAppAuthRoutes(
         post("/auth/staff/monitor-only") {
             call.response.header(HttpHeaders.CacheControl, "private, no-store")
             enforceMiniAppRateLimit(call, abuseProtection.tryAuthPreValidation(call.request.local.remoteHost))
-            workSessions.restrict(call.receiveBoundedJson<StaffLogoutRequest>(requestJson, 1024), monitorOnly = true)
+            workSessions.restrict(
+                call.receiveBoundedJson<StaffLogoutRequest>(requestJson, 1024),
+                monitorOnly = true,
+                device = browser?.device(call),
+            )
             call.respond(mapOf("ok" to true))
         }
         post("/auth/staff/logout") {
             call.response.header(HttpHeaders.CacheControl, "private, no-store")
             enforceMiniAppRateLimit(call, abuseProtection.tryAuthPreValidation(call.request.local.remoteHost))
-            workSessions.restrict(call.receiveBoundedJson<StaffLogoutRequest>(requestJson, 1024), monitorOnly = false)
+            workSessions.restrict(
+                call.receiveBoundedJson<StaffLogoutRequest>(requestJson, 1024),
+                monitorOnly = false,
+                device = browser?.device(call),
+            )
             call.respond(mapOf("ok" to true))
         }
         post("/auth/telegram") {
@@ -216,6 +226,28 @@ private class TelegramAuthService(
 
         return TelegramAuthResult(actor = actor, token = issuedToken, user = validated.user)
     }
+}
+
+internal fun verifiedBrowserLaunch(
+    config: ApplicationConfig,
+    raw: String,
+): Pair<Long, String> {
+    val limits = initDataValidationConfig(config)
+    validateInitData(raw, limits)
+    val validator =
+        TelegramInitDataValidator(
+            { findTelegramBotToken(config) },
+            { Instant.now().epochSecond },
+            minOf(300L, limits.maxAgeSeconds),
+            minOf(30L, limits.maxFutureSkewSeconds),
+        )
+    val actor =
+        try {
+            validator.validate(raw).user.id
+        } catch (_: TelegramInitDataError) {
+            throw InitDataInvalidException()
+        }
+    return actor to buildDataCheckString(parseInitData(raw))
 }
 
 private fun findTelegramBotToken(config: ApplicationConfig): String? {

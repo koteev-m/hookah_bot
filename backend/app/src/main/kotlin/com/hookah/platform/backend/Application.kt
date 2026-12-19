@@ -211,6 +211,11 @@ import com.hookah.platform.backend.telegram.db.VenueStatsRepository
 import com.hookah.platform.backend.venue.links.VenuePublicLinkConfig
 import com.hookah.platform.backend.venue.links.venuePublicEntryRoutes
 import com.hookah.platform.backend.venue.links.venuePublicLinkApiRoutes
+import com.hookah.platform.backend.web.BrowserAccess
+import com.hookah.platform.backend.web.BrowserConfig
+import com.hookah.platform.backend.web.BrowserStore
+import com.hookah.platform.backend.web.browserRoutes
+import com.hookah.platform.backend.web.browserWork
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.java.Java
@@ -369,6 +374,7 @@ private val staffDashboardPath = Regex("/api/venue/[1-9][0-9]*/dashboard")
 private class TelegramTrafficPolicySessionGuardConfig {
     lateinit var users: UserRepository
     lateinit var workSessions: StaffWorkSessions
+    var browserStore: BrowserStore? = null
     lateinit var trafficPolicy: TelegramTrafficPolicy
     lateinit var maintenancePolicy: StagingMaintenancePolicy
 }
@@ -403,16 +409,31 @@ private val TelegramTrafficPolicySessionGuard =
                         throw ForbiddenException()
                     }
                 }
+                "personal" -> {
+                    val store = pluginConfig.browserStore ?: throw UnauthorizedException()
+                    val personalRead = Regex("/api/venue/[1-9][0-9]*/(stats|staff/shifts/me)")
+                    if (!discovery && !(call.request.httpMethod == HttpMethod.Get && personalRead.matches(path))) {
+                        throw ForbiddenException()
+                    }
+                    store.checkPersonal(
+                        store.config.device(call),
+                        payload.getClaim("sid").asString() ?: throw UnauthorizedException(),
+                        actorId.value,
+                    )
+                }
                 "staff" -> {
                     if (!path.startsWith("/api/venue/")) throw ForbiddenException()
                     val monitorRead =
                         call.request.httpMethod == HttpMethod.Get && (discovery || staffDashboardPath.matches(path))
-                    pluginConfig.workSessions.authorize(
-                        payload.getClaim("sid").asString() ?: throw UnauthorizedException(),
-                        actorId.value,
-                        monitorRead,
-                        foreground = monitorRead && call.request.headers["X-Staff-Foreground"] == "1",
-                    )
+                    val bound =
+                        pluginConfig.workSessions.authorize(
+                            payload.getClaim("sid").asString() ?: throw UnauthorizedException(),
+                            actorId.value,
+                            monitorRead,
+                            device = pluginConfig.browserStore?.config?.device(call),
+                            foreground = monitorRead && call.request.headers["X-Staff-Foreground"] == "1",
+                        )
+                    if (bound) call.attributes.put(browserWork, true)
                 }
                 else -> throw UnauthorizedException()
             }
@@ -584,6 +605,10 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
     val dataSource = DatabaseFactory.init(dbConfig)
     val tokenClock = overrides.staffSessionClock ?: Clock.systemUTC()
     val workSessions = StaffWorkSessions(dataSource, sessionTokenService, tokenClock)
+    val browserStore =
+        BrowserConfig.from(appConfig)?.takeUnless { stagingMaintenancePolicy.active }?.let {
+            BrowserStore(dataSource, it, tokenClock)
+        }
     val telegramRecipientLocks = TelegramRecipientLockRegistry()
     val venueRepository = VenueRepository(dataSource, telegramRecipientLocks)
     val venueBookingHoursRepository = VenueBookingHoursRepository(dataSource)
@@ -1537,7 +1562,16 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             maintenancePolicy = stagingMaintenancePolicy,
         )
 
+        browserStore?.let { store ->
+            browserRoutes(
+                BrowserAccess(
+                    store, sessionTokenService, workSessions, appConfig, telegramTrafficPolicy, staffInviteRepository,
+                    venueStaffRepository, venueOwnerAccountRepository, auditLogRepository,
+                ),
+            )
+        }
         miniAppAuthRoutes(
+            browser = browserStore?.config,
             botUsername = telegramConfig.botUsername,
             appConfig = appConfig,
             sessionTokenService = sessionTokenService,
@@ -1572,6 +1606,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             install(TelegramTrafficPolicySessionGuard) {
                 users = userRepository
                 this.workSessions = workSessions
+                this.browserStore = browserStore
                 trafficPolicy = telegramTrafficPolicy
                 maintenancePolicy = stagingMaintenancePolicy
             }

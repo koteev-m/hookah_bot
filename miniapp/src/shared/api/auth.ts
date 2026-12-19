@@ -1,3 +1,4 @@
+import { device, isBrowserEntry, reportWebDenial, resumeDevice, WebFailure } from './webDevice'
 import { resolveRequestId } from './errorMapping'
 import {
   ApiErrorCodes,
@@ -121,6 +122,7 @@ function persistSession(session: SessionToken) {
 }
 
 export function getStoredSession(): SessionToken | null {
+  if (isBrowserEntry()) return null
   if (inMemorySession && isInMemorySessionForCurrentUser() && isSessionValid(inMemorySession)) {
     return inMemorySession
   }
@@ -142,6 +144,7 @@ export function clearSession(expectedToken?: string, scope: AuthScope = 'general
     invalidateStaffAccess(expectedToken)
     return
   }
+  if (isBrowserEntry()) return
   const actor = getCurrentTelegramUserId()
   if (expectedToken !== undefined) {
     if (getStoredSession()?.token !== expectedToken) return
@@ -328,6 +331,20 @@ async function getGeneralAccessToken(force = false): Promise<ApiResult<AccessTok
 
 export async function getAccessToken(scope: AuthScope = 'general'): Promise<ApiResult<AccessToken>> {
   if (!staffSurfaceAccountIsCurrent()) return { ok: false, error: { status: 0, code: ApiErrorCodes.REQUEST_ABORTED } }
+  if (isBrowserEntry()) {
+    const session = device()
+    if (scope !== 'venue' || !session) return { ok: false, error: { status: 401 } }
+    const work = await getStaffAccessToken()
+    if (work) return work
+    try {
+      const current = session.tokenExpiresAt <= nowEpochSeconds() + sessionSafetySkewSeconds ? await resumeDevice() : session
+      return { ok: true, data: { token: current.token } }
+    } catch (error) {
+      const status = error instanceof WebFailure ? error.status : 0
+      reportWebDenial(status)
+      return { ok: false, error: { status } }
+    }
+  }
   if (scope === 'general') return getGeneralAccessToken()
   const work = await getStaffAccessToken()
   if (work?.ok) return work

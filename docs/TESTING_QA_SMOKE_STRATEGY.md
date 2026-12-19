@@ -6585,6 +6585,27 @@ Before accepting an independently authorized release, smoke the selected test ve
 Telegram on mobile as Owner and Manager, and verify the guest result and unchanged printed QR.
 HT70 prelaunch root activation has its own [operations checklist](VENUE_PUBLIC_LINK_ORIGIN_CHECKLIST.md).
 
+### HT-WEB-001 · Проверки браузерной авторизации персонала
+
+При изменении [контракта браузерного входа](WEB_STAFF_AUTH.md) сверить DTO, права и ошибки,
+TelegramAuthRouteTest, SessionAuthTest, StaffWorkSessionPostgresTest и связанные фикстуры приглашений.
+В обязательном PostgreSQL-прогоне использовать BrowserAccessPostgresTest, BrowserPasskeyPostgresTest
+и PasskeysTest. Проверить одноразовые подтверждения, UV и привязку к origin, отказ при чужом устройстве,
+повторный наём, отзыв уже выпущенных JWT, сохранение личного кабинета и границ Venue/Platform.
+Проверить доступ к статистике владельца и собственному графику вне смены. Проверить одновременное
+открытие и ограничение смены, выход после серверного отзыва, запрет повторного использования запуска Telegram.
+
+StaffWorkSessionMigrationTest должен провести сохранённые данные через идентификацию и затем PostgreSQL
+V159 → V160 и H2 V160 → V161. Сверить исторические контрольные суммы, роли, связи, продажи,
+заявки переноса и прежние рабочие сессии. Обновлять только хвост проверенных описями миграций.
+Для клиентской интеграции проверить один HTTPS origin, cookie и реальный Ktor/PostgreSQL.
+В `web-access.spec.ts` проверить отсутствие заведений после увольнения, принятие нового
+приглашения в прежнем профиле, возврат из фона при задержке прав и конкуренцию вкладок.
+На реальном сервере подтвердить сохранение других ролей и отказ старому JWT и refresh
+после повторного найма. После потери сети проверить автоматический возврат без открытия смены.
+Синтетический аутентификатор и виртуальный CTAP2 не закрывают приёмку на физических ключах,
+телефоне, в WebView, при межустройственном QR и реальном восстановлении после потери устройства.
+
 ### HT-STAFF-SESSION-001 — long-running Venue authorization
 
 Check `StaffWorkSessionPostgresTest`, `TelegramAuthRouteTest`, `SessionAuthTest` and the

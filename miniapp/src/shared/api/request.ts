@@ -1,3 +1,4 @@
+import { device, isBrowserEntry, reportWebDenial, webHeaders } from './webDevice'
 import { isAbortError, REQUEST_ABORTED_CODE } from './abort'
 import { isAuthenticatedApi, resolveRequestId } from './errorMapping'
 import {
@@ -8,7 +9,7 @@ import {
   type ApiResult
 } from './types'
 import { type AuthScope, type clearSession, type getAccessToken } from './auth'
-import { captureStaffSurface, isStaffForeground, staffWritesAllowed, type AccessToken } from './staffSession'
+import { captureStaffSurface, isStaffForeground, matchesStaffToken, staffWritesAllowed, type AccessToken } from './staffSession'
 
 export type RequestDependencies = {
   isDebug: boolean
@@ -34,6 +35,7 @@ function withCredential(init: RequestInit | undefined, credential: AccessToken):
   headers.set('Authorization', `Bearer ${credential.token}`)
   headers.delete('X-Staff-Foreground')
   if (credential.staffSessionId && isStaffForeground()) headers.set('X-Staff-Foreground', '1')
+  if (isBrowserEntry()) return { ...init, headers: webHeaders(headers), credentials: 'same-origin', cache: 'no-store' }
   return { ...init, headers }
 }
 
@@ -58,6 +60,7 @@ async function fetchWithSession(
   if (credential?.staffSessionId && !['GET', 'HEAD'].includes(method) && !staffWritesAllowed()) {
     return { ok: false, error: { status: 0, code: ApiErrorCodes.NETWORK_ERROR, message: 'Восстанавливаем связь. Проверьте актуальные данные перед повтором.' } }
   }
+  if (isBrowserEntry() && backendUrl !== location.origin) return aborted()
   const send = () => fetch(`${backendUrl}${path}`, { ...init, redirect: 'error' })
   let response = await send()
   if (!current()) { await response.body?.cancel(); return aborted() }
@@ -75,6 +78,11 @@ async function fetchWithSession(
     init = withCredential(init, credential)
     response = await send()
     if (!current()) { await response.body?.cancel(); return aborted() }
+  }
+  if (isBrowserEntry() && credential && [401, 403].includes(response.status)) {
+    const latest = credential.staffSessionId ? matchesStaffToken(credential.token) : device()?.token === credential.token
+    if (current() && latest) reportWebDenial(response.status)
+    else { await response.body?.cancel(); return aborted() }
   }
   return { ok: true, data: { response, token: credential?.token, scope, current } }
 }
