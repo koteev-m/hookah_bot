@@ -1,3 +1,4 @@
+import { captureDevice, isBrowserEntry } from './api/webDevice'
 import { boundSessionActor } from './api/sessionBinding'
 import { validateTableToken } from './validation/tableToken'
 
@@ -199,6 +200,7 @@ export function parseTelegramUserIdFromInitData(initData: string | null): number
 // A launch can change before the WebView updates initDataUnsafe.user.
 // This only guards stale UI work. Access is decided by the server.
 export function captureTelegramAccount() {
+  if (isBrowserEntry()) return captureDevice()
   const { telegramUserId, initData, webApp } = getTelegramContext()
   const launchId = parseTelegramUserIdFromInitData(initData)
   const hashOnly = !!initData && !webApp?.initData && launchId !== null
@@ -212,6 +214,11 @@ export function captureTelegramAccount() {
 }
 
 export function getTelegramContext(): TelegramContext {
+  if (isBrowserEntry()) return {
+    isTelegram: false, hasTelegramLaunchData: false, webApp: null, initData: null, telegramUserId: null,
+    tableToken: null, tableSessionId: null, tableTokenStatus: 'missing', tableTokenAutoResolve: false,
+    tableTokenFromUrl: false, unboundBotTableButton: false, startParam: null
+  }
   const webApp = getWebApp()
   const params = getSearchParams()
   const initDataFromWebApp = webApp?.initData ? webApp.initData : null

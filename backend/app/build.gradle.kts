@@ -49,6 +49,9 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.zxing.javase)
     implementation(libs.openpdf)
+    implementation("com.eatthepath:java-otp:0.4.0")
+    implementation("commons-codec:commons-codec:1.18.0")
+    implementation("com.yubico:webauthn-server-core:2.10.1")
     implementation(libs.micrometer.registry.prometheus)
 
     testImplementation(libs.kotlin.test)

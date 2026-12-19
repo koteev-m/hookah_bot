@@ -1,8 +1,12 @@
+import './style.css'
 import './web.css'
+import { enableBrowserEntry } from './shared/api/webDevice'
+import { mountWebAccess } from './screens/webAccess'
 import { bindAppTheme } from './shared/ui/appTheme'
 import { append, el } from './shared/ui/dom'
 import { getBackendBaseUrl } from './shared/api/backend'
 
+enableBrowserEntry()
 bindAppTheme(document.documentElement, null)
 getBackendBaseUrl() // Same secure-origin requirement as the Mini App.
 
@@ -17,16 +21,23 @@ const destinations = {
   venue: {
     title: 'Персоналу',
     summary: 'Зал, брони и заказы',
-    heading: 'Кабинет заведения',
-    message: 'Вход через браузер пока недоступен. Продолжайте работу в Mini App под своей учётной записью.'
+    heading: 'Кабинет заведения'
   }
 }
 
-// This is a public destination, never an identity or a role. The browser identity
-// flow will take over here before mounting the existing authenticated screens.
+let access: ReturnType<typeof mountWebAccess> | undefined
 function render() {
   const hash = location.hash
-  const screen = hash === '#/guest' ? destinations.guest : hash === '#/venue' ? destinations.venue : null
+  if (access?.working()) return
+  access?.dispose()
+  access = undefined
+  if (hash === '#/venue' || new URLSearchParams(location.search).get('work') === '1') {
+    history.replaceState(null, '', location.pathname + '#/venue')
+    access = mountWebAccess(root)
+    return
+  }
+  root.className = 'browser-entry'
+  const screen = hash === '#/guest' ? destinations.guest : null
   const brand = el('div', { className: 'web-brand', text: 'Hookah Tootah' })
   const heading = el('h1', { text: screen?.heading ?? 'Как вы хотите продолжить?' })
   heading.tabIndex = -1
@@ -50,8 +61,18 @@ function render() {
   heading.focus()
 }
 
-window.addEventListener('hashchange', render)
+// A traversal across a sanitized query string can fire only popstate. Avoid handling
+// the subsequent hashchange twice (and duplicating cookie discovery).
+let handled = location.href
+function navigate() {
+  if (handled === location.href) return
+  render()
+  handled = location.href
+}
+window.addEventListener('popstate', navigate)
+window.addEventListener('hashchange', navigate)
 window.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !event.defaultPrevented && location.hash !== '#/') location.hash = '#/'
+  if (!access?.working() && event.key === 'Escape' && !event.defaultPrevented && location.hash !== '#/') location.hash = '#/'
 })
 render()
+handled = location.href

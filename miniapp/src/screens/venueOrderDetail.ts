@@ -3,6 +3,7 @@ import { staffBatches } from '../shared/utils/venueTabLabels'
 import { changeBatch, confirmReward, renderBatchActions, REJECT_REASONS, type BatchAction, type BatchActions } from './venueBatchActions'
 import { hallOrderContextKeys } from './venueHallWorkspace'
 import { parsePositiveInt } from '../shared/parse'
+import { browserActor } from '../shared/api/webDevice'
 import { getTelegramContext } from '../shared/telegram'
 import { requestApi } from '../shared/api/request'
 import { venueDate } from '../shared/api/seating'
@@ -766,8 +767,8 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   const correctionDrafts = new Map<number, { reason: string; requestId: string }>()
   const unitDrafts = new Map<number, { reason: string; requestId: string }>()
   const issueRequests = new Map<number, string>()
-  const actorScope = getTelegramContext().telegramUserId
-  const isCurrentOrderContext = () => !disposed && getTelegramContext().telegramUserId === actorScope
+  const actorScope = (browserActor() ?? getTelegramContext().telegramUserId)
+  const isCurrentOrderContext = () => !disposed && (browserActor() ?? getTelegramContext().telegramUserId) === actorScope
   const unitDraftKey = actorScope && canEditBill
     ? `hookah:loyalty-unit:${new URL(backendUrl || window.location.origin, window.location.origin).origin}:${actorScope}:${venueId}:${orderId}`
     : null
@@ -1018,7 +1019,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     isLoading = true
     updateRefreshState()
     const result = await venueGetOrderDetail(backendUrl, { venueId, orderId }, deps, controller.signal)
-    if (disposed || loadSeq !== seq || getTelegramContext().telegramUserId !== actorScope) return false
+    if (disposed || loadSeq !== seq || (browserActor() ?? getTelegramContext().telegramUserId) !== actorScope) return false
     loadAbort = null
     isLoading = false
     updateRefreshState()
