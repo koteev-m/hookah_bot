@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import copy
 import hashlib
@@ -445,6 +446,113 @@ class ProductionProfileTest(unittest.TestCase):
         for table in ("order_tab_settlement_locks", "split_bill_tab_requests"):
             self.assertIn(table, (p.PROFILE / transition.pristine_sql).read_text())
             self.assertNotIn(table, p.recovery_admission_sql(156))
+
+    def test_browser_image_needs_exact_config_and_auth_class(self):
+        raw = (p.ROOT / "backend/app/src/main/resources/application.conf").read_bytes()
+        for config, implementation, expected in ((raw, True, True), (raw, False, False),
+                                                  (raw + b"\n", True, False), (None, True, False)):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as jar:
+                if config is not None:
+                    jar.writestr("application.conf", config)
+                if implementation:
+                    jar.writestr("com/hookah/platform/backend/web/BrowserConfig.class", b"fixture")
+            with zipfile.ZipFile(data) as jar:
+                self.assertEqual(p.browser_image(jar), expected)
+
+    def test_browser_settings_are_backend_only_canonical_independent_and_pinned(self):
+        key = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+        same = base64.urlsafe_b64encode(bytes.fromhex(self.values["DB_PASSWORD"])).decode().rstrip("=")
+        origin = p.PRODUCTION_WEB_ORIGIN
+        for pair in ({"WEB_AUTH_ORIGIN": origin}, {"WEB_AUTH_SECRET": key},
+                     *({"WEB_AUTH_ORIGIN": origin, "WEB_AUTH_SECRET": bad}
+                       for bad in (key+"=", key[:-1]+"9", "0"*64, "A"*43, same)),
+                     *({"WEB_AUTH_ORIGIN": bad, "WEB_AUTH_SECRET": key}
+                       for bad in (origin+"/", origin+":443", "https://staging.hookahtootah.club", "http://hookahtootah.club"))):
+            self.write_values(**pair)
+            with self.assertRaises(p.Refused):
+                p.runtime(self.path)
+        self.write_values(WEB_AUTH_ORIGIN=origin, WEB_AUTH_SECRET=key)
+        doc = json.loads(p.render(p.runtime(self.path), self.release))
+        self.assertEqual(doc["services"]["backend"]["environment"]["WEB_AUTH_SECRET"], key)
+        self.assertNotIn(key, json.dumps(doc["services"]["postgres"]))
+        env = doc["services"]["backend"]["environment"]
+        pairs = [k + "=" + env[k] for k in sorted(p.WEB_KEYS)]
+        p.verify_web_environment(pairs, env)
+        for drift in (pairs + pairs[:1], pairs[1:], [pairs[0], "WEB_AUTH_SECRET=other"]):
+            with self.assertRaisesRegex(p.Refused, "WEB_AUTH_ENV_CHANGED"):
+                p.verify_web_environment(drift, env)
+        with self.assertRaisesRegex(p.Refused, "require V160"):
+            p.plan_schema(doc)
+
+    def test_browser_exact_prefix_resume_physical_contracts_and_recovery(self):
+        source = json.loads(p.render(self.values, self.release))
+        target_release = dict(self.release, revision="4"*40,
+                              image="ghcr.io/koteev-m/hookah_bot/backend@sha256:" + "4"*64)
+        key = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+        settings = dict(self.values, WEB_AUTH_ORIGIN=p.PRODUCTION_WEB_ORIGIN, WEB_AUTH_SECRET=key)
+        target = json.loads(p.render(settings, target_release))
+        for doc, schema, predecessor in ((source, 158, p.CUMULATIVE_TARGET), (target, 160, p.release_identity(source))):
+            doc.update({"x-hookah-schema": schema, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[schema],
+                        "x-hookah-transition": {"from": predecessor, "to": p.release_identity(doc)}})
+        self.path.write_text(json.dumps(source))
+        new = self.folder / "target"
+        new.write_text(json.dumps(target))
+        p.confirm_transition(self.path, new.read_bytes(), offline=True)
+        with self.assertRaises(p.Refused):
+            p.confirm_transition(self.path, new.read_bytes())
+        for pair in ((158, 159), (159, 160), (155, 160), (160, 158)):
+            with self.assertRaises(p.Refused):
+                p.strict_transition(*pair)
+        rows = p.source_manifest(restore_schema=160)
+        self.assertEqual(rows[:-1], p.source_manifest(restore_schema=159))
+        self.assertEqual(p.schema_contracts(160), p.schema_contracts(157) +
+                         ("browser-access-schema.sql", "user-identity-schema.sql"))
+        history = [dict(row, success=True) for row in p.history_for(rows)]
+        for n in (158, 159, 160):
+            with self.subTest(prefix=n), patch.object(p, "cluster_identity", return_value={"container": "pg"}), \
+                    patch.object(p, "pg_query") as query:
+                proof = [json.dumps(history[:n])] + ["t"] * (len(p.schema_contracts(n)) + int(n > 158))
+                query.side_effect = proof
+                p.database_identity(new, self.path, before_start=True)
+                self.assertEqual(query.call_count, len(proof))
+                if n > 158:
+                    self.assertEqual(query.call_args.args[-1].startswith("\\set browser_partial_159"), n == 159)
+                query.side_effect = proof[:-1] + ["f"]
+                with self.assertRaises(p.Refused):
+                    p.database_identity(new, self.path, before_start=True)
+                corrupt = history[:n-1] + [dict(history[n-1], checksum=0)]
+                query.side_effect = [json.dumps(corrupt)]
+                with self.assertRaisesRegex(p.Refused, "Flyway"):
+                    p.database_identity(new, self.path, before_start=True)
+                query.side_effect = proof
+                if n == 160:
+                    # traffic.state(old, new) after an emergency close observes a populated target.
+                    query.reset_mock()
+                    query.side_effect = proof[:-1]
+                    p.database_identity(new, self.path)
+                    self.assertEqual(query.call_count, len(proof)-1)
+                    query.side_effect = proof
+                if n != 160:
+                    with self.assertRaisesRegex(p.Refused, "Flyway"):
+                        p.database_identity(new)
+                else:
+                    query.reset_mock()
+                    p.database_identity(new)
+                    self.assertEqual(query.call_count, len(proof)-1)  # live accounts are legitimate
+        for table in ("staff_work_sessions", "browser_sessions", "browser_challenges", "browser_recovery_codes"):
+            self.assertIn("NOT EXISTS (SELECT FROM " + table + ")", p.recovery_admission_sql(160))
+        for table in ("browser_accounts", "browser_passkeys"):
+            self.assertNotIn(table, p.recovery_admission_sql(160))
+        later = copy.deepcopy(target)
+        env = later["services"]["backend"]["environment"]
+        env["APP_VERSION"] = "5"*40
+        later["services"]["backend"]["image"] = target_release["image"].replace("4"*64, "5"*64)
+        later["x-hookah-transition"] = {"from": p.release_identity(target), "to": p.release_identity(later)}
+        p.confirm_transition(new, json.dumps(later))
+        env["WEB_AUTH_SECRET"] = base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("=")
+        with self.assertRaisesRegex(p.Refused, "only the backend"):
+            p.confirm_transition(new, json.dumps(later))
 
     def test_cumulative_staff_sessions_exact_pair_interrupted_history_and_restore(self):
         source = json.loads(p.render(self.values, self.release))

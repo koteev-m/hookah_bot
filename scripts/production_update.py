@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import production_profile as profile
 import production_traffic as traffic
-from simple_staging import Refused, atomic, private_json, require
+from simple_staging import STAGING_WEB_ORIGIN, Refused, atomic, private_json, require
 
 ROOT = profile.ROOT
 MAC_ROOT = Path("/Users/maksimmartynov/IdeaProjects/hookah_bot_ANT")
@@ -109,7 +109,15 @@ PRODUCTION_CONTROLLER_PATHS = {
 }
 
 
-# Only V151 to V155 changes the Vite input.
+BROWSER_INPUTS = {
+    "backend/app/src/main/resources/application.conf", "miniapp/package.json", "miniapp/package-lock.json",
+    "miniapp/vite.config.ts", "miniapp/web.html",
+}
+BROWSER_CONTROLLER_PATHS = {
+    "deploy/production/media_backup.py", "scripts/simple_staging.py", "scripts/test_simple_staging.py",
+    "scripts/test_production_media_backup.py", "scripts/test-production-media-restore.py",
+}
+
 COMPOSE_CI_POSTGRES_PATHS = {
     "scripts/install-compose-ci-postgres.py",
     "scripts/test_install_compose_ci_postgres.py",
@@ -128,7 +136,11 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
     migration_dir = "backend/app/src/main/resources/db/migration/"
     tooling = []
     permitted_tooling = RELEASE_TOOLING_PATHS
-    if migrating and strict_pair == profile.OPERATIONAL_ORDERS_TRANSITION:
+    browser = migrating and strict_pair == profile.BROWSER_ACCESS_TRANSITION
+    if browser:
+        require(operator_sha, "browser release requires a reviewed operator checkout")
+        permitted_tooling = permitted_tooling | BROWSER_INPUTS
+    elif migrating and strict_pair == profile.OPERATIONAL_ORDERS_TRANSITION:
         permitted_tooling = permitted_tooling | V155_RELEASE_PATHS
     elif migrating and strict_pair in SPLIT_RELEASES:
         permitted_tooling = permitted_tooling | COMPOSE_CI_POSTGRES_PATHS
@@ -144,6 +156,9 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
             continue
         raise Refused("strict procedure required: changes outside ordinary application scope")
     controller_paths = PRODUCTION_CONTROLLER_PATHS
+    if browser:
+        controller_paths = controller_paths | BROWSER_CONTROLLER_PATHS
+        tooling = sorted(set(tooling) | BROWSER_INPUTS)
     if strict_pair in SPLIT_RELEASES:
         # V155 images preceding #345 also pick up its media registry. Only the
         # separately enrolled, restore-qualified operator supplies the reviewed schema extensions.
@@ -308,7 +323,7 @@ def ask(kind, **fields):
     return response
 
 
-def staging(release, *, venue_branding=False):
+def staging(release, *, venue_branding=False, browser=False):
     record = private_json(Path("/opt/hookah-bot/result.json"))
     require(record["status"] == "SUCCESS" and all(record["target"].get(k) == v for k, v in release.items()),
             "approved candidate differs from successful Hookah staging")
@@ -318,8 +333,19 @@ def staging(release, *, venue_branding=False):
             "running staging image differs")
     version = json.loads(output("curl", "-fsS", "--max-time", "8", "--noproxy", "*", "http://127.0.0.1:8080/version"))
     require(version["env"] == "staging" and version["version"] == release["revision"], "staging version mismatch")
-    if venue_branding:
+    if browser or venue_branding:
         env = json.loads(output("docker", "inspect", "--format", "{{json .Config.Env}}", ids[0]))
+    if browser:
+        # Both containers are local to the VPS. Never forward the inspected environment to the Mac.
+        observed = dict(row.split("=", 1) for row in env)
+        profile.verify_web_environment(env, observed)
+        profile.check_web_auth(observed, STAGING_WEB_ORIGIN)
+        production = profile.runtime(OPERATOR / "runtime.env")
+        require(observed.get("CORS_ALLOWED_HOSTS") == STAGING_WEB_ORIGIN
+                and profile.WEB_KEYS <= observed.keys() and profile.WEB_KEYS <= production.keys()
+                and observed["WEB_AUTH_SECRET"] != production["WEB_AUTH_SECRET"],
+                "browser release needs independent HT70 and production credentials")
+    if venue_branding:
         expected = {profile.BRANDING_FLAG: "true", "VENUE_INFO_MEDIA_R2_ENABLED": "true",
                     "STAFF_PHOTOS_R2_BUCKET": "hookah-tootah-media-staging-eu"}
         require(all([line for line in env if line.startswith(key + "=")] == [key + "=" + value]
@@ -420,7 +446,9 @@ class Update:
         self.record["phase"] = phase
 
     def verify_staging(self):
-        if self.enable_venue_branding:
+        if self.target_schema == profile.BROWSER_ACCESS_SCHEMA:
+            staging(self.release, browser=True)
+        elif self.enable_venue_branding:
             staging(self.release, venue_branding=True)
         else:
             staging(self.release)
@@ -456,6 +484,11 @@ class Update:
         profile.verify_plan_pin(self.new)
         doc = json.loads(self.new.read_bytes())
         profile.confirm_transition(self.old, self.new.read_bytes(), offline=self.offline)
+        if self.target_schema == profile.BROWSER_ACCESS_SCHEMA or doc.get("x-hookah-schema") == profile.BROWSER_ACCESS_SCHEMA:
+            values = profile.runtime(OPERATOR / "runtime.env")
+            require(self.target_schema == profile.plan_schema(doc) == profile.BROWSER_ACCESS_SCHEMA
+                    and all(values.get(k) == doc["services"]["backend"]["environment"][k] for k in profile.WEB_KEYS),
+                    "browser settings differ from the admitted plan")
         require(doc["x-hookah-transition"].get(profile.BRANDING_APPROVAL, False) is self.enable_venue_branding,
                 "admitted branding approval differs from this operation")
         require((self.offline or profile.plan_schema(json.loads(self.old.read_bytes())) == profile.plan_schema(doc))
@@ -525,7 +558,7 @@ class Update:
                 if profile.GATE.exists():
                     check_open(self.old)
                 if not fresh:
-                    staging(self.release)
+                    self.verify_staging()
                     self.verify_backup()
                     require(settings()["ADMITTED_PLAN"] == self.old, "old backup binding changed")
                     self.phase("closing")
@@ -554,7 +587,7 @@ class Update:
                 which = traffic.state(self.old, self.new)
                 if which.startswith("OLD "):
                     if resuming_stage:
-                        staging(self.release)
+                        self.verify_staging()
                     native("stage", self.new, self.old)
                 elif which == "NEW stopped":
                     native("resume", self.new, self.old)
@@ -627,7 +660,7 @@ class ParticipationCutover(Update):
     def quiet(self, *, migrating=False):
         self.closed()
         recipient = self.config["AGE_RECIPIENT_FILE"].read_text().strip()
-        cid = (profile.verified_database(self.new, recipient, transition_from=self.old) if migrating
+        cid = (profile.verified_database(self.new, recipient, transition_from=self.old, before_start=True) if migrating
                else profile.verified_database(self.old, recipient))
         network = json.loads(output("docker", "network", "inspect", profile.PRODUCTION_PROJECT + "_database"))[0]
         require(set(network["Containers"]) == {cid}, "another database network attachment is active")
@@ -1117,12 +1150,12 @@ def mac(args, release):
     if operator_sha:
         require(output("git", "--no-optional-locks", "rev-parse", "HEAD") == operator_sha,
                 "run from the exact approved operator checkout")
-        if cumulative or strict == "155:158":
+        if cumulative or strict in ("155:158", "158:160"):
             subprocess.run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", args.approved_sha, operator_sha],
                            check=True)
         require(not output("git", "--no-optional-locks", "status", "--porcelain", "--",
                            "scripts", "deploy", "backend/app/src/main/resources/db/migration/postgresql",
-                           *sorted(RELEASE_TOOLING_PATHS | V155_RELEASE_PATHS),
+                           *sorted(RELEASE_TOOLING_PATHS | V155_RELEASE_PATHS | (BROWSER_INPUTS if strict == "158:160" else set())),
                            ":(exclude)scripts/dev"), "operator tools differ from their approved Git revision")
     elif maintenance:
         require(args.compatible_from == profile.PARTICIPATION_SOURCE["revision"] and

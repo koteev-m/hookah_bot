@@ -17,7 +17,7 @@ from typing import Optional
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 import production_host as host
-from production_profile import (BILLING_CORRECTIONS_SCHEMA, MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA,
+from production_profile import (BROWSER_ACCESS_SCHEMA, BILLING_CORRECTIONS_SCHEMA, MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA,
                                 OPERATIONAL_ORDERS_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS, SPLIT_BILLS_SCHEMA,
                                 STAFF_SESSIONS_SCHEMA, USER_IDENTITY_SCHEMA, VENUE_BRANDING_SCHEMA, Refused, check_media, require,
                                 schema_contracts, verified_database)
@@ -45,6 +45,7 @@ MEDIA_INVENTORIES = {
     SPLIT_BILLS_SCHEMA: MediaInventory(None, ()),
     STAFF_SESSIONS_SCHEMA: MediaInventory(None, ()),
     USER_IDENTITY_SCHEMA: MediaInventory(None, ()),
+    BROWSER_ACCESS_SCHEMA: MediaInventory(None, ()),
 }
 
 
@@ -70,7 +71,7 @@ def recovery_tools(root):
         "history.sql", "recovery-admission.sql")]
     from production_profile import STRICT_TRANSITIONS
     contracts = {contract.sql for contract in MEDIA_INVENTORIES.values() if contract.sql}
-    contracts.update("deploy/production/" + name for name in schema_contracts(max(RESTORABLE_SCHEMAS)))
+    contracts.update("deploy/production/" + name for schema in RESTORABLE_SCHEMAS for name in schema_contracts(schema))
     contracts.update("deploy/production/" + name for transition in STRICT_TRANSITIONS.values()
                      for name in (transition.inventory_sql, transition.pristine_sql))
     files.extend(sorted(contracts))

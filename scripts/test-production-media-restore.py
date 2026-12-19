@@ -662,6 +662,55 @@ def rehearse_billing_corrections(root, image):
     print("PASS V150→V151 preserved history, catalog proof, unchanged media and encrypted restore of populated ledger")
 
 
+def browser_points(root, cid, recipient, image):
+    # Continue on the populated V158 fixture. The cold snapshot is already retained by the caller.
+    contract = strict_transition(158, 160)
+    inventory = (PROFILE / contract.inventory_sql).read_text()
+    pristine = (PROFILE / contract.pristine_sql).read_text()
+    before = sql(cid, inventory)
+    migrate_source(root, cid, 159)
+    require(sql(cid, inventory) == before and sql(cid, "\\set browser_partial_159 1\n" + pristine) == "t"
+            and sql(cid, (PROFILE / "user-identity-schema.sql").read_text()) == "t"
+            and sql(cid, (PROFILE / "staff-sessions-schema.sql").read_text()) == "t",
+            "unexpected intermediate identity or work session state")
+    migrate_source(root, cid, 160)
+    physical = (PROFILE / "browser-access-schema.sql").read_text()
+    require(sql(cid, inventory) == before and sql(cid, pristine) == "t" and sql(cid, physical) == "t",
+            "browser migration changed V158 data or granted access")
+    closed, populated = root / "closed160", root / "populated160"
+    closed_pin = capture(closed, cid, recipient, image, include_bytes=True, schema=160)
+    # Opaque synthetic payloads exercise preservation, not credential validation.
+    sql(cid, """
+        INSERT INTO users(telegram_user_id) VALUES(4503599627370497);
+        INSERT INTO browser_accounts VALUES(17001,'web1','fixture','hash','sealed',42),
+            (4503599627370497,'web2',NULL,NULL,NULL,NULL);
+        INSERT INTO browser_passkeys VALUES('passkey',4503599627370497,'public',7,false,1);
+        INSERT INTO browser_recovery_codes VALUES ('fixture',17001);
+        INSERT INTO browser_sessions VALUES ('device',17001,'token-hash',true,1,2,3,2,'verification');
+        INSERT INTO browser_challenges VALUES ('challenge',3,'{}');
+        UPDATE staff_work_sessions SET browser_device_id='device',browser_logged_out=true WHERE session_id='session';
+    """)
+    require(sql(cid, pristine) == "f", "populated browser state admitted as pristine")
+    assertions = root / "browser-restored.sql"
+    assertions.write_text((root / "staff-restored.sql").read_text() + """
+        DO $$ BEGIN
+          IF NOT EXISTS (SELECT FROM users WHERE telegram_user_id=17001 AND telegram_subject=17001)
+            OR NOT EXISTS (SELECT FROM users WHERE telegram_user_id=4503599627370497 AND telegram_subject IS NULL)
+            OR NOT EXISTS (SELECT FROM browser_accounts WHERE user_id=17001 AND login_name='fixture'
+                AND password_hash='hash' AND totp_cipher='sealed' AND last_step=42)
+            OR NOT EXISTS (SELECT FROM browser_passkeys WHERE user_id=4503599627370497
+                AND public_key_cose='public' AND signature_count=7)
+            OR NOT EXISTS (SELECT FROM staff_work_sessions WHERE browser_device_id='device' AND browser_logged_out)
+            OR NOT EXISTS (SELECT FROM browser_recovery_codes WHERE code_hash='fixture')
+            OR NOT EXISTS (SELECT FROM browser_challenges WHERE challenge_hash='challenge')
+          THEN RAISE EXCEPTION 'restored browser access differs'; END IF;
+        END $$;""")
+    pin = capture(populated, cid, recipient, image, include_bytes=True, schema=160)
+    sql(cid, "DROP INDEX browser_sessions_expiry")
+    require(sql(cid, physical) == "f", "missing browser expiry index accepted")
+    return (closed, closed_pin, "--release-json"), (populated, pin, assertions)
+
+
 def rehearse_staff_sessions(root, image):
     from test_participation_cutover import SEED
 
@@ -728,15 +777,21 @@ def rehearse_staff_sessions(root, image):
             THEN RAISE EXCEPTION 'restored history or rights differ'; END IF;
         END $$;""")
         populated_pin = capture(populated, cid, recipient, image, include_bytes=True, schema=158)
-        sql(cid, "DROP INDEX idx_guest_tab_transfer_source; ALTER TABLE staff_work_sessions DROP CONSTRAINT staff_work_sessions_launch_hash_key")
-        for name in ("tab-transfer-schema.sql", "staff-sessions-schema.sql"):
-            require(sql(cid, (PROFILE / name).read_text()) == "f", f"{name} accepted catalog drift")
+        for name, change in (("tab-transfer-schema.sql", "DROP INDEX idx_guest_tab_transfer_source"),
+                             ("staff-sessions-schema.sql", "ALTER TABLE staff_work_sessions DROP CONSTRAINT staff_work_sessions_launch_hash_key")):
+            # Roll the mutation back in the same session so V158 remains a valid source for V160.
+            proof = (PROFILE / name).read_text()
+            require("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" in proof and "COMMIT;" in proof,
+                    "schema proof transaction changed")
+            negative = proof.replace("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;", f"BEGIN; {change};").replace("COMMIT;", "ROLLBACK;")
+            require(sql(cid, negative) == "f", f"{name} accepted catalog drift")
+        browser = browser_points(root, cid, recipient, image)
     # The source container must be gone before the isolated restore admission.
     for point, pin, extra in ((cold, cold_pin, "--release-json"), (closed, closed_pin, "--release-json"),
-                              (populated, populated_pin, assertions)):
+                              (populated, populated_pin, assertions), *browser):
         subprocess.run(["bash", PROFILE / "restore-test.sh", point, identity, image,
                         extra, "--point-sha256", pin], **options)
-    print("PASS V155→V158 cold, closed and populated encrypted restore with financial and access history")
+    print("PASS V155→V158 and V158→V160 cold, closed and populated encrypted restore with financial and access history")
 
 
 if __name__ == "__main__":
