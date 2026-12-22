@@ -61,8 +61,15 @@ internal class BrowserRequest(
     val initialProof: String = "",
 )
 
+// Login traffic must not spend the budget for ending access.
+private val revocations = setOf("logout", "logout-all", "devices/revoke")
+
 internal fun Route.browserRoutes(auth: BrowserAccess) {
     val limits =
+        MiniAppAbuseProtection(
+            MiniAppAbuseConfig(authPreSource = MiniAppRateLimitPolicy(60, Duration.ofMinutes(1))),
+        )
+    val revokeSources =
         MiniAppAbuseProtection(
             MiniAppAbuseConfig(authPreSource = MiniAppRateLimitPolicy(60, Duration.ofMinutes(1))),
         )
@@ -79,7 +86,12 @@ internal fun Route.browserRoutes(auth: BrowserAccess) {
         post("/api/auth/web/$action") {
             call.response.header(HttpHeaders.CacheControl, "private, no-store")
             auth.store.config.checkSource(call)
-            enforceMiniAppRateLimit(call, limits.tryAuthPreValidation(call.request.local.remoteHost))
+            val source = call.request.local.remoteHost
+            if (action in revocations) {
+                enforceMiniAppRateLimit(call, revokeSources.tryAuthPreValidation(source))
+            } else {
+                enforceMiniAppRateLimit(call, limits.tryAuthPreValidation(source))
+            }
             val request = call.receiveBoundedJson<BrowserRequest>(Json, 65536)
             try {
                 val subject =
@@ -114,6 +126,10 @@ internal class BrowserAccess(
     owners: VenueOwnerAccountRepository,
     audit: AuditLogRepository,
 ) {
+    private val revokeDevices =
+        MiniAppAbuseProtection(
+            MiniAppAbuseConfig(authPreSource = MiniAppRateLimitPolicy(12, Duration.ofMinutes(1))),
+        )
     private val config = store.config
     private val now get() = store.now
     private val setup = BrowserSetup(store, invites, staff, owners, audit, policy)
@@ -227,7 +243,7 @@ internal class BrowserAccess(
                 signedIn(call, result)
             }
             else -> {
-                val result = store.transaction { c -> manage(c, device, action, request) }
+                val result = store.transaction { c -> manage(c, device, action, request, call) }
                 if (action == "logout" || action == "logout-all") call.deviceCookie("", false)
                 call.respond(result)
             }
@@ -319,8 +335,13 @@ internal class BrowserAccess(
         device: BrowserDevice?,
         action: String,
         request: BrowserRequest,
+        call: ApplicationCall,
     ): JsonObject {
         val row = c.personal(device, now, lock = true)
+        if (action in revocations) {
+            // Use the verified, stable device id even when reauthentication rotates its secret.
+            enforceMiniAppRateLimit(call, revokeDevices.tryAuthPreValidation(row.id))
+        }
         val user = row.user
         if (action == "logout") {
             c.write("DELETE FROM browser_sessions WHERE device_id=?", row.id)

@@ -1,5 +1,23 @@
 # Testing / QA Smoke Strategy
 
+## Cross-platform acceptance
+
+For each [required client](PRODUCT_SPEC.md#cross-platform-access), record build,
+environment, OS version, browser or Telegram and WebView versions where available, device,
+authenticator type, test data source and result. Track PASS, FAIL and NOT RUN per scenario.
+Distinguish live staging, isolated HTTPS with real services and controlled responses. Keep
+native browser runs, virtual authenticators, viewport or SDK emulation and physical device
+results separate. A passing engine or viewport check leaves the untested client open.
+
+Check navigation, readable controls with the keyboard open, narrow and landscape layouts,
+touch and pointer input. Cover invitation, password plus TOTP without passkeys, supported
+platform passkeys, recovery, sleep, reconnect, reload, concurrent tabs and device revocation.
+Check that private data disappears on account switch and access loss. Verify off-duty views,
+same-role actions, venue isolation and that work and cash sessions remain independent.
+Compare one order across browser and Mini App through late items, split bills, partial and
+mixed payment, concurrent retries and release. Check server totals and absence of duplicate
+effects. Record OS-specific differences and any outstanding physical checks.
+
 ## Automatic venue time zone
 
 Run `VenueTimezoneTest`, the onboarding, card, booking and staff module HTTP tests, the
@@ -6603,6 +6621,15 @@ V159 → V160 и H2 V160 → V161. Сверить исторические ко�
 приглашения в прежнем профиле, возврат из фона при задержке прав и конкуренцию вкладок.
 На реальном сервере подтвердить сохранение других ролей и отказ старому JWT и refresh
 после повторного найма. После потери сети проверить автоматический возврат без открытия смены.
+При изменении выхода исчерпать квоту входов, проверить отдельные пределы отзыва и роль
+проверенного deviceId при смене cookie. В двух вкладках проверить 429 с задержкой тела,
+потерю ответа после записи, повтор в той же области, перезагрузку, возврат из фона и смену
+аккаунта. Проверить локальную блокировку без ответа на первичный session и при переполненном
+хранилище без BroadcastChannel. Проверить отказ записи в оба хранилища, закрытие приватного
+уведомления во второй вкладке, недоступность автоматического восстановления и явный повторный вход.
+При завершении работы через «Ещё» проверить сохранение личной сессии. При смене аккаунта на общем
+устройстве проверить закрытие обеих сессий. В Telegram отдельно проверить отказ WebAuthn, альтернативу
+с TOTP, подтверждение ключа на сервере, закрытие без регистрации и переход без секретов.
 Синтетический аутентификатор и виртуальный CTAP2 не закрывают приёмку на физических ключах,
 телефоне, в WebView, при межустройственном QR и реальном восстановлении после потери устройства.
 

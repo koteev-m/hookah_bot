@@ -96,6 +96,21 @@ test('browser personal access never opens work on discovery or reload and respec
   expect(api.issues).toEqual([])
 })
 
+test('browser More ends work without offering Telegram enrollment or logging out the device', async ({ page }) => {
+  const api = await staff(page)
+  await button(page, 'Открыть рабочий кабинет').click()
+  await button(page, 'Ещё').click()
+  const group = page.getByRole('group', { name: 'Аккаунт и доступ' })
+  await expect(group).toBeVisible()
+  await expect(button(page, 'Вход в браузере')).toHaveCount(0)
+  const end = group.getByRole('button', { name: 'Завершить рабочую сессию', exact: true })
+  await expect(end).toHaveAccessibleDescription(/личный кабинет.*Кассовая смена не закроется/)
+  await end.click()
+  await expect(button(page, 'Открыть рабочий кабинет')).toBeVisible()
+  expect(api.seen.filter(path => path.endsWith('/logout'))).toEqual(['/api/auth/staff/logout'])
+  expect(api.issues).toEqual([])
+})
+
 test('browser fresh confirmation hands off once, lost work reply retains proof, logout returns to personal', async ({ page }) => {
   const api = await staff(page, { recent: false, drop: true })
   await expect(page.getByText('Управляющий')).toBeVisible()
@@ -211,16 +226,12 @@ test('browser persistent personal 401 requires manual continuation even with a h
   expect(refused).toBe(1)
 })
 
-test('browser logout keeps a retry control throughout Retry-After', async ({ page }) => {
+test('browser logout has its own budget while discovery is throttled', async ({ page }) => {
   await page.clock.install()
   const api = await staff(page)
   await page.route('**/api/auth/web/devices', route => route.fulfill({ status: 429, headers: { 'Retry-After': '30' }, json: {} }))
   await page.reload()
   await button(page, 'Выйти').click()
-  await expect(page.getByText(/Слишком много попыток/)).toBeVisible()
-  expect(api.seen.filter(p => p.endsWith('/logout'))).toHaveLength(0)
-  await page.clock.fastForward(31000)
-  await button(page, 'Повторить выход с устройства').click()
   await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
   expect(api.seen.filter(p => p.endsWith('/logout'))).toHaveLength(1)
 })
@@ -378,4 +389,398 @@ test('browser serializes device cookie renewal with confirmation in another tab'
   await expect(next.getByLabel('Код приглашения')).toBeVisible()
   expect(api.confirmations()).toBe(1)
   expect(api.issues).toEqual([])
+})
+
+test('logout locks both tabs before HTTP, survives reload and excludes delayed discovery', async ({ page, context }) => {
+  await context.addInitScript(() => Object.defineProperty(window, 'BroadcastChannel', { value: undefined }))
+  const first = await staff(page)
+  const other = await context.newPage()
+  const second = await staff(other)
+  await expect(other.getByText('Выручка')).toBeVisible()
+  let unblock!: () => void
+  const hold = new Promise<void>(resolve => { unblock = resolve })
+  const attempts: (string | undefined)[] = []
+  await page.route('**/api/auth/web/logout', async route => {
+    attempts.push(route.request().headers()['x-ht-device'])
+    await hold
+    await route.fulfill({ status: 429, headers: { 'Retry-After': '60' }, json: {} })
+  })
+  await button(page, 'Выйти и сменить аккаунт').click()
+  await expect(page.getByText('Завершаем выход…')).toBeVisible()
+  await expect(other.getByText('Выход не подтверждён')).toBeVisible()
+  await expect(other.locator('.access-metrics')).toHaveCount(0)
+  unblock()
+  await expect(page.getByText(/Слишком много попыток/)).toBeVisible()
+  await page.reload()
+  await other.reload()
+  for (const p of [page, other]) {
+    await p.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+      window.dispatchEvent(new Event('online'))
+    })
+    await expect(button(p, 'Повторить выход с устройства')).toBeVisible()
+    await button(p, 'Повторить выход с устройства').click()
+    await expect(p.getByText('Север — учебный зал')).toHaveCount(0)
+    const marker = await p.evaluate(() => JSON.parse(localStorage.getItem('ht-web-logout-v1')!))
+    expect(marker).toEqual({ all: false, id: deviceId, retryAt: expect.any(Number) })
+  }
+  expect(attempts).toEqual([deviceId])
+  for (const client of [first, second]) {
+    expect(client.seen.filter(x => x.endsWith('/session'))).toHaveLength(1)
+    expect(client.seen.filter(x => x.endsWith('/logout'))).toHaveLength(0)
+  }
+})
+
+test('lost global logout response never targets the replacement device or falls back to cookie discovery', async ({ page }) => {
+  const api = await staff(page)
+  const requests: string[] = []
+  await page.route('**/api/auth/web/logout-all', route => {
+    requests.push(route.request().headers()['x-ht-device'])
+    return requests.length === 1 ? route.abort() : route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
+  })
+  await button(page, 'Вход и устройства').click()
+  await button(page, 'Выйти на всех устройствах').click()
+  await button(page, 'Выйти везде').click()
+  await expect(button(page, 'Повторить выход на всех устройствах')).toBeVisible()
+  await page.reload()
+  await expect(page.getByText(/Выход на всех устройствах не подтверждён/)).toBeVisible()
+  await page.reload()
+  await expect(button(page, 'У меня есть приглашение')).toBeVisible()
+  expect(requests).toEqual([deviceId, deviceId])
+  expect(api.seen.filter(x => x.endsWith('/session'))).toHaveLength(1)
+  expect(api.seen.filter(x => x.endsWith('/logout'))).toHaveLength(0)
+})
+
+test('logout from work hides the shell and resumes the exact request on reconnection', async ({ page }) => {
+  const api = await staff(page)
+  await button(page, 'Открыть рабочий кабинет').click()
+  await page.locator('.work-account summary').click()
+  let attempts = 0
+  await page.route('**/api/auth/web/logout', route => {
+    expect(route.request().headers()['x-ht-device']).toBe(deviceId)
+    return ++attempts === 1 ? route.abort() : route.fulfill({ json: { ok: true } })
+  })
+  await button(page, 'Выйти и сменить аккаунт').click()
+  await expect(page.getByText('Выход не подтверждён')).toBeVisible()
+  await expect(page.locator('.venue-shell')).toHaveCount(0)
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(button(page, 'У меня есть приглашение')).toBeVisible()
+  expect(attempts).toBe(2)
+  expect(api.proofs).toHaveLength(1)
+})
+
+async function telegramSetup(page: Page, error: string) {
+  await page.addInitScript(({ id, error }) => {
+    localStorage.setItem('ht-connect-browser:' + id, String(Date.now() + 60000))
+    const app = { initData: 'synthetic', initDataUnsafe: { user: { id } }, ready() {}, expand() {} }
+    Object.assign(window, { Telegram: { WebApp: app } })
+    class Key {
+      static parseCreationOptionsFromJSON() { return {} }
+      getClientExtensionResults() { return {} }
+      toJSON() { return { id: 'synthetic' } }
+    }
+    Object.defineProperty(window, 'PublicKeyCredential', { value: Key })
+    Object.defineProperty(navigator, 'credentials', { value: {
+      get: async () => null,
+      create: error === 'missing' ? undefined : async () => {
+        if (error) throw new DOMException('do not display provider text', error)
+        return new Key()
+      }
+    } })
+  }, { id: userId, error })
+  const identity = { userId, deviceId, trusted: false, token: 'fake', expiresAt: now() + 3600, tokenExpiresAt: now() + 600, confirmedUntil: now() + 300 }
+  await page.route('https://telegram.org/js/telegram-web-app.js', route => route.fulfill({ body: '' }))
+  await page.route('**/api/auth/web/telegram', route => route.fulfill({ json: identity }))
+  await page.route('**/api/auth/web/devices', route => route.fulfill({ json: { devices: [], passkeyIds: [] } }))
+  await page.route('**/api/auth/web/setup/start', route => route.fulfill({ json: { publicKey: { user: {} }, challenge: 'example' } }))
+  await page.route('**/api/auth/web/logout', route => route.fulfill({ json: { ok: true } }))
+  await page.goto('./?mode=venue')
+  await button(page, 'Подключить вход').click()
+  await expect(page.getByText(/Вход ещё не подключён/)).toBeVisible()
+}
+
+for (const [reason, explanation] of [
+  ['NotAllowedError', /Ключ не подтверждён/], ['SecurityError', /обычном браузере/],
+  ['NotSupportedError', /обычном браузере/], ['InvalidStateError', /уже есть/],
+  ['AbortError', /Ключ не подтверждён/], ['TimeoutError', /истекло/]
+] as const) {
+  test('Telegram key failure allows TOTP and never claims cancellation or completion ' + reason, async ({ page }) => {
+    let finishes = 0
+    await page.route('**/api/auth/web/setup/finish', route => { finishes++; return route.abort() })
+    await telegramSetup(page, reason)
+    await button(page, 'Добавить ключ доступа').click()
+    await button(page, 'Создать ключ доступа').click()
+    await expect(page.getByRole('alert')).toContainText(explanation)
+    await expect(page.getByRole('alert')).not.toContainText('не подтверждена. Ключ не подтверждён')
+    await expect(page.locator('body')).not.toContainText(/отменён|Настройка завершена|Вход подключён|provider text/)
+    await button(page, 'Настроить пароль и приложение').click()
+    await expect(page.getByLabel('Новый пароль')).toBeVisible()
+    await button(page, '← Назад').click()
+    await button(page, 'Закрыть настройку').click()
+    await expect(page.getByText(/Настройка закрыта/)).toBeVisible()
+    await expect(page.locator('body')).not.toContainText('Настройка завершена')
+    expect(finishes).toBe(0)
+  })
+}
+
+test('Telegram WebView with missing create offers only available setup', async ({ page }) => {
+  await telegramSetup(page, 'missing')
+  await expect(button(page, 'Добавить ключ доступа')).toHaveCount(0)
+  await button(page, 'Настроить пароль и приложение').click()
+  await expect(page.getByLabel('Новый пароль')).toBeVisible()
+})
+
+test('a locally created key is not a successful registration after a lost finish response', async ({ page }) => {
+  let finishes = 0
+  await telegramSetup(page, '')
+  await page.route('**/api/auth/web/setup/finish', route => { finishes++; return route.abort() })
+  await button(page, 'Добавить ключ доступа').click()
+  await button(page, 'Создать ключ доступа').click()
+  await expect(button(page, 'Проверить вход')).toBeVisible()
+  await expect(page.locator('body')).not.toContainText(/Вход подключён|Настройка завершена/)
+  expect(finishes).toBe(1)
+})
+
+test('first discovery unavailable can lock the browser without an unbound revoke', async ({ page }) => {
+  const api = await staff(page)
+  let probes = 0
+  await page.route('**/api/auth/web/session', route => {
+    probes++
+    return route.fulfill({ status: 429, headers: { 'Retry-After': '10' }, json: {} })
+  })
+  await page.reload()
+  await button(page, 'Заблокировать вход на этом устройстве').click()
+  await expect(page.getByText(/Выход на сервере не подтверждён/)).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
+  expect(probes).toBe(1)
+  expect(api.seen.filter(x => x.endsWith('/logout'))).toHaveLength(0)
+})
+
+test('offline resume offers immediate exit for the previously verified device', async ({ page }) => {
+  const api = await staff(page)
+  await expect(page.getByText('Выручка')).toBeVisible()
+  await page.route('**/api/auth/web/session', route => route.abort())
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  await button(page, 'Выйти').click()
+  await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
+  expect(api.seen.filter(x => x.endsWith('/logout'))).toHaveLength(1)
+  expect(api.issues).toEqual([])
+})
+
+test('throttled remote revoke delays logout HTTP but not locking or device review', async ({ page }) => {
+  await page.clock.install()
+  const api = await staff(page)
+  const otherId = '10000000-1234-4123-abcd-987654321000'
+  await page.route('**/api/auth/web/devices', route => route.fulfill({ json: {
+    devices: [{ deviceId: otherId, current: false, createdAt: now(), lastSeen: now(), expiresAt: now() + 100 }],
+    login: 'test.user', passkeyIds: []
+  } }))
+  const targets: string[] = []
+  await page.route('**/api/auth/web/devices/revoke', route => {
+    targets.push(route.request().postDataJSON().deviceId)
+    return route.fulfill({ status: 429, headers: { 'Retry-After': '15' }, json: {} })
+  })
+  await button(page, 'Вход и устройства').click()
+  await button(page, 'Отозвать доступ').click()
+  await button(page, 'Отозвать').click()
+  await expect(page.getByText(/Отзыв не подтверждён/)).toBeVisible()
+  await button(page, '← Назад').click()
+  await expect(button(page, 'Отозвать доступ')).toBeVisible()
+  await button(page, '← Назад').click()
+  await button(page, 'Выйти и сменить аккаунт').click()
+  await expect(page.getByText('Выход не подтверждён')).toBeVisible()
+  await expect(page.locator('.access-metrics')).toHaveCount(0)
+  expect(api.seen.filter(x => x.endsWith('/logout'))).toHaveLength(0)
+  await page.clock.fastForward(20000)
+  await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
+  expect(api.seen.filter(x => x.endsWith('/logout'))).toHaveLength(1)
+  expect(targets).toEqual([otherId])
+})
+
+test('delayed session cannot reopen a tab while a sibling logout is outstanding', async ({ page, context }) => {
+  const api = await staff(page)
+  const other = await context.newPage()
+  await staff(other)
+  let unblock!: () => void
+  const hold = new Promise<void>(resolve => { unblock = resolve })
+  await page.route('**/api/auth/web/session', async route => {
+    await hold
+    await route.fallback().catch(() => {})
+  })
+  const pending = page.waitForRequest('**/api/auth/web/session')
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  await pending
+  await other.route('**/api/auth/web/logout', route => route.abort())
+  await button(other, 'Выйти и сменить аккаунт').click()
+  await expect(page.getByText('Выход не подтверждён')).toBeVisible()
+  unblock()
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  await expect(page.locator('.access-metrics')).toHaveCount(0)
+  await expect(page.getByText('Север — учебный зал')).toHaveCount(0)
+  expect(api.proofs).toEqual([])
+})
+
+test('revoke Retry-After survives a sibling logout and reload without blocking session checks', async ({ page, context }) => {
+  await page.clock.install()
+  await staff(page)
+  const other = await context.newPage()
+  const api = await staff(other)
+  await page.route('**/api/auth/web/devices', r => r.fulfill({ json: { passkeyIds: [], devices: [
+    { deviceId: '20000000-1234-4123-abcd-987654321000', current: false, createdAt: now(), lastSeen: now(), expiresAt: now() + 100 }
+  ] } }))
+  await page.route('**/api/auth/web/devices/revoke', r => r.fulfill({ status: 429, headers: { 'Retry-After': '25' }, json: {} }))
+  await button(page, 'Вход и устройства').click()
+  await button(page, 'Отозвать доступ').click()
+  await button(page, 'Отозвать').click()
+  await expect(page.getByText(/Отзыв не подтверждён/)).toBeVisible()
+  await other.reload()
+  await button(other, 'Выйти и сменить аккаунт').click()
+  await expect(other.getByText(/Слишком много попыток/)).toBeVisible()
+  await expect(page.getByText('Выход не подтверждён')).toBeVisible()
+  expect(api.seen.filter(x => x.endsWith('/logout'))).toHaveLength(0)
+  expect(api.seen.filter(x => x.endsWith('/session'))).toHaveLength(2)
+})
+
+test('resume 429 is not an offline state and respects the session deadline', async ({ page }) => {
+  await page.clock.install()
+  await staff(page)
+  let probes = 0
+  await page.route('**/api/auth/web/session', r => ++probes === 1
+    ? r.fulfill({ status: 429, headers: { 'Retry-After': '25' }, json: {} })
+    : r.fallback())
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  await expect(page.getByText('Проверка входа отложена')).toBeVisible()
+  await button(page, 'Проверить вход').click()
+  await expect(button(page, 'Выйти')).toBeVisible()
+  await expect(page.locator('.access-metrics')).toHaveCount(0)
+  expect(probes).toBe(1)
+  await page.clock.fastForward(26500)
+  await expect(page.getByText('Выручка')).toBeVisible()
+  expect(probes).toBe(2)
+})
+
+test('a stalled 429 body cannot release discovery to another tab before Retry-After', async ({ page, context }) => {
+  await staff(page)
+  const other = await context.newPage()
+  const api = await staff(other)
+  await page.evaluate(() => {
+    const send = window.fetch
+    window.fetch = (url, init) => String(url).endsWith('/web/session')
+      ? Promise.resolve(new Response(new ReadableStream(), { status: 429, headers: { 'Retry-After': '25' } }))
+      : send(url, init)
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+  })
+  await expect(page.getByText('Проверка входа отложена')).toBeVisible()
+  await other.reload()
+  await expect(other.getByText(/Слишком много попыток/)).toBeVisible()
+  await expect(other.locator('.access-metrics')).toHaveCount(0)
+  expect(api.seen.filter(x => x.endsWith('/session'))).toHaveLength(1)
+})
+
+function denySharedWrites() {
+  const set = Storage.prototype.setItem
+  Storage.prototype.setItem = function (key, value) {
+    if (this === localStorage) throw new DOMException('', 'QuotaExceededError')
+    set.call(this, key, value)
+  }
+  Object.defineProperty(document, 'cookie', { get: () => '', set: () => {} })
+}
+
+test('logout still revokes its own device if both shared stores refuse writes', async ({ page, context }) => {
+  const api = await staff(page)
+  const other = await context.newPage()
+  const sibling = await staff(other)
+  await context.addInitScript(denySharedWrites)
+  for (const tab of [page, other]) await tab.evaluate(denySharedWrites)
+  const calls: string[] = []
+  await page.route('**/api/auth/web/logout', route => {
+    calls.push(route.request().headers()['x-ht-device'])
+    return route.fulfill({ status: 429, headers: { 'Retry-After': '60' }, json: {} })
+  })
+  await button(page, 'Выйти и сменить аккаунт').click()
+  await expect.poll(() => calls).toEqual([deviceId])
+  await expect(page.getByText(/Не передавайте устройство/)).toBeVisible()
+  for (const tab of [page, other]) {
+    await expect(tab.locator('.access-metrics')).toHaveCount(0)
+    await tab.reload()
+    await expect(tab.getByText('Войти с паролем и кодом')).toBeVisible()
+    await expect(tab.locator('.access-metrics')).toHaveCount(0)
+  }
+  for (const client of [api, sibling]) expect(client.seen.filter(path => path.endsWith('/session'))).toHaveLength(1)
+})
+
+test('failed local lock without a verified device never claims durable protection', async ({ page }) => {
+  await page.route('**/api/auth/web/session', route => route.abort())
+  await page.goto(url)
+  await page.evaluate(denySharedWrites)
+  await button(page, 'Заблокировать вход на этом устройстве').click()
+  await expect(page.getByText(/Не передавайте устройство/)).toBeVisible()
+  await expect(page.getByText(/Автоматический вход заблокирован/)).toHaveCount(0)
+})
+
+test('explicit login works with denied localStorage reads but discovery stays closed', async ({ page }) => {
+  await page.addInitScript(() => {
+    const get = Storage.prototype.getItem
+    Storage.prototype.getItem = function (key) {
+      if (this === localStorage) throw new DOMException('', 'SecurityError')
+      return get.call(this, key)
+    }
+  })
+  let discovery = 0
+  await page.route('**/api/auth/web/session', route => { discovery++; return route.abort() })
+  await page.route('**/api/auth/web/password', route => route.fulfill({ json: {
+    userId, deviceId, trusted: false, token: 'personal-fixture', expiresAt: now() + 3600, tokenExpiresAt: now() + 600, confirmedUntil: now() + 300
+  } }))
+  await page.route('**/api/auth/web/devices', route => route.fulfill({ json: { devices: [], passkeyIds: [], login: 'fixture.user' } }))
+  await page.route('**/api/venue/me', route => route.fulfill({ json: { userId, venues: [] } }))
+  await page.goto(url)
+  const alternative = page.locator('.access-choice')
+  if (!await alternative.evaluate((e: HTMLDetailsElement) => e.open)) await alternative.locator('summary').click()
+  await page.getByLabel('Логин', { exact: true }).fill('fixture.user')
+  await page.getByLabel('Пароль', { exact: true }).fill('fixture password')
+  await page.getByLabel('Код из приложения').fill('010222')
+  await button(page, 'Войти').click()
+  await expect(button(page, 'Выйти и сменить аккаунт')).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
+  expect(discovery).toBe(0)
+})
+
+function limitSharedWrites() {
+  const set = Storage.prototype.setItem
+  Storage.prototype.setItem = function (key, value) {
+    if (this === localStorage && key.length + value.length > 72) throw new DOMException('', 'QuotaExceededError')
+    set.call(this, key, value)
+  }
+  Object.defineProperty(document, 'cookie', { get: () => '', set: () => {} })
+}
+
+test('discovery requires space for a full logout target with a deadline', async ({ page }) => {
+  await page.addInitScript(limitSharedWrites)
+  let discovery = 0
+  await page.route('**/api/auth/web/session', route => { discovery++; return route.fulfill({ status: 401, json: {} }) })
+  await page.goto(url)
+  await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
+  expect(discovery).toBe(0)
+})
+
+test('a partial quota during throttled logout blocks a fresh tab even when space returns', async ({ page, context }) => {
+  await staff(page)
+  await page.evaluate(limitSharedWrites)
+  const calls: string[] = []
+  await page.route('**/api/auth/web/logout', route => {
+    calls.push(route.request().headers()['x-ht-device'])
+    return route.fulfill({ status: 429, headers: { 'Retry-After': '60' }, json: {} })
+  })
+  await button(page, 'Выйти и сменить аккаунт').click()
+  await expect(page.getByText(/Слишком много попыток/)).toBeVisible()
+  expect(calls).toEqual([deviceId])
+  const other = await context.newPage()
+  let discovery = 0
+  await other.route('**/api/auth/web/session', route => { discovery++; return route.fulfill({ status: 401, json: {} }) })
+  await other.goto(url)
+  await expect(other.getByText('Войти с паролем и кодом')).toBeVisible()
+  expect(discovery).toBe(0)
 })

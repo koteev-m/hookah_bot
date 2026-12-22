@@ -501,6 +501,10 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   const deps = buildApiDeps(isDebug)
 
   let disposed = false
+  let dismissOrderToast: (() => void) | undefined
+  const showOrderToast = (message: string) => {
+    if (isCurrentOrderContext()) dismissOrderToast = showToast(message)
+  }
   let loadAbort: AbortController | null = null
   let loadSeq = 0
   let isLoading = false
@@ -609,7 +613,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   }
 
   const applyBillMutationResult = (message: string) => {
-    showToast(message)
+    showOrderToast(message)
     options.onProcessed?.()
     void load()
   }
@@ -657,7 +661,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     if (raw === undefined) return
     const discountPercent = Number(raw)
     if (!Number.isInteger(discountPercent) || discountPercent < 0 || discountPercent > 100) {
-      showToast('Введите целое число от 0 до 100')
+      showOrderToast('Введите целое число от 0 до 100')
       return
     }
     isUpdating = true
@@ -686,7 +690,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       return
     }
     options.onProcessed?.()
-    showToast('Продление подтверждено')
+    showOrderToast('Продление подтверждено')
     void load()
   }
 
@@ -707,7 +711,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       return
     }
     options.onProcessed?.()
-    showToast('Продление отклонено')
+    showOrderToast('Продление отклонено')
     void load()
   }
 
@@ -737,7 +741,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       refs.error.focus()
       return
     }
-    showToast(message)
+    showOrderToast(message)
     options.onProcessed?.()
     void load()
   }
@@ -856,7 +860,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
           if (!isCurrentOrderContext()) return
           isUpdating = false; button.disabled = false; input.disabled = false
           if (!result.ok) { message.textContent = `${loyaltyError(result.error)} Ввод сохранён.`; return }
-          unitDrafts.delete(key); saveUnitDrafts(); showToast(result.data.replayed ? 'Отмена уже была выполнена. Обновляем состояние.' : 'Невыданный бонус отменён; счёт сохранён'); void load()
+          unitDrafts.delete(key); saveUnitDrafts(); showOrderToast(result.data.replayed ? 'Отмена уже была выполнена. Обновляем состояние.' : 'Невыданный бонус отменён; счёт сохранён'); void load()
         })
         append(refs.loyalty, input, button, message)
       }
@@ -882,7 +886,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
           if (!isCurrentOrderContext()) return
           isUpdating = false; button.disabled = false
           if (!result.ok) { message.textContent = loyaltyError(result.error); return }
-          correctionDrafts.delete(reward.id); showToast('Ошибочная выдача исправлена; история сохранена'); void load()
+          correctionDrafts.delete(reward.id); showOrderToast('Ошибочная выдача исправлена; история сохранена'); void load()
         })
         append(refs.loyalty, input, button, message)
       }
@@ -957,7 +961,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
           isUpdating = false; update()
           if (!result.ok) { message.textContent = `${loyaltyError(result.error)} Введённая причина сохранена.`; return }
           unitDrafts.delete(unit.id); saveUnitDrafts()
-          showToast(result.data.replayed ? 'Корректировка уже была выполнена. Показаны актуальные данные.' : 'Начисление одной единицы исправлено; счёт гостя сохранён')
+          showOrderToast(result.data.replayed ? 'Корректировка уже была выполнена. Показаны актуальные данные.' : 'Начисление одной единицы исправлено; счёт гостя сохранён')
           void load()
         })
         update(true); append(refs.loyalty, select, basis, reason, count, button, message)
@@ -1145,6 +1149,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
 
   return () => {
     disposed = true
+    dismissOrderToast?.()
     loadAbort?.abort()
     disposables.forEach((dispose) => dispose())
   }

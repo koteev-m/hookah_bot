@@ -1484,9 +1484,23 @@ export function mountVenueApp(options: VenueAppOptions) {
           }
           if (links.childElementCount) append(screenRoot, el('h3', { text: title }), links)
         }
+        const account = el('div', { className: 'venue-settings-links venue-work-links' })
+        const accountAction = (label: string, description?: string) => {
+          const button = el('button', { className: 'venue-owner-action', text: label })
+          button.type = 'button'
+          if (description) {
+            const hint = el('span', { id: `venue-account-hint-${account.childElementCount}`, text: description })
+            button.setAttribute('aria-label', label)
+            button.setAttribute('aria-describedby', hint.id)
+            button.append(hint)
+          }
+          account.append(button)
+          return button
+        }
         if (!options.browser && getTelegramContext().initData && currentUserId) {
-          const connect = el('button', { className: 'button-secondary', text: 'Вход в браузере' })
-          const help = el('p')
+          const connect = accountAction('Вход в браузере')
+          const help = el('p', { className: 'venue-access-help' })
+          help.setAttribute('role', 'status')
           help.hidden = true
           connect.onclick = () => {
             if (!sameAccount() || !currentUserId) return
@@ -1497,20 +1511,25 @@ export function mountVenueApp(options: VenueAppOptions) {
             } catch {
               help.textContent = 'Разрешите хранение настроек в приложении и повторите попытку.'
             }
+            help.scrollIntoView({ block: 'nearest' })
           }
-          screenRoot.append(connect, help)
+          account.append(help)
         }
         if (hasStaffCredential()) {
           if (eventMonitor) {
-            const watch = el('button', { className: 'button-secondary', text: 'Режим наблюдения' })
-            watch.type = 'button'
+            const watch = accountAction('Режим наблюдения', 'Только просмотр событий. Для работы войдите заново.')
             watch.onclick = () => void enterMonitorOnly()
-            screenRoot.append(watch)
           }
-          const end = el('button', { className: 'button-secondary', text: 'Завершить рабочую сессию' })
-          end.type = 'button'
+          const end = accountAction('Завершить рабочую сессию',
+            options.browser ? 'Вернуться в личный кабинет. Кассовая смена не закроется.'
+              : 'Выйти из рабочего кабинета. Кассовая смена не закроется.')
           end.onclick = () => void finishStaffSession()
-          screenRoot.append(end)
+        }
+        if (account.childElementCount) {
+          const heading = el('h3', { id: 'venue-account-heading', text: 'Аккаунт и доступ' })
+          account.setAttribute('role', 'group')
+          account.setAttribute('aria-labelledby', heading.id)
+          append(screenRoot, heading, account)
         }
         return () => undefined
       }

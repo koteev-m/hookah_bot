@@ -21,6 +21,31 @@ saved zone. A change that would replace its zone is refused with support guidanc
 current card and history are preserved. Existing time zones are preserved by the migration.
 See [Venue operations](VENUE_OPERATIONS.md#automatic-venue-time-zone).
 
+## Cross-platform access
+
+A staff member with the same identity, venue and permissions must have the same business
+actions and see the same server state on supported desktops, tablets and phones. This covers
+off-duty access, work sessions, ordering, settlement and handoff between the standalone
+browser and Telegram Mini App. Keep the same tenant boundaries, revocation, privacy and
+protection against duplicate writes on every platform.
+
+Support current stable browsers on widely used, supported OS versions.
+
+| Platform | Required clients |
+| --- | --- |
+| macOS | Safari, Chrome, Yandex Browser, Firefox |
+| Windows | Chrome, Edge, Yandex Browser, Firefox |
+| iPhone (iOS) | Safari, Chrome, Yandex Browser |
+| iPadOS | Safari, Chrome |
+| Android | Chrome, Yandex Browser, Samsung Internet, Firefox |
+| Telegram Mini App | Telegram on macOS, Windows, iOS and Android |
+
+System prompts may differ. The standalone browser must support enrollment, login and
+recovery with a password and mandatory TOTP when passkeys or biometrics are unavailable.
+Keep account verification and session rules intact. Telegram keeps its own launch and
+authentication contract. Use the [cross-platform acceptance matrix](TESTING_QA_SMOKE_STRATEGY.md#cross-platform-acceptance)
+to record actual coverage separately from this support requirement.
+
 ## Analytics & Statistics implementation boundary
 
 Stage 1 domain facts: **LOCAL IMPLEMENTED / INDEPENDENT REVIEW PASS** (owner-supplied review).
