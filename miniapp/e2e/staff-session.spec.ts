@@ -252,6 +252,60 @@ test('staff absence of four hours expires working session; active guest and plat
   expect(api.authCalls()).toBe(1)
 })
 
+test('More groups account actions in full-width rows clear of navigation', async ({ page }) => {
+  const api = await installSession(page, true)
+  await page.setViewportSize({ width: 320, height: 540 })
+  await page.goto('?mode=home&entry=venue&venueId=1#/dashboard')
+  await expect.poll(api.polls).toBeGreaterThan(0)
+  const nav = page.getByRole('navigation', { name: 'Основная навигация' })
+  await nav.getByRole('button', { name: 'Ещё' }).click()
+  const group = page.getByRole('group', { name: 'Аккаунт и доступ' })
+  const rows = group.getByRole('button')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(0)).toHaveAccessibleName('Вход в браузере')
+  await expect(rows.nth(1)).toHaveAccessibleDescription(/Только просмотр событий/)
+  await expect(rows.nth(2)).toHaveAccessibleDescription(/Кассовая смена не закроется/)
+  for (const [width, height] of [[320, 540], [768, 1024], [1366, 850]]) {
+    await page.setViewportSize({ width, height })
+    await rows.last().evaluate(node => node.scrollIntoView({ block: 'end' }))
+    const reference = (await page.getByRole('link', { name: 'Чат персонала', exact: true }).boundingBox())!
+    let bottom = 0
+    for (const row of await rows.all()) {
+      const rect = (await row.boundingBox())!
+      expect(rect.width).toBe(reference.width)
+      expect(rect.x).toBe(reference.x)
+      expect(rect.height).toBeGreaterThanOrEqual(44)
+      expect(rect.y).toBeGreaterThan(bottom)
+      bottom = rect.y + rect.height
+    }
+    expect(bottom).toBeLessThanOrEqual(width < 1100 ? (await nav.boundingBox())!.y : height)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  }
+  await page.setViewportSize({ width: 320, height: 540 })
+  await rows.first().click()
+  const help = group.getByRole('status')
+  await expect(help).toContainText('в течение 10 минут')
+  const box = (await help.boundingBox())!
+  expect(box.y + box.height).toBeLessThanOrEqual((await nav.boundingBox())!.y)
+  expect(api.writes()).toBe(0)
+})
+
+test('order feedback is visible beside the desktop rail and ends with the order view', async ({ page }) => {
+  const api = await installSession(page)
+  api.arrive()
+  await page.setViewportSize({ width: 1366, height: 850 })
+  await page.goto('?mode=home&entry=venue&venueId=1#/order/71?batchId=2')
+  await page.getByRole('button', { name: 'Принять позиции' }).click()
+  const notice = page.getByText('Позиции приняты', { exact: true })
+  await expect(notice).toBeInViewport({ ratio: 1 })
+  await expect(notice).toHaveCSS('opacity', '1')
+  await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Ещё' }).click()
+  await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+  // installSession keeps the clock paused. The toast cannot expire on its own.
+  expect(await notice.count()).toBe(0)
+  expect(api.writes()).toBe(1)
+})
+
 test('monitor-only keeps incoming events alive, blocks commands and retries logout after reload', async ({ page }) => {
   const api = await installSession(page)
   await page.goto('?mode=home&entry=venue&visit=restore&venueId=1#/dashboard')

@@ -1,3 +1,5 @@
+import { canDiscoverDevice, logoutGuard, readHint, writeHint, type Logout } from './webLogout'
+
 // Only the standalone entry opts in. A Telegram launch never inherits the browser cookie as an actor.
 export type Personal = {
   userId: number; deviceId: string; trusted: boolean; expiresAt: number
@@ -30,7 +32,7 @@ export function reportWebDenial(status: number) {
 
 export function captureDevice() {
   const epoch = generation
-  return () => epoch === generation
+  return () => epoch === generation && !logoutGuard()
 }
 
 export function forgetDevice() {
@@ -52,6 +54,7 @@ export function installDevice(identity: Personal) {
 }
 
 export function webHeaders(headers = new Headers()) {
+  if (personal && logoutGuard()) throw new DOMException('', 'AbortError')
   headers.set('X-HT-Web', '1')
   if (personal) headers.set('X-HT-Device', personal.deviceId)
   return headers
@@ -60,23 +63,78 @@ export function webHeaders(headers = new Headers()) {
 // Responses for these calls set the same HttpOnly cookie across tabs, even if JS discards them.
 const cookieWriters = new Set(['session', 'password', 'passkey/finish', 'setup/finish', 'telegram', 'logout', 'logout-all'])
 
-export async function webPost<T>(action: string, payload: object = {}, signal?: AbortSignal): Promise<T> {
+export function webPost<T>(action: string, payload: object = {}, signal?: AbortSignal) {
+  return request<T>(action, payload, signal)
+}
+
+export async function endDevice(target: Logout, signal: AbortSignal) {
+  const result = await request<{ ok: boolean }>(target.all ? 'logout-all' : 'logout', {}, signal, target)
+  if (result.ok !== true) throw new WebFailure(0, 'NETWORK')
+}
+
+// Keep server cooldowns across reloads and tabs. Never use these hints for
+// authorization. A different device must not inherit a prior device's deadline.
+const waits = new Map<string, { id: string; until: number }>()
+function retryWindow(action: string, target?: Logout) {
+  const session = action === 'session'
+  if (!target && !session && action !== 'devices/revoke') return
+  const key = session ? 'ht-web-session-retry' : 'ht-web-revoke-retry'
+  const id = session ? '' : target?.id ?? personal?.deviceId
+  if (id === undefined) return
+  function deadline(value?: { id: string; until: number }) {
+    return value && value.id === id && Number.isSafeInteger(value.until) ? value.until : 0
+  }
+  let until = deadline(waits.get(key))
+  try { until = Math.max(until, deadline(JSON.parse(readHint(key) || 'null'))) } catch { /* use memory */ }
+  return {
+    check() {
+      const seconds = Math.ceil((until - Date.now()) / 1000)
+      if (seconds > 0) throw new WebFailure(429, 'LIMIT', seconds)
+    },
+    remember(seconds: number) {
+      const limit = { id, until: Date.now() + seconds * 1000 }
+      waits.set(key, limit)
+      writeHint(key, JSON.stringify(limit), seconds)
+    }
+  }
+}
+
+async function request<T>(action: string, payload: object, signal?: AbortSignal, target?: Logout): Promise<T> {
   const controller = new AbortController()
   const context = lifetime.signal
   const stop = () => controller.abort()
   context.addEventListener('abort', stop)
   signal?.addEventListener('abort', stop)
   const timeout = window.setTimeout(stop, 15000)
-  const check = () => { if (context.aborted || signal?.aborted) throw new DOMException('', 'AbortError') }
+  const check = () => {
+    if (context.aborted || signal?.aborted) throw new DOMException('', 'AbortError')
+    const guard = logoutGuard()
+    if (target) {
+      if (!guard || guard === 'login' || guard.id !== target.id || guard.all !== target.all) throw new DOMException('', 'AbortError')
+    } else if (guard && (personal || action === 'session' || guard !== 'login')) throw new WebFailure(401, 'UNAUTHORIZED')
+  }
   try {
     check()
-    const send = () => {
+    const send = async () => {
       check()
-      return fetch('/api/auth/web/' + action, {
+      const cooldown = retryWindow(action, target)
+      cooldown?.check()
+      const headers = webHeaders(new Headers({ 'Content-Type': 'application/json' }))
+      if (target) headers.set('X-HT-Device', target.id)
+      const result = await fetch('/api/auth/web/' + action, {
         credentials: 'same-origin', redirect: 'error', cache: 'no-store', method: 'POST',
-        headers: webHeaders(new Headers({ 'Content-Type': 'application/json' })),
+        headers,
         body: JSON.stringify(payload), signal: controller.signal
       })
+      // Publish the deadline while still holding the device lock. The error
+      // body may be delayed or lost, and isn't needed to honor Retry-After.
+      if (result.status === 429) {
+        const wait = Math.ceil(Number(result.headers.get('Retry-After')))
+        if (wait > 0) cooldown?.remember(wait)
+        void result.body?.cancel().catch(() => {})
+        throw new WebFailure(429, 'LIMIT', wait > 0 ? wait : 0)
+      }
+      return result
     }
     const response = cookieWriters.has(action) && navigator.locks?.request
       ? await navigator.locks.request('ht-web-device', { signal: controller.signal }, send)
@@ -103,6 +161,7 @@ export async function webPost<T>(action: string, payload: object = {}, signal?: 
 
 // Discovery without a device id is only for a fresh page. Never retry a known device as anonymous.
 export function resumeDevice() {
+  if (logoutGuard() || (!personal && !canDiscoverDevice())) return Promise.reject(new WebFailure(401, 'UNAUTHORIZED'))
   if (!renew) {
     const current = captureDevice()
     renew = webPost<Personal>('session').then(identity => {

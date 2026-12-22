@@ -37,6 +37,7 @@ export type TelegramWebAppLike = {
   onEvent?: (event: 'scanQrPopupClosed' | 'themeChanged' | 'activated' | 'deactivated', callback: () => void) => void
   offEvent?: (event: 'scanQrPopupClosed' | 'themeChanged' | 'activated' | 'deactivated', callback: () => void) => void
   sendData?: (data: string) => void
+  openLink?: (url: string) => void
   openTelegramLink?: (url: string) => void
   showAlert?: (message: string) => void
   close?: () => void

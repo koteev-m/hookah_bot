@@ -263,6 +263,62 @@ private fun browserFixture(block: suspend WebFixture.() -> Unit) =
 
 class BrowserAccessPostgresTest {
     @Test
+    fun `revocation and both logout scopes keep a bounded budget independent of login traffic`() =
+        browserFixture {
+            val owner = post("web/telegram", json("initData" to signed(7))).device()
+            val other = post("web/telegram", json("initData" to signed(8))).device()
+            val work = open(owner)
+            val start = begin("SESSION", d = owner)
+            finish(start, d = owner).read()
+            clock.second += 30
+            val second = login(start).device()
+            val secondWork = open(second)
+            repeat(53) { assertEquals(401, post("web/session").status.value) }
+            val limited = post("web/session")
+            assertEquals(429, limited.status.value)
+            assertNotNull(limited.headers[HttpHeaders.RetryAfter])
+            val target = json("deviceId" to second.id)
+            assertEquals(403, post("web/devices/revoke", target, owner, origin = "https://other.example").status.value)
+            assertEquals(401, post("web/logout", device = other, headerId = owner.id).status.value)
+            assertEquals(200, post("web/devices/revoke", target, owner).status.value)
+            assertEquals(401, get("venue/me", second, secondWork.value("token")).status.value)
+            assertEquals(200, post("web/logout-all", device = owner).status.value)
+            assertEquals(401, get("venue/me", owner, work.value("token")).status.value)
+            assertEquals(200, post("web/logout", device = other).status.value)
+            assertEquals(401, get("venue/me", other).status.value)
+            assertEquals(429, post("web/session").status.value)
+        }
+
+    @Test
+    fun `revocation throttles repeat attempts per device and retains a source ceiling`() =
+        browserFixture {
+            val owner = post("web/telegram", json("initData" to signed(7))).device()
+            val other = post("web/telegram", json("initData" to signed(8))).device()
+            val start = begin("SESSION", d = owner)
+            finish(start, d = owner).read()
+            clock.second += 30
+            val target = json("deviceId" to other.id)
+            repeat(12) { assertEquals(200, post("web/devices/revoke", target, owner).status.value) }
+            assertEquals(429, post("web/devices/revoke", target, owner).status.value)
+            val confirmed =
+                post(
+                    "web/password",
+                    JsonObject(
+                        json("login" to "test-login", "password" to PASSWORD, "totp" to otp(start)) +
+                            ("confirm" to JsonPrimitive(true)),
+                    ),
+                    owner,
+                ).device()
+            assertEquals(owner.id, confirmed.id)
+            assertEquals(429, post("web/devices/revoke", target, confirmed).status.value)
+            assertEquals(200, get("venue/me", other).status.value)
+            assertEquals(200, post("web/logout", device = other).status.value)
+            repeat(45) { assertEquals(401, post("web/logout").status.value) }
+            assertEquals(429, post("web/logout").status.value)
+            assertEquals(200, post("web/session", device = confirmed).status.value)
+        }
+
+    @Test
     fun `Telegram holder explicitly enrolls and off-duty personal access remains narrow`() =
         browserFixture {
             val proof = json("initData" to signed(7))

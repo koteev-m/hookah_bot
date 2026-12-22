@@ -812,6 +812,67 @@ test('200000 and 400000 legacy IDs never accumulate in bounded ledger and new ba
   writeFileSync(testInfo.outputPath('capacity-browser.json'), JSON.stringify(results, null, 2))
 })
 
+test('logout hides a private global notice in both tabs before a throttled response', async ({ page, context }) => {
+  const deviceId = '6bc8227a-924c-4193-8fb7-3f3543928204'
+  const now = Math.floor(Date.now() / 1000)
+  await context.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname
+    if (!path.startsWith('/api/')) return route.fallback()
+    if (path === '/api/auth/web/session') return route.fulfill({ json: {
+      userId: 107, deviceId, trusted: false, token: 'fixture', expiresAt: now + 3600, tokenExpiresAt: now + 600, confirmedUntil: now + 300
+    } })
+    if (path === '/api/auth/web/devices') return route.fulfill({ json: { devices: [], passkeyIds: [] } })
+    if (path === '/api/venue/me') return route.fulfill({ json: { userId: 107, venues: [] } })
+    return route.abort()
+  })
+  const sibling = await context.newPage()
+  const notice = async (tab: Page) => tab.evaluate(async () => {
+    const path = '/miniapp/src/shared/ui/toast.ts'
+    const { showToast } = await import(path)
+    showToast('Укажите время для сотрудника: Тестовый Сотрудник', { durationMs: 60000 })
+  })
+  const exit = page.getByRole('button', { name: 'Выйти и сменить аккаунт' })
+  for (const tab of [page, sibling]) {
+    await tab.goto('web.html#/venue')
+    await expect(tab.getByRole('button', { name: 'Выйти и сменить аккаунт' })).toBeVisible()
+    await notice(tab)
+    await expect(tab.locator('.toast')).toContainText('Тестовый Сотрудник')
+  }
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/auth/web/logout', async route => {
+    await held
+    await route.fulfill({ status: 429, headers: { 'Retry-After': '30' }, json: {} })
+  })
+  await exit.click()
+  try {
+    await expect(sibling.getByText('Выход не подтверждён')).toBeVisible()
+    for (const tab of [page, sibling]) {
+      await expect(tab.locator('.toast')).toHaveCount(0)
+      await notice(tab)
+      await expect(tab.locator('body')).not.toContainText('Тестовый Сотрудник')
+    }
+  } finally { release() }
+  await expect(page.getByText(/Слишком много попыток/)).toBeVisible()
+  await expect(page.locator('.toast')).toHaveCount(0)
+})
+
+test('disposing an old order notice preserves a newer error and its timeout', async ({ page }) => {
+  await page.clock.install()
+  await fixture(page)
+  await page.evaluate(async () => {
+    const { showToast } = await import('/miniapp/src/shared/ui/toast.ts')
+    const dismissOrder = showToast('Позиции приняты', { durationMs: 500 })
+    showToast('Не удалось сохранить изменения', { durationMs: 3000 })
+    dismissOrder()
+  })
+  const notice = page.getByRole('status').filter({ hasText: 'Не удалось сохранить изменения' })
+  await page.clock.fastForward(600)
+  await expect(notice).toHaveAttribute('data-visible', 'true')
+  await page.clock.fastForward(3000)
+  await expect(notice).toHaveAttribute('data-visible', 'false')
+})
+
 test('origin ledger enforces byte context and receipt limits without silent rapid-history eviction', async ({ page }, testInfo) => {
   await fixture(page)
   const measurements = await page.evaluate(async () => {
@@ -1399,8 +1460,11 @@ test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch 
   await target.getByRole('button', { name: 'Принять позиции', exact: true }).click()
   await expect(page.locator('[data-batch-id="23"]')).toBeVisible()
   expect(sent).toEqual([{ batchId: 21, expectedTabId: 31, expectedStatus: 'new', nextStatus: 'accepted' }])
+  const accepted = page.getByText('Позиции приняты', { exact: true })
+  await expect(accepted).toHaveAttribute('data-visible', 'true')
   await page.getByRole('button', { name: 'К столу', exact: true }).click()
   await expect(card.locator('[data-visit-bill="32"] dd').last()).toHaveText('900 ₽')
+  expect(await accepted.count()).toBe(0)
   await expect(card.getByRole('link', { name: /Дозаказ.*Общий счёт 1.*Лимонад/ })).toHaveCount(1)
   await card.getByRole('link', { name: 'Подтвердить посадку', exact: true }).click()
   const seat = page.getByRole('button', { name: 'Подтвердить', exact: true })
@@ -1418,7 +1482,7 @@ test('HT-SPLIT-BILLS-001 opens QR table from home, addresses the original batch 
   await card.getByRole('button', { name: 'Сохранить количество' }).click()
   expect(commands).toHaveLength(1)
   await card.getByLabel('Гостей сейчас').fill('4')
-  await expect(page.getByText('Позиции приняты', { exact: true })).toHaveCSS('opacity', '0')
+  await expect(accepted).toHaveCount(0)
   await expect(page.getByText('Проверил изменения, продолжить')).toHaveCount(0)
   await capture('guest-count')
   await card.getByRole('button', { name: 'Сохранить количество' }).click()

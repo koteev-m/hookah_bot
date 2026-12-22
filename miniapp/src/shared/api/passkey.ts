@@ -24,17 +24,35 @@ function authentication(input: PublicKeyCredentialRequestOptionsJSON) {
   return { ...input, challenge: decode(input.challenge), allowCredentials: input.allowCredentials?.map(descriptor) } as PublicKeyCredentialRequestOptions
 }
 
-export function supportsKey() {
-  return window.top === window && window.isSecureContext && !!window.PublicKeyCredential && !!navigator.credentials
+// Platform UV availability says nothing about a roaming security key. Even
+// when the API is present, a WebView may refuse this relying party at runtime.
+export function supportsKey(create = false) {
+  try {
+    return window.top === window && window.isSecureContext && typeof window.PublicKeyCredential === 'function' &&
+      typeof PublicKeyCredential.prototype?.getClientExtensionResults === 'function' &&
+      typeof navigator.credentials?.[create ? 'create' : 'get'] === 'function'
+  } catch { return false }
 }
 
 export async function usePasskey(options: Login | Creation, signal: AbortSignal) {
-  if (!supportsKey()) throw new WebFailure(0, 'KEY_UNAVAILABLE')
   const pk = options.publicKey
-  const credential = 'user' in pk
-    ? await navigator.credentials.create({ publicKey: registration(pk), signal })
-    : await navigator.credentials.get({ publicKey: authentication(pk), signal })
-  if (!(credential instanceof PublicKeyCredential)) throw new WebFailure(0, 'KEY_CANCELLED')
+  const create = 'user' in pk
+  if (!supportsKey(create)) throw new WebFailure(0, 'KEY_UNAVAILABLE')
+  let credential: Credential | null
+  try {
+    credential = create
+      ? await navigator.credentials.create({ publicKey: registration(pk), signal })
+      : await navigator.credentials.get({ publicKey: authentication(pk), signal })
+  } catch (error) {
+    if (signal.aborted) throw error
+    if (error instanceof DOMException) {
+      if (error.name === 'InvalidStateError' && create) throw new WebFailure(0, 'KEY_EXISTS')
+      if (error.name === 'SecurityError' || error.name === 'NotSupportedError') throw new WebFailure(0, 'KEY_UNAVAILABLE')
+      if (error.name === 'TimeoutError') throw new WebFailure(0, 'KEY_TIMEOUT')
+    }
+    throw new WebFailure(0, 'KEY_INCOMPLETE')
+  }
+  if (!(credential instanceof PublicKeyCredential)) throw new WebFailure(0, 'KEY_INCOMPLETE')
   if (credential.toJSON) return credential.toJSON()
   const response = credential.response
   const data = 'attestationObject' in response

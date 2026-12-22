@@ -1413,8 +1413,14 @@ input[type="number"] {
   z-index: 1000;
 }
 
-body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])):not(:has(.venue-owner-shell :is(.venue-staff-catalog, .venue-work-seating))) > .toast {
-  bottom: calc(var(--venue-bottom-nav-height, 0px) + .5rem);
+/* A desktop navigation rail is not a bottom inset. */
+@media (max-width: 1099px) {
+  body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])):not(:has(.venue-owner-shell :is(.venue-staff-catalog, .venue-work-seating))) > .toast {
+    bottom: calc(var(--venue-bottom-nav-height, 0px) + .5rem);
+  }
+}
+
+body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])) > .toast {
   width: max-content;
   max-width: calc(100% - 2rem);
   overflow-wrap: anywhere;
@@ -4460,7 +4466,7 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
 }
 .venue-work-event a { display: flex; align-items: center; min-height: 44px; }
 .venue-work-event time { white-space: nowrap; opacity: .8; }
-.venue-home-upcoming a, .venue-work-links a { display: block; padding: .7rem .65rem; }
+.venue-home-upcoming a, .venue-work-links .venue-owner-action { display: block; padding: .7rem .65rem; }
 .venue-work-more-venue { display: flex; align-items: center; margin-block: .25rem .5rem; }
 .venue-work-more-venue > a { display: inline-flex; align-items: center; min-height: 44px; }
 .venue-work-settings-main { display: block; padding: .9rem; margin-bottom: 1rem; }
@@ -4876,7 +4882,20 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
   margin: 0; padding: 0; background: transparent; color: var(--app-muted); font-size: .875rem; line-height: 1.45;
 }
 .venue-owner-nav .venue-home-event-badge { top: 0; inset-inline-end: .2rem; }
-.venue-owner-more .venue-work-links .venue-owner-action { min-height: 44px; padding-block: .5rem; }
+.venue-owner-more .venue-work-links .venue-owner-action {
+  min-height: 44px;
+  padding-block: .5rem;
+  font-weight: inherit;
+  line-height: inherit;
+  text-align: start;
+}
+.venue-owner-more .venue-work-links button.venue-owner-action {
+  display: flex;
+  width: 100%;
+  align-items: stretch;
+}
+.venue-owner-more .venue-work-links .venue-owner-action:is(:hover, :active) { border-color: var(--app-control-border); }
+.venue-access-help { margin: 0; font-size: .875rem; scroll-margin-bottom: calc(4rem + var(--app-safe-bottom)); }
 
 .venue-staff-session-notice {
   margin: 0 0 .5rem;
