@@ -168,19 +168,7 @@ internal class BrowserSetup(
                     config.passkeys.finishRegistration(
                         checkNotNull(state.state), request.credential?.toString() ?: invalid(), state.handle,
                     ) ?: reject()
-                if (c.passkeys(user).size >= 10) conflict()
-                c.write(
-                    """
-                    INSERT INTO browser_passkeys(credential_id,user_id,public_key_cose,signature_count,
-                        backup_eligible,created_epoch) VALUES (?,?,?,?,?,?)
-                    """.trimIndent(),
-                    key.id,
-                    user,
-                    key.publicKeyCose,
-                    key.signatureCount,
-                    key.backupEligible,
-                    now,
-                )
+                c.addPasskey(user, key, now)
             }
             else -> invalid()
         }
@@ -302,4 +290,24 @@ internal class BrowserSetup(
             is StaffInviteAcceptResult.Success -> result
         }
     }
+}
+
+internal fun Connection.addPasskey(
+    user: Long,
+    key: PasskeyCredential,
+    now: Long,
+) {
+    if (passkeys(user).size >= 10) conflict()
+    write(
+        """
+        INSERT INTO browser_passkeys(credential_id,user_id,public_key_cose,signature_count,
+            backup_eligible,created_epoch) VALUES (?,?,?,?,?,?)
+        """.trimIndent(),
+        key.id,
+        user,
+        key.publicKeyCose,
+        key.signatureCount,
+        key.backupEligible,
+        now,
+    )
 }

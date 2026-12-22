@@ -1507,7 +1507,7 @@ export function mountVenueApp(options: VenueAppOptions) {
             help.hidden = false
             try {
               localStorage.setItem('ht-connect-browser:' + currentUserId, String(Date.now() + 600000))
-              help.textContent = 'Закройте и откройте Mini App из бота в течение 10 минут. Выберите «Подключить вход» до начала работы.'
+              help.textContent = 'Закройте и откройте Mini App из бота в течение 10 минут. До начала работы выберите «Создать ключ в браузере» или настройте пароль с кодами.'
             } catch {
               help.textContent = 'Разрешите хранение настроек в приложении и повторите попытку.'
             }
