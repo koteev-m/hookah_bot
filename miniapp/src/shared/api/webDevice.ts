@@ -60,8 +60,8 @@ export function webHeaders(headers = new Headers()) {
   return headers
 }
 
-// Responses for these calls set the same HttpOnly cookie across tabs, even if JS discards them.
-const cookieWriters = new Set(['session', 'password', 'passkey/finish', 'setup/finish', 'telegram', 'logout', 'logout-all'])
+// These calls set shared HttpOnly cookies across tabs, even if JS discards them.
+const cookieWriters = new Set(['session', 'password', 'passkey/finish', 'setup/finish', 'handoff/prepare', 'telegram', 'logout', 'logout-all'])
 
 export function webPost<T>(action: string, payload: object = {}, signal?: AbortSignal) {
   return request<T>(action, payload, signal)

@@ -59,6 +59,8 @@ internal class BrowserRequest(
     val deviceId: String = "",
     val keyId: String = "",
     val initialProof: String = "",
+    val attempt: String = "",
+    val code: String = "",
 )
 
 // Login traffic must not spend the budget for ending access.
@@ -73,6 +75,10 @@ internal fun Route.browserRoutes(auth: BrowserAccess) {
         MiniAppAbuseProtection(
             MiniAppAbuseConfig(authPreSource = MiniAppRateLimitPolicy(60, Duration.ofMinutes(1))),
         )
+    val handoffStatus =
+        MiniAppAbuseProtection(
+            MiniAppAbuseConfig(authPreSource = MiniAppRateLimitPolicy(180, Duration.ofMinutes(1))),
+        )
     val subjects =
         MiniAppAbuseProtection(
             MiniAppAbuseConfig(authPreSource = MiniAppRateLimitPolicy(10, Duration.ofMinutes(5))),
@@ -80,6 +86,8 @@ internal fun Route.browserRoutes(auth: BrowserAccess) {
     val operations =
         listOf(
             "session", "telegram", "password", "passkey/start", "passkey/finish", "setup/start", "setup/finish",
+            "handoff/create", "handoff/status", "handoff/approve", "handoff/cancel", "handoff/prepare",
+            "handoff/claim", "handoff/check", "handoff/start", "handoff/finish",
             "invites/accept", "devices", "devices/revoke", "logout", "logout-all", "codes", "passkey/remove", "work",
         )
     for (action in operations) {
@@ -87,7 +95,9 @@ internal fun Route.browserRoutes(auth: BrowserAccess) {
             call.response.header(HttpHeaders.CacheControl, "private, no-store")
             auth.store.config.checkSource(call)
             val source = call.request.local.remoteHost
-            if (action in revocations) {
+            if (action == "handoff/status" || action == "handoff/check") {
+                enforceMiniAppRateLimit(call, handoffStatus.tryAuthPreValidation(source))
+            } else if (action in revocations) {
                 enforceMiniAppRateLimit(call, revokeSources.tryAuthPreValidation(source))
             } else {
                 enforceMiniAppRateLimit(call, limits.tryAuthPreValidation(source))
@@ -132,6 +142,7 @@ internal class BrowserAccess(
         )
     private val config = store.config
     private val now get() = store.now
+    private val handoff = PasskeyHandoff(store, app, policy)
     private val setup = BrowserSetup(store, invites, staff, owners, audit, policy)
 
     suspend fun handle(
@@ -139,6 +150,10 @@ internal class BrowserAccess(
         action: String,
         request: BrowserRequest,
     ) {
+        if (action.startsWith("handoff/")) {
+            call.respond(handoff.handle(call, action.removePrefix("handoff/"), request))
+            return
+        }
         val device = config.device(call)
         val old = config.device(call, discover = true)
         when (action) {
@@ -351,7 +366,10 @@ internal class BrowserAccess(
         if (action == "devices") return devices(c, row)
         row.requireRecent(now)
         when (action) {
-            "logout-all" -> c.write("DELETE FROM browser_sessions WHERE user_id=?", user)
+            "logout-all" -> {
+                handoff.revoke(c, user)
+                c.write("DELETE FROM browser_sessions WHERE user_id=?", user)
+            }
             "devices/revoke" -> {
                 if (row.id == request.deviceId) invalid()
                 c.write("DELETE FROM browser_sessions WHERE device_id=? AND user_id=?", request.deviceId, user)

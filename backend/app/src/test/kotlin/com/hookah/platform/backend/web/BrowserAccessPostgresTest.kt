@@ -261,6 +261,83 @@ private fun browserFixture(block: suspend WebFixture.() -> Unit) =
         }
     }
 
+private class Link(private val fixture: WebFixture, val raw: String = fixture.signed(7)) {
+    val attempt = UUID.randomUUID().toString()
+    var browser = ""
+
+    suspend fun send(
+        action: String,
+        cookie: String = browser,
+        payload: JsonObject = json(),
+        proof: String = raw,
+        origin: String = ORIGIN,
+    ): HttpResponse =
+        fixture.client.post("/api/auth/web/handoff/$action") {
+            contentType(ContentType.Application.Json)
+            header("X-HT-Web", "1")
+            header(HttpHeaders.Origin, origin)
+            if (cookie.isNotEmpty()) header(HttpHeaders.Cookie, cookie)
+            val data =
+                if (action in listOf("create", "approve", "cancel", "status")) {
+                    json("attempt" to attempt, "initData" to proof)
+                } else {
+                    json("attempt" to attempt)
+                }
+            setBody(JsonObject(data + payload).toString())
+        }
+
+    suspend fun prepare(): String {
+        val reply = send("prepare", "")
+        assertEquals("true", reply.read().value("ok"))
+        val cookie = assertNotNull(reply.headers[HttpHeaders.SetCookie])
+        assertTrue(cookie.startsWith("__Host-ht-connect="))
+        for (flag in listOf("HttpOnly", "Secure", "SameSite=Strict", "Path=/", "Max-Age=180")) {
+            assertTrue(cookie.contains(flag))
+        }
+        return cookie.substringBefore(';')
+    }
+
+    suspend fun pair() {
+        val initial = send("create").read()
+        assertEquals("WAITING", initial.value("state"))
+        assertEquals(initial, send("create").read())
+        assertEquals(initial, send("check").read())
+        browser = prepare()
+        val claim = send("claim").read()
+        assertEquals("MATCH", claim.value("state"))
+        assertEquals(claim, send("status").read())
+        assertEquals(claim, send("claim").read())
+        assertEquals(409, send("start").status.value)
+        assertEquals(409, send("approve", payload = json("code" to "incorrect")).status.value)
+        val approve = json("code" to claim.value("code"))
+        val state = send("approve", payload = approve).read()
+        assertEquals("APPROVED", state.value("state"))
+        assertEquals(state, send("approve", payload = approve).read())
+        assertEquals(state, send("check").read())
+    }
+
+    suspend fun registration(): Pair<JsonObject, SyntheticPasskey> {
+        val data = send("start").read()
+        assertEquals(data, send("start").read())
+        val options = data.getValue("publicKey").jsonObject
+        val handle = options.getValue("user").jsonObject.value("id")
+        val credential = SyntheticPasskey("venue.example", handle, ByteArray(16) { 13 })
+        return data to credential
+    }
+
+    fun body(
+        issued: JsonObject,
+        key: SyntheticPasskey,
+        flags: Int = 0x4d,
+    ): JsonObject {
+        val challenge = issued.getValue("publicKey").jsonObject.value("challenge")
+        return JsonObject(
+            json("challenge" to issued.value("challenge")) +
+                ("credential" to Json.parseToJsonElement(key.attestation(challenge, flags))),
+        )
+    }
+}
+
 class BrowserAccessPostgresTest {
     @Test
     fun `revocation and both logout scopes keep a bounded budget independent of login traffic`() =
@@ -680,5 +757,215 @@ class BrowserAccessPostgresTest {
             assertEquals(409, finish(setup, d = owner).status.value)
             repeat(10) { assertEquals(401, login(setup).status.value) }
             assertEquals(429, login(setup, " TEST-LOGIN ").status.value)
+        }
+
+    @Test
+    fun `cancel before opening the link cannot be activated by a later click`() =
+        browserFixture {
+            val link = Link(this)
+            link.send("create").read()
+            link.send("cancel").read()
+            assertEquals(410, link.send("check").status.value)
+            assertEquals(410, link.send("claim", link.prepare()).status.value)
+            assertEquals("CANCELLED", link.send("status").read().value("state"))
+        }
+
+    @Test
+    fun `two launches compete for the same account and revocation cancels the winner`() =
+        browserFixture {
+            val links = listOf(Link(this), Link(this))
+            val starts = coroutineScope { links.map { async { it.send("create") } }.awaitAll() }
+            assertEquals(listOf(200, 409), starts.map { it.status.value }.sorted())
+            val winner = links[starts.indexOfFirst { it.status.value == 200 }]
+            winner.pair()
+            val (data, key) = winner.registration()
+            db.connection.use { it.write("DELETE FROM venue_members WHERE user_id=7") }
+            assertEquals(410, winner.send("finish", payload = winner.body(data, key)).status.value)
+            db.connection.use { c ->
+                assertTrue(c.rows("SELECT 1 FROM browser_passkeys") { true }.isEmpty())
+                assertTrue(c.rows("SELECT 1 FROM browser_recovery_codes") { true }.isEmpty())
+            }
+        }
+
+    @Test
+    fun `one key and one recovery kit survive concurrent finishes and independent sign in`() =
+        browserFixture {
+            val link = Link(this)
+            link.pair()
+            val (issued, key) = link.registration()
+            val payload = link.body(issued, key)
+            val results =
+                coroutineScope {
+                    List(2) { async { link.send("finish", payload = payload) } }.awaitAll()
+                }
+            val bodies = results.map { it.read() }
+            for (reply in results) {
+                assertTrue(reply.headers[HttpHeaders.SetCookie] == null)
+                assertTrue(reply.headers[HttpHeaders.CacheControl].orEmpty().contains("no-store"))
+            }
+            assertTrue(bodies.all { it.value("state") == "DONE" && "token" !in it && "code" !in it })
+            assertEquals(10, bodies.single { "recoveryCodes" in it }.getValue("recoveryCodes").jsonArray.size)
+            val receipt = link.send("status").read()
+            assertEquals(receipt, link.send("check").read())
+            assertEquals(receipt, link.send("finish", payload = payload).read())
+            assertEquals(receipt, link.send("cancel").read())
+            assertEquals(setOf("expiresAt", "state"), receipt.keys)
+            assertEquals(409, link.send("start").status.value)
+            db.connection.use { c ->
+                fun count(table: String) = c.rows("SELECT COUNT(*) FROM $table") { it.getInt(1) }.single()
+                assertEquals(3, count("users"))
+                assertEquals(1, count("browser_passkeys"))
+                assertEquals(10, count("browser_recovery_codes"))
+                assertEquals(0, count("browser_sessions"))
+                assertEquals(0, count("staff_work_sessions"))
+                assertEquals(3, count("venue_members"))
+            }
+            val login = post("web/passkey/start").read()
+            val challenge = login.getValue("publicKey").jsonObject.value("challenge")
+            val assertion = Json.parseToJsonElement(key.assertion(challenge, count = 1))
+            val auth = JsonObject(json("challenge" to login.value("challenge")) + ("credential" to assertion))
+            val personal = post("web/passkey/finish", auth).device()
+            assertEquals(7L, personal.user)
+            assertEquals("false", personal.data.value("trusted"))
+            val replay = post("web/passkey/finish", auth)
+            assertEquals(409, replay.status.value)
+            assertTrue(replay.bodyAsText().contains("CHALLENGE_EXPIRED"))
+            assertEquals(200, get("venue/me", personal).status.value)
+            assertEquals(409, Link(this).send("create").status.value)
+        }
+
+    @Test
+    fun `signed launch cannot authorize another browser or be reused for work or another attempt`() =
+        browserFixture {
+            val link = Link(this)
+            assertEquals(403, link.send("create", origin = "https://other.example").status.value)
+            assertEquals(409, Link(this, signed(7, 150)).send("create").status.value)
+            assertEquals(401, Link(this, signed(9)).send("create").status.value)
+            val initial = link.send("create").read()
+            assertEquals(409, Link(this, link.raw).send("create").status.value)
+            assertEquals(409, post("web/telegram", json("initData" to link.raw)).status.value)
+            assertEquals(409, Link(this).send("create").status.value)
+            assertEquals(401, link.send("status", proof = signed(8)).status.value)
+            assertEquals(401, link.send("approve", proof = signed(7)).status.value)
+            assertEquals(401, link.send("cancel", proof = signed(8)).status.value)
+            assertEquals(409, link.send("claim").status.value)
+            assertEquals(initial, link.send("status").read())
+            val other = telegram(8)
+            val first = link.prepare()
+            assertEquals(409, link.send("claim", "$first; ${other.cookie}").status.value)
+            val candidates = listOf(first, link.prepare())
+            val replies = coroutineScope { candidates.map { async { link.send("claim", it) } }.awaitAll() }
+            assertEquals(listOf(200, 409), replies.map { it.status.value }.sorted())
+            val loser = candidates[replies.indexOfFirst { it.status.value == 409 }]
+            val winner = candidates[replies.indexOfFirst { it.status.value == 200 }]
+            val code = link.send("status").read().value("code")
+            assertEquals(409, link.send("check", loser).status.value)
+            link.send("approve", payload = json("code" to code)).read()
+            assertEquals(409, link.send("start", loser, json("code" to code)).status.value)
+            assertEquals(409, link.send("start", "$winner; ${other.cookie}").status.value)
+            assertEquals(409, link.send("finish", loser).status.value)
+            assertEquals("CANCELLED", link.send("cancel").read().value("state"))
+            assertEquals(409, link.send("start", winner).status.value)
+            assertEquals(409, Link(this, link.raw).send("create").status.value)
+        }
+
+    @Test
+    fun `expiry during system dialog never refreshes the approval`() =
+        browserFixture {
+            val link = Link(this)
+            link.pair()
+            clock.second += 179
+            val (data, key) = link.registration()
+            clock.second++
+            assertEquals(410, link.send("finish", payload = link.body(data, key)).status.value)
+            assertEquals(410, link.send("check").status.value)
+            assertEquals(410, link.send("approve").status.value)
+            assertEquals(409, link.send("create").status.value)
+            assertEquals("WAITING", Link(this).send("create").read().value("state"))
+        }
+
+    @Test
+    fun `invalid UV consumes options and a changed membership invalidates approval even at equal role`() =
+        browserFixture {
+            val link = Link(this)
+            link.pair()
+            val (data, key) = link.registration()
+            assertEquals(401, link.send("finish", payload = link.body(data, key, 0x49)).status.value)
+            assertEquals(409, link.send("finish", payload = link.body(data, key)).status.value)
+            val (retry, next) = link.registration()
+            assertTrue(data.value("challenge") != retry.value("challenge"))
+            db.connection.use { c ->
+                c.write("UPDATE venue_members SET created_at=created_at+INTERVAL '1 minute' WHERE user_id=7")
+            }
+            assertEquals(410, link.send("finish", payload = link.body(retry, next)).status.value)
+            assertEquals("CANCELLED", link.send("status").read().value("state"))
+            db.connection.use { c -> assertTrue(c.rows("SELECT 1 FROM browser_passkeys") { true }.isEmpty()) }
+        }
+
+    @Test
+    fun `existing credentials and logout all close outstanding authority`() =
+        browserFixture {
+            val actor = telegram()
+            val pending = Link(this)
+            pending.pair()
+            post("web/logout-all", device = actor).read()
+            assertEquals(410, pending.send("start").status.value)
+            val other = telegram()
+            val blocked = Link(this)
+            blocked.pair()
+            val (data, key) = blocked.registration()
+            val start = begin("SESSION", d = other)
+            finish(start, d = other).read()
+            assertEquals(410, blocked.send("finish", payload = blocked.body(data, key)).status.value)
+            val protected = Link(this).send("create")
+            assertEquals(409, protected.status.value)
+            assertTrue(protected.bodyAsText().contains("HANDOFF_PROTECTED"))
+        }
+
+    @Test
+    fun `cancel and commit serialize without contradictory receipts`() =
+        browserFixture {
+            val link = Link(this)
+            link.pair()
+            val (issued, key) = link.registration()
+            val payload = link.body(issued, key)
+            val result =
+                coroutineScope {
+                    listOf(
+                        async { link.send("cancel").read() },
+                        async { link.send("finish", payload = payload).read() },
+                    ).awaitAll()
+                }
+            val end = link.send("status").read().value("state")
+            assertTrue(result.all { it.value("state") == end })
+            db.connection.use { c ->
+                val count = c.rows("SELECT COUNT(*) FROM browser_passkeys") { it.getInt(1) }.single()
+                assertEquals(if (end == "DONE") 1 else 0, count)
+            }
+        }
+
+    @Test
+    fun `two different credentials for the same options cannot both receive successful registration`() =
+        browserFixture {
+            val link = Link(this)
+            link.pair()
+            val (data, key) = link.registration()
+            val handle = data.getValue("publicKey").jsonObject.getValue("user").jsonObject.value("id")
+            val other = SyntheticPasskey("venue.example", handle, ByteArray(16) { 55 })
+            val attempts = listOf(link.body(data, key), link.body(data, other))
+            val replies =
+                coroutineScope {
+                    attempts.map { async { link.send("finish", payload = it) } }.awaitAll()
+                }
+            assertEquals(listOf(200, 409), replies.map { it.status.value }.sorted())
+            assertTrue(replies.single { it.status.value == 409 }.bodyAsText().contains("HANDOFF_OTHER_KEY"))
+            val saved = replies.indexOfFirst { it.status.value == 200 }
+            val receipt = link.send("finish", payload = attempts[saved]).read()
+            assertEquals("DONE", receipt.value("state"))
+            assertFalse("recoveryCodes" in receipt)
+            db.connection.use { c ->
+                val ids = c.rows("SELECT credential_id FROM browser_passkeys") { it.getString(1) }
+                assertEquals(listOf(listOf(key, other)[saved].id), ids)
+            }
         }
 }

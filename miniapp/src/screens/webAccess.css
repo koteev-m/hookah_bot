@@ -56,3 +56,16 @@
 @media (min-width: 761px) {
   .web-access { padding-top: 5vh; }
 }
+
+.handoff-code {
+  display: block;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-control-radius);
+  background: var(--app-soft);
+  color: var(--app-accent);
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(1.65rem, 8vw, 2.25rem);
+  text-align: center;
+  letter-spacing: .16em;
+  padding: .65rem .2rem .65rem .36em;
+}

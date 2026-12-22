@@ -6,6 +6,8 @@ import { logoutGuard, logoutKey, persistLogout, readHint, unsavedLogout, writeHi
 import { device, endDevice, forgetDevice, installDevice, onWebDenied, resumeDevice, webPost, WebFailure, type Methods, type Personal } from '../shared/api/webDevice'
 import { encode, supportsKey, usePasskey, type Creation, type PasskeyLogin } from '../shared/api/passkey'
 import { clearBrowserWork, installBrowserWork, type StaffCredential } from '../shared/api/staffSession'
+import { pendingAttempt } from '../shared/passkeyAttempt'
+import { mountPasskeyHandoff } from './passkeyHandoff'
 import { renderPersonal, type AccountActions } from './webPersonal'
 
 type Via = 'SESSION' | 'INVITE' | 'RECOVERY'
@@ -76,9 +78,10 @@ function explanation(error: unknown) {
     : error.status === 403 ? messages.FORBIDDEN : 'Ответ не получен. Проверьте соединение и состояние аккаунта перед повтором.')
 }
 
-export function mountWebAccess(root: HTMLElement, telegram = false) {
+export function mountWebAccess(root: HTMLElement, telegram = false, connect?: string) {
   let page = new AbortController()
   let release = () => {}
+  let connecting = false
   let busy = false
   let disposed = false
   let working = false
@@ -168,7 +171,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false) {
     if (guard && guard !== 'login') {
       if (ending?.id === guard.id && ending.all === guard.all) return
       blocked(guard)
-    } else if (device() || busy || ending || !telegram) exit('В другой вкладке изменился аккаунт. Войдите заново.')
+    } else if (device() || connecting || busy || ending || !telegram) exit('В другой вкладке изменился аккаунт. Войдите заново.')
   }
   function storage(e: StorageEvent) {
     if (e.key === logoutKey || (e.key === changeKey && seenChange !== changeStamp())) changed()
@@ -182,7 +185,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false) {
   // With both a full store and no BroadcastChannel, the fallback cookie
   // produces no storage event. Check visible sessions locally, without HTTP.
   const fallbackTimer = channel ? undefined : window.setInterval(() => {
-    if (device() && !document.hidden && (logoutGuard() || seenChange !== changeStamp())) changed()
+    if ((device() || connecting) && !document.hidden && sessionChanged()) changed()
   }, 200)
   window.addEventListener('storage', storage)
   async function post<T>(action: string, body: object = {}) {
@@ -250,6 +253,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false) {
     installDevice(identity)
     watchExpiry()
     if (fresh) {
+      if (!telegram && location.hash === '#/login') history.replaceState(null, '', location.pathname + '#/venue')
       if (guard === 'login') persistLogout(null)
       else try { sessionStorage.removeItem(logoutKey) } catch { /* No automatic discovery. */ }
       announce()
@@ -407,7 +411,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false) {
   function browserGuide(method: HTMLElement, configured: boolean) {
     method.append(note(configured
       ? 'Вход подключён. Для работы без Telegram войдите в обычном браузере.'
-      : 'Вход ещё не подключён. Настройте пароль и приложение для кодов, затем войдите в Safari или Chrome.'))
+      : 'Вход ещё не подключён. Настройте пароль и приложение для кодов, затем войдите в обычном браузере.'))
     method.append(note('Ключи доступа могут быть недоступны в Telegram. В обычном браузере откройте «Вход и устройства» → «Добавить ключ доступа».'))
     if (!configured) return
     const url = location.origin + '/miniapp/web.html#/venue'
@@ -614,6 +618,8 @@ export function mountWebAccess(root: HTMLElement, telegram = false) {
   }
 
   async function discover(afterSetup = false) {
+    // Exiting a handoff must not load another person's existing device cookie.
+    if (location.hash === '#/login') return login()
     const box = screen('Проверяем вход…')
     await run(async signal => {
       await resumeDevice()
@@ -656,11 +662,15 @@ export function mountWebAccess(root: HTMLElement, telegram = false) {
       else box.append(note(explanation(error)), button('Проверить вход', () => discover()), exitControl())
     }).finally(() => { recovering = false })
   }
+  function sessionChanged() {
+    const guard = logoutGuard()
+    return (guard && (!connecting || guard !== 'login')) || seenChange !== changeStamp()
+  }
   let resuming = false
   let reconnect: HTMLElement | undefined
   function resume() {
     if (ending) { if (!document.hidden) retryLogout(); return }
-    if (device() && (logoutGuard() || seenChange !== changeStamp())) { changed(); return }
+    if ((device() || connecting) && sessionChanged()) { changed(); return }
     if (!active(page.signal) || !device() || recovering || busy || resuming || document.hidden) return
     const signal = page.signal
     window.clearTimeout(retryTimer)
@@ -704,6 +714,16 @@ export function mountWebAccess(root: HTMLElement, telegram = false) {
   }
   function visible() { if (document.hidden) hide(); else resume() }
   function shown(e: PageTransitionEvent) { if (e.persisted) resume() }
+  function connectKey(attempt: string, start = false) {
+    const box = screen('Ключ доступа')
+    connecting = true
+    const signal = page.signal
+    signal.addEventListener('abort', () => { connecting = false }, { once: true })
+    mountPasskeyHandoff({
+      root, box, status, signal, telegram, attempt, start, explanation,
+      active: () => active(signal), closeTelegram
+    })
+  }
   onWebDenied(handleDenial)
   window.addEventListener('online', resume)
   window.addEventListener('pagehide', hide)
@@ -713,19 +733,31 @@ export function mountWebAccess(root: HTMLElement, telegram = false) {
   if (guard && guard !== 'login') {
     blocked(guard)
     if (!document.hidden && navigator.onLine) retryLogout()
+  } else if (connect !== undefined) {
+    connectKey(connect)
   } else if (telegram) {
     const ctx = getTelegramContext()
-    const box = screen('Вход в браузере')
-    box.append(note('Настройте вход для своего аккаунта Telegram. Для работы в Mini App потребуется новый запуск.'),
-      button('Подключить вход', () => run(async () => {
-        if (!ctx.initData || !sameLaunch()) throw new WebFailure(401, 'UNAUTHORIZED')
-        const identity = await post<Personal>('telegram', { initData: ctx.initData })
-        if (!sameLaunch() || identity.userId !== ctx.telegramUserId) { exit(messages.UNAUTHORIZED); return }
-        accept(identity, security)
-      }, error => {
-        status.textContent = error instanceof WebFailure && error.status === 409
-          ? 'Этот запуск уже использован для работы. Закройте и заново откройте Mini App для подключения.' : explanation(error)
-      }), 'button-primary'), button('Продолжить в Mini App', () => location.reload()), closeTelegram())
+    const resumeAttempt = ctx.telegramUserId && pendingAttempt(ctx.telegramUserId)
+    if (resumeAttempt) connectKey(resumeAttempt)
+    else {
+      const box = screen('Вход в браузере')
+      box.append(note('В браузере откроется тот же кабинет. Чтобы продолжить работу в Mini App после настройки, откройте её заново.'))
+      if (ctx.webApp?.initData && typeof crypto.randomUUID === 'function') {
+        box.append(button('Создать ключ в браузере', () => {
+          if (active(page.signal)) connectKey(crypto.randomUUID(), true)
+        }, 'button-primary'), note('На личном устройстве можно входить без пароля. Подтвердите подключение здесь и создайте ключ в обычном браузере.'))
+      }
+      box.append(el('h2', { text: 'Пароль и коды' }), note('Подключите пароль и приложение для одноразовых кодов или проверьте способы входа.'),
+        button('Подключить вход', () => run(async () => {
+          if (!ctx.initData || !sameLaunch()) throw new WebFailure(401, 'UNAUTHORIZED')
+          const identity = await post<Personal>('telegram', { initData: ctx.initData })
+          if (!sameLaunch() || identity.userId !== ctx.telegramUserId) { exit(messages.UNAUTHORIZED); return }
+          accept(identity, security)
+        }, error => {
+          status.textContent = error instanceof WebFailure && error.status === 409
+            ? 'Этот запуск уже использован для работы. Закройте и заново откройте Mini App для подключения.' : explanation(error)
+        })), button('Продолжить в Mini App', () => location.reload(), 'access-link'), closeTelegram())
+    }
   } else {
     void discover()
   }

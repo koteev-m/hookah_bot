@@ -31,6 +31,15 @@ function render() {
   if (access?.working()) return
   access?.dispose()
   access = undefined
+  if (hash === '#/login') {
+    access = mountWebAccess(root)
+    return
+  }
+  if (hash.startsWith('#/connect/')) {
+    // Do not discover a personal session or consume an invitation on link preview.
+    access = mountWebAccess(root, false, hash.slice('#/connect/'.length))
+    return
+  }
   if (hash === '#/venue' || new URLSearchParams(location.search).get('work') === '1') {
     history.replaceState(null, '', location.pathname + '#/venue')
     access = mountWebAccess(root)

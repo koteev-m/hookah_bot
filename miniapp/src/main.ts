@@ -7,6 +7,7 @@ import { mountPlatformApp } from './screens/platformApp'
 import { mountVenueApp } from './screens/venueApp'
 import { getBackendBaseUrl } from './shared/api/backend'
 import { mountAuthGate } from './shared/authGate'
+import { pendingAttempt } from './shared/passkeyAttempt'
 import { getTelegramContext } from './shared/telegram'
 
 bindAppTheme(document.documentElement)
@@ -36,6 +37,7 @@ try {
 function offerBrowserSetup() {
   if (!telegramContext.initData || !telegramContext.telegramUserId || telegramContext.tableTokenAutoResolve ||
       telegramContext.tableTokenFromUrl || getExplicitVenueBrowsePayload() !== null || mode === 'platform') return false
+  if (pendingAttempt(telegramContext.telegramUserId)) return true
   const key = 'ht-connect-browser:' + telegramContext.telegramUserId
   try {
     const until = Number(localStorage.getItem(key))

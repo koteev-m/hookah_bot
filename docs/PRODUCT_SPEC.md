@@ -8,6 +8,11 @@ work credentials, recovery and revocation. Browser access is opt-in. The
 [staff entry point](VENUE_OPERATIONS.md) uses the same Mini App build. Anonymous browser
 guests remain separate work.
 
+Staff with an existing Telegram identity may enroll their first passkey in a system browser
+without a password. A fresh Mini App launch, explicit code comparison and approval, and WebAuthn
+user verification in the bound browser are required. The three-minute link cannot sign anyone
+in. Existing browser credentials require the normal protected account flow for additional keys.
+
 ## Automatic venue time zone
 
 Bot and Mini App use the same server catalogue to resolve the venue’s country, city and optional
