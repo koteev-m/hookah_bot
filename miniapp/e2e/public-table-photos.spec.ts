@@ -12,7 +12,7 @@ async function openMenu(page: Page) {
   const photos: string[] = []
   const state = { denied: false, photos }
   const tea = { id: 11, name: 'Чай с лимоном', isAvailable: true, priceMinor: 12000, currency: 'RUB', photoId }
-  await page.route('**/api/**', async route => {
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request()
     const url = new URL(request.url())
     const headers = await request.allHeaders()

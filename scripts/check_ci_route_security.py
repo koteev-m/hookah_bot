@@ -301,6 +301,16 @@ def verify(group=None):
         "com.hookah.platform.backend.telegram.TelegramKeyboardsTest": 169,
     }
     required_test_names = {
+        "com.hookah.platform.backend.miniapp.guest.GuestTableResolveAvailabilityTest": {
+            "two confirmed browser guests order independently on Chromium",
+            "two confirmed browser guests order independently on WebKit",
+            "table QR web preview stays separate from two authenticated guests and the operational queue",
+        },
+        "com.hookah.platform.backend.miniapp.guest.GuestTableResolveAvailabilityPostgresTest": {
+            "two confirmed browser guests order independently on Chromium",
+            "two confirmed browser guests order independently on WebKit",
+            "table QR web preview stays separate from two authenticated guests and the operational queue",
+        },
         "com.hookah.platform.backend.ai.VenueAssistantPostgresHttpTest": {
             "disabled assistant is closed even on direct calls",
             "assistant uses current venue membership and never returns foreign data",

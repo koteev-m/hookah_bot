@@ -1283,10 +1283,6 @@ open class GuestTableResolveAvailabilityTest {
 
     private fun orderInBrowser(engine: String) =
         withFixture("ACTIVE", platformOwner = false) { connection, _, config ->
-            org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getenv("HT_GUEST_VISIT_BROWSER_TEST") == "1" &&
-                    connection.metaData.databaseProductName == "PostgreSQL",
-            )
             val session = seatBrowserGuests(connection, config)
             val staff = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(502).token
             val seating =
@@ -1362,10 +1358,6 @@ open class GuestTableResolveAvailabilityTest {
             }
             val staff = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(502).token
             val before = snapshot(connection)
-            org.junit.jupiter.api.Assumptions.assumeTrue(
-                System.getenv("HT_GUEST_VISIT_BROWSER_TEST") == "1" &&
-                    connection.metaData.databaseProductName == "PostgreSQL",
-            )
             config.put("telegram.webAppPublicUrl", "https://example.com/miniapp/")
             config.put("telegram.botUsername", "hookah_test_bot")
             config.put("telegram.mainMiniAppConfigured", "true")

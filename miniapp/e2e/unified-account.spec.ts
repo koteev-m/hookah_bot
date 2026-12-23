@@ -14,7 +14,7 @@ async function profile(page: Page, methods: string[], authenticated = false, dis
   const calls: string[] = []
   let originalProof = ''
   page.on('pageerror', error => errors.push(error.name))
-  await page.route('**/api/**', route => {
+  await page.route(url => url.pathname.startsWith('/api/'), route => {
     const req = route.request()
     const path = new URL(req.url()).pathname.replace('/api/auth/web/', '')
     const data = req.postDataJSON()
