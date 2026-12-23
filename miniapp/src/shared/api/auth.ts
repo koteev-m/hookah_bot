@@ -8,10 +8,10 @@ import {
   type ApiResult
 } from './types'
 import { getBackendBaseUrl } from './backend'
-import { bindSessionActor, boundSessionActor, sessionStorageKey } from './sessionBinding'
+import { bindSessionActor, boundSessionActor, rememberTelegramBinding, sessionStorageKey, validTelegramBinding } from './sessionBinding'
 import { isDebugEnabled } from '../debug'
 import { normalizeBotUsername } from '../validation/tableToken'
-import { getTelegramContext } from '../telegram'
+import { getTelegramContext, parseTelegramUserIdFromInitData } from '../telegram'
 import {
   currentStaffSessionId, getStaffAccessToken, hasStaffRecord,
   installStaffCredential, invalidateStaffAccess, shouldStartStaffSession, prepareStaffInitialProof, staffSurfaceAccountIsCurrent, type AccessToken
@@ -21,6 +21,7 @@ export type AuthScope = 'general' | 'venue'
 
 export type SessionToken = {
   userId?: number
+  telegramSubject?: number
   token: string
   botUsername?: string | null
   expiresAtEpochSeconds: number
@@ -33,6 +34,7 @@ type TelegramAuthResponse = {
   expiresAtEpochSeconds: number
   user?: {
     telegramUserId?: number
+    userId?: number
   }
   staffSession?: unknown
   staffSessionSupported?: boolean
@@ -107,6 +109,8 @@ function loadStoredSession(): SessionToken | null {
     safeRemoveItem(storageKey)
     return null
   }
+  if ((parsed.telegramSubject !== undefined && parsed.telegramSubject !== getTelegramContext().telegramSubject) ||
+      (parsed.userId !== undefined && parsed.userId !== getCurrentTelegramUserId())) return null
   if (!isSessionValid(parsed)) {
     safeRemoveItem(storageKey)
     return null
@@ -231,7 +235,8 @@ export async function authenticate(initData: string): Promise<SessionToken & { s
 
     const data = (await response.json()) as TelegramAuthResponse
     return {
-      userId: data.user?.telegramUserId,
+      userId: data.user?.userId ?? data.user?.telegramUserId,
+      telegramSubject: data.user?.telegramUserId,
       token: data.token,
       botUsername: normalizeBotUsername(data.botUsername),
       expiresAtEpochSeconds: data.expiresAtEpochSeconds,
@@ -295,13 +300,18 @@ async function getGeneralAccessToken(force = false): Promise<ApiResult<AccessTok
   const request = (async (): Promise<ApiResult<AccessToken>> => {
     try {
       const session = await authenticate(initData)
-      if (!session.token || !isSessionValid(session) || (rebindLegacy && !session.userId) || getTelegramContext().initData !== initData ||
-          (session.userId != null && session.userId !== getCurrentTelegramUserId())) {
+      const current = getTelegramContext()
+      const subject = current.telegramSubject
+      if (!session.token || !isSessionValid(session) || (rebindLegacy && !session.userId) || current.initData !== initData ||
+          current.telegramUserId !== actor || subject !== launch.telegramSubject ||
+          (session.userId != null && (session.telegramSubject !== subject || !subject || !validTelegramBinding(subject, session.userId)))) {
         return { ok: false, error: { status: 401, code: ApiErrorCodes.UNAUTHORIZED, message: 'Аккаунт изменился. Откройте Mini App заново.' } }
       }
       const { staffSession, ...generalSession } = session
-      await installStaffCredential(staffSession, initData, session.userId)
-      if (getTelegramContext().initData !== initData || getCurrentTelegramUserId() !== actor) {
+      if (session.userId && subject) rememberTelegramBinding(subject, session.userId)
+      await installStaffCredential(staffSession, initData, session.userId, actor)
+      if (getTelegramContext().initData !== initData || getTelegramContext().telegramSubject !== subject ||
+          getCurrentTelegramUserId() !== (session.userId ?? actor)) {
         return { ok: false, error: { status: 401, code: ApiErrorCodes.UNAUTHORIZED, message: 'Аккаунт изменился.' } }
       }
       persistSession(generalSession)
@@ -344,6 +354,11 @@ export async function getAccessToken(scope: AuthScope = 'general'): Promise<ApiR
       reportWebDenial(status)
       return { ok: false, error: { status } }
     }
+  }
+  const launch = getTelegramContext()
+  const signedSubject = parseTelegramUserIdFromInitData(launch.initData)
+  if (signedSubject !== null && signedSubject !== launch.telegramSubject) {
+    return { ok: false, error: { status: 401, code: ApiErrorCodes.UNAUTHORIZED, message: 'Аккаунт изменился. Откройте Mini App заново.' } }
   }
   if (scope === 'general') return getGeneralAccessToken()
   const work = await getStaffAccessToken()

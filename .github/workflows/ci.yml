@@ -393,6 +393,18 @@ jobs:
         uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
       - name: Verify Docker availability (required for Testcontainers)
         run: docker info
+      - name: Set up Node for guest table browser tests
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: miniapp/package-lock.json
+      - name: Build Mini App and install guest table browsers
+        working-directory: miniapp
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium webkit
       - name: Run Telegram traffic policy and lightweight tests
         run: |
           python3 -B scripts/check_ci_route_security.py run guest-telegram \

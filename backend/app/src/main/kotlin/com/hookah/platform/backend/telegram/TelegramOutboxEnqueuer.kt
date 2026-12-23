@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.telegram
 
+import com.hookah.platform.backend.identity.isBrowserUserId
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.telegram.db.TelegramOutboxRepository
 import kotlinx.serialization.encodeToString
@@ -30,13 +31,16 @@ class TelegramOutboxEnqueuer(
         parseMode: String? = null,
         dedupeKey: String? = null,
     ): TelegramOutboxEnqueueOutcome {
-        if (!allowsOutboundChat(chatId)) {
+        // Some notification producers still pass the historical user key. Resolve a
+        // reserved browser key before policy checks and before serializing the envelope.
+        val recipient = if (chatId.isBrowserUserId()) repository.browserRecipient(chatId) else chatId
+        if (recipient == null || !allowsOutboundChat(recipient)) {
             return TelegramOutboxEnqueueOutcome.SKIPPED_TRAFFIC_POLICY
         }
-        val payload = buildSendMessagePayload(json, chatId, text, replyMarkup, parseMode)
+        val payload = buildSendMessagePayload(json, recipient, text, replyMarkup, parseMode)
         return repository
             .enqueue(
-                chatId = chatId,
+                chatId = recipient,
                 method = "sendMessage",
                 payloadJson = json.encodeToString(SendMessagePayload.serializer(), payload),
                 dedupeKey = dedupeKey,
@@ -97,14 +101,25 @@ class TelegramOutboxEnqueuer(
         parseMode: String? = null,
         dedupeKey: String? = null,
     ): TelegramOutboxEnqueueOutcome {
-        if (!allowsOutboundChat(chatId)) {
+        val recipient =
+            if (chatId.isBrowserUserId()) {
+                connection.prepareStatement("SELECT telegram_subject FROM users WHERE telegram_user_id=?").use { stmt ->
+                    stmt.setLong(1, chatId)
+                    stmt.executeQuery().use { rows ->
+                        if (rows.next()) rows.getLong(1).takeIf { it > 0 } else null
+                    }
+                }
+            } else {
+                chatId
+            }
+        if (recipient == null || !allowsOutboundChat(recipient)) {
             return TelegramOutboxEnqueueOutcome.SKIPPED_TRAFFIC_POLICY
         }
-        val payload = buildSendMessagePayload(json, chatId, text, replyMarkup, parseMode)
+        val payload = buildSendMessagePayload(json, recipient, text, replyMarkup, parseMode)
         return repository
             .enqueueStrictBookingOnConnection(
                 connection = connection,
-                chatId = chatId,
+                chatId = recipient,
                 method = "sendMessage",
                 payloadJson = json.encodeToString(SendMessagePayload.serializer(), payload),
                 dedupeKey = dedupeKey,

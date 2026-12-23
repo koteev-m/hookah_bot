@@ -261,6 +261,42 @@ class TelegramOutboxWorkerTest {
         }
 
     @Test
+    fun `browser notifications resolve subject before checking private allowlist and serializing`(): Unit =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val actor = (1L shl 52) + 1
+                val policy =
+                    TelegramTrafficPolicy.from(
+                        MapApplicationConfig(
+                            "telegram.trafficPolicy" to "ALLOWLIST",
+                            "telegram.allowedUserIds" to "123",
+                            "telegram.allowedChatIds" to "123",
+                        ),
+                        appEnv = "staging",
+                    )
+                val repository = TelegramOutboxRepository(ds, policy)
+                val queue = TelegramOutboxEnqueuer(repository, Json, policy)
+                ds.connection.use { c ->
+                    c.createStatement().use {
+                        it.executeUpdate("INSERT INTO users(telegram_user_id, telegram_subject) VALUES ($actor,123)")
+                    }
+                    assertEquals(TelegramOutboxEnqueueOutcome.ENQUEUED, queue.enqueueSendMessage(actor, "notice"))
+                    assertEquals(
+                        TelegramOutboxEnqueueOutcome.ENQUEUED,
+                        queue.enqueueBookingSendMessageInTransaction(c, actor, "booking"),
+                    )
+                }
+                val messages = repository.claimBatch(5, Instant.now(), java.time.Duration.ofMinutes(2))
+                assertEquals(2, messages.size)
+                messages.forEach {
+                    assertEquals(123L, it.chatId)
+                    assertTrue(it.payloadJson.contains("\"chat_id\":123"))
+                    assertFalse(it.payloadJson.contains(actor.toString()))
+                }
+            }
+        }
+
+    @Test
     fun `raw address policies cannot deliver to a disconnected internal id`() =
         runBlocking {
             val db = PostgresTestEnv.createDatabase()

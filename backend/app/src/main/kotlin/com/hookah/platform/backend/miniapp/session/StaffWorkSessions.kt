@@ -3,6 +3,7 @@ package com.hookah.platform.backend.miniapp.session
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.UnauthorizedException
+import com.hookah.platform.backend.identity.isBrowserUserId
 import com.hookah.platform.backend.miniapp.api.StaffLogoutRequest
 import com.hookah.platform.backend.miniapp.api.StaffRefreshRequest
 import com.hookah.platform.backend.miniapp.api.StaffSessionDto
@@ -152,6 +153,7 @@ internal class StaffWorkSessions(
         monitorRead: Boolean,
         foreground: Boolean,
         device: BrowserDevice? = null,
+        verifyActor: (Long) -> Unit,
     ): Boolean {
         return transaction { connection ->
             val row = lock(connection, id)
@@ -160,6 +162,7 @@ internal class StaffWorkSessions(
             if (row.user != user) throw UnauthorizedException()
             row.requireActive(now)
             checkMemberships(connection, row)
+            verifyActor(admissionSubject(connection, row))
             if (row.monitorOnly && !monitorRead) throw ForbiddenException()
             if (foreground && now > row.lastContact) {
                 connection.write("UPDATE staff_work_sessions SET last_contact_epoch = ? WHERE session_id = ?", now, id)
@@ -185,8 +188,8 @@ internal class StaffWorkSessions(
             if (!retry && (!proof.matchesHash(row.current) || next.matchesHash(row.previous))) {
                 throw UnauthorizedException()
             }
-            verifyActor(row.user)
             checkMemberships(connection, row)
+            verifyActor(admissionSubject(connection, row))
             // Lost response: only the holder of BOTH the consumed and replacement proofs can
             // recover this rotation. The old proof alone cannot mint or revoke credentials.
             if (retry && now < row.issued + ACCESS_SECONDS - 90) {
@@ -279,6 +282,17 @@ internal class StaffWorkSessions(
         if (session.user != row.user || session.id != row.deviceId) throw UnauthorizedException()
     }
 
+    private fun admissionSubject(
+        connection: Connection,
+        row: Session,
+    ): Long {
+        if (row.deviceId != null || !row.user.isBrowserUserId()) return row.user
+        return connection.rows(
+            "SELECT telegram_subject FROM users WHERE telegram_user_id=? AND telegram_subject IS NOT NULL",
+            row.user,
+        ) { it.getLong(1) }.singleOrNull() ?: throw ForbiddenException()
+    }
+
     private fun memberships(
         connection: Connection,
         user: Long,
@@ -287,8 +301,8 @@ internal class StaffWorkSessions(
         val grants =
             connection.rows(
                 """
-                SELECT m.venue_id, m.role, m.created_at FROM venue_members m JOIN venues v ON v.id = m.venue_id
-                JOIN users u ON u.telegram_user_id = m.user_id AND (u.telegram_subject = m.user_id OR ?)
+                SELECT m.venue_id, m.role, m.created_at, u.telegram_subject FROM venue_members m JOIN venues v ON v.id = m.venue_id
+                JOIN users u ON u.telegram_user_id = m.user_id AND (u.telegram_subject IS NOT NULL OR ?)
                 WHERE m.user_id = ? AND COALESCE(v.status, 'DRAFT') <> 'DELETED'
                 ORDER BY m.venue_id
                 """.trimIndent(),
@@ -296,7 +310,15 @@ internal class StaffWorkSessions(
                 user,
             ) { rs ->
                 VenueRoleMapping.fromDb(rs.getString("role"))?.let { role ->
-                    "${rs.getLong("venue_id")}:${role.name}:${rs.getTimestamp("created_at").toInstant()}"
+                    val grant = "${rs.getLong("venue_id")}:${role.name}:${rs.getTimestamp("created_at").toInstant()}"
+                    // Browser work stays device-bound. Telegram work cannot survive a change of subject.
+                    if (deviceId == null && user.isBrowserUserId()) {
+                        "$grant:${rs.getLong(
+                            "telegram_subject",
+                        )}"
+                    } else {
+                        grant
+                    }
                 }
             }.filterNotNull()
         return if (grants.isEmpty()) null else digest(grants.joinToString("|"))

@@ -3,8 +3,8 @@ import { guestAuthor } from './guestBillTransfer'
 import { createTabJoin, joinedTabMessage } from './guestTabJoin'
 import { renderTabSharing, requestTabShare } from './cartTabSharing'
 import { getCartSnapshot, setCartGiftDecision } from '../shared/state/cartStore'
-import { getTelegramContext } from '../shared/telegram'
-import { scopedApiDeps } from '../shared/api/auth'
+import { guestActor } from '../shared/api/guestAccess'
+import { scopedApiDeps } from '../shared/api/guestAccess'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { guestCreateTabInvite, guestGetActiveOrder, guestGetTabs, guestRequestBill } from '../shared/api/guestApi'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
@@ -423,7 +423,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   let readable: GuestTabDto[] = []
   let sharePreview: GuestTabSharePreview | null = null
   let accountAction: AbortController | null = null
-  const actor = getTelegramContext().telegramUserId
+  const actor = guestActor()
   const currentTab = () => readable.find(tab => tab.id === viewTabId)
   const ownShared = () => readable.filter(tab => tab.type === 'SHARED' && tab.ownerUserId === actor)
   let currentAccountLabel: string | null = null
@@ -536,7 +536,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     refs.addButton.disabled = blocked || reviewing || frozen
     const target = tableScope && chooseGuestTab(readable, tableScope.tableSessionId, 'checkout')
     destination.hidden = !tableScope || refs.addButton.disabled || !currentOrder || currentOrder.tabId !== viewTabId ||
-      isClosedOrderStatus(currentOrder.status) || actor !== getTelegramContext().telegramUserId ||
+      isClosedOrderStatus(currentOrder.status) || actor !== guestActor() ||
       (target?.id === viewTabId && (currentTab()?.type === 'PERSONAL' || readable.length === 1))
     if (!destination.hidden) {
       destination.textContent = target ? `Для новых позиций — ${formatGuestTabLabel(target, readable)}`
@@ -560,7 +560,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     hideError()
     const tab = currentTab()
     const writable = tab?.canAddItems !== false && !isClosedOrderStatus(currentOrder?.status)
-    const owner = actor && tab?.ownerUserId === actor && actor === getTelegramContext().telegramUserId
+    const owner = actor && tab?.ownerUserId === actor && actor === guestActor()
     const canInvite = !!owner && tab?.type === 'SHARED' && writable
     const review = !!sharePreview
     refs.header.hidden = !currentOrder || review
@@ -637,7 +637,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const scope = getTableScope()
     const tab = currentTab()
     if (!scope || !tab || !actor || tab.ownerUserId !== actor || tab.type !== 'PERSONAL' ||
-        getTelegramContext().telegramUserId !== actor || inFlight || billRequestInFlight || accountAction ||
+        guestActor() !== actor || inFlight || billRequestInFlight || accountAction ||
         !!sharePreview !== confirm || (sharePreview && sharePreview.personalTabId !== tab.id)) return
     if (getCartSnapshot().checkout) {
       setMessage('Сначала проверьте результат предыдущей отправки в корзине.')
@@ -645,7 +645,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     }
     const controller = new AbortController()
     accountAction = controller
-    const current = () => !disposed && accountAction === controller && actor === getTelegramContext().telegramUserId
+    const current = () => !disposed && accountAction === controller && actor === guestActor()
     setMessage(null)
     updateHint()
     const result = await requestTabShare(backendUrl, {
@@ -661,7 +661,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       setCartGiftDecision(null)
       viewTabId = target
       await loadOrder()
-      if (!disposed && currentOrder?.tabId === target && actor === getTelegramContext().telegramUserId) {
+      if (!disposed && currentOrder?.tabId === target && actor === guestActor()) {
         setMessage(sharedTabId ? 'Позиции перенесены в общий счёт' : 'Позиции сохранены.', 'success')
         refs.billHeading.scrollIntoView({ block: 'nearest' })
       }
@@ -671,7 +671,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       sharePreview = null
       renderState()
       await loadOrder()
-      if (!disposed && viewTabId === tab.id && actor === getTelegramContext().telegramUserId) setMessage(result.error)
+      if (!disposed && viewTabId === tab.id && actor === guestActor()) setMessage(result.error)
       return
     }
     if (result.preview) sharePreview = result.preview
@@ -684,10 +684,10 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const scope = getTableScope()
     const tab = currentTab()
     if (!scope || !tab || !actor || tab.ownerUserId !== actor || tab.type !== 'SHARED' || tab.canAddItems === false ||
-        getTelegramContext().telegramUserId !== actor || inFlight || billRequestInFlight || accountAction) return
+        guestActor() !== actor || inFlight || billRequestInFlight || accountAction) return
     const controller = new AbortController()
     accountAction = controller
-    const current = () => !disposed && accountAction === controller && actor === getTelegramContext().telegramUserId
+    const current = () => !disposed && accountAction === controller && actor === guestActor()
     setMessage(null)
     updateHint()
     const result = await guestCreateTabInvite(backendUrl, tab.id, {
@@ -824,7 +824,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
 
     // A scope change cancels both requests synchronously in updateTableSnapshot.
     const stale = () => disposed || orderAbort !== controller || controller.signal.aborted ||
-      actor !== getTelegramContext().telegramUserId
+      actor !== guestActor()
     const finish = () => {
       inFlight = false
       orderAbort = null

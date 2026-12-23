@@ -1,5 +1,14 @@
 # Product Spec v1 — Telegram Hookah Platform (Multi-tenant)
 
+## One account across guest and staff channels · HT-WEB-001
+
+The [account and integration contract](UNIFIED_ACCOUNT.md) covers optional guest sign-in,
+new browser accounts and verified links to existing Telegram users. Identity and current
+venue authority are separate. Personal history must never authorize work, change staff roles
+or move anyone else's balances. A browser guest may order without a permanent profile after confirmation
+by staff. Saving a visit is voluntary and grants history only. See the
+[table contract](ORDER_SESSION_TAB_CORE.md) and [account contract](UNIFIED_ACCOUNT.md#сохранение-браузерного-визита).
+
 ## Browser access for staff · HT-WEB-001 stage 2
 
 The same backend and internal user can serve Telegram and a standalone staff browser. The
@@ -8,7 +17,7 @@ work credentials, recovery and revocation. Browser access is opt-in. The
 [staff entry point](VENUE_OPERATIONS.md) uses the same Mini App build. Anonymous browser
 guests remain separate work.
 
-Staff with an existing Telegram identity may enroll their first passkey in a system browser
+People with an existing Telegram identity may enroll their first passkey in a system browser
 without a password. A fresh Mini App launch, explicit code comparison and approval, and WebAuthn
 user verification in the bound browser are required. The three-minute link cannot sign anyone
 in. Existing browser credentials require the normal protected account flow for additional keys.
@@ -309,7 +318,7 @@ Derived responsibilities:
 - Telegram fallback and staff-chat behavior must follow `docs/TELEGRAM_FALLBACK_STAFF_CHAT.md`.
 - Each venue builds its own menu inside the admin UX (no platform code changes).
 - Stop-list is a 1-click toggle (checkbox) per item; unavailable items disappear from guest menu.
-- Each table has its own unique QR. QR opens bot start parameter → establishes table context → opens Mini App.
+- Each table has one HTTPS QR. The camera opens a channel choice. A scan inside Mini App stays in the current application.
 - Split bill must prevent abuse: by default personal tabs; shared tab requires explicit join/consent.
 
 ---
@@ -415,7 +424,14 @@ MUST:
 - Catalog entry, venue link entry, table QR entry.
 - Table QR sets context (venue_id + table_id via opaque token).
 - Existing printed `https://t.me/<bot>?start=<table_token>` QR codes work through both the phone camera and the Mini App scanner. The scanner resolves the table inside the open Mini App; it never opens scanned URLs. Backend token, venue/table availability, session and tab checks remain authoritative.
-- Ordinary Guest QR entry first shows the public venue/table label and `Заказывать в Mini App` / `Заказывать в боте`. It removes any previous reply keyboard; the full bot order keyboard appears after the bot choice. Choosing an interface preserves the current visit, tab, cart and order.
+- New table QR codes open `/miniapp/table.html#<table_token>` on the configured HTTPS Mini App origin.
+  The public page shows the venue, table and «Где открыть меню?». «В браузере» opens the structured
+  menu and a local basket without registration or Telegram. «В Telegram» uses the configured Main Mini App
+  with the same table payload. The bot remains a fallback. Opening or previewing the page never admits a guest.
+  The NFC link matches the QR. After one in-person Hall confirmation per browser guest, the current
+  seating permits ordinary orders, calls and authorized bills without a permanent login. Profile linking
+  needs explicit consent. See [guest entry boundaries](ORDER_SESSION_TAB_CORE.md#guest-ux).
+- Ordinary Guest entry through the legacy Bot link first shows the public venue/table label and `Заказывать в Mini App` / `Заказывать в боте`. It removes any previous reply keyboard; the full bot order keyboard appears after the bot choice. Choosing an interface preserves the current visit, tab, cart and order.
 - QR/table token is a context pointer, not authorization; server validates guest/session/tab/venue access for every order, staff call, bill and tab action.
 - Tokens are non-guessable; support re-issue.
 - Platform Owner controlled QR test status is **PLATFORM OWNER CONTROLLED GUEST QR TEST ESCAPE / DONE / MVP / STAGING-SMOKE-PASSED**; schema verdict is `NO_MIGRATION`. Commit/push, green Actions for the release HEAD, staging deploy and the bounded real Telegram role/privacy/exit smoke are complete. This closes only the controlled Phase 1 test escape, not the whole product or broader Platform/Guest parity.

@@ -7,6 +7,8 @@ import com.hookah.platform.backend.miniapp.guest.db.GuestMenuRepository
 import com.hookah.platform.backend.miniapp.guest.db.GuestTabsRepository
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionRepository
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
+import com.hookah.platform.backend.miniapp.venue.seating.rows
+import com.hookah.platform.backend.miniapp.venue.seating.write
 import com.hookah.platform.backend.telegram.db.ChatContextRepository
 import com.hookah.platform.backend.telegram.db.DialogStateRepository
 import com.hookah.platform.backend.telegram.db.IdempotencyRepository
@@ -23,6 +25,7 @@ import com.hookah.platform.backend.telegram.db.VenueBookingHoursRepository
 import com.hookah.platform.backend.telegram.db.VenueMenuSectionImagesRepository
 import com.hookah.platform.backend.telegram.db.VenueRepository
 import com.hookah.platform.backend.telegram.db.VenueShort
+import com.hookah.platform.backend.test.PostgresTestEnv
 import io.ktor.server.config.MapApplicationConfig
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -68,6 +71,9 @@ class TelegramBotRouterLinkCommandTest {
         maintenancePolicy: StagingMaintenancePolicy = StagingMaintenancePolicy.off(),
         requireStaffChatAdmin: Boolean = false,
         limiter: TelegramProductAbuseLimiter = TelegramProductAbuseLimiter(),
+        updates: IdempotencyRepository = idempotencyRepository,
+        users: UserRepository = userRepository,
+        telegramLink: ((Connection, String, Long) -> String)? = null,
     ): TelegramBotRouter =
         TelegramBotRouter(
             trafficPolicy = trafficPolicy,
@@ -90,8 +96,9 @@ class TelegramBotRouterLinkCommandTest {
                 ),
             apiClient = apiClient,
             outboxEnqueuer = outboxEnqueuer,
-            idempotencyRepository = idempotencyRepository,
-            userRepository = userRepository,
+            idempotencyRepository = updates,
+            userRepository = users,
+            telegramLink = telegramLink,
             tableTokenRepository = tableTokenRepository,
             chatContextRepository = chatContextRepository,
             dialogStateRepository = dialogStateRepository,
@@ -111,6 +118,51 @@ class TelegramBotRouterLinkCommandTest {
             json = Json { ignoreUnknownKeys = true },
             scope = CoroutineScope(Dispatchers.Unconfined),
         )
+
+    @Test
+    fun `private first contact reserves no user and subsequent group role uses the linked actor`(): Unit =
+        runBlocking {
+            PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()).use { ds ->
+                val actor = (1L shl 52) + 13
+                val token = "a".repeat(43)
+                var confirmations = 0
+                val router =
+                    createRouter(
+                        trafficPolicy = TelegramTrafficPolicy.product(),
+                        requireStaffChatAdmin = true,
+                        updates = IdempotencyRepository(ds),
+                        users = UserRepository(ds),
+                        telegramLink = { c, attempt, subject ->
+                            assertEquals(false, c.autoCommit)
+                            assertEquals(token, attempt)
+                            assertEquals(200L, subject)
+                            confirmations++
+                            "Подтвердите в браузере"
+                        },
+                    )
+                val message = Message(1L, Chat(200, "private"), User(200), "/start bind_$token")
+                router.process(TelegramUpdate(1, message.copy(chat = Chat(201, "private"))))
+                router.process(TelegramUpdate(2, message.copy(chat = Chat(-700, "group"))))
+                assertEquals(0, confirmations)
+                repeat(2) { router.process(TelegramUpdate(3, message)) }
+                assertEquals(1, confirmations)
+                coVerify(exactly = 1) { apiClient.sendMessage(200L, "Подтвердите в браузере") }
+                ds.connection.use { c ->
+                    assertEquals(0, c.rows("SELECT COUNT(*) FROM users") { it.getInt(1) }.single())
+                    c.write("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (?, 200)", actor)
+                }
+                coEvery { apiClient.getChatMember(-700, 200) } returns ChatMember(User(200), "administrator")
+                coEvery { venueRepository.findVenueByStaffChatId(-700) } returns VenueShort(10, "Venue", -700)
+                coEvery { venueAccessRepository.hasVenueAdminOrOwner(actor, 10) } returns true
+                val group = message.copy(chat = Chat(-700, "group"), text = "/link_test")
+                router.process(TelegramUpdate(4, group))
+                coVerify(exactly = 1) { apiClient.getChatMember(-700, 200) }
+                coVerify(exactly = 2) { venueAccessRepository.hasVenueAdminOrOwner(actor, 10) }
+                ds.connection.use { c ->
+                    assertEquals(listOf(actor), c.rows("SELECT telegram_user_id FROM users") { it.getLong(1) })
+                }
+            }
+        }
 
     @BeforeEach
     fun setup() {

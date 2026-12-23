@@ -448,17 +448,31 @@ class ProductionProfileTest(unittest.TestCase):
             self.assertNotIn(table, p.recovery_admission_sql(156))
 
     def test_browser_image_needs_exact_config_and_auth_class(self):
-        raw = (p.ROOT / "backend/app/src/main/resources/application.conf").read_bytes()
-        for config, implementation, expected in ((raw, True, True), (raw, False, False),
-                                                  (raw + b"\n", True, False), (None, True, False)):
-            data = io.BytesIO()
-            with zipfile.ZipFile(data, "w") as jar:
-                if config is not None:
-                    jar.writestr("application.conf", config)
-                if implementation:
-                    jar.writestr("com/hookah/platform/backend/web/BrowserConfig.class", b"fixture")
-            with zipfile.ZipFile(data) as jar:
-                self.assertEqual(p.browser_image(jar), expected)
+        path = "backend/app/src/main/resources/application.conf"
+        previous = subprocess.check_output(["git", "--no-optional-locks", "show",
+                                            "98fd8b42c5edcfcb6f73a6685cb91db2e0490009:" + path], cwd=p.ROOT)
+        current = (p.ROOT / path).read_bytes()
+        for schema, raw, foreign in ((160, previous, current), (162, current, previous)):
+            for config, implementation, providers, visits, expected in (
+                (raw, True, True, True, True), (raw, False, True, True, False),
+                (raw, True, False, True, schema == 160), (raw, True, True, False, schema == 160),
+                (raw + b"\n", True, True, True, False), (None, True, True, True, False),
+                (foreign, True, True, True, False),
+            ):
+                data = io.BytesIO()
+                with zipfile.ZipFile(data, "w") as jar:
+                    if config is not None:
+                        jar.writestr("application.conf", config)
+                    if implementation:
+                        jar.writestr("com/hookah/platform/backend/web/BrowserConfig.class", b"fixture")
+                    if providers:
+                        jar.writestr("com/hookah/platform/backend/web/IdentityProviders.class", b"fixture")
+                    if visits:
+                        jar.writestr("com/hookah/platform/backend/miniapp/guest/BrowserTableVisits.class", b"fixture")
+                with zipfile.ZipFile(data) as jar:
+                    self.assertFalse(p.browser_image(jar, 161))
+                    self.assertEqual(p.browser_image(jar, schema), expected)
+                    self.assertEqual(p.browser_image(jar), config == previous and implementation)
 
     def test_browser_settings_are_backend_only_canonical_independent_and_pinned(self):
         key = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
@@ -553,6 +567,130 @@ class ProductionProfileTest(unittest.TestCase):
         env["WEB_AUTH_SECRET"] = base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("=")
         with self.assertRaisesRegex(p.Refused, "only the backend"):
             p.confirm_transition(new, json.dumps(later))
+
+    def unified_pair(self, **providers):
+        key = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+        settings = dict(self.values, WEB_AUTH_ORIGIN=p.PRODUCTION_WEB_ORIGIN, WEB_AUTH_SECRET=key)
+        release = dict(self.release, revision="4"*40, image=self.release["image"].replace("b"*64, "4"*64))
+        source = json.loads(p.render(settings, self.release))
+        target = json.loads(p.render({**settings, **providers}, release))
+        for doc, schema, predecessor in ((source, 160, p.CUMULATIVE_TARGET), (target, 162, p.release_identity(source))):
+            doc.update({"x-hookah-schema": schema, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[schema],
+                        "x-hookah-transition": {"from": predecessor, "to": p.release_identity(doc)}})
+        self.path.write_text(json.dumps(source))
+        new = self.folder / "target"
+        new.write_text(json.dumps(target))
+        return new
+
+    def test_unified_account_is_offline_only_preserves_auth_key_and_isolates_optional_providers(self):
+        providers = dict(WEB_SMS_RU_API_ID="sms-fixture", WEB_TELEGRAM_CLIENT_ID="123456",
+                         WEB_TELEGRAM_CLIENT_SECRET="tg-fixture", WEB_YANDEX_CLIENT_ID="ya-fixture",
+                         WEB_YANDEX_CLIENT_SECRET="ya-secret", WEB_POSTMARK_FROM="mail@example.test",
+                         WEB_POSTMARK_TOKEN="post-fixture")
+        self.assertEqual(set(providers), p.PROVIDER_KEYS)
+        key = base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
+        for incomplete in (providers, {"WEB_POSTMARK_TOKEN": "missing-sender", "WEB_AUTH_SECRET": key,
+                                      "WEB_AUTH_ORIGIN": p.PRODUCTION_WEB_ORIGIN}):
+            self.write_values(**incomplete)
+            with self.assertRaises(p.Refused):
+                p.runtime(self.path)
+        self.write_values(**providers, WEB_AUTH_SECRET=key, WEB_AUTH_ORIGIN=p.PRODUCTION_WEB_ORIGIN)
+        self.assertEqual(p.runtime(self.path)["WEB_POSTMARK_FROM"], providers["WEB_POSTMARK_FROM"])
+        new = self.unified_pair(**providers)
+        source = json.loads(self.path.read_bytes())
+        doc = json.loads(new.read_bytes())
+        env = doc["services"]["backend"]["environment"]
+        self.assertTrue(providers.items() <= env.items())
+        self.assertTrue(p.BROWSER_KEYS.isdisjoint(doc["services"]["postgres"]["environment"]))
+        p.confirm_transition(self.path, new.read_bytes(), offline=True)
+        with self.assertRaisesRegex(p.Refused, "only the backend"):
+            p.confirm_transition(self.path, new.read_bytes())
+        partial = {**doc, "x-hookah-schema": 161, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[161]}
+        with self.assertRaisesRegex(p.Refused, "unapproved plan schema"):
+            p.plan_schema(partial)
+        for pair in ((158, 162), (159, 162), (160, 161), (161, 162), (162, 160), (160, 163)):
+            with self.assertRaises(p.Refused):
+                p.strict_transition(*pair)
+        source["services"]["backend"]["environment"].update(providers)
+        with self.assertRaisesRegex(p.Refused, "require V162"):
+            p.plan_schema(source)
+        for change in ("rotate", "partial", "wrong-service"):
+            with self.subTest(change=change), self.assertRaises(p.Refused):
+                altered = copy.deepcopy(doc)
+                if change == "rotate":
+                    altered["services"]["backend"]["environment"]["WEB_AUTH_SECRET"] = (
+                        base64.urlsafe_b64encode(bytes(reversed(range(32)))).decode().rstrip("="))
+                elif change == "partial":
+                    del altered["services"]["backend"]["environment"]["WEB_TELEGRAM_CLIENT_SECRET"]
+                else:
+                    altered["services"]["postgres"]["environment"].update(providers)
+                p.confirm_transition(self.path, json.dumps(altered), offline=True)
+        old = p.release_identity(doc)
+        env["APP_VERSION"] = "5"*40
+        doc["services"]["backend"]["image"] = old["image"].replace("4"*64, "5"*64)
+        doc["x-hookah-transition"] = {"from": old, "to": p.release_identity(doc)}
+        p.confirm_transition(new, json.dumps(doc))
+        del env["WEB_SMS_RU_API_ID"]
+        with self.assertRaisesRegex(p.Refused, "only the backend"):
+            p.confirm_transition(new, json.dumps(doc))
+
+    def test_unified_resume_needs_exact_history_source_or_pristine_target_and_rejects_old_writer(self):
+        new = self.unified_pair()
+        p.confirm_transition(self.path, new.read_bytes(), offline=True)
+        with self.assertRaisesRegex(p.Refused, "offline cutover"):
+            p.confirm_transition(self.path, new.read_bytes())
+        self.assertTrue(p.PROVIDER_KEYS.isdisjoint(json.loads(new.read_bytes())["services"]["backend"]["environment"]))
+        import simple_staging as staging
+        self.assertEqual(p.UNIFIED_ACCOUNT_TRANSITION, (staging.UNIFIED_SOURCE, staging.UNIFIED_TARGET))
+        self.assertEqual(tuple(p.RESTORE_MANIFESTS[schema] for schema in p.UNIFIED_ACCOUNT_TRANSITION),
+                         staging.UNIFIED_MANIFESTS)
+        self.assertEqual(p.RESTORE_MANIFESTS[161], staging.UNIFIED_PARTIAL_MANIFEST)
+        rows = p.source_manifest(restore_schema=162)
+        self.assertEqual(rows[:160], p.source_manifest(restore_schema=160))
+        self.assertEqual(rows[:161], p.source_manifest(restore_schema=161))
+        self.assertEqual(p.schema_contracts(161), p.schema_contracts(157) + ("unified-account-schema.sql",))
+        self.assertEqual(p.schema_contracts(162), p.schema_contracts(161) + ("table-browser-visits-schema.sql",))
+        history = [dict(row, success=True) for row in p.history_for(rows)]
+        contract = p.strict_transition(160, 162)
+        for n, extra in ((160, contract.source_sql), (161, contract.pristine_sql), (162, contract.pristine_sql)):
+            with self.subTest(prefix=n), patch.object(p, "cluster_identity", return_value={"container": "pg"}), \
+                    patch.object(p, "pg_query") as query:
+                proof = [json.dumps(history[:n])] + ["t"] * len(p.schema_contracts(n))
+                query.side_effect = proof + ["t"]
+                p.database_identity(new, self.path, before_start=True)
+                prefix = "\\set unified_partial_161 1\n" if n == 161 else ""
+                self.assertEqual(query.call_args.args[-1], prefix + (p.PROFILE / extra).read_text())
+                query.side_effect = proof + ["f"]
+                with self.assertRaisesRegex(p.Refused, "objects or early writes"):
+                    p.database_identity(new, self.path, before_start=True)
+                query.side_effect = proof[:-1] + ["f"]
+                with self.assertRaisesRegex(p.Refused, "schema differs"):
+                    p.database_identity(new, self.path, before_start=True)
+                query.side_effect = [json.dumps(history[:n-1] + [dict(history[n-1], checksum=0)])]
+                with self.assertRaisesRegex(p.Refused, "Flyway"):
+                    p.database_identity(new, self.path, before_start=True)
+                query.side_effect = proof
+                with self.assertRaisesRegex(p.Refused, "Flyway"):
+                    p.database_identity(self.path if n == 162 else new)
+                query.side_effect = proof
+                if n == 161:
+                    with self.assertRaisesRegex(p.Refused, "Flyway"):
+                        p.database_identity(self.path)
+                    query.side_effect = proof + ["f"]
+                    with self.assertRaisesRegex(p.Refused, "objects or early writes"):
+                        p.database_identity(new, self.path)
+                else:
+                    p.database_identity(new if n == 162 else self.path)
+                if n == 162:
+                    query.side_effect = proof
+                    p.database_identity(new, self.path)  # accepted target may already be populated
+        sql = p.recovery_admission_sql(162)
+        self.assertNotIn("table_browser_visits", p.recovery_admission_sql(161))
+        for table in ("staff_work_sessions", "browser_sessions", "browser_challenges", "browser_recovery_codes",
+                      "table_browser_visits"):
+            self.assertIn("NOT EXISTS (SELECT FROM " + table + ")", sql)
+        for table in ("browser_accounts", "browser_passkeys", "browser_identities"):
+            self.assertNotIn(table, sql)
 
     def test_cumulative_staff_sessions_exact_pair_interrupted_history_and_restore(self):
         source = json.loads(p.render(self.values, self.release))

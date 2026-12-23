@@ -15579,8 +15579,14 @@ test('venue owner creates manager staff invite with copyable deep link', async (
   await expect(page.getByText('Код:')).toHaveCount(0)
   await expect(page.getByText('Передайте сотруднику приглашение.')).toHaveCount(0)
   await expect(page.locator('.venue-invite-result')).toContainText(
-    'Получатель до принятия неизвестен. Доступ выдаётся только после принятия в Telegram.'
+    'Получатель до принятия неизвестен. Доступ выдаётся после принятия в Telegram или на сайте.'
   )
+  await expect(page.getByText('На сайте без Telegram', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Скопировать приглашение на сайт' }).click()
+  const invitation = await page.evaluate(() => (window as Window & { __copiedText?: string }).__copiedText)
+  expect(invitation?.split('\n')[1]).toBe(new URL(page.url()).origin + '/miniapp/web.html#/venue')
+  expect(invitation).toContain('Код приглашения · ABC234')
+  expect(invitation).not.toContain('staff_invite_')
   await expect(page.getByText('Если ссылка не открылась')).toBeVisible()
   await expect(page.getByText('Скопируйте команду и отправьте её сотруднику вручную.')).not.toBeVisible()
   await page.getByText('Если ссылка не открылась').click()
@@ -15670,7 +15676,7 @@ test('venue manager creates and revokes only staff invites', async ({ page }) =>
   await expect(pending).toContainText('Ссылка создана')
   await pending.locator('.venue-pending-invite-row > summary').click()
   await expect(pending).toContainText('Создано:')
-  await expect(pending).toContainText('Получатель до принятия неизвестен. Доступ выдаётся только после принятия в Telegram.')
+  await expect(pending).toContainText('Получатель до принятия неизвестен. Доступ выдаётся после принятия в Telegram или на сайте.')
   await expect(pending).not.toContainText('Менеджер')
   await expect(pending).not.toContainText('username')
   await expect(pending).not.toContainText('User ')
@@ -20797,6 +20803,9 @@ test('platform venue cockpit has discoverable sections, returns to filtered list
   await page.getByRole('combobox', { name: 'Срок действия приглашения' }).selectOption({ label: '1 день' })
   await page.getByRole('button', { name: 'Создать приглашение', exact: true }).click()
   await expect(page.getByText('Отправьте ссылку будущему владельцу.')).toBeVisible()
+  await expect(page.getByText(/Первый владелец может принять приглашение на сайте без Telegram/)).toBeVisible()
+  await expect(page.getByText('Код приглашения · TEST-OWNER')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Скопировать приглашение на сайт' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'https://t.me/hookah_test_bot?start=owner_qa' })).toBeVisible()
   expect(inviteRequests).toEqual([{ ttlSeconds: 86400 }])
   await capture('venue-access-dark')
@@ -25818,6 +25827,32 @@ async function scanQr(page: Page, text: string, repetitions = 1) {
     return Array.from({ length: repetitions }, () => scannerWindow.__qrScan?.(text))
   }, { text, repetitions })
 }
+
+test('QR scanner resolves the universal HTTPS export in place without a channel choice', async ({ page, baseURL }) => {
+  const url = new URL(tableQrFixture.universalQr)
+  // Only the browser sees an HTTPS origin. Serve this build locally, intercept all API calls.
+  await page.route(url.origin + '/**', route => route.abort())
+  await page.route(url.origin + '/miniapp/**', async route => {
+    const asset = new URL(route.request().url())
+    const response = await page.request.get(new URL(asset.pathname + asset.search, baseURL).href)
+    return route.fulfill({ response })
+  })
+  await installQrScanner(page)
+  await mockGuestApi(page)
+  const resolves: URL[] = []
+  page.on('request', request => {
+    const requestUrl = new URL(request.url())
+    if (requestUrl.pathname === '/api/guest/table/resolve') resolves.push(requestUrl)
+  })
+  await page.goto(url.origin + '/miniapp/?mode=guest')
+  await page.getByRole('button', { name: 'QR', exact: true }).first().click()
+  await scanQr(page, tableQrFixture.universalQr, 2)
+  await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
+  expect(resolves.map(u => [u.searchParams.get('tableToken'), u.searchParams.get('resolveMode')]))
+    .toEqual([[tableQrFixture.tableToken, 'create']])
+  await expect(page.getByRole('button', { name: /Кальянное меню/ })).toBeVisible()
+  expect(new URL(page.url()).pathname).toBe('/miniapp/')
+})
 
 test('QR scanner resolves the real exported bot QR once and stays inside Mini App', async ({ page }) => {
   await installQrScanner(page)
@@ -32277,6 +32312,13 @@ test('guest experience profile keeps an unsaved draft and submits only supported
   await name.fill('Временное имя')
   await expect(page.getByText('Есть несохранённые изменения.')).toBeVisible()
   await page.goBack()
+  const previous = page.url()
+  await page.getByRole('button', { name: 'Настроить вход на сайте', exact: true }).click()
+  await expect(page.getByText(/Сохраните изменения и завершите оформление заказа/)).toBeVisible()
+  expect(page.url()).toBe(previous)
+  const setup = await page.evaluate(() => localStorage.getItem('ht-connect-browser:123456789'))
+  expect(setup).toMatch(/^[0-9]{13}$/)
+  expect(payloads).toEqual([])
   await page.getByRole('button', { name: 'Личные данные' }).click()
   await expect(name).toHaveValue('Временное имя')
   await page.getByRole('button', { name: 'Отменить изменения' }).click()

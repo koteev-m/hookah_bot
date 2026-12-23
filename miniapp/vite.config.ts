@@ -46,6 +46,6 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    rollupOptions: { input: ['index.html', 'web.html'] }
+    rollupOptions: { input: ['index.html', 'web.html', 'table.html'] }
   }
 })

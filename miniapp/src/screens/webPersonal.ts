@@ -2,8 +2,9 @@ import { el, append } from '../shared/ui/dom'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { isVenueAccessForUser, venueGetMe, venueGetStats } from '../shared/api/venueApi'
 import type { VenueAccessDto, VenueStatsPeriod } from '../shared/api/venueDtos'
-import { WebFailure, type Methods, type Personal } from '../shared/api/webDevice'
+import { WebFailure, type Personal } from '../shared/api/webDevice'
 import { exactMoney } from '../shared/ui/venueStatsFormat'
+import { accountControls, accountLabel, browserExitHelp } from './workAccess'
 import { renderVenueStaffScheduleScreen } from './venueStaffSchedule'
 
 export type AccountActions = {
@@ -22,7 +23,7 @@ function action(text: string, handler: () => void, className = 'button-secondary
   return button
 }
 
-export async function renderPersonal(root: HTMLElement, account: Personal, methods: Methods, selected: number | undefined,
+export async function renderPersonal(root: HTMLElement, account: Personal, selected: number | undefined,
   actions: AccountActions, signal: AbortSignal) {
   const result = await venueGetMe(location.origin, deps, signal)
   signal.throwIfAborted()
@@ -33,10 +34,16 @@ export async function renderPersonal(root: HTMLElement, account: Personal, metho
   const rail = el('div', { className: 'access-group' })
   const details = el('div', { className: 'personal-detail' })
   const profile = el('div', { className: 'access-group' })
-  profile.append(el('h2', { text: methods.login || 'Мой аккаунт' }),
-    action('Вход и устройства', actions.security), action('Принять приглашение', actions.join),
-    action('Выйти и сменить аккаунт', actions.logout, 'access-link'))
-  root.append(rail, details, profile)
+  const actor = accountLabel(account.displayName)
+  rail.append(el('strong', { className: 'access-actor', text: actor }),
+    el('p', { className: 'access-note', text: account.trusted
+      ? 'Сайт · Вход сохранён на этом устройстве'
+      : 'Сайт · Временный вход в этом браузере' }))
+  profile.append(el('h2', { text: 'Аккаунт и доступ' }),
+    action(accountControls.security, actions.security), action('Принять приглашение', actions.join),
+    el('p', { className: 'access-note', text: browserExitHelp }),
+    action(accountControls.logout, actions.logout, 'access-link'))
+  root.append(rail, profile, details)
   if (!access) {
     rail.append(el('h2', { text: 'Нет доступных заведений' }), el('p', { text: 'Попросите действующее приглашение и примите его в этом аккаунте.' }))
     return () => {}
@@ -53,7 +60,7 @@ export async function renderPersonal(root: HTMLElement, account: Personal, metho
   const role = { OWNER: 'Владелец', MANAGER: 'Управляющий', STAFF: 'Сотрудник' }[access.role]
   rail.append(el('strong', { text: role, className: 'access-role' }),
     action('Открыть рабочий кабинет', () => actions.start(access.venueId), 'button-primary'),
-    el('p', { className: 'access-note', text: 'Рабочий доступ не открывает кассовую смену.' }))
+    el('p', { className: 'access-note', text: 'Сейчас открыт личный кабинет. Для работы с заведением может понадобиться подтверждение входа. Кассовая смена не откроется.' }))
   if (access.role !== 'STAFF') return stats(details, access.venueId)
   if (access.permissions.includes('STAFF_SCHEDULE_VIEW_OWN') && access.teamScheduleModuleEnabled !== false) {
     return renderVenueStaffScheduleScreen({

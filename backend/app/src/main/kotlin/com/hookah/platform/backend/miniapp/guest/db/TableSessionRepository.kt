@@ -392,6 +392,7 @@ class TableSessionRepository(
         tableSessionId: Long,
         now: Instant = Instant.now(),
         expectedVisitGeneration: Long? = null,
+        verifySeat: ((Connection) -> Unit)? = null,
     ): EndUserTableSessionResult? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
@@ -402,6 +403,7 @@ class TableSessionRepository(
                         // Exit and rejoin serialize on the physical session, even between marker rows.
                         findSessionForTable(connection, tableSessionId, venueId, tableId, forUpdate = true)
                             ?: return@use null
+                        verifySeat?.invoke(connection)
                         val activeUserContext =
                             isActiveUserTableContext(
                                 connection = connection,

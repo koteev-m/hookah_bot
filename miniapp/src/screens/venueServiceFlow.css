@@ -28,6 +28,15 @@
   padding: .35rem .68rem; font-weight: 600; justify-self: start;
 }
 .venue-table-party summary { position: absolute; top: 0; right: 0; }
+.venue-guest-confirmation summary {
+  cursor: pointer; color: var(--app-accent); font-weight: 600; padding-block: .65rem;
+}
+.venue-guest-confirmation form, .venue-guest-confirmation label {
+  display: grid; grid-template-columns: minmax(0,1fr); gap: .5rem; font-size: .93rem;
+}
+.venue-guest-confirmation form { background: var(--app-soft); border-radius: var(--app-radius); padding: .75rem; }
+.venue-guest-confirmation input { box-sizing: border-box; letter-spacing: .2em; }
+.venue-guest-confirmation p:empty { display: none; }
 .venue-table-party summary::-webkit-details-marker { display: none; }
 .venue-table-party:not([open]) { height: 0; margin-bottom: -.75rem; }
 .venue-table-party[open], .venue-table-service, .service-batch, .service-primary, .receipt-facts {

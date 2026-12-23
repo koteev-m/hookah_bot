@@ -2,6 +2,7 @@ import { canDiscoverDevice, logoutGuard, readHint, writeHint, type Logout } from
 
 // Only the standalone entry opts in. A Telegram launch never inherits the browser cookie as an actor.
 export type Personal = {
+  displayName?: string; guestOnly?: boolean; hasVenue?: boolean; telegramUserId?: number
   userId: number; deviceId: string; trusted: boolean; expiresAt: number
   confirmedUntil: number; token: string; tokenExpiresAt: number; recoveryCodes?: string[]
 }
@@ -61,7 +62,7 @@ export function webHeaders(headers = new Headers()) {
 }
 
 // These calls set shared HttpOnly cookies across tabs, even if JS discards them.
-const cookieWriters = new Set(['session', 'password', 'passkey/finish', 'setup/finish', 'handoff/prepare', 'telegram', 'logout', 'logout-all'])
+const cookieWriters = new Set(['identity/finish', 'session', 'password', 'passkey/finish', 'setup/finish', 'handoff/prepare', 'telegram', 'logout', 'logout-all'])
 
 export function webPost<T>(action: string, payload: object = {}, signal?: AbortSignal) {
   return request<T>(action, payload, signal)

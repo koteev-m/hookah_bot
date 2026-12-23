@@ -831,10 +831,10 @@ test('logout hides a private global notice in both tabs before a throttled respo
     const { showToast } = await import(path)
     showToast('Укажите время для сотрудника: Тестовый Сотрудник', { durationMs: 60000 })
   })
-  const exit = page.getByRole('button', { name: 'Выйти и сменить аккаунт' })
+  const exit = page.getByRole('button', { name: 'Выйти из аккаунта в этом браузере' })
   for (const tab of [page, sibling]) {
     await tab.goto('web.html#/venue')
-    await expect(tab.getByRole('button', { name: 'Выйти и сменить аккаунт' })).toBeVisible()
+    await expect(tab.getByRole('button', { name: 'Выйти из аккаунта в этом браузере' })).toBeVisible()
     await notice(tab)
     await expect(tab.locator('.toast')).toContainText('Тестовый Сотрудник')
   }

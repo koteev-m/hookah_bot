@@ -239,6 +239,23 @@ Tokens and client-provided ids are context pointers, not authority:
 - Staff-chat callbacks are shortcuts only; every callback must re-check actor role, venue scope and entity state server-side.
 - Client analytics events are low-trust diagnostics and cannot drive money, access, billing, order state or venue lifecycle.
 
+### Temporary browser participant
+
+- `POST /api/public/table/visit` needs an active published table with managed seating. The six-digit
+  challenge has a five-minute lifetime. Only staff authorized to operate that venue's seating may
+  confirm it at `POST /api/venue/{venueId}/hall/browser-guest` for that exact table and session.
+  The code alone cannot read a bill. Neither QR nor NFC grants command authority.
+- `/visit/check` requires the independent browser proof. The restricted `visit` bearer expires within
+  15 minutes. Current seating, latest move, pointer, session, participation, membership and permissions
+  remain authoritative. Only the guest's order, tab, call and exit routes are eligible. Platform, venue,
+  profile, bot and session-creation endpoints are excluded. Existing maintenance and traffic gates apply.
+  `/visit/locate` and `/visit/reconnect` use the original proof and never admit a new party.
+- `POST /api/auth/web/visit/preview` and `/claim` require the current web device, origin and the
+  temporary participant proof. Use the exact previewed venue, physical visit, participant and explicit
+  consent. Under lock a conflicting owner is rejected. Never log the proof, code, cookies or tokens.
+- `TABLE_QR_EXPORT` also governs the NFC link for the selected table. Staff read-only access does
+  not include it.
+
 ### Table QR export/delivery — UX03 boundary
 
 Authenticated own-venue `TABLE_QR_EXPORT` governs PDF/ZIP and single-table PNG as well as explicit
@@ -270,10 +287,10 @@ to existing table IDs, tokens, sessions or RBAC grants are introduced.
   `TelegramIdentity` с внутренним ключом. Только связанный субъект может войти.
   Профиль без привязки не изменяется даже при точном совпадении номеров. Конфликт
   завершает вход с 403 без выдачи JWT и без смены владельца.
-* На этом этапе для связанных аккаунтов действует ограничение равенства значений.
-  Оно защищает старые DTO, проверки Platform Owner и оставшиеся числовые вызовы бота.
-  Явный NULL означает отсутствие Telegram. Произвольное сопоставление разных номеров,
-  создание веб-пользователей, привязка и перепривязка аккаунтов через API закрыты.
+* До PostgreSQL V160 включительно привязанный субъект совпадал с ключом. С V161 и H2 V162
+  разные значения разрешены только для веб-профиля с ID в [2^52, 2^53) и подтверждённого
+  Telegram-субъекта из [1, 2^52). Действует уникальность субъекта. Владелец Platform
+  не назначается через привязку. Первый /start bind_ не создаёт запись пользователя.
 * Общий JWT и старые JWT без scope требуют сохранённой связи после проверки политик
   трафика и maintenance. Для Venue рабочая сессия проверяет её вместе с членством при
   открытии, обновлении и доступе. Роли и область заведения по-прежнему определяет сервер.
@@ -287,18 +304,28 @@ to existing table IDs, tokens, sessions or RBAC grants are introduced.
   `telegram_subject`, групповые — по привязке чата к заведению. В остальных режимах
   явный адрес тестового чата не разрешает отправку на номер непривязанного профиля.
 
-Внешний контракт Mini App сохраняется. `user.telegramUserId` — идентификатор Telegram,
-`staffSession.userId` — внутренний субъект. Новые способы входа и временное участие
-гостя требуют отдельного согласования API. До их включения запрещено снимать ограничение
-равенства или переназначать ключи. Изменение SQL совместимо с историей V158. Старый
-writer при создании пользователей не заполнит привязку, поэтому одновременная запись
-старой и новой версией и возврат прежнего writer без проверки данных не поддерживаются.
+`user.telegramUserId` задаёт проверенный Telegram-субъект. `user.userId` и `staffSession.userId`
+определяют внутреннего пользователя. Старые токены с равными ID требуют действующей связи.
+Долговременный вход не продлевает рабочие полномочия. Разные профили не объединяются.
+
+| Подтверждение | Личный доступ | Доступ к заведению |
+| --- | --- | --- |
+| Телефон, почта, Яндекс ID, Telegram Login | Свои записи, собственный выход, первая настройка у нового гостя | Нет, даже при наличии роли |
+| Ключ с UV или пароль и TOTP | Личный кабинет и свои устройства | Статистика или свой график по RBAC. Работа после явного открытия |
+| Подписанный запуск Mini App | Только сохранённая связь | Действующая роль и независимая рабочая сессия |
+| Указатель на Telegram, номер или QR стола | Нет | Нет |
+
+[Контракт единого аккаунта](UNIFIED_ACCOUNT.md) исключает совместную запись V160 и новых версий.
+На PostgreSQL V162 и H2 V163 `table_browser_visits.owner_id` разрешает только чтение
+своей истории. Временные полномочия проверяются отдельно. Владение профилем не заменяет
+доказательство участия за столом, а доступ к общему счёту не является авторством отправок.
+Восстановление резервным кодом отключает внешние гостевые способы, кроме самой связи с Telegram.
 
 ### HT-WEB-001 · Этап 2. Браузер персонала
 
 [Контракт HT2, подключение и отзыв](WEB_STAFF_AUTH.md). PostgreSQL V160 и H2 V161 добавляют
 браузерные способы и отзывные устройства. Действует ограничение равенства для прежних Telegram-связей.
-Только транзакционное принятие действующего приглашения позволяет создать пользователя без Telegram.
+Веб-регистрация не выдаёт прав. Новому сотруднику для получения роли нужно принять действующее приглашение.
 Внутренний ID назначает сервер в диапазоне [2^52, 2^53).
 Профиль без telegram_subject не получает прав на доставку или вход через Telegram.
 Подключение Passkey или пароля с TOTP к подтверждённому профилю сохраняет его ID.

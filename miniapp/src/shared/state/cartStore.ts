@@ -1,6 +1,6 @@
 import { transactRecord, updateRecordsWithPrefix } from './visitStorage'
 import { getItemMeta, type ItemMeta, updateItemCache } from './itemCache'
-import { getTelegramContext } from '../telegram'
+import { guestActor, isTableBrowser } from '../api/guestAccess'
 import type { AddBatchRequest, CartMenuSelectionIssue, GiftDecisionDto, MenuItemOptionDto } from '../api/guestDtos'
 
 export type CartLineOptionInput = {
@@ -271,13 +271,15 @@ function buildLine(itemId: number, qty: number, input?: CartLineOptionInput | nu
 }
 
 function getCurrentUserPart(): string {
-  const userId = getTelegramContext().telegramUserId
+  const userId = guestActor()
   return userId ? `user:${userId}` : 'user:unknown'
 }
 
 function getDraftStorageKey(tableToken: string, sessionId: number, userPart: string, generation?: string): string {
   // The unversioned key belongs to the pre-migration archive, including for generation zero.
-  const key = `${cartDraftLocalStoragePrefix}${userPart}:${tableToken}:session:${sessionId}`
+  // A verified anonymous participant belongs to exactly one seating, even when staff moves it.
+  const pointer = isTableBrowser() ? 'browser' : tableToken
+  const key = `${cartDraftLocalStoragePrefix}${userPart}:${pointer}:session:${sessionId}`
   return key + ':visit:' + (generation ?? '0')
 }
 
@@ -668,7 +670,7 @@ async function refreshCart(key: string) {
 export async function prepareCheckout(userId: number, venueId: number, tableId: number, revision: number,
   payload: AddBatchRequest, retry: boolean): Promise<PreparedCheckout | null> {
   const key = getDraftStorageKey(payload.tableToken, payload.tableSessionId, 'user:' + userId, payload.expectedVisitGeneration)
-  if (key !== activeDraftStorageKey || getTelegramContext().telegramUserId !== userId) return null
+  if (key !== activeDraftStorageKey || guestActor() !== userId) return null
   const operation = await withCart(key, record => {
     if (record.ended) return null
     if (record.checkout) {
@@ -721,9 +723,37 @@ export function discardTableCart(store: IDBObjectStore, owner: string, tableToke
   }, { once: true })
 }
 
+// Commit the anonymous draft once, even across a reload or two windows confirming together.
+export async function bindBrowserCart(token: string, session: number, generation: string, live: () => boolean) {
+  const key = getDraftStorageKey(token, session, getCurrentUserPart(), generation)
+  if (key === activeDraftStorageKey) return
+  const draft = currentDraft()
+  await withCart(key, record => {
+    if (!live() || record.ended || record.revision != null || record.checkout || record.draft.items.length) return
+    record.draft = draft
+    record.revision = 1
+  })
+  if (!live()) return
+  setCartTableToken(token, session, generation)
+  const editor = editors.get(key)
+  if (editor) await editor.syncing
+}
+
+export function retireBrowserCart() {
+  const key = activeDraftStorageKey
+  setCartTableToken(null, null)
+  if (!key) return
+  editors.delete(key)
+  void withCart(key, record => {
+    record.ended = true
+    record.draft = emptyDraft()
+    delete record.checkout
+  }).then(() => channel?.postMessage(key)).catch(() => { /* Already inaccessible after revocation. */ })
+}
+
 export function setCartTableToken(tableToken: string | null, sessionId: number | null, generation?: string): void {
   const userPart = getCurrentUserPart()
-  clearPersistedGiftDecisionsForAccountSwitch(userPart)
+  if (!isTableBrowser()) clearPersistedGiftDecisionsForAccountSwitch(userPart)
   const key = tableToken && sessionId && userPart !== 'user:unknown' ? getDraftStorageKey(tableToken, sessionId, userPart, generation) : null
   if (key === activeDraftStorageKey) return
   activeDraftStorageKey = key

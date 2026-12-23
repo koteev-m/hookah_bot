@@ -7,10 +7,11 @@ const origin = new URL('http://127.0.0.1')
 origin.port = process.argv[2]
 const withBill = process.argv[3] === 'true'
 
-function signedLaunch(id) {
+function signedLaunch(id, startParam) {
   const fields = {
     auth_date: String(Math.floor(Date.now() / 1000)),
     query_id: randomUUID(),
+    ...(startParam ? { start_param: startParam } : {}),
     user: JSON.stringify({ id, first_name: 'Test' })
   }
   const key = createHmac('sha256', 'WebAppData').update('123456:local-visit-test').digest()
@@ -255,6 +256,121 @@ async function checkPlainJoin(engine, browser) {
   await host.context().close()
 }
 
+async function checkTableEntry(engine, direct) {
+  const browser = await engine.launch()
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    const external = []
+    await context.route(url => url.origin !== origin.origin, route => {
+      external.push(new URL(route.request().url()).hostname)
+      return route.abort()
+    })
+    const page = await context.newPage()
+    const button = name => page.getByRole('button', { name, exact: true }).first()
+    const token = 'availability-token'
+    const capture = async step => {
+      if (!process.env.HT_QR_SHOTS) return
+      await page.screenshot({ path: process.env.HT_QR_SHOTS + '/' + engine.name() + '-ktor-' + step + '.png' })
+    }
+    if (!direct) {
+      await page.goto(new URL('/miniapp/table.html#' + token, origin).href)
+      await expect(page.getByRole('link', { name: 'В Telegram' })).toHaveAttribute('href',
+        'https://t.me/hookah_test_bot?startapp=' + token)
+      await button('В браузере').click()
+      await button('Добавить').click()
+      await page.getByRole('button', { name: /Корзина/ }).click()
+      await expect(page.getByText('Заказ ещё не отправлен')).toBeVisible()
+      expect(external).toEqual([])
+      await capture('public')
+      return
+    }
+    const id = engine === chromium ? 511 : 512
+    await page.addInitScript(({ first, next, id, token }) => {
+      const initData = sessionStorage.getItem('testNextLaunch') ? next : first
+      window.Telegram = { WebApp: {
+        initData, initDataUnsafe: { user: { id }, start_param: token }, ready() {}, expand() {}
+      } }
+    }, { first: signedLaunch(id, token), next: signedLaunch(id, token), id, token })
+    let admissions = 0
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname === '/api/guest/table/resolve' && url.searchParams.get('resolveMode') === 'create') admissions++
+    })
+    const url = new URL('/miniapp/', origin)
+    if (engine === chromium) url.searchParams.set('tgWebAppStartParam', token)
+    await page.goto(url.href)
+    await expect(page.getByText('Вы за столом №1 · Venue', { exact: true })).toBeVisible()
+    expect(admissions).toBe(1)
+    await page.reload()
+    await expect(page.getByText('Вы за столом №1 · Venue', { exact: true })).toBeVisible()
+    expect(admissions).toBe(1)
+    await page.goto(url.href)
+    await expect(page.getByText('Вы за столом №1 · Venue', { exact: true })).toBeVisible()
+    expect(admissions).toBe(1)
+    page.once('dialog', dialog => dialog.accept())
+    const end = page.waitForResponse(r => new URL(r.url()).pathname === '/api/guest/table/session/end')
+    await button('Завершить визит').click()
+    expect((await end).status()).toBe(200)
+    const rejoinPath = '/api/guest/table/session/rejoin'
+    let rejoins = 0
+    page.on('request', r => { if (new URL(r.url()).pathname === rejoinPath) rejoins++ })
+    await page.evaluate(() => sessionStorage.setItem('testNextLaunch', 'yes'))
+    url.searchParams.set('tgWebAppStartParam', token)
+    await page.goto(url.href)
+    await expect(button('Вернуться за стол')).toBeVisible()
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    expect(rejoins).toBe(0)
+    await capture('rejoin')
+    page.once('dialog', dialog => dialog.dismiss())
+    await button('Вернуться за стол').click()
+    await expect(button('Вернуться за стол')).toBeEnabled()
+    expect(rejoins).toBe(0)
+    page.once('dialog', dialog => dialog.accept())
+    // Drop a request before delivery in Chromium and a committed response in WebKit.
+    const committed = engine === webkit
+    await page.route('**' + rejoinPath, async route => {
+      if (committed) expect((await route.fetch()).status()).toBe(200)
+      await route.abort('failed')
+    }, { times: 1 })
+    await button('Вернуться за стол').click()
+    const retry = button('Повторить подключение по QR')
+    await expect(retry).toBeVisible()
+    await page.reload()
+    await expect(retry).toBeVisible()
+    expect(rejoins).toBe(1)
+    const verified = page.waitForRequest(r => new URL(r.url()).pathname === '/api/guest/table/resolve')
+    if (!committed) page.once('dialog', dialog => dialog.accept())
+    await retry.click()
+    const query = new URL((await verified).url()).searchParams
+    expect(query.get('verifyOnly')).toBe('true')
+    expect(query.has('tableSessionId')).toBe(true)
+    expect(query.has('resolveMode')).toBe(false)
+    await expect(page.getByText('Вы за столом №1 · Venue', { exact: true })).toBeVisible()
+    expect(rejoins).toBe(committed ? 1 : 2)
+    await page.getByRole('button', { name: /Напитки/ }).first().click()
+    await button('Добавить').click()
+    if (engine === webkit) await page.locator('.menu-item-controls').getByText('+', { exact: true }).click()
+    await capture('menu')
+    await button(engine === chromium ? 'Корзина (1)' : 'Корзина (2)').click()
+    await expect(button('Отправить')).toBeEnabled()
+    await capture('cart')
+    const submits = r => new URL(r.url()).pathname === '/api/guest/order/add-batch'
+    let commands = 0
+    page.on('request', r => { if (submits(r)) commands++ })
+    const sent = page.waitForResponse(submits)
+    await button('Отправить').evaluate(node => { node.click(); node.click() })
+    expect((await sent).status()).toBe(200)
+    await expect(page.locator('.order-screen .order-bill-total')).toContainText(engine === chromium ? '200,00' : '400,00')
+    await expect(page.locator('.order-screen .order-item')).toHaveCount(1)
+    await expect(page.locator('.order-screen .order-batch-header')).toContainText('Ожидает подтверждения')
+    expect(commands).toBe(1)
+    expect(admissions).toBe(2)
+    await capture('order')
+  } finally {
+    await browser.close()
+  }
+}
+
 async function checkCheckout(engine) {
   const browser = await engine.launch()
   const requestPath = '**/api/guest/order/add-batch'
@@ -440,12 +556,16 @@ async function checkExtension(engine, staffToken) {
 }
 
 ;(async () => {
+  if (process.argv[3] === 'browser-order') return require('./browser-table-loopback.cjs')(origin, ...process.argv.slice(4))
   if (process.argv[3] === 'switch') {
     await checkModeSwitch(chromium)
     await checkModeSwitch(webkit)
     return
   }
   if (process.argv[3] === 'extension') return checkExtension(process.argv[4] === 'webkit' ? webkit : chromium, process.argv[5])
+  if (['public-table', 'direct-table'].includes(process.argv[3])) {
+    return checkTableEntry(process.argv[4] === 'webkit' ? webkit : chromium, process.argv[3] === 'direct-table')
+  }
   if (process.argv[3] === 'checkout') return checkCheckout(process.argv[4] === 'webkit' ? webkit : chromium)
   if (process.argv[4]) {
     await checkCommittedResponseLoss(process.argv[3], process.argv[4] === 'chromium' ? chromium : webkit, process.argv[5])

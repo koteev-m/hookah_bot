@@ -8319,6 +8319,10 @@ extra = {
     'h2/V160__user_identity.sql': '7d9b1763aca6fd7ac14dd1b7d1807f12a47546d46a7114c17e900e77cb70eb5b',
     'postgresql/V160__browser_access.sql': '322ae2c1a5f66d9fc6413a10c6afb97ed48326b644a9b2109d83650b0a88ccfd',
     'h2/V161__browser_access.sql': '322ae2c1a5f66d9fc6413a10c6afb97ed48326b644a9b2109d83650b0a88ccfd',
+    'postgresql/V161__unified_account.sql': 'e0509f503eef44f87a7aa53a5c97cdf656db509bfdff0c5b383afad27774fba7',
+    'h2/V162__unified_account.sql': 'e0509f503eef44f87a7aa53a5c97cdf656db509bfdff0c5b383afad27774fba7',
+    'postgresql/V162__table_browser_visits.sql': '03eb3b57f2e99d331ca1c117424203be94d976e79e6dd52a7fe91b41e5586a8b',
+    'h2/V163__table_browser_visits.sql': '681074bee9633e83e831b81d910e7913b02a47984f2ea29b48657552ea40c464',
 }
 paths = {p.relative_to(root).as_posix(): p for p in root.rglob('*') if not p.is_dir() or p.is_symlink()}
 if set(paths) != set(historical) | set(extra):
@@ -8473,7 +8477,11 @@ PY
     postgresql/V159__user_identity.sql \
     h2/V160__user_identity.sql \
     postgresql/V160__browser_access.sql \
-    h2/V161__browser_access.sql; do
+    h2/V161__browser_access.sql \
+    postgresql/V161__unified_account.sql \
+    h2/V162__unified_account.sql \
+    postgresql/V162__table_browser_visits.sql \
+    h2/V163__table_browser_visits.sql; do
     printf '\n-- forbidden reviewed tail drift\n' >> "${fixture}/${addition}"
     expect_failure "changed reviewed tail SQL rejects lineage: ${addition}" 'reviewed migration drift' \
       verify_current_migration_lineage "${fixture}"
@@ -8533,7 +8541,11 @@ PY
     postgresql/V159__user_identity.sql \
     h2/V160__user_identity.sql \
     postgresql/V160__browser_access.sql \
-    h2/V161__browser_access.sql; do
+    h2/V161__browser_access.sql \
+    postgresql/V161__unified_account.sql \
+    h2/V162__unified_account.sql \
+    postgresql/V162__table_browser_visits.sql \
+    h2/V163__table_browser_visits.sql; do
     rm "${fixture}/${addition}"
     expect_failure "missing reviewed SQL rejects lineage: ${addition}" 'migration inventory drift' \
       verify_current_migration_lineage "${fixture}"

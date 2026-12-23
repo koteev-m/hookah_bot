@@ -51,6 +51,12 @@ export function extractTableTokenFromScannedText(
     const url = new URL(text)
     const miniAppUrl = new URL(context.miniAppUrl)
     if (url.username || url.password || !['https:', 'http:'].includes(url.protocol)) return null
+    if (url.pathname === '/miniapp/table.html') {
+      // One canonical first-party link. Never navigate to scanner input.
+      if (url.protocol !== 'https:' || url.origin !== miniAppUrl.origin ||
+          text !== url.origin + url.pathname + url.hash) return null
+      return normalizeQrToken(url.hash.slice(1))
+    }
     const isTelegram = url.protocol === 'https:' && url.hostname === 't.me' && !url.port
     const isMiniApp = url.origin === miniAppUrl.origin && url.pathname === miniAppUrl.pathname
     if (!isTelegram && !isMiniApp) return null

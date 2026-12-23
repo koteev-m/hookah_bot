@@ -25,7 +25,7 @@ async function telegram(page: Page) {
     Object.assign(window, { Telegram: { WebApp: app } })
   }, user)
   await page.goto('./?mode=venue')
-  await expect(button(page, 'Подключить вход')).toBeVisible()
+  await expect(button(page, 'Способы входа и устройства')).toBeVisible()
   await button(page, 'Создать ключ в браузере').click()
 }
 
@@ -276,6 +276,13 @@ test('another account offers only a safe check and handoff exits never discover 
   await expect(button(page, 'Перейти ко входу')).toHaveCount(0)
   await button(page, 'Проверить снова').click()
   await expect(page.getByText(/Срок ссылки истёк/)).toBeVisible()
+  await page.route('**/api/auth/web/identity/options', route => {
+    const request = route.request()
+    expect(request.headers()['x-ht-device']).toBeUndefined()
+    expect(request.headers().authorization).toBeUndefined()
+    expect(request.postDataJSON()).toEqual({})
+    return route.fulfill({ json: { methods: [] } })
+  })
   await button(page, 'Перейти ко входу').click()
   await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
   await page.reload()

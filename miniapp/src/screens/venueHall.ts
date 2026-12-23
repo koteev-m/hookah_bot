@@ -1,6 +1,6 @@
 import { registerVenueRecovery } from '../shared/venueRecovery'
 import { hasStaffRecord } from '../shared/api/staffSession'
-import { bookingTableAvailability, hallRead, hallCommand, seatingDeps, currentQrOrder, qrOrderLabel, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type OperationalVisit, type TableWork, type Layout } from '../shared/api/seating'
+import { bookingTableAvailability, confirmBrowserGuest, hallRead, hallCommand, seatingDeps, currentQrOrder, qrOrderLabel, tableStateLabel, venueDate, type Hall, type HallState, type HallTable, type SeatingCommand, type TableAvailability, type TableBooking, type OperationalVisit, type TableWork, type Layout } from '../shared/api/seating'
 import { venueCloseOrder, venueConfirmBooking, venueGetOrderDetail } from '../shared/api/venueApi'
 import { requestApi } from '../shared/api/request'
 import type { ApiErrorInfo } from '../shared/api/types'
@@ -1340,7 +1340,10 @@ export function renderVenueHall(options: Options) {
     }
     const canSeat = access.permissions.includes('SEATING_OPERATE')
     if (!table.seating && table.state !== 'FREE' && table.state !== 'RECONCILE') card.append(el('strong', { text: 'Посадка не отмечена.' }))
-    if (table.seating && canSeat) partyEditor(card, table, table.seating)
+    if (table.seating && canSeat) {
+      partyEditor(card, table, table.seating)
+      browserGuestControl(card, table)
+    }
     if (table.seating && !visit) card.append(el('p', { text: 'Посещение не загружено. Обновите стол перед расчётом.' }))
     if (table.reason && !qr.length) card.append(el('p', { text: table.reason }))
     if (qr.length && !table.seating) {
@@ -1428,6 +1431,74 @@ export function renderVenueHall(options: Options) {
     const rows = current.unseatedWork?.filter(work => work.tableId === table.id)
     return session && table.state === 'RECONCILE' && !table.seating && rows?.length === 1 &&
       rows[0].sessionId === session && rows[0].active && rows[0].activeOrderIds.length <= 1
+  }
+
+  function browserGuestControl(card: HTMLElement, table: HallTable) {
+    const seat = table.seating
+    if (!table.active || !seat || seat.tableId !== table.id || !Number.isSafeInteger(seat.tableSessionId) ||
+        seat.tableSessionId <= 0 || !['OCCUPIED', 'OVERDUE'].includes(table.state)) return
+    const sessionId = seat.tableSessionId
+    const panel = el('details', { className: 'venue-guest-confirmation' })
+    const entry = el('form')
+    // Hall draft fields go to sessionStorage. This code belongs only to the open form.
+    const code = el('input', { className: 'venue-input' })
+    code.inputMode = 'numeric'
+    code.autocomplete = 'off'
+    code.pattern = '[0-9]{6}'
+    code.required = true
+    const label = el('label', { text: '6 цифр с экрана гостя' })
+    label.append(code)
+    const submit = el('button', { text: 'Подтвердить гостя' })
+    submit.type = 'submit'
+    submit.disabled = true
+    const message = el('p')
+    message.setAttribute('role', 'status')
+    code.addEventListener('input', () => {
+      message.textContent = ''
+      submit.disabled = !code.validity.valid
+    })
+    panel.addEventListener('toggle', () => {
+      if (!panel.open) { code.value = ''; submit.disabled = true }
+    })
+    entry.addEventListener('submit', async event => {
+      event.preventDefault()
+      if (!currentActor() || !entry.isConnected || !panel.open || !code.validity.valid || code.disabled) return
+      if (busy || finishing || draft.attempt) {
+        message.textContent = 'Сначала проверьте результат предыдущего действия со столом.'
+        return
+      }
+      if (state?.tables.find(item => item.id === table.id)?.seating?.tableSessionId !== sessionId) {
+        message.textContent = 'Посадка изменилась. Откройте стол заново.'
+        return
+      }
+      ++loadVersion
+      busy = refresh.disabled = code.disabled = submit.disabled = true
+      message.textContent = 'Проверяем код…'
+      const value = code.value
+      code.value = ''
+      const result = await confirmBrowserGuest(backendUrl, venueId, { tableId: table.id, sessionId, code: value }, controller.signal)
+      if (!currentActor()) return
+      busy = refresh.disabled = code.disabled = false
+      if (!result.ok && [401, 403].includes(result.error.status)) {
+        status.textContent = 'Нет доступа к подтверждению гостей. Войдите заново или обратитесь к управляющему.'
+        revokeAccess()
+        return
+      }
+      if (!entry.isConnected) return
+      if (result.ok && result.data?.confirmed === true) {
+        message.textContent = `Гость подключён к столу №${table.number}.`
+      } else if (!result.ok && result.error.status === 409) {
+        message.textContent = 'Код не подошёл или посадка изменилась. Сверьте стол и попросите гостя показать действующий код.'
+      } else if (!result.ok && result.error.status === 429) {
+        message.textContent = 'Слишком много попыток. Подождите и запросите у гостя новый код.'
+      } else {
+        message.textContent = 'Не удалось проверить результат. Сверьтесь с гостем перед повторной попыткой.'
+      }
+    })
+    append(entry, el('p', { text: `Убедитесь, что гость за столом №${table.number}. Код откроет ему доступ к текущему посещению в браузере.` }),
+      label, submit, message)
+    append(panel, el('summary', { text: 'Подключить гостя по коду' }), entry)
+    card.append(panel)
   }
 
   function partyEditor(card: HTMLElement, table: HallTable, seat: NonNullable<HallTable['seating']>) {
@@ -1985,6 +2056,7 @@ export function renderVenueHall(options: Options) {
     if (!table.seating && compact) return
     if (!table.seating) { form.append(button('Посадить без брони', () => revealWorkForm(() => bookingForm(table, undefined, true)))); return }
     const seat = table.seating
+    if (!compact) browserGuestControl(form, table)
     const end = input('Новое окончание (время заведения)', 'extendEnd', '', 'datetime-local')
     saveButton('Продлить посадку', () => ({ action: 'EXTEND', id: seat.id, revision: seat.revision, localEnd: end.value }))
     const target = select('Новый стол', 'target', state.tables.filter(t => t.active && t.id !== table.id).map(t => [String(t.id), `Стол №${t.number}`]), '')

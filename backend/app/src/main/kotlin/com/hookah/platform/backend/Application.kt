@@ -52,6 +52,7 @@ import com.hookah.platform.backend.miniapp.guest.BookingExpiryWorker
 import com.hookah.platform.backend.miniapp.guest.BookingExpiryWorkerConfig
 import com.hookah.platform.backend.miniapp.guest.BookingReminderWorker
 import com.hookah.platform.backend.miniapp.guest.BookingReminderWorkerConfig
+import com.hookah.platform.backend.miniapp.guest.BrowserTableVisits
 import com.hookah.platform.backend.miniapp.guest.GuestRateLimitConfig
 import com.hookah.platform.backend.miniapp.guest.GuestTodayStaffResolver
 import com.hookah.platform.backend.miniapp.guest.GuestVenueReadService
@@ -59,6 +60,7 @@ import com.hookah.platform.backend.miniapp.guest.InMemoryRateLimiter
 import com.hookah.platform.backend.miniapp.guest.RepeatOrderResolver
 import com.hookah.platform.backend.miniapp.guest.TableSessionCleanupWorker
 import com.hookah.platform.backend.miniapp.guest.TableSessionConfig
+import com.hookah.platform.backend.miniapp.guest.browserVisitClaims
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.miniapp.guest.db.GuestFavoritesRepository
 import com.hookah.platform.backend.miniapp.guest.db.GuestMenuRepository
@@ -82,6 +84,7 @@ import com.hookah.platform.backend.miniapp.guest.guestTabsRoutes
 import com.hookah.platform.backend.miniapp.guest.guestVenueInfoMediaRoutes
 import com.hookah.platform.backend.miniapp.guest.guestVenueRoutes
 import com.hookah.platform.backend.miniapp.guest.guestVisitRoutes
+import com.hookah.platform.backend.miniapp.guest.publicTableRoutes
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseProtection
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
@@ -214,8 +217,10 @@ import com.hookah.platform.backend.venue.links.venuePublicLinkApiRoutes
 import com.hookah.platform.backend.web.BrowserAccess
 import com.hookah.platform.backend.web.BrowserConfig
 import com.hookah.platform.backend.web.BrowserStore
+import com.hookah.platform.backend.web.IdentityProviders
 import com.hookah.platform.backend.web.browserRoutes
 import com.hookah.platform.backend.web.browserWork
+import com.hookah.platform.backend.web.confirmTelegramLink
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.java.Java
@@ -349,6 +354,7 @@ internal data class ModuleOverrides(
     val staffBillUpdateNotifier: StaffBillUpdateNotifier? = null,
     val venueLocationProvider: VenueLocationProvider? = null,
     val staffSessionClock: Clock? = null,
+    val identityProviders: IdentityProviders? = null,
     val staffScheduleClock: Clock? = null,
     val seatingClock: Clock? = null,
     val staffPhotoStorage: StaffPhotoStorage? = null,
@@ -372,6 +378,7 @@ internal data class ModuleOverrides(
 private val staffDashboardPath = Regex("/api/venue/[1-9][0-9]*/dashboard")
 
 private class TelegramTrafficPolicySessionGuardConfig {
+    lateinit var visits: BrowserTableVisits
     lateinit var users: UserRepository
     lateinit var workSessions: StaffWorkSessions
     var browserStore: BrowserStore? = null
@@ -390,12 +397,20 @@ private val TelegramTrafficPolicySessionGuard =
             val payload = call.principal<JWTPrincipal>()?.payload ?: return@on
             val actorId = UserId(payload.subject?.toLongOrNull() ?: throw UnauthorizedException())
             val scope = payload.getClaim("scope").asString()
-            // During the compatibility phase the signed legacy value can only DENY
-            // traffic early. Domain access still requires an actual channel binding.
-            if (!trafficPolicy.allowsMiniAppUser(actorId.value)) throw ForbiddenException()
-            if (!maintenancePolicy.allowsMiniAppUser(actorId.value)) throw MaintenanceUnavailableException()
+
+            fun checkAdmission(subject: Long) {
+                if (!trafficPolicy.allowsMiniAppUser(subject)) throw ForbiddenException()
+                if (!maintenancePolicy.allowsMiniAppUser(subject)) throw MaintenanceUnavailableException()
+            }
+            // Historical tokens only represented equal IDs. A linked launch must still own
+            // exactly the signed subject. Staff admission is checked against its locked session.
             if (scope == "general" || scope == null) {
-                pluginConfig.users.telegramIdentity(actorId) ?: throw UnauthorizedException()
+                val subject = payload.getClaim("tg").asLong() ?: actorId.value
+                checkAdmission(subject)
+                val actor = pluginConfig.users.telegramIdentity(actorId) ?: throw UnauthorizedException()
+                if (actor.telegramId.value != subject) throw UnauthorizedException()
+            } else if (scope != "staff") {
+                checkAdmission(actorId.value)
             }
             val path = call.request.path()
             val discovery = call.request.httpMethod == HttpMethod.Get && path == "/api/venue/me"
@@ -409,6 +424,12 @@ private val TelegramTrafficPolicySessionGuard =
                         throw ForbiddenException()
                     }
                 }
+                "visit" ->
+                    pluginConfig.visits.authorize(
+                        call,
+                        actorId.value,
+                        payload.getClaim("sid").asString() ?: throw UnauthorizedException(),
+                    )
                 "personal" -> {
                     val store = pluginConfig.browserStore ?: throw UnauthorizedException()
                     val personalRead = Regex("/api/venue/[1-9][0-9]*/(stats|staff/shifts/me)")
@@ -432,6 +453,7 @@ private val TelegramTrafficPolicySessionGuard =
                             monitorRead,
                             device = pluginConfig.browserStore?.config?.device(call),
                             foreground = monitorRead && call.request.headers["X-Staff-Foreground"] == "1",
+                            verifyActor = ::checkAdmission,
                         )
                     if (bound) call.attributes.put(browserWork, true)
                 }
@@ -559,6 +581,14 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             appEnv = appEnv,
             publicLinkFormat = appConfig.propertyOrNull("venue.publicLinkFormat")?.getString(),
         )
+    // A branded venue-card host may serve a different environment. Table QRs use the Mini App origin.
+    val tableLinks =
+        VenuePublicLinkConfig.from(
+            telegramConfig.webAppPublicUrl,
+            telegramConfig.botUsername,
+            telegramConfig.miniAppEntryEnabled && venuePublicLinkConfig?.mainMiniAppConfigured == true,
+            appEnv = appEnv,
+        )
     val dbConfig = DbConfig.from(appConfig)
     val appVersion = appConfig.optionalString("app.version") ?: "dev"
     val productionGate =
@@ -607,7 +637,14 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
     val workSessions = StaffWorkSessions(dataSource, sessionTokenService, tokenClock)
     val browserStore =
         BrowserConfig.from(appConfig)?.takeUnless { stagingMaintenancePolicy.active }?.let {
-            BrowserStore(dataSource, it, tokenClock)
+            BrowserStore(
+                dataSource,
+                it,
+                tokenClock,
+                overrides.identityProviders ?: IdentityProviders.configured(appConfig, it.origin),
+                telegramConfig.botUsername?.takeIf { telegramConfig.enabled },
+                platformConfig.ownerUserId,
+            )
         }
     val telegramRecipientLocks = TelegramRecipientLockRegistry()
     val venueRepository = VenueRepository(dataSource, telegramRecipientLocks)
@@ -995,6 +1032,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             )
         telegramRouter =
             TelegramBotRouter(
+                telegramLink = browserStore?.let { it::confirmTelegramLink },
                 venueInfoMediaService = infoMediaService,
                 menuItemPhotoService = menuItemPhotoService,
                 config = telegramConfig,
@@ -1583,6 +1621,25 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             abuseProtection = miniAppAbuseProtection,
         )
 
+        val visits =
+            BrowserTableVisits(
+                guestOrderTransactionCoordinator,
+                tableSessionRepository,
+                guestTabsRepository,
+                subscriptionRepository,
+                sessionTokenService,
+            )
+        visits.installPublic(this, tableTokenResolver, stagingMaintenancePolicy.active)
+        browserStore?.let { browserVisitClaims(it, telegramTrafficPolicy, visits) }
+        publicTableRoutes(
+            tableLinks,
+            tableTokenResolver,
+            guestVenueRepository,
+            subscriptionRepository,
+            guestMenuRepository,
+            stagingMaintenancePolicy.active,
+            photos = menuItemPhotoService,
+        )
         val guestInfoMediaDownloader: (suspend (String) -> TelegramDownloadedFile?)? =
             overrides.telegramFileDownloader ?: telegramApiClient?.let { client ->
                 { fileId -> client.downloadFile(fileId) }
@@ -1604,6 +1661,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
 
         authenticate("miniapp-session") {
             install(TelegramTrafficPolicySessionGuard) {
+                this.visits = visits
                 users = userRepository
                 this.workSessions = workSessions
                 this.browserStore = browserStore
@@ -1611,6 +1669,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                 maintenancePolicy = stagingMaintenancePolicy
             }
             route("/api") {
+                visits.installStaff(this)
                 venuePublicationRoutes(
                     venuePublication,
                     guestVenueRepository,
@@ -1851,7 +1910,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     venueAccessRepository = venueAccessRepository,
                     venueTableRepository = venueTableRepository,
                     auditLogRepository = auditLogRepository,
-                    telegramBotUsername = telegramConfig.botUsername,
+                    tableLinks = tableLinks,
                     telegramApiClient = telegramApiClient,
                     abuseProtection = miniAppAbuseProtection,
                 )

@@ -1,3 +1,4 @@
+import { accountControls, accountLabel, browserExitHelp, requestBrowserSetup } from './workAccess'
 import { browserActor } from '../shared/api/webDevice'
 import { returnToGuestApplication } from '../shared/homeMode'
 import { renderOwnStaffPhotoScreen, type StaffPhotoNavigation } from './staffPhoto'
@@ -52,7 +53,7 @@ export type VenueAppOptions = {
   onAccountChanged?: () => void
   registerModeExitGuard?: (guard: () => boolean) => void
   modeControls?: HTMLElement
-  browser?: { name: string; finish: () => void; switchAccount: () => void }
+  browser?: { name: string; finish: (target?: 'security') => void; switchAccount: () => void }
 }
 
 type RouteName =
@@ -490,20 +491,23 @@ export function mountVenueApp(options: VenueAppOptions) {
   const managedWork = hasStaffRecord()
   const accountMenu = el('details', { className: 'work-account' })
   const accountName = el('summary')
-  const lock = el('button', { className: 'button-secondary', text: 'Заблокировать и выйти' })
-  lock.type = 'button'
-  if (options.browser) lock.textContent = 'Выйти и сменить аккаунт'
-  lock.onclick = () => {
-    if (options.browser) { if (canExitWork()) options.browser.switchAccount() }
-    else void finishStaffSession()
+  const endLabel = options.browser ? accountControls.personal : accountControls.endTelegram
+  const endHelp = options.browser
+    ? 'Работа здесь завершится, личный кабинет останется открыт. Для работы снова подтвердите вход. Кассовая смена не закроется.'
+    : 'Работа в этом окне завершится. Вход на сайте сохранится. Кассовая смена не закроется. Для работы заново откройте Mini App из бота.'
+  const end = el('button', { className: 'button-secondary', text: endLabel })
+  end.type = 'button'
+  end.onclick = () => void finishStaffSession()
+  append(accountMenu, accountName, el('p', { text: endHelp }), end)
+  const exitBrowser = () => {
+    if (!sameAccount()) return handleStaffAccountChange()
+    if (canExitWork()) options.browser?.switchAccount()
   }
-  append(accountMenu, accountName, el('p', {
-    text: options.browser ? 'На этом устройстве закроются личный и рабочий кабинеты.' : 'Рабочая сессия завершится. Для смены сотрудника заново откройте Mini App из его аккаунта.'
-  }), lock)
   if (options.browser) {
-    const personal = el('button', { text: 'Завершить работу' })
-    personal.onclick = () => void finishStaffSession()
-    accountMenu.append(personal)
+    const lock = el('button', { className: 'button-secondary', text: accountControls.logout })
+    lock.type = 'button'
+    lock.onclick = exitBrowser
+    append(accountMenu, el('p', { text: browserExitHelp }), lock)
   }
   accountMenu.hidden = true
   refs.header.after(accountMenu)
@@ -762,9 +766,12 @@ export function mountVenueApp(options: VenueAppOptions) {
     accountMenu.open = false
     accountMenu.hidden = !hasVenue || !hasStaffCredential() || isStaffMonitorOnly()
     // Display only. The role and actor have already been verified by /venue/me.
-    const user = getTelegramContext().webApp?.initDataUnsafe?.user
-    const firstName = user?.id === currentUserId && typeof user?.first_name === 'string' ? user.first_name.trim() : ''
-    accountName.textContent = accountMenu.hidden ? '' : options.browser?.name || firstName || 'Рабочая сессия'
+    const context = getTelegramContext()
+    const user = context.webApp?.initDataUnsafe?.user
+    const firstName = user?.id === (context.telegramSubject ?? context.telegramUserId) && context.telegramUserId === currentUserId && typeof user?.first_name === 'string' ? user.first_name.trim() : ''
+    const actor = options.browser?.name ?? accountLabel(firstName)
+    const place = options.browser ? 'Работа на сайте' : 'Работа в Mini App'
+    accountName.textContent = accountMenu.hidden ? '' : [actor, place].join(' · ')
     refs.ownerNav.hidden = !hasVenue
     refs.ownerPortfolio.hidden = !hasVenue
     refs.navSections.forEach((section) => {
@@ -1067,7 +1074,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     else if (recoveryPending) void recoverWork()
   }
 
-  async function finishStaffSession() {
+  async function finishStaffSession(target?: 'security') {
     if (logoutInProgress || disposed) return
     if (!sameAccount()) { handleStaffAccountChange(); return }
     if (!hasStaffRecord() || !canExitWork()) return
@@ -1084,16 +1091,16 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (disposed) return
     if (!account()) { handleStaffAccountChange(); return }
     connectionNotice.hidden = false
-    if (options.browser && (result.ok || [401, 403].includes(result.error.status))) { options.browser.finish(); return }
+    if (options.browser && (result.ok || [401, 403].includes(result.error.status))) { options.browser.finish(target); return }
     if (result.ok) {
-      connectionNotice.textContent = 'Рабочая сессия завершена. Для новой работы откройте Mini App в Telegram.'
+      connectionNotice.textContent = 'Рабочая сессия завершена. Для новой работы откройте Mini App из бота. Вход на сайте и кассовая смена не изменились.'
       const close = el('button', { className: 'button-secondary', text: 'Закрыть Mini App' })
       close.onclick = () => getTelegramContext().webApp?.close?.()
       connectionNotice.append(' ', close)
     } else {
       connectionNotice.textContent = 'Рабочий кабинет заблокирован. Не удалось подтвердить завершение на сервере.'
       const retry = el('button', { className: 'button-secondary', text: 'Повторить завершение' })
-      retry.onclick = () => void finishStaffSession()
+      retry.onclick = () => void finishStaffSession(target)
       connectionNotice.append(' ', retry)
     }
   }
@@ -1112,15 +1119,24 @@ export function mountVenueApp(options: VenueAppOptions) {
     const modeControls = options.modeControls ?? refs.app.closest('.home-entry')?.querySelector<HTMLElement>('.home-modes')
     if (modeControls) modeControls.hidden = true
     connectionNotice.hidden = false
-    connectionNotice.textContent = options.browser ? 'Режим наблюдения. Для возврата завершите работу и снова подтвердите вход.' : 'Режим наблюдения. События продолжают обновляться. Для работы откройте Mini App заново в Telegram.'
-    const finish = el('button', { className: 'button-secondary', text: 'Завершить рабочую сессию' })
+    connectionNotice.textContent = options.browser
+      ? 'Режим наблюдения. События продолжают обновляться. Вернитесь в личный кабинет и снова подтвердите вход для работы.'
+      : 'Режим наблюдения. События продолжают обновляться. Для работы откройте Mini App заново в Telegram.'
+    const finish = el('button', { className: 'button-secondary', text: endLabel })
     finish.type = 'button'
     finish.onclick = () => void finishStaffSession()
-    refs.content.append(finish)
+    refs.content.append(el('p', { className: 'venue-access-help', text: endHelp }), finish)
+    if (options.browser) {
+      const logout = el('button', { className: 'button-secondary', text: accountControls.logout })
+      logout.type = 'button'
+      logout.onclick = exitBrowser
+      refs.content.append(el('p', { className: 'venue-access-help', text: browserExitHelp }), logout)
+    }
   }
 
   async function enterMonitorOnly() {
-    if (!hasStaffCredential() || isStaffMonitorOnly()) return
+    if (!sameAccount()) return handleStaffAccountChange()
+    if (!hasStaffCredential() || isStaffMonitorOnly() || !canExitWork()) return
     setStaffRecoveryRequired(true)
     refs.content.inert = true
     const account = captureTelegramAccount()
@@ -1498,38 +1514,55 @@ export function mountVenueApp(options: VenueAppOptions) {
           return button
         }
         if (!options.browser && getTelegramContext().initData && currentUserId) {
-          const connect = accountAction('Вход в браузере')
+          const connect = accountAction(accountControls.setup, 'Ключ доступа, пароль и устройства. Понадобится новый запуск Mini App.')
           const help = el('p', { className: 'venue-access-help' })
           help.setAttribute('role', 'status')
           help.hidden = true
           connect.onclick = () => {
-            if (!sameAccount() || !currentUserId) return
+            if (!sameAccount() || !currentUserId) return handleStaffAccountChange()
             help.hidden = false
-            try {
-              localStorage.setItem('ht-connect-browser:' + currentUserId, String(Date.now() + 600000))
-              help.textContent = 'Закройте и откройте Mini App из бота в течение 10 минут. До начала работы выберите «Создать ключ в браузере» или настройте пароль с кодами.'
-            } catch {
-              help.textContent = 'Разрешите хранение настроек в приложении и повторите попытку.'
-            }
+            const context = getTelegramContext()
+            const subject = context.telegramSubject ?? context.telegramUserId
+            if (subject && requestBrowserSetup(subject)) {
+              help.textContent = 'Закройте Mini App и откройте её из бота в течение 10 минут. До начала работы выберите «Создать ключ в браузере» или «Способы входа и устройства».'
+              if (getTelegramContext().webApp?.close) {
+                const close = el('button', { className: 'button-secondary', text: 'Закрыть Mini App для настройки' })
+                close.type = 'button'
+                close.onclick = () => {
+                  if (!sameAccount()) return handleStaffAccountChange()
+                  if (canExitWork()) getTelegramContext().webApp?.close?.()
+                }
+                help.append(' ', close)
+              }
+            } else help.textContent = 'Разрешите хранение настроек в приложении и повторите попытку.'
             help.scrollIntoView({ block: 'nearest' })
           }
           account.append(help)
         }
         if (hasStaffCredential()) {
+          if (options.browser) {
+            const devices = accountAction(accountControls.security,
+              'Завершит работу здесь и откроет настройки аккаунта. Кассовая смена не закроется.')
+            devices.onclick = () => void finishStaffSession('security')
+          }
           if (eventMonitor) {
-            const watch = accountAction('Режим наблюдения', 'Только просмотр событий. Для работы войдите заново.')
+            const watch = accountAction(accountControls.watch, options.browser
+              ? 'Только просмотр событий. Заказы и вызовы будут видны. Принимать заказы и проводить оплаты нельзя. Личный кабинет останется доступен. Для работы снова подтвердите вход. Кассовая смена не закроется.'
+              : 'Только просмотр событий. Заказы и вызовы будут видны. Принимать заказы и проводить оплаты нельзя. Для работы заново откройте Mini App из бота. Сайт и кассовая смена останутся без изменений.')
             watch.onclick = () => void enterMonitorOnly()
           }
-          const end = accountAction('Завершить рабочую сессию',
-            options.browser ? 'Вернуться в личный кабинет. Кассовая смена не закроется.'
-              : 'Выйти из рабочего кабинета. Кассовая смена не закроется.')
-          end.onclick = () => void finishStaffSession()
+          const finish = accountAction(endLabel, endHelp)
+          finish.onclick = () => void finishStaffSession()
+          if (options.browser) accountAction(accountControls.logout, browserExitHelp).onclick = exitBrowser
         }
         if (account.childElementCount) {
           const heading = el('h3', { id: 'venue-account-heading', text: 'Аккаунт и доступ' })
           account.setAttribute('role', 'group')
           account.setAttribute('aria-labelledby', heading.id)
-          append(screenRoot, heading, account)
+          if (!accountMenu.hidden) {
+            const context = [accountName.textContent, refs.title.textContent, venueRoleLabel(access.role)].join(' · ')
+            screenRoot.append(heading, el('p', { className: 'venue-access-help', text: context }), account)
+          } else append(screenRoot, heading, account)
         }
         return () => undefined
       }

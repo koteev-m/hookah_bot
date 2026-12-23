@@ -87,7 +87,8 @@ for (const userAgent of ['iPhone', 'desktop', 'hash-with-sdk', 'hash-without-sdk
       })
       await mountTables(page, undefined, userAgent.startsWith('hash-') ? userAgent as LaunchFixture : true)
       await expect(page.locator('.venue-form-row button')).toHaveCount(1)
-      await expect(page.locator('.venue-table-actions button')).toHaveCount(1)
+      await expect(page.locator('.venue-table-actions button')).toHaveCount(2)
+      await expect(page.getByRole('button', { name: 'Скопировать ссылку для NFC' })).toBeVisible()
       await expect(page.getByRole('button', { name: /Все QR в PDF|QR этого стола|ZIP|Отправить PNG/ })).toHaveCount(0)
       expect(deliveries).toEqual([])
       for (const label of ['Отправить все QR в Telegram', 'Отправить QR в Telegram']) {
@@ -100,6 +101,50 @@ for (const userAgent of ['iPhone', 'desktop', 'hash-with-sdk', 'hash-without-sdk
       expect(deliveries).toEqual([{ format: 'pdf' }, { format: 'png', tableId: 10 }])
       expect(unexpected).toEqual([])
     })
+  })
+}
+
+for (const telegram of [false, true]) {
+  test(`NFC copies only the selected table HTTPS link on demand and supports manual copy (Telegram=${telegram})`, async ({ page }) => {
+    const link = 'https://example.com/miniapp/table.html#synthetic_table_10'
+    const requests: string[] = []
+    await page.route('**/api/venue/tables/qr-*?*', route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      expect(url.pathname).toBe('/api/venue/tables/qr-package')
+      expect(request.method()).toBe('GET')
+      expect(request.headers().authorization).toBe('Bearer synthetic-test-session')
+      expect(Object.fromEntries(url.searchParams)).toEqual({ venueId: '1', format: 'link', tableId: '10' })
+      requests.push(request.url())
+      return route.fulfill({ json: { url: requests.length < 3 ? link : 'http://example.com/miniapp/table.html#wrong' } })
+    })
+    await mountTables(page, ['TABLE_VIEW', 'TABLE_QR_EXPORT'], telegram)
+    const original = page.url()
+    await page.evaluate(() => {
+      const writes: string[] = []
+      Reflect.set(window, 'nfcWrites', writes)
+      Object.defineProperty(navigator, 'clipboard', { value: { async writeText(value: string) {
+        writes.push(value)
+        if (writes.length > 1) throw new Error('Clipboard unavailable')
+      } } })
+    })
+    const copy = page.getByRole('button', { name: 'Скопировать ссылку для NFC' })
+    expect(requests).toHaveLength(0)
+    await copy.click()
+    await expect(page.getByText(/Ссылка на стол №2 скопирована/)).toBeVisible()
+    const field = page.getByLabel('Ссылка для NFC-метки стола №2')
+    await expect(field).toHaveCount(0)
+    await copy.click()
+    await expect(field).toHaveValue(link)
+    await expect(field).toHaveAttribute('readonly', '')
+    await expect(field).toBeFocused()
+    await copy.click()
+    await expect(page.getByText(/Ссылка не подходит для записи/)).toBeVisible()
+    await expect(field).toHaveCount(0)
+    expect(await page.evaluate(() => Reflect.get(window, 'nfcWrites'))).toEqual([link, link])
+    expect(await page.evaluate(() => JSON.stringify([sessionStorage, localStorage]))).not.toContain('synthetic_table_10')
+    expect(requests).toHaveLength(3)
+    await expect(page).toHaveURL(original)
   })
 }
 

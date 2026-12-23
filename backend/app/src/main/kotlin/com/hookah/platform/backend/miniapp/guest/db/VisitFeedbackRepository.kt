@@ -741,17 +741,18 @@ class VisitFeedbackRepository(private val dataSource: DataSource?) {
     ): List<VisitFeedbackRequestDelivery> {
         val recipientPredicate =
             eligibleUserIds?.let { ids ->
-                "AND vfr.user_id IN (${ids.joinToString(",") { "?" }})"
+                "AND recipient.telegram_subject IN (${ids.joinToString(",") { "?" }})"
             }.orEmpty()
         return connection.prepareStatement(
             """
             SELECT vfr.id AS request_id,
                    vfr.visit_id,
                    vfr.venue_id,
-                   vfr.user_id,
+                   recipient.telegram_subject AS user_id,
                    venue.name AS venue_name,
                    vfr.attempts
             FROM visit_feedback_requests vfr
+            JOIN users recipient ON recipient.telegram_user_id = vfr.user_id AND recipient.telegram_subject IS NOT NULL
             JOIN visits v ON v.id = vfr.visit_id
             JOIN venues venue ON venue.id = vfr.venue_id
             WHERE vfr.status = ?

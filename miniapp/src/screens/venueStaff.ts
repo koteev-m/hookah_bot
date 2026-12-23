@@ -1,3 +1,4 @@
+import { browserInvitation } from './browserInvitation'
 import { createStaffPhotoPanel, type StaffPhotoPanel, type StaffPhotoNavigation } from './staffPhoto'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
@@ -133,7 +134,7 @@ function buildStaffDom(root: HTMLDivElement, access: VenueAccessDto): StaffRefs 
   const accessTitle = el('h3', { text: 'Аккаунты и доступ' })
   const accessDescription = el('p', {
     className: 'venue-order-sub',
-    text: 'Telegram-аккаунты с доступом в кабинет и приглашения в это заведение.'
+    text: 'Пригласите сотрудника через Telegram или по коду на сайте. Для входа на сайт Telegram не требуется.'
   })
   const inviteRow = el('div', { className: 'venue-form-row' })
   const inviteRole = document.createElement('select')
@@ -170,7 +171,7 @@ function buildStaffDom(root: HTMLDivElement, access: VenueAccessDto): StaffRefs 
     accessDescription,
     el('p', { className: 'venue-staff-current-access', text: `Ваша роль · ${formatStaffRole(access.role)}` }),
     inviteRow,
-    el('p', { className: 'field-help', text: 'Доступ выдаётся после принятия. Получатель до принятия неизвестен; Telegram не сообщает о доставке ссылки.' }),
+    el('p', { className: 'field-help', text: 'Проверьте роль до отправки. Доступ выдаётся после принятия. Получатель до принятия неизвестен. Доставка ссылки не подтверждается.' }),
     pendingInviteTitle,
     pendingInviteStatus,
     pendingInviteList,
@@ -1206,7 +1207,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       const stateHelp = state === 'unknown' ? 'Не отправляйте прежнюю ссылку. Обновите список приглашений, чтобы проверить состояние.' : state === 'revoked' ? 'Ссылка больше не выдаёт доступ. Уже выданные доступы не изменены.'
         : state === 'expired' ? 'Создайте новое приглашение, если доступ ещё нужен.'
           : state === 'unlisted' ? 'Причина не сообщается: ссылка могла быть принята, отозвана или стать недоступной. Проверьте текущие доступы.'
-            : 'Получатель до принятия неизвестен. Доступ выдаётся только после принятия в Telegram.'
+            : 'Получатель до принятия неизвестен. Доступ выдаётся после принятия в Telegram или на сайте.'
       if (saved) {
         const invite = saved.response
         const venueName = invite.venueName ?? access.venueName ?? `Заведение ${venueId}`
@@ -1291,7 +1292,10 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
         append(body, label, field, actions,
           el('p', { className: 'venue-invite-help', text: stateHelp }),
           el('p', { className: 'field-help', text: 'Ссылка доступна здесь до выхода из раздела или перезагрузки.' }),
-          fallback, feedback, done
+          fallback, feedback,
+          state === 'pending' && invite.inviteCode
+            ? browserInvitation(invite.inviteCode, formatStaffRole(role) + ' · ' + venueName, expiresAt, usable) : null,
+          done
         )
       } else {
         append(body, el('p', { className: 'venue-invite-help', text: stateHelp }),

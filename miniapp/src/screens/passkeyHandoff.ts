@@ -1,3 +1,4 @@
+import { requestBrowserSetup } from './workAccess'
 import { attemptFormat, forgetAttempt, rememberAttempt } from '../shared/passkeyAttempt'
 import { supportsKey, usePasskey, type Creation } from '../shared/api/passkey'
 import { WebFailure, webPost } from '../shared/api/webDevice'
@@ -22,7 +23,7 @@ const note = (text: string) => el('p', { className: 'access-note', text })
 const denied: Record<string, string> = {
   HANDOFF_ACCOUNT: 'В браузере открыт другой аккаунт. Откройте ссылку в своём профиле браузера или попросите владельца выйти. Затем повторите проверку.',
   HANDOFF_OTHER_KEY: 'В другой вкладке уже зарегистрирован ключ. Этот ключ не добавлен. Проверьте вход с зарегистрированным ключом.',
-  HANDOFF_PROTECTED: 'У вас уже есть способ входа. Войдите в кабинет, откройте «Вход и устройства» и выберите «Добавить ключ доступа».',
+  HANDOFF_PROTECTED: 'У вас уже есть способ входа. Войдите в кабинет, откройте «Способы входа и устройства» и выберите «Добавить ключ доступа».',
   HANDOFF_BUSY: 'Уже идёт подключение. Завершите его или отмените в исходном окне Telegram. Через три минуты можно начать заново.',
   HANDOFF_TAKEN: 'Подключение начато в другом браузере. Вернитесь туда. Если это были не вы, отмените подключение в Telegram.',
   HANDOFF_EXPIRED: 'Срок ссылки истёк. Проверьте способы входа, если уже создавали ключ. Для новой попытки заново откройте Mini App из бота.',
@@ -33,7 +34,9 @@ const denied: Record<string, string> = {
 export function mountPasskeyHandoff(host: Host) {
   const { root, box, status, signal, telegram, attempt, active } = host
   const heading = root.querySelector('h1')!
-  const { webApp, telegramUserId } = getTelegramContext()
+  const context = getTelegramContext()
+  const { webApp } = context
+  const telegramUserId = context.telegramSubject ?? context.telegramUserId
   const login = location.origin + '/miniapp/web.html#/login'
   const link = location.origin + '/miniapp/web.html#/connect/' + attempt
   let inFlight: AbortController | undefined
@@ -92,6 +95,13 @@ export function mountPasskeyHandoff(host: Host) {
     window.clearTimeout(timer)
     if (telegram && telegramUserId) forgetAttempt(telegramUserId, attempt)
   }
+  function retrySetup() {
+    return button('Настроить при следующем запуске', () => {
+      if (telegramUserId && requestBrowserSetup(telegramUserId)) {
+        box.replaceChildren(note('Закройте Mini App и откройте её из бота в течение 10 минут. Выберите первый ключ или настройте пароль с приложением для кодов.'), host.closeTelegram())
+      } else status.textContent = 'Разрешите хранение настроек в приложении и повторите попытку.'
+    })
+  }
   function unavailable(message: string, showLogin = true) {
     stop()
     page('Подключение недоступно')
@@ -99,7 +109,12 @@ export function mountPasskeyHandoff(host: Host) {
     if (message === denied.HANDOFF_ACCOUNT) {
       box.append(button('Проверить снова', () => location.reload()))
     } else if (showLogin) box.append(enter())
-    if (telegram) box.append(host.closeTelegram())
+    if (telegram) {
+      if (telegramUserId && (message === denied.HANDOFF_FRESH || message === denied.HANDOFF_EXPIRED)) {
+        box.append(retrySetup())
+      }
+      box.append(host.closeTelegram())
+    }
   }
   function done(codes?: string[]) {
     stop()
@@ -117,7 +132,7 @@ export function mountPasskeyHandoff(host: Host) {
       box.append(el('h2', { text: 'Сохраните резервные коды' }),
         note('Показываем их один раз. Храните отдельно от устройства. Один код позволяет заменить все способы входа.'), list, saved)
     } else {
-      box.append(note('Войдите с новым ключом. Если не сохранили резервные коды, выпустите новые в разделе «Вход и устройства».'), enter())
+      box.append(note('Войдите с новым ключом. Если не сохранили резервные коды, выпустите новые в разделе «Способы входа и устройства».'), enter())
     }
   }
 
@@ -129,7 +144,8 @@ export function mountPasskeyHandoff(host: Host) {
       stop()
       page('Подключение отменено')
       box.append(note('Для новой попытки откройте Mini App из бота и снова выберите вход в браузере.'),
-        telegram ? host.closeTelegram() : enter())
+        telegram ? retrySetup() : enter())
+      if (telegram) box.append(host.closeTelegram())
       return
     }
     if (state !== 'WAITING' && state !== 'MATCH' && state !== 'APPROVED') throw new WebFailure(0, 'NETWORK')

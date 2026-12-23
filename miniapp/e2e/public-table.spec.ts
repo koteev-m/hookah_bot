@@ -1,0 +1,315 @@
+import { expect, test, type Page } from '@playwright/test'
+import qr from './fixtures/table-qr.json' with { type: 'json' }
+
+const path = 'table.html#' + qr.tableToken
+const drinks = [
+  { id: 11, name: 'Клюквенный морс', description: 'Домашний морс из северных ягод', priceMinor: 20000, currency: 'RUB', isAvailable: true },
+  { id: 12, name: 'Жасминовый чай', description: 'Зелёный чай с цветками жасмина', priceMinor: 45000, currency: 'RUB', isAvailable: true,
+    options: [{ id: 21, name: 'Чайник 600 мл', priceDeltaMinor: 0 }, { id: 22, name: 'Чайник 1 л', priceDeltaMinor: 15000 }] },
+  { id: 13, name: 'Лимонад с мятой и лаймом', priceMinor: 35000, currency: 'RUB', isAvailable: true }
+]
+async function fixture(page: Page) {
+  const requests: string[] = []
+  const state = { direct: true, revoked: false, fail: false, soldOut: false, requests }
+  await page.route('**/*', route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (url.hostname !== '127.0.0.1') {
+      requests.push('external')
+      return route.abort()
+    }
+    if (!url.pathname.startsWith('/api/')) return route.continue()
+    requests.push(request.method() + ' ' + url.pathname)
+    expect(request.headers().authorization).toBeUndefined()
+    expect(request.headers().cookie).toBeUndefined()
+    expect(url.search).toBe('')
+    const pointer = request.headers()['x-table-token']
+    if (state.revoked || ![qr.tableToken, 'second'].includes(pointer)) return route.fulfill({ status: 404 })
+    if (state.fail) return route.fulfill({ status: 503 })
+    const table = {
+      venueName: 'Микс', tableNumber: pointer === 'second' ? 106 : 105, botUsername: qr.botUsername, direct: state.direct
+    }
+    if (url.pathname === '/api/public/table') return route.fulfill({ json: table })
+    expect(url.pathname).toBe('/api/public/table/menu')
+    return route.fulfill({ json: { table, menu: { venueId: 1, categories: [
+      { id: 1, name: 'Напитки', categoryType: 'DRINK', items: state.soldOut ? drinks.slice(1) : drinks },
+      { id: 2, name: 'Десерты', items: [{ ...drinks[0], id: 14, name: 'Медовик', description: 'С карамелью' }] }
+    ] } } })
+  })
+  return state
+}
+const byName = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+async function fits(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+}
+
+for (const [width, height] of [[320, 540], [390, 844], [768, 1024], [1366, 850]]) {
+  for (const tone of ['light', 'dark'] as const) {
+    test('public table offline Telegram choice menu and cart ' + width + ' ' + tone, async ({ page, browserName }) => {
+      await page.setViewportSize({ width, height })
+      await page.emulateMedia({ colorScheme: tone })
+      const state = await fixture(page)
+      const capture = async (screen: string) => {
+        await fits(page)
+        if (process.env.HT_QR_SHOTS) await page.screenshot({
+          path: process.env.HT_QR_SHOTS + '/' + [browserName, width, tone, screen].join('-') + '.png', scale: 'css'
+        })
+      }
+      await page.goto(path)
+      await expect(page.getByRole('heading', { name: 'Где открыть меню?' })).toBeVisible()
+      expect(state.requests).toEqual(['GET /api/public/table'])
+      await expect(page.getByText('Стол №105')).toBeVisible()
+      await expect(page.locator('html')).toHaveAttribute('data-color-scheme', tone)
+      await expect(page.getByRole('link', { name: 'В Telegram' })).toHaveAttribute('href',
+        'https://t.me/' + qr.botUsername + '?startapp=' + qr.tableToken)
+      await capture('choice')
+      await byName(page, 'В браузере').click()
+      await byName(page, 'Добавить').first().click()
+      await capture('menu')
+      await byName(page, 'Выбрать').click()
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.getByRole('button', { name: /Добавить/ })).toBeDisabled()
+      await dialog.getByRole('radio', { name: /Чайник 1 л/ }).check()
+      await capture('option')
+      await dialog.getByRole('button', { name: /Добавить.*600/ }).click()
+      await byName(page, 'Десерты').click()
+      await expect(page.getByText('Медовик')).toBeVisible()
+      await byName(page, 'Напитки').click()
+      await expect(page.locator('.table-basket')).toContainText('800,00')
+      await page.locator('.table-basket').click()
+      await expect(page.getByText('Заказ ещё не отправлен')).toBeVisible()
+      await capture('cart')
+      await page.getByRole('button', { name: /Увеличить.*морс/ }).click()
+      await expect(page.locator('.table-total')).toContainText(/1\s000,00/)
+      await byName(page, 'К меню').click()
+      await expect(page.locator('.table-basket')).toContainText('Корзина (3)')
+      expect(state.requests.every(r => /^GET \/api\/public\/table(\/menu)?$/.test(r))).toBe(true)
+      expect(await page.evaluate(() => [localStorage.length, ...Object.keys(sessionStorage)])).toEqual([0, 'hookah.table.browser.v1'])
+      await page.reload()
+      await expect(page.locator('.table-basket')).toContainText('Корзина (3)')
+      await page.locator('.table-basket').click()
+      await expect(page.locator('.table-total')).toContainText(/1\s000,00/)
+      await expect(byName(page, 'Получить код для сотрудника')).toBeVisible()
+      await expect(byName(page, 'Отправить')).toHaveCount(0)
+    })
+  }
+}
+
+test('public table retry does not grant checkout and revocation clears the draft', async ({ page }) => {
+  const state = await fixture(page)
+  await page.goto(path)
+  await byName(page, 'В браузере').click()
+  await byName(page, 'Добавить').first().click()
+  state.fail = true
+  await page.locator('.table-basket').click()
+  state.fail = false
+  await byName(page, 'Повторить').click()
+  await expect(page.locator('.table-line')).toHaveCount(1)
+  state.soldOut = true
+  await byName(page, 'К меню').click()
+  await expect(page.locator('.table-basket')).toContainText('Проверьте позиции')
+  state.revoked = true
+  await page.locator('.table-basket').click()
+  await expect(page.getByText(/QR-код недоступен/)).toBeVisible()
+  await expect(page.getByText('Клюквенный морс')).toHaveCount(0)
+  state.revoked = state.soldOut = false
+  await page.goBack()
+  await expect(byName(page, 'Выбрать')).toBeVisible()
+  await expect(page.locator('.table-basket')).toBeHidden()
+})
+
+test('public table changed pointer and reload do not inherit another company', async ({ page }) => {
+  const state = await fixture(page)
+  state.direct = false
+  await page.goto(path)
+  await expect(page.getByRole('link', { name: 'В Telegram' })).toHaveAttribute('href', qr.qrText)
+  await byName(page, 'В браузере').click()
+  await byName(page, 'Добавить').first().click()
+  await page.evaluate(() => { location.hash = 'second' })
+  await expect(page.getByText('Стол №106')).toBeVisible()
+  await byName(page, 'В браузере').click()
+  await expect(byName(page, 'Выбрать')).toBeVisible()
+  await expect(page.locator('.table-basket')).toBeHidden()
+  await byName(page, 'Добавить').first().click()
+  await page.reload()
+  await expect(page.getByText('Стол №106')).toBeVisible()
+  await expect(page.locator('.table-basket')).toContainText('Корзина (1)')
+  await page.goto(path)
+  await byName(page, 'В браузере').click()
+  await expect(byName(page, 'Выбрать')).toBeVisible()
+  await expect(page.locator('.table-basket')).toBeHidden()
+})
+
+test('public table keeps its bot fallback after a failed app switch, until a different QR opens', async ({ page }) => {
+  const state = await fixture(page)
+  await page.goto(path)
+  await page.evaluate(() => document.addEventListener('click', e => {
+    if (e.target instanceof HTMLAnchorElement) e.preventDefault()
+  }))
+  const fallback = page.getByRole('link', { name: 'Открыть бота' })
+  await expect(fallback).toHaveCount(0)
+  await page.getByRole('link', { name: 'В Telegram' }).click()
+  await expect(fallback).toHaveAttribute('href', qr.qrText)
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+  })
+  await expect(fallback).toHaveAttribute('href', qr.qrText)
+  await byName(page, 'В браузере').click()
+  await byName(page, 'Добавить').first().click()
+  await page.locator('.table-basket').click()
+  await expect(fallback).toHaveAttribute('href', qr.qrText)
+  await page.evaluate(() => { location.hash = 'second' })
+  await expect(page.getByText('Стол №106')).toBeVisible()
+  await expect(fallback).toHaveCount(0)
+  expect(state.requests).not.toContain('external')
+})
+
+for (const change of ['after check', 'move before check', 'new QR before check']) test(
+  'a confirmed browser keeps its draft across reconfirmation, old history and a second tab · ' + change, async ({ page }) => {
+  const state = await fixture(page)
+  let starts = 0
+  await page.route('**/api/guest/tabs?*', route => route.fulfill({ json: { tabs: [] } }))
+  let mode: 'initial' | 'confirmed' | 'moved' | 'reapproved' = 'initial'
+  await page.route('**/api/public/table/visit**', route => {
+    const { pathname } = new URL(route.request().url())
+    const base = '/api/public/table/visit'
+    if (pathname === base) {
+      starts++
+      return route.fulfill({ json: { key: 'synthetic', code: '000000' } })
+    }
+    expect(route.request().headers()['x-visit-key']).toBe('synthetic')
+    if (pathname === base + '/locate') return route.fulfill({ json: mode === 'reapproved' ? { pointer: 'second' } : {} })
+    if (pathname === base + '/reconnect') return route.fulfill({ json: { code: '000001' } })
+    if (mode === 'initial') return route.fulfill({ json: { pending: true } })
+    if (mode === 'moved') return route.fulfill({ status: 409 })
+    const moved = mode === 'reapproved'
+    if (moved && route.request().headers()['x-table-token'] !== 'second') return route.fulfill({ status: 409 })
+    return route.fulfill({ json: { actor: 123, token: 'synthetic', table: {
+      venueId: 1, venueName: 'Микс', tableId: moved ? 31 : 30, tableNumber: moved ? '106' : '105',
+      tableSessionId: 10, tableSessionActive: true, visitGeneration: '0', available: true
+    } } })
+  })
+  await page.goto(path)
+  await byName(page, 'В браузере').click()
+  await byName(page, 'Добавить').first().click()
+  await page.locator('.table-basket').click()
+  await byName(page, 'Получить код для сотрудника').click()
+  await expect(page.locator('.table-code')).toBeVisible()
+  if (change === 'after check') {
+    mode = 'confirmed'
+    await byName(page, 'Проверить подтверждение').click()
+    await expect(byName(page, 'Сервис')).toBeVisible()
+  }
+  mode = 'moved'
+  state.revoked = change === 'new QR before check'
+  await page.reload()
+  await expect(page.getByText('Изменился стол или QR')).toBeVisible()
+  state.revoked = false
+  await byName(page, 'Получить код для сотрудника').click()
+  await expect(page.locator('.table-code')).toHaveText('000001')
+  expect(starts).toBe(1)
+  mode = 'reapproved'
+  await byName(page, 'Проверить подтверждение').click()
+  await expect(page.getByText('Стол №106')).toBeVisible()
+  await page.goBack()
+  await expect(page.locator('.table-basket')).toContainText('Корзина (1)')
+  await expect(page.getByText('Стол №106')).toBeVisible()
+  await page.goBack()
+  await expect(byName(page, 'В браузере')).toBeVisible()
+  await expect(page.getByText('Стол №106')).toBeVisible()
+  await page.goForward()
+  await page.goForward()
+  await expect(byName(page, 'Сервис')).toBeVisible()
+  await expect(page.locator('.table-basket')).toContainText('Корзина (1)')
+  const duplicate = await page.context().newPage()
+  await fixture(duplicate)
+  const storage = await page.evaluate(() => sessionStorage.getItem('hookah.table.browser.v1')!)
+  await duplicate.addInitScript(value => sessionStorage.setItem('hookah.table.browser.v1', value), storage)
+  await duplicate.route('**/api/public/table/visit/check', route => route.fulfill({ json: {
+    actor: 123, token: 'synthetic', table: { venueId: 1, venueName: 'Микс', tableId: 31, tableNumber: '106',
+      tableSessionId: 10, tableSessionActive: true, visitGeneration: '0', available: true }
+  } }))
+  await duplicate.goto('table.html#second')
+  await byName(duplicate, 'В браузере').click()
+  await expect(duplicate.locator('.table-basket')).toContainText('Корзина (1)')
+  await duplicate.evaluate(value => { location.hash = value }, qr.tableToken)
+  await expect(duplicate.getByText('Стол №105')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.table-basket')).toContainText('Корзина (1)')
+  await expect(byName(page, 'Сервис')).toBeVisible()
+})
+
+test('a browser visit can be attached only after preview and a separate approval on the same device', async ({ page }) => {
+  await fixture(page)
+  const selected = { venueId: 1, visitId: 7, participantId: 123 }
+  let claims = 0
+  let previews = 0
+  let switched = false
+  let staleClaims = 0
+  await page.route('**/api/public/table/visit**', route => {
+    if (route.request().url().endsWith('/visit')) return route.fulfill({ json: { key: 'synthetic', code: '000000' } })
+    return route.fulfill({ json: { actor: 123, token: 'synthetic', table: {
+      venueId: 1, venueName: 'Микс', tableId: 30, tableNumber: '105',
+      tableSessionId: 10, tableSessionActive: true, visitGeneration: '0', available: true
+    } } })
+  })
+  await page.route('**/api/guest/staff-call/status?*', r => r.fulfill({ json: { items: [] } }))
+  await page.route('**/api/auth/web/**', r => {
+    const req = r.request()
+    expect(req.headers()['x-ht-web']).toBe('1')
+    expect(req.headers().authorization).toBeUndefined()
+    const current = switched ? 'new-device' : 'local-device'
+    const selector = req.headers()['x-ht-device']
+    if (req.url().endsWith('/session')) {
+      if (selector) expect(selector).toBe(current)
+      return r.fulfill({ json: {
+        userId: switched ? 789 : 456, deviceId: current, displayName: switched ? 'Павел' : 'Мария',
+        token: 'synthetic-account', tokenExpiresAt: 2000000000, expiresAt: 2000000100
+      } })
+    }
+    if (switched && selector === 'local-device') {
+      expect(req.url()).toMatch(/\/visit\/claim$/)
+      staleClaims++
+      return r.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
+    }
+    expect(selector).toBe(current)
+    if (req.url().endsWith('/visit/preview')) {
+      previews++
+      expect(req.postDataJSON()).toEqual({ key: 'synthetic' })
+      return r.fulfill({ json: { selected, attached: false } })
+    }
+    expect(req.url()).toMatch(/\/visit\/claim$/)
+    expect(req.postDataJSON()).toEqual({ key: 'synthetic', selected, confirmed: true })
+    claims++
+    return claims === 1 ? r.fulfill({ status: 409, json: { code: 'VISIT_UNAVAILABLE' } })
+      : r.fulfill({ json: { attached: true } })
+  })
+  await page.goto(path)
+  await byName(page, 'В браузере').click()
+  await page.getByText('Подтвердить визит', { exact: true }).click()
+  await byName(page, 'Получить код для сотрудника').click()
+  await byName(page, 'Сервис').click()
+  await page.getByText('Сохранить визит в профиле').click()
+  expect(previews).toBe(0)
+  await byName(page, 'Проверить аккаунт').click()
+  await expect(page.getByText(/Изменить привязку нельзя/)).toBeVisible()
+  expect(claims).toBe(0)
+  await byName(page, 'Сохранить мой визит').click()
+  await expect(page.getByText(/Не удалось подтвердить связь/)).toBeVisible()
+  await expect(byName(page, 'Сохранить мой визит')).toHaveCount(0)
+  await byName(page, 'Проверить аккаунт').click()
+  await expect(page.getByText(/«Мария»/)).toBeVisible()
+  switched = true
+  await byName(page, 'Сохранить мой визит').click()
+  await expect(page.getByText(/Проверьте аккаунт заново/)).toBeVisible()
+  await expect(page.getByText(/«Мария»/)).toHaveCount(0)
+  expect(staleClaims).toBe(1)
+  await byName(page, 'Проверить аккаунт').click()
+  await expect(page.getByText(/«Павел»/)).toBeVisible()
+  expect(claims).toBe(1)
+  await byName(page, 'Сохранить мой визит').evaluate((element: HTMLButtonElement) => { element.click(); element.click() })
+  await expect(page.getByText('Визит связан с вашим профилем.')).toBeVisible()
+  expect(previews).toBe(3)
+  expect(claims).toBe(2)
+})

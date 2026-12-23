@@ -2,6 +2,7 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.booking.resolveBookingDisplayZoneId
+import com.hookah.platform.backend.identity.UserId
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.miniapp.guest.buildReminderText
 import com.hookah.platform.backend.miniapp.guest.db.BOOKING_REMINDER_OUTBOX_PREFIX
@@ -59,6 +60,9 @@ class TelegramOutboxRepository(
     private val bookingRemindersEnabled: Boolean = false,
 ) {
     private val logger = LoggerFactory.getLogger(TelegramOutboxRepository::class.java)
+
+    internal suspend fun browserRecipient(userId: Long): Long? =
+        UserRepository(dataSource).telegramIdentity(UserId(userId))?.privateChat()?.value
 
     suspend fun enqueue(
         chatId: Long,
@@ -478,7 +482,8 @@ class TelegramOutboxRepository(
                               AND o.chat_id <> 0
                               AND NOT EXISTS (
                                   SELECT 1 FROM users unbound
-                                  WHERE o.chat_id > 0 AND unbound.telegram_user_id = o.chat_id AND unbound.telegram_subject IS NULL
+                                  WHERE o.chat_id > 0 AND unbound.telegram_user_id = o.chat_id
+                                    AND (unbound.telegram_subject IS NULL OR unbound.telegram_subject <> o.chat_id)
                               )
                               AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= ?)
                               AND (

@@ -13,7 +13,7 @@ import tempfile
 FILES = ("SHA256SUMS", "database.dump.age", "media.tar.age", "postgres-image", "schema-version", "source-coordinate")
 
 
-def receive(name, pin, postgres):
+def receive(name, pin, postgres, options):
     # This half is installed in the approved recovery checkout inside the disposable VM.
     import restore_test
     from production_profile import require
@@ -37,10 +37,10 @@ def receive(name, pin, postgres):
                     shutil.copyfileobj(archive.extractfile(entry), f)
         require(seen == set(FILES), "incomplete encrypted point")
         subprocess.run(["bash", str(Path(__file__).resolve().with_name("restore-test.sh")), point, key, postgres,
-                        "--point-sha256", pin, "--release-json"], check=True)
+                        "--point-sha256", pin, "--release-json", *options], check=True)
 
 
-def send(point, pin, postgres):
+def send(point, pin, postgres, options):
     # This named profile supplies the non-default port, pinned known_hosts and operator key.
     # Force a local guest and prevent multiplexing/forwarding through another machine.
     ssh = ["ssh", "-T", "-o", "HostName=127.0.0.1", "-o", "HostKeyAlias=ht-production-restore",
@@ -50,7 +50,7 @@ def send(point, pin, postgres):
            "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ConnectTimeout=10", "ht-production-restore"]
     remote = ["env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "DOCKER_HOST=unix:///var/run/docker.sock",
               "unshare", "--net", "--", "/usr/bin/python3", "-EBs", "/opt/hookah-restore/deploy/production/restore-scheduled.py",
-              "--receive", point.name, pin, postgres]
+              "--receive", point.name, pin, postgres, *options]
     with subprocess.Popen(ssh + [shlex.join(remote)], stdin=subprocess.PIPE) as proc:
         try:
             with tarfile.open(fileobj=proc.stdin, mode="w|") as archive:
@@ -66,15 +66,17 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         receiving = sys.argv[1:2] == ["--receive"]
-        source, pin, postgres = sys.argv[2:] if receiving else sys.argv[1:]
+        source, pin, postgres, *options = sys.argv[2:] if receiving else sys.argv[1:]
+        if options not in ([], ["--account-inventory"]):
+            sys.exit("invalid restore options")
         point = Path(source)
         if not (re.fullmatch(r"full-\d{8}T\d{6}Z", point.name) and re.fullmatch("[a-f0-9]{64}", pin)
                 and re.fullmatch("postgres@sha256:[a-f0-9]{64}", postgres)):
             sys.exit("invalid restore arguments")
         if receiving and source == point.name:
-            receive(source, pin, postgres)
+            receive(source, pin, postgres, options)
         elif not receiving and point.is_absolute():
-            send(point, pin, postgres)
+            send(point, pin, postgres, options)
         else:
             sys.exit("unexpected restore path")
     except Exception as error:

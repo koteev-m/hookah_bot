@@ -37,8 +37,8 @@ try {
 function offerBrowserSetup() {
   if (!telegramContext.initData || !telegramContext.telegramUserId || telegramContext.tableTokenAutoResolve ||
       telegramContext.tableTokenFromUrl || getExplicitVenueBrowsePayload() !== null || mode === 'platform') return false
-  if (pendingAttempt(telegramContext.telegramUserId)) return true
-  const key = 'ht-connect-browser:' + telegramContext.telegramUserId
+  if (pendingAttempt(telegramContext.telegramSubject ?? telegramContext.telegramUserId)) return true
+  const key = 'ht-connect-browser:' + (telegramContext.telegramSubject ?? telegramContext.telegramUserId)
   try {
     const until = Number(localStorage.getItem(key))
     if (!until) return false

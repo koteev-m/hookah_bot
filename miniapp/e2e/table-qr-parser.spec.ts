@@ -2,11 +2,12 @@ import { expect, test } from '@playwright/test'
 import fixture from './fixtures/table-qr.json' with { type: 'json' }
 import { extractTableTokenFromScannedText, tableTokenQueryParamKeys } from '../src/shared/validation/tableToken'
 
-const context = { miniAppUrl: 'https://miniapp.example/miniapp/', botUsername: fixture.botUsername }
+const context = { miniAppUrl: 'https://example.com/miniapp/', botUsername: fixture.botUsername }
 
 test('table QR parser preserves generated bot, Mini App and raw token formats with one URL decode', () => {
   const accepted = [
     fixture.qrText,
+    fixture.universalQr,
     fixture.tableToken,
     `  ${fixture.tableToken}  `,
     `https://t.me/${fixture.botUsername}?startapp=${fixture.tableToken}`,
@@ -23,6 +24,12 @@ test('table QR parser preserves generated bot, Mini App and raw token formats wi
 test('table QR parser rejects empty, foreign, conflicting, malformed and double-encoded payloads', () => {
   const rejected = [
     '', ' ', 'токен', 'has space', 'x'.repeat(129), 'https://',
+    fixture.universalQr.replace('https:', 'http:'),
+    fixture.universalQr.replace('example.com', 'other.example.com'),
+    fixture.universalQr.replace('table.html', 'table.html?startapp=other'),
+    fixture.universalQr.replace('table.html', 'ignored/../table.html'),
+    fixture.universalQr.replace('example.com', 'test@example.com'),
+    fixture.universalQr + '#other', fixture.universalQr + '%25', fixture.universalQr.replace(fixture.tableToken, 'venue_1'),
     'javascript:alert(1)', `tg://resolve?domain=${fixture.botUsername}&start=${fixture.tableToken}`,
     `https://foreign.example/?table_token=${fixture.tableToken}`,
     `https://t.me/foreign_bot?start=${fixture.tableToken}`,

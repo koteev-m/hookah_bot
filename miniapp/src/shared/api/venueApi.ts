@@ -2023,6 +2023,15 @@ export async function venueExportQrPackage(
   )
 }
 
+export function venueGetTableLink(
+  backendUrl: string,
+  params: { venueId: number; tableId: number },
+  deps: RequestDependencies
+) {
+  const search = new URLSearchParams({ venueId: String(params.venueId), format: 'link', tableId: String(params.tableId) })
+  return requestApi<{ url: string }>(backendUrl, `/api/venue/tables/qr-package?${search}`, { cache: 'no-store' }, deps)
+}
+
 export async function venueSendQrToTelegram(
   backendUrl: string,
   params: { venueId: number; format: 'pdf' | 'png'; tableId?: number },

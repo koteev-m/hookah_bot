@@ -78,9 +78,9 @@ class TelegramTrafficPolicyLoggingTest {
     }
 
     private companion object {
-        const val ALLOWED_USER_ID = 711111111111111111L
+        const val ALLOWED_USER_ID = 71111111111111L
         const val ALLOWED_GROUP_ID = -1002222222222L
-        const val DENIED_USER_ID = 722222222222222222L
+        const val DENIED_USER_ID = 72222222222222L
         const val UPDATE_ID_SENTINEL = 733333333333333333L
         const val PAYLOAD_SENTINEL = "POLICY_PAYLOAD_SENTINEL"
     }

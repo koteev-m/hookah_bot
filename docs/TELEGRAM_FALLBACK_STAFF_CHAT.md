@@ -92,6 +92,16 @@ Rules:
 - Bot fallback must call the same backend/domain paths as Mini App or produce an explicitly marked fallback batch/task.
 - Staff-chat callbacks must resolve the entity server-side, check role/scope/state and handle stale/idempotent actions safely.
 
+### Universal table QR
+
+The table chooser is served by the Mini App HTTPS origin and runs without the Telegram SDK.
+With Mini App entry enabled and `TELEGRAM_MAIN_MINI_APP_CONFIGURED=true`, «В Telegram» links to
+`https://t.me/<configured-bot>?startapp=<table_token>` without a Bot channel prompt. Confirm the
+[Main Mini App URL in BotFather](VENUE_PUBLIC_LINK_ORIGIN_CHECKLIST.md) before enabling that flag.
+With direct launch disabled or on explicit fallback, use the legacy Bot `/start` path and its existing
+role-specific confirmation. The browser stays available at the same table. Do not forward an anonymous
+basket, grant membership or clear an exit merely because a QR payload matches.
+
 ### Primary Mini App entry and bot functions
 
 `HT-BOT-MINIAPP-ENTRY-UX-01` adds a local implementation of the global private-chat

@@ -144,14 +144,17 @@ export async function prepareStaffInitialProof(initData: string): Promise<string
   return bootstrap.proof
 }
 
-export async function installStaffCredential(value: unknown, initData: string, actor: number | undefined) {
+export async function installStaffCredential(value: unknown, initData: string, actor: number | undefined, launchActor: number | null | undefined = actor) {
+  // Resolving a first launch can change its internal actor. Keep the proof issued
+  // for that exact launch across the change, then let currentActor clear old state.
+  const initial = bootstrap
   if (actor == null || currentActor() !== actor || !validateCredential(value, actor)) return
   const key = await launchKey(initData)
   if (currentActor() !== actor || getTelegramContext().initData !== initData) return
   const existing = readRecord()
   if (existing?.kind === 'active' && (!existing.monitorOnly || existing.launchKey === key) ||
       existing?.kind === 'ended' && existing.launchKey === key) return
-  if (bootstrap?.actor === actor && bootstrap.launchKey === key && value.refreshToken !== bootstrap.proof) return
+  if (initial && initial.actor === launchActor && initial.launchKey === key && value.refreshToken !== initial.proof) return
   writeRecord({ ...value, kind: 'active', launchKey: key })
   bootstrap = null
   try { sessionStorage.removeItem(staffSessionStorageKey(actor) + ':bootstrap') } catch { /* Document-scoped fallback. */ }

@@ -62,6 +62,7 @@ fun Route.guestStaffCallRoutes(
 
         post {
             val request = call.receive<StaffCallRequest>()
+            call.checkBrowserSeat(request.tableSessionId, request.tableToken)
             val token = validateTableToken(request.tableToken)
             val reason = normalizeStaffCallReason(request.reason)
             val comment = normalizeStaffCallComment(request.comment)
@@ -85,6 +86,7 @@ fun Route.guestStaffCallRoutes(
                     token,
                     requiredTab = billTab,
                 ) { connection ->
+                    call.verifyBrowserGrant(connection)
                     val linkedOrderId =
                         if (billTab != null) {
                             val order =

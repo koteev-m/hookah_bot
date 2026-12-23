@@ -13,6 +13,31 @@ import kotlin.test.assertNull
 
 class UserRepositoryTest {
     @Test
+    fun `verified Telegram subject updates its existing browser actor and cannot claim an unbound profile`(): Unit =
+        runBlocking {
+            val ds = testDataSource()
+            val repository = UserRepository(ds)
+            val actor = (1L shl 52) + 11
+            ds.connection.use { c ->
+                c.createStatement().use {
+                    it.executeUpdate(
+                        "INSERT INTO users (telegram_user_id, telegram_subject, guest_display_name) " +
+                            "VALUES ($actor, 101, 'Browser'), (102, NULL, 'Private')",
+                    )
+                }
+            }
+            val identity = assertNotNull(repository.upsert(User(101, username = "guest")))
+            assertEquals(actor, identity.userId.value)
+            assertEquals(101L, identity.privateChat().value)
+            assertEquals("Browser", repository.findGuestProfile(actor)?.guestDisplayName)
+            assertEquals("guest", repository.findTelegramUserContact(actor)?.username)
+            assertNull(repository.findGuestProfile(101))
+            assertNull(repository.upsert(User(102)))
+            assertNull(repository.findTelegramUserContact(102))
+            assertNull(repository.upsert(User(actor)))
+        }
+
+    @Test
     fun `upsert does not erase guest profile fields`(): Unit =
         runBlocking {
             val repository = UserRepository(testDataSource())

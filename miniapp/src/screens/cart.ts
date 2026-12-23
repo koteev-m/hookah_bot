@@ -1,7 +1,7 @@
 import { createGuestTransfers } from './guestBillRequests'
 import { createTabJoin, invitationFrom, joinedTabMessage } from './guestTabJoin'
 import { renderTabSharing, requestTabShare } from './cartTabSharing'
-import { clearSession, getAccessToken, scopedApiDeps } from '../shared/api/auth'
+import { clearSession, getAccessToken, scopedApiDeps } from '../shared/api/guestAccess'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { guestAddBatch, guestCreateTabInvite, guestGetTabs, guestOpenPersonalTab, guestPreviewCart } from '../shared/api/guestApi'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
@@ -41,6 +41,7 @@ import {
 } from '../shared/state/guestTabSelection'
 import { getItemMeta } from '../shared/state/itemCache'
 import { getTableContext, subscribe as subscribeTable } from '../shared/state/tableContext'
+import { guestActor, isTableBrowser } from '../shared/api/guestAccess'
 import { getTelegramContext } from '../shared/telegram'
 import { openBotChat, sendChatOrder } from '../shared/telegramActions'
 import { append, el, on } from '../shared/ui/dom'
@@ -63,7 +64,7 @@ type CartScreenOptions = {
   root: HTMLDivElement | null
   backendUrl: string
   isDebug: boolean
-  onNavigateOrder: () => void
+  onNavigateOrder: (message?: string) => void
   onNavigateMenu: (focusHeading?: boolean) => void
   onNavigateOptionReplacement: (cartLineRef: string) => void
   initialFocusLineRef?: string | null
@@ -214,7 +215,7 @@ function buildCartDom(root: HTMLDivElement): CartRefs {
   const fallback = el('details', { className: 'cart-fallback' })
   append(fallback, el('summary', { text: 'Не получается отправить заказ?' }),
     el('p', { text: 'В чате с ботом нужно выбрать позиции заново. Корзина останется здесь.' }), chatMessage, chatButton)
-  append(actionCard, message, submitError, checkoutAccount, sendButton, disabledReason, fallback)
+  append(actionCard, message, submitError, checkoutAccount, sendButton, disabledReason, isTableBrowser() ? null : fallback)
   append(wrapper, header, items, tabCard, previewCard, commentCard, actionCard)
   root.replaceChildren(wrapper)
 
@@ -553,7 +554,7 @@ export function renderCartScreen(options: CartScreenOptions) {
   let cartSnapshot = getCartSnapshot()
   let cartMutationSignature = cartBusinessMutationSignature(cartSnapshot)
   let tableSnapshot = getTableContext()
-  const currentTelegramUserId = getTelegramContext().telegramUserId
+  const currentGuestId = guestActor()
   const tabState: TabSelectionState = {
     tabs: [],
     selectedTabId: null,
@@ -693,12 +694,12 @@ export function renderCartScreen(options: CartScreenOptions) {
     if (
       previousTabId == null &&
       tabId != null &&
-      currentTelegramUserId != null &&
+      currentGuestId != null &&
       tableSnapshot.venueId != null &&
       tableSnapshot.tableSessionId != null
     ) {
       clearMismatchedCartGiftDecisionOwner({
-        userId: currentTelegramUserId,
+        userId: currentGuestId,
         venueId: tableSnapshot.venueId,
         tableSessionId: tableSnapshot.tableSessionId,
         tabId
@@ -714,10 +715,10 @@ export function renderCartScreen(options: CartScreenOptions) {
     if (!tab || tab.type !== 'SHARED' || tab.status !== 'ACTIVE' || tab.canAddItems === false) {
       return false
     }
-    if (currentTelegramUserId == null) {
+    if (currentGuestId == null) {
       return false
     }
-    return tab.ownerUserId === currentTelegramUserId
+    return tab.ownerUserId === currentGuestId
   }
 
   const restoreSharedInviteForOwnerTab = async () => {
@@ -757,7 +758,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     inviteRestoreAbort = null
     inviteRestoreTabId = null
-    if (getSelectedTab()?.id !== selectedTab.id || currentTelegramUserId !== getTelegramContext().telegramUserId) return
+    if (getSelectedTab()?.id !== selectedTab.id || currentGuestId !== guestActor()) return
     if (!result.ok || result.data.tabId !== selectedTab.id) {
       setTabMessage('Не удалось получить код. Проверьте счёт и повторите приглашение.', 'error')
       updateSubmitState()
@@ -814,9 +815,9 @@ export function renderCartScreen(options: CartScreenOptions) {
     refs.tabSelector.disabled = tabState.loading || tabState.creatingTab || !activeTabs.length
     refs.personalButton.hidden = !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId || readableTabs.some(tab => tab.type === 'PERSONAL')
     const changingTabs = !!maskedAt || !!tabsAbort || tabState.loading || tabState.creatingTab
-    const personal = activeTabs.find(tab => tab.type === 'PERSONAL' && tab.ownerUserId === currentTelegramUserId)
-    const owned = readableTabs.filter(tab => tab.type === 'SHARED' && tab.ownerUserId === currentTelegramUserId)
-    if (!isTableReady() || !currentTelegramUserId || currentTelegramUserId !== getTelegramContext().telegramUserId ||
+    const personal = activeTabs.find(tab => tab.type === 'PERSONAL' && tab.ownerUserId === currentGuestId)
+    const owned = readableTabs.filter(tab => tab.type === 'SHARED' && tab.ownerUserId === currentGuestId)
+    if (!isTableReady() || !currentGuestId || currentGuestId !== guestActor() ||
         !selectedTab || !personal || (sharePreview?.sharedTabId && !owned.some(tab => tab.id === sharePreview?.sharedTabId && tab.canAddItems !== false))) {
       sharePreview = null
     }
@@ -883,7 +884,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       updateTabsUi()
     }
     const current = () => !disposed && !controller.signal.aborted && tabsAbort === controller &&
-      currentTelegramUserId === getTelegramContext().telegramUserId
+      currentGuestId === guestActor()
     const result = await guestGetTabs(backendUrl, tableSessionId, scopedApiDeps(isDebug, current), controller.signal)
     if (!current()) {
       return
@@ -966,8 +967,8 @@ export function renderCartScreen(options: CartScreenOptions) {
     const tabId = getSelectedTab()?.id
     const cartFingerprint = preview.cartFingerprint?.trim()
     if (
-      currentTelegramUserId == null ||
-      currentTelegramUserId <= 0 ||
+      currentGuestId == null ||
+      currentGuestId <= 0 ||
       venueId == null ||
       venueId <= 0 ||
       tableSessionId == null ||
@@ -979,7 +980,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       return null
     }
     return {
-      userId: currentTelegramUserId,
+      userId: currentGuestId,
       venueId,
       tableSessionId,
       tabId,
@@ -1504,6 +1505,10 @@ export function renderCartScreen(options: CartScreenOptions) {
       const qty = pending.payload.items.reduce((sum, line) => sum + line.qty, 0)
       checkoutHint.textContent = `Ожидается результат отправки в счёт №${pending.payload.tabId}. Количество — ${qty}. Повтор отправит исходный состав с тем же ключом. Новые правки останутся в корзине.`
     }
+    if (pending && isTableBrowser() && (pending.tableId !== tableSnapshot.tableId || pending.payload.tableToken !== tableSnapshot.tableToken)) {
+      retryCheckout.hidden = true
+      checkoutHint.textContent = 'Стол или QR изменился до получения ответа. Сверьте отправку в текущем заказе с сотрудником. Повтор отключён.'
+    }
     refs.sendButton.disabled =
       !!maskedAt || reviewing || !!pending || !!tabsAbort || !!storageHint ||
       isSubmitting ||
@@ -1810,7 +1815,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     hideSubmitError()
     const tableToken = tableSnapshot.tableToken
     const generation = tableSnapshot.visitGeneration
-    const userId = getTelegramContext().telegramUserId
+    const userId = guestActor()
     const { venueId, tableId, tableSessionId } = tableSnapshot
     if (!userId || !venueId || !tableId || !tableToken || !tableSessionId || generation === undefined) return
     if (retry && (retry.userId !== userId || retry.venueId !== venueId || retry.tableId !== tableId ||
@@ -1836,7 +1841,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     } catch { operation = null }
     if (!operation || disposed || controller.signal.aborted || !isTableReady() ||
         tableSnapshot.tableSessionId !== tableSessionId || tableSnapshot.visitGeneration !== generation ||
-        getTelegramContext().telegramUserId !== userId) {
+        guestActor() !== userId) {
       if (!disposed) {
         isSubmitting = false
         updateSubmitState()
@@ -1850,7 +1855,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     const currentFingerprint =
       currentTableSessionId != null && currentTabId != null
         ? buildCanonicalSubmitFingerprint(
-            getTelegramContext().telegramUserId,
+            guestActor(),
             tableSnapshot.visitGeneration,
             tableSnapshot.venueId,
             currentTableSessionId,
@@ -1880,7 +1885,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     if (disposed) return
     if (tableSnapshot.tableSessionId !== tableSessionId || tableSnapshot.visitGeneration !== generation ||
-        getTelegramContext().telegramUserId !== userId) {
+        guestActor() !== userId) {
       isSubmitting = false
       updateSubmitState()
       return
@@ -1978,8 +1983,12 @@ export function renderCartScreen(options: CartScreenOptions) {
       return
     }
     updateSubmitState()
-    showToast(wasRecalculated ? 'Условия акции изменились. Итог корзины пересчитан.' : 'Заказ отправлен в заведение')
-    onNavigateOrder()
+    const message = wasRecalculated ? 'Условия акции изменились. Итог корзины пересчитан.' : 'Заказ отправлен в заведение'
+    if (isTableBrowser()) onNavigateOrder(message)
+    else {
+      showToast(message)
+      onNavigateOrder()
+    }
   }
 
   const handleChatOrder = () => {
@@ -2027,9 +2036,9 @@ export function renderCartScreen(options: CartScreenOptions) {
     if (tabsAbort || tabState.loading || tabState.creatingTab || !isTableReady() ||
         isSubmitting || isChatSending || cartSnapshot.checkout) return
     const { tableSessionId, visitGeneration } = tableSnapshot
-    const actor = getTelegramContext().telegramUserId
+    const actor = guestActor()
     const personal = getActiveTabs().find(tab => tab.type === 'PERSONAL' && tab.ownerUserId === actor)
-    if (!actor || actor !== currentTelegramUserId || !personal || !tableSessionId || visitGeneration === undefined) return
+    if (!actor || actor !== currentGuestId || !personal || !tableSessionId || visitGeneration === undefined) return
     const pending = sharePreview
     if (confirm !== !!pending || (pending && pending.personalTabId !== personal.id)) return
     const sharedTabId = pending ? pending.sharedTabId : target?.id ?? null
@@ -2045,7 +2054,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     if (disposed || controller.signal.aborted || tabActionAbort !== controller) return
     tabActionAbort = null
     tabState.creatingTab = false
-    if (actor !== getTelegramContext().telegramUserId || tableSnapshot.tableSessionId !== tableSessionId ||
+    if (actor !== guestActor() || tableSnapshot.tableSessionId !== tableSessionId ||
         tableSnapshot.visitGeneration !== visitGeneration || !isTableReady()) {
       sharePreview = null
       updateSubmitState()
@@ -2056,7 +2065,7 @@ export function renderCartScreen(options: CartScreenOptions) {
         sharePreview = null
         await reloadTabs()
         if (disposed || tableSnapshot.tableSessionId !== tableSessionId ||
-            tableSnapshot.visitGeneration !== visitGeneration || actor !== getTelegramContext().telegramUserId) return
+            tableSnapshot.visitGeneration !== visitGeneration || actor !== guestActor()) return
       }
       setTabMessage(result.error, 'error')
     } else if (result.preview) {
@@ -2121,7 +2130,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     tabActionAbort = null
     const tab = result.data.tab
     if (tab.type === 'PERSONAL' && tab.status === 'ACTIVE' && tab.tableSessionId === sessionId && tab.id > 0 &&
-        tab.ownerUserId === currentTelegramUserId && currentTelegramUserId === getTelegramContext().telegramUserId) {
+        tab.ownerUserId === currentGuestId && currentGuestId === guestActor()) {
       tabState.tabs = [...tabState.tabs.filter(item => item.id !== tab.id), tab]
       setSelectedTabId(tab.id)
       setTabMessage('Личный счёт открыт.')
@@ -2139,7 +2148,7 @@ export function renderCartScreen(options: CartScreenOptions) {
       if (maySelect(available)) setSelectedTabId(id)
     })
     if (!refreshed || disposed || !isTableReady() || loadedTabsSession !== tableSnapshot.tableSessionId ||
-        currentTelegramUserId !== getTelegramContext().telegramUserId) return false
+        currentGuestId !== guestActor()) return false
     const readable = guestReadableTabs(tabState.tabs, tableSnapshot.tableSessionId)
     const tab = readable.find(item => item.id === id && item.type === 'SHARED')
     if (!tab) return false

@@ -6,7 +6,7 @@
 `/miniapp/web.html`. Для входа нужен ключ доступа либо логин, пароль и шестизначный код
 из приложения-аутентификатора. На общем компьютере оставьте «Запомнить» выключенным.
 
-- Если уже работаете в Telegram, выберите в заведении «Ещё» → «Аккаунт и доступ» → «Вход в браузере».
+- Если уже работаете в Telegram, выберите в заведении «Ещё» → «Аккаунт и доступ» → «Настроить вход на сайте».
   В течение 10 минут заново откройте Mini App из бота. Для настройки и работы нужны разные запуски.
   Выберите «Создать ключ в браузере» и откройте свой браузер. Если открылось встроенное окно,
   воспользуйтесь подсказкой «Как открыть вне Telegram?» до выбора браузера. Не пересылайте ссылку.
@@ -14,8 +14,8 @@
   Если вы не начинали подключение или коды различаются, отмените его. При совпадении подтвердите
   и вернитесь в тот же браузер. Создайте ключ и сохраните резервные коды отдельно. После выхода
   в фон коды исчезнут. Проверьте самостоятельный вход. Для подключения есть три минуты.
-  Если ключ не поддерживается, выберите «Подключить вход» и настройте пароль с приложением для кодов.
-  Если способ уже есть, войдите им в браузере и добавьте ключ в разделе «Вход и устройства».
+  Если ключ не поддерживается, выберите «Способы входа и устройства» и настройте пароль с приложением для кодов.
+  Если способ уже есть, войдите им в браузере и добавьте ключ в разделе «Способы входа и устройства».
 - Первому владельцу или сотруднику без аккаунта нужен действующий код приглашения.
   Выберите «У меня есть приглашение». Если аккаунт уже есть, примите новое приглашение
   из личного кабинета. Это сохраняет историю и добавляет только роль из приглашения.
@@ -29,9 +29,9 @@
   Отключённый график этому не мешает. Кассовая смена ведётся отдельно.
 - После перезагрузки приложение проверяет личный вход. Для работы может понадобиться
   повторное подтверждение. При потере ответа сначала проверьте результат операции.
-  «Завершить работу» возвращает в личный кабинет. Перед передачей устройства другому
-  человеку выберите «Выйти и сменить аккаунт» и дождитесь подтверждения выхода.
-- В разделе «Вход и устройства» можно заменить способ входа, перевыпустить резервные коды
+  «Вернуться в личный кабинет» возвращает в личный кабинет. Перед передачей устройства другому
+  человеку выберите «Выйти из аккаунта в этом браузере» и дождитесь подтверждения выхода.
+- В разделе «Способы входа и устройства» можно заменить способ входа, перевыпустить резервные коды
   или завершить доступ на другом устройстве. Восстановление по резервному коду заменяет
   способы входа, закрывает прежние браузерные сессии и выдаёт новый комплект кодов.
   Действующие права определяет сервер.
@@ -466,7 +466,12 @@ Role behavior:
 правам. Сведения о подписке доступны владельцу в «Ещё → Сервис».
 В «Ещё → Аккаунт и доступ» показываются только доступные действия. В режиме наблюдения
 события продолжают обновляться, рабочие действия заблокированы до нового входа.
-«Завершить рабочую сессию» закрывает рабочий кабинет без закрытия кассовой смены.
+«Показывать только события» оставляет видимыми заказы и вызовы. Изменения заблокированы.
+«Завершить работу в Mini App» относится к текущему запуску. На сайте «Вернуться в личный кабинет»
+завершает работу этого браузера, сохраняя личный вход. «Выйти из аккаунта в этом браузере»
+скрывает аккаунт во всех его вкладках. «Завершить все входы на сайте» закрывает также входы
+на других устройствах. Все эти действия оставляют кассовую смену открытой.
+[Приглашения и подключение способов входа](UNIFIED_ACCOUNT.md) не меняют эти правила.
 При выходе из подробностей заказа его всплывающее уведомление убирается сразу,
 чтобы не перекрывать расчёт и итог обслуживания.
 До ответа проверки доступа Venue показывает нейтральную компактную оболочку.
@@ -1177,7 +1182,21 @@ API (authenticated, `venueId` remains required):
   the QR shown at the time of the request before committing the replacement and audit together.
   When a manager or Owner opens a table without a usable code, the Bot provisions it once under
   lock. Opening an existing code preserves it.
-- `GET /api/venue/tables/qr-package`: UI requests `format=pdf` as the primary format.
+- New PNG, PDF and ZIP files, including the ZIP manifest, Telegram delivery and Bot QR cards,
+  encode the same `https://<mini-app-host>/miniapp/table.html#<table_token>` per table.
+  The host comes from the validated Mini App URL for this environment. Branded venue links are independent.
+  The current token is reused. Existing printed Telegram codes remain valid until ordinary revocation.
+  Missing valid HTTPS or bot configuration prevents issuing a new file.
+- «Столы и QR» → «Скопировать ссылку для NFC» uses the same `TABLE_QR_EXPORT` and HTTPS address as
+  the selected table's PNG. If the clipboard is blocked, copy the displayed address manually. Record it
+  as an NFC URL. Reissuing a QR requires replacing both the print and the NFC data. No automatic rotation.
+- In «Зал» select the occupied table, choose «Подключить гостя по коду» and check the person at the
+  table. Enter the six digits shown on their screen, then «Подтвердить гостя». The code expires in five
+  minutes. It is separate from bill invitations. Confirm each browser guest once per seating. A move or
+  replacement of the sticker requires fresh confirmation. Ordinary reorders do not. No new queue is used.
+  This action does not seat a party, accept line items, close a shift or settle bills.
+- `GET /api/venue/tables/qr-package` supports `format=link&tableId=...` for exactly one active own table,
+  with a no-store response and export audit that excludes the link. PDF remains the primary format.
   Existing omitted-format ZIP and explicit `format=zip` contracts are preserved.
   `format=png&tableId=...` exports exactly one active own-venue table. PDF has one numbered page
   per table (`Table N`, using the portable built-in PDF font). ZIP contains PNGs and its existing

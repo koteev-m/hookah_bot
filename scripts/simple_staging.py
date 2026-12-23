@@ -52,8 +52,15 @@ STAGING_BRANDED_ORIGIN = 'https://hookahtootah.club'
 BRANDING_FLAG = 'VENUE_BRANDING_ENABLED'
 VENUE_BRANDING_SCHEMA = 150
 WEB_KEYS = {'WEB_AUTH_ORIGIN', 'WEB_AUTH_SECRET'}
+PROVIDER_GROUPS = (
+    ('WEB_SMS_RU_API_ID',),
+    ('WEB_YANDEX_CLIENT_ID', 'WEB_YANDEX_CLIENT_SECRET'),
+    ('WEB_TELEGRAM_CLIENT_ID', 'WEB_TELEGRAM_CLIENT_SECRET'),
+    ('WEB_POSTMARK_TOKEN', 'WEB_POSTMARK_FROM'),
+)
+PROVIDER_KEYS = {key for group in PROVIDER_GROUPS for key in group}
 STAGING_WEB_ORIGIN = 'https://staging.hookahtootah.club'
-OPTIONAL_RUNTIME_KEYS = PHOTO_RUNTIME_KEYS | WEB_KEYS | {
+OPTIONAL_RUNTIME_KEYS = PHOTO_RUNTIME_KEYS | WEB_KEYS | PROVIDER_KEYS | {
     PDF_FLAG, PUBLIC_LINK_ORIGIN_KEY, PUBLIC_LINK_FORMAT_KEY, MAIN_MINI_APP_KEY, BRANDING_FLAG,
 }
 RUNTIME_KEYS = BASE_RUNTIME_KEYS | OPTIONAL_RUNTIME_KEYS
@@ -294,7 +301,28 @@ BROWSER_SQL = {
     'browser-access-inventory.sql': 'f1723b5aa39854aa44ae064198bd5de731ef37d4358ec77726be8399ea7dd3d4',
     'browser-access-pristine.sql': 'e73d5164b6ea2b421ae497cae1fad2e31b465f2a957ac43731a6c3d4f12eb78f',
 }
-EXTERNAL_RESTORE_CUTOVERS = (RESERVATION_CUTOVER, OPERATIONAL_VISIT_CUTOVER, SPLIT_BILLS_CUTOVER, BROWSER_CUTOVER)
+# Release-specific admission. A later combined schema needs an explicit reviewed
+# prefix, projection, physical checks and image pin, never a wildcard range.
+UNIFIED_SOURCE = 160
+UNIFIED_PARTIAL = 161
+UNIFIED_TARGET = 162
+UNIFIED_CUTOVER = f'{UNIFIED_SOURCE}:{UNIFIED_TARGET}'
+UNIFIED_PARTIAL_MANIFEST = '49391b44d58064ce1e1821849cd1c19e15a244a957471b25de6b8ea0fa1a562c'
+UNIFIED_MANIFESTS = (BROWSER_MANIFESTS[1], 'f7bab30023fe203dbf2f12dc5da9381c408311b18503c02b9d17ddda64d9ab73')
+UNIFIED_SOURCE_CHECKS = (*BROWSER_TARGET_CHECKS[:-1], 'unified-account-source.sql')
+UNIFIED_PARTIAL_CHECKS = (*BROWSER_BASE_CHECKS, 'unified-account-schema.sql', 'unified-account-pristine.sql')
+UNIFIED_TARGET_CHECKS = (*UNIFIED_PARTIAL_CHECKS[:-1], 'table-browser-visits-schema.sql', 'unified-account-pristine.sql')
+UNIFIED_SQL = {
+    **{name: BROWSER_SQL[name] for name in UNIFIED_SOURCE_CHECKS[:-1]},
+    'unified-account-inventory.sql': '14d72fb3b66b9d94ec8113bde1c4509176a7713ae455019034e722edc323c4fd',
+    'unified-account-pristine.sql': 'f013071f85bd903dd70275f3cbffb9b51d53da290b8050362a72104ff8f0449d',
+    'unified-account-schema.sql': 'd3f09eebb868b0cfcd940be9f31b94c1c3cfd99a563b12cc604d0bc1a387b1bb',
+    'unified-account-source.sql': '4feec8f70a400d625fb974c5da0e2528b710d05f1a4e045ee57d4d70187ec156',
+    'table-browser-visits-schema.sql': '0413c9e30c9d6914f3435420d541af00dae551a84e7b0ec4d0dabfaf06a78741',
+}
+RESUMABLE_BROWSER_CUTOVERS = (BROWSER_CUTOVER, UNIFIED_CUTOVER)
+EXTERNAL_RESTORE_CUTOVERS = (RESERVATION_CUTOVER, OPERATIONAL_VISIT_CUTOVER, SPLIT_BILLS_CUTOVER,
+                             *RESUMABLE_BROWSER_CUTOVERS)
 STRICT_CUTOVERS = (BILLING_CUTOVER, *EXTERNAL_RESTORE_CUTOVERS)
 
 
@@ -309,7 +337,8 @@ def compatibility(old, new, review=None):
                 'OPERATIONAL_VISIT_OFFLINE_CUTOVER_REQUIRED')
         # A pre-V156 writer cannot preserve individual settlement locks while serving orders.
         require(all(row['version'] != 156 for row in new[len(old):]), 'SPLIT_BILLS_OFFLINE_CUTOVER_REQUIRED')
-        require(not any(row['version'] in (159, 160) for row in new[len(old):]),
+        # V160 writers assume equal Telegram and internal IDs and cannot enforce guest-only sessions.
+        require(not any(row['version'] in (159, 160, UNIFIED_PARTIAL, UNIFIED_TARGET) for row in new[len(old):]),
                 'BROWSER_OFFLINE_CUTOVER_REQUIRED')
         require(review is not None and review.get('from_manifest') == digest(old)
                 and review.get('to_manifest') == digest(new)
@@ -367,9 +396,23 @@ def check_web_auth(env, origin, *, extra_secrets=()):
             'WEB_AUTH_KEY_REUSED')
 
 
+def check_providers(env):
+    if PROVIDER_KEYS.isdisjoint(env):
+        return
+    require(WEB_KEYS <= env.keys(), 'PROVIDER_WEB_AUTH_REQUIRED')
+    for group in PROVIDER_GROUPS:
+        if set(group).isdisjoint(env):
+            continue
+        require(all(isinstance(env.get(k), str) and re.fullmatch(r'[!-~]{1,1024}', env[k])
+                    and '$' not in env[k] for k in group), 'PROVIDER_SETTINGS_INVALID')
+    if 'WEB_POSTMARK_FROM' in env:
+        require(re.fullmatch(r'[^@<>]+@[^@<>]+\.[^@<>]+', env['WEB_POSTMARK_FROM']), 'PROVIDER_SENDER_INVALID')
+
+
 def verify_web_environment(entries, expected):
-    require(sorted(line for line in entries if line.partition('=')[0] in WEB_KEYS) ==
-            sorted(k + '=' + expected[k] for k in WEB_KEYS if k in expected), 'WEB_AUTH_ENV_CHANGED')
+    keys = WEB_KEYS | PROVIDER_KEYS
+    require(sorted(line for line in entries if line.partition('=')[0] in keys) ==
+            sorted(k + '=' + expected[k] for k in keys if k in expected), 'WEB_AUTH_ENV_CHANGED')
 
 
 def validate_config(c):
@@ -382,6 +425,7 @@ def validate_config(c):
     require(all(isinstance(v, str) and '\n' not in v and '\r' not in v and '$' not in v for v in e.values()), 'RUNTIME_VALUES_INVALID')
     require(all(re.fullmatch(r'[A-Za-z0-9_-]{32,128}', e[k]) for k in RUNTIME_SECRETS), 'RUNTIME_SECRET_INVALID')
     check_web_auth(e, STAGING_WEB_ORIGIN, extra_secrets=(c['postgres_password'],))
+    check_providers(e)
     require(e['TELEGRAM_BOT_ENABLED'] in ('true', 'false'), 'TELEGRAM_FLAG_INVALID')
     if e['TELEGRAM_BOT_ENABLED'] == 'true':
         require(re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+', e['TELEGRAM_BOT_TOKEN'])
@@ -552,11 +596,24 @@ def split_bills_cutover_manifests(old, new):
             'SPLIT_BILLS_CUTOVER_MANIFEST_MISMATCH')
 
 
-def browser_image(jar):
-    return ('com/hookah/platform/backend/web/BrowserConfig.class' in jar.namelist()
+def browser_image(jar, schema=160):
+    # Inspection alone is not release admission. Only the final combined writer may serve the new schema.
+    config = {
+        160: 'e3c2b2d014a3c61988f0350b1a7b345778ee74c622c4116251e5be7de3a62d51',
+        UNIFIED_TARGET: '2f45efc0790280610de2a9234e39480a07a6eecf82744ca41fc2c7c392aa4739',
+    }.get(schema)
+    return (config is not None and 'com/hookah/platform/backend/web/BrowserConfig.class' in jar.namelist()
+            and (schema != UNIFIED_TARGET or (
+                'com/hookah/platform/backend/web/IdentityProviders.class' in jar.namelist()
+                and 'com/hookah/platform/backend/miniapp/guest/BrowserTableVisits.class' in jar.namelist()))
             and 'application.conf' in jar.namelist()
-            and hashlib.sha256(jar.read('application.conf')).hexdigest() ==
-            'e3c2b2d014a3c61988f0350b1a7b345778ee74c622c4116251e5be7de3a62d51')
+            and hashlib.sha256(jar.read('application.conf')).hexdigest() == config)
+
+
+def unified_cutover_manifests(old, new):
+    require(len(old) == UNIFIED_SOURCE and len(new) == UNIFIED_TARGET and new[:len(old)] == old
+            and digest(new[:UNIFIED_PARTIAL]) == UNIFIED_PARTIAL_MANIFEST
+            and (digest(old), digest(new)) == UNIFIED_MANIFESTS, 'UNIFIED_CUTOVER_MANIFEST_MISMATCH')
 
 
 def browser_cutover_manifests(old, new):
@@ -644,9 +701,9 @@ class Staging(PdfWorkerAdmission):
                 require(len(files) == 1 and files[0].size < 64 * 1024 * 1024, 'PACKAGED_JAR_INVALID')
                 jar_bytes = archive.extractfile(files[0]).read()
                 rows = manifest(jar_bytes)
-                if len(rows) == 160:
+                if len(rows) in (UNIFIED_SOURCE, UNIFIED_PARTIAL, UNIFIED_TARGET):
                     with zipfile.ZipFile(io.BytesIO(jar_bytes)) as jar:
-                        require(browser_image(jar), 'BROWSER_IMAGE_CAPABILITY_REQUIRED')
+                        require(browser_image(jar, len(rows)), 'BROWSER_IMAGE_CAPABILITY_REQUIRED')
                 if self.config['runtime'].get(PDF_FLAG) == 'true':
                     with zipfile.ZipFile(io.BytesIO(jar_bytes)) as jar:
                         require('pdf-worker-protocol.txt' in jar.namelist()
@@ -853,8 +910,10 @@ class Staging(PdfWorkerAdmission):
                     require(name not in existing, 'INITIAL_RESOURCE_EXISTS')
                 pg = self.inspect_image(self.config['postgres_image'])
                 require('PG_MAJOR=17' in pg['Config']['Env'], 'POSTGRES_17_REQUIRED')
-        require(WEB_KEYS.isdisjoint(self.config['runtime']) or len(target['manifest']) == 160,
+        require(WEB_KEYS.isdisjoint(self.config['runtime']) or len(target['manifest']) in (160, UNIFIED_TARGET),
                 'WEB_AUTH_REQUIRES_V160')
+        require(PROVIDER_KEYS.isdisjoint(self.config['runtime']) or len(target['manifest']) == UNIFIED_TARGET,
+                'PROVIDER_SCHEMA_REQUIRED')
         old_pdf = bool(state and self.compose_file.exists() and 'pdf-worker' in private_json(self.compose_file)['services'])
         require(self.config['runtime'].get(BRANDING_FLAG) != 'true' or len(target['manifest']) >= VENUE_BRANDING_SCHEMA,
                 'BRANDING_REQUIRES_SCHEMA_V150')
@@ -939,10 +998,12 @@ class Staging(PdfWorkerAdmission):
     def quiet_database(self, state, *, migrated=False):
         reference = state['target' if migrated else 'previous']
         history = self.history()
-        if state.get('strict_transition') == BROWSER_CUTOVER and state['phase'] == 'START' and not migrated:
+        transition = state.get('strict_transition')
+        if transition in RESUMABLE_BROWSER_CUTOVERS and state['phase'] == 'START' and not migrated:
             # A stopped, already bound target can have committed either Flyway step.
             reference = state['target']
-            require(158 <= len(history) <= 160, 'CUTOVER_SOURCE_DATABASE_CHANGED')
+            require(len(state['previous']['manifest']) <= len(history) <= len(reference['manifest']),
+                    'CUTOVER_SOURCE_DATABASE_CHANGED')
             expected = history_for(reference['manifest'])[:len(history)]
         else:
             expected = history_for(reference['manifest'])
@@ -952,11 +1013,20 @@ class Staging(PdfWorkerAdmission):
                 'CUTOVER_DATABASE_CLIENT_REMAINS')
         network = json.loads(self.run(['docker', 'network', 'inspect', self.project + '_default']))[0]
         require(set(network['Containers']) == {state['binding']['container']}, 'CUTOVER_NETWORK_NOT_QUIESCENT')
-        if state.get('strict_transition') == BROWSER_CUTOVER:
+        if transition in RESUMABLE_BROWSER_CUTOVERS:
             require(self.db("SELECT NOT pg_is_in_recovery() AND NOT EXISTS (SELECT FROM pg_prepared_xacts "
                             "WHERE database=current_database()) AND NOT EXISTS (SELECT FROM pg_subscription "
                             "WHERE subdbid=(SELECT oid FROM pg_database WHERE datname=current_database()) "
                             "AND subenabled)") == 't', 'BROWSER_DATABASE_NOT_QUIESCENT')
+            if transition == UNIFIED_CUTOVER:
+                files = self.cutover_files(UNIFIED_SQL, 'UNIFIED')
+                checks = UNIFIED_TARGET_CHECKS if len(history) == UNIFIED_TARGET else UNIFIED_SOURCE_CHECKS
+                if len(history) == UNIFIED_PARTIAL:
+                    checks = UNIFIED_PARTIAL_CHECKS
+                    files['unified-account-pristine.sql'] = (
+                        b'\\set unified_partial_161 1\n' + files['unified-account-pristine.sql'])
+                self.verify_cutover_sql(files, checks, UNIFIED_SOURCE, 'UNIFIED')
+                return
             files = self.cutover_files(BROWSER_SQL, 'BROWSER')
             checks = BROWSER_TARGET_CHECKS if len(history) == 160 else BROWSER_SOURCE_CHECKS
             if len(history) == 159:
@@ -1020,7 +1090,12 @@ class Staging(PdfWorkerAdmission):
 
     def sql_cutover_checks(self, st):
         target = st['target']
-        if st['strict_transition'] == BROWSER_CUTOVER:
+        if st['strict_transition'] == UNIFIED_CUTOVER:
+            unified_cutover_manifests(st['previous']['manifest'], target['manifest'])
+            source, label, pins = UNIFIED_SOURCE, 'UNIFIED', UNIFIED_SQL
+            inventory_name = 'unified-account-inventory.sql'
+            checks = UNIFIED_TARGET_CHECKS
+        elif st['strict_transition'] == BROWSER_CUTOVER:
             browser_cutover_manifests(st['previous']['manifest'], target['manifest'])
             source, label, pins = 158, 'BROWSER', BROWSER_SQL
             inventory_name = 'browser-access-inventory.sql'
@@ -1147,7 +1222,7 @@ class Staging(PdfWorkerAdmission):
         app = self.cutover_backend(target)
         require(app['Id'] != st['smoke_container'], 'CUTOVER_SMOKE_WRITER_REMAINS')
         if app['State']['Status'] == 'created':
-            if st.get('strict_transition') in (SPLIT_BILLS_CUTOVER, BROWSER_CUTOVER):
+            if st.get('strict_transition') in (SPLIT_BILLS_CUTOVER, *RESUMABLE_BROWSER_CUTOVERS):
                 self.verify_participation_backup(st)
             self.quiet_database(st, migrated=True)
             verify()
@@ -1170,6 +1245,10 @@ class Staging(PdfWorkerAdmission):
         elif strict == OPERATIONAL_VISIT_CUTOVER:
             require(len(old['manifest']) == 153 and digest(old['manifest']) == OPERATIONAL_VISIT_MANIFESTS[0],
                     'CUTOVER_SOURCE_MISMATCH')
+        elif strict == UNIFIED_CUTOVER:
+            require(len(old['manifest']) == UNIFIED_SOURCE and digest(old['manifest']) == UNIFIED_MANIFESTS[0],
+                    'CUTOVER_SOURCE_MISMATCH')
+            files = self.cutover_files(UNIFIED_SQL, 'UNIFIED')
         elif strict == BROWSER_CUTOVER:
             require(len(old['manifest']) == 158 and digest(old['manifest']) == BROWSER_MANIFESTS[0],
                     'CUTOVER_SOURCE_MISMATCH')
@@ -1181,7 +1260,7 @@ class Staging(PdfWorkerAdmission):
         else:
             require(participation_identity(old) == PARTICIPATION_SOURCE, 'CUTOVER_SOURCE_MISMATCH')
         require(self.config['runtime'].get(PDF_FLAG) == 'true', 'CUTOVER_PDF_REQUIRED')
-        if strict == BROWSER_CUTOVER:
+        if strict in RESUMABLE_BROWSER_CUTOVERS:
             require(WEB_KEYS <= self.config['runtime'].keys(), 'WEB_AUTH_SETTINGS_REQUIRED')
             self.check_previous(st)
         else:
@@ -1207,6 +1286,9 @@ class Staging(PdfWorkerAdmission):
             reservation_cutover_manifests(old['manifest'], new['manifest'])
         elif strict == OPERATIONAL_VISIT_CUTOVER:
             operational_visit_cutover_manifests(old['manifest'], new['manifest'])
+        elif strict == UNIFIED_CUTOVER:
+            unified_cutover_manifests(old['manifest'], new['manifest'])
+            self.verify_cutover_sql(files, UNIFIED_SOURCE_CHECKS, UNIFIED_SOURCE, 'UNIFIED')
         elif strict == BROWSER_CUTOVER:
             browser_cutover_manifests(old['manifest'], new['manifest'])
             self.verify_cutover_sql(files, BROWSER_SOURCE_CHECKS, 158, 'BROWSER')
@@ -1235,9 +1317,14 @@ class Staging(PdfWorkerAdmission):
                 (strict in STRICT_CUTOVERS and type(attempt) is int and attempt > 0),
                 'CUTOVER_OPTIONS_INVALID')
         expected = self.config['runtime']
-        if strict == BROWSER_CUTOVER:
+        if strict == UNIFIED_CUTOVER:
+            # The existing V160 runtime, including its original web key, must match exactly.
+            expected = {k: v for k, v in expected.items() if k not in PROVIDER_KEYS}
+        elif strict == BROWSER_CUTOVER:
             # Verify the live V158 writer against its original private runtime, then pin both new settings.
             expected = {k: v for k, v in expected.items() if k not in WEB_KEYS}
+        require(PROVIDER_KEYS.isdisjoint(expected) or (st and st.get('strict_transition') == UNIFIED_CUTOVER),
+                'PROVIDER_SCHEMA_REQUIRED')
         require(st and st['config_binding'] == self.config_binding() and
                 st['runtime_hash'] == digest(expected), 'CUTOVER_CONFIG_CHANGED')
         if restored_backup_sha256 is not None:
@@ -1273,7 +1360,7 @@ class Staging(PdfWorkerAdmission):
         inventory = self.participation_history
         verify = None
         requires_restore = st.get('strict_transition') in EXTERNAL_RESTORE_CUTOVERS
-        if st.get('strict_transition') in (BILLING_CUTOVER, SPLIT_BILLS_CUTOVER, BROWSER_CUTOVER):
+        if st.get('strict_transition') in (BILLING_CUTOVER, SPLIT_BILLS_CUTOVER, *RESUMABLE_BROWSER_CUTOVERS):
             inventory, verify = self.sql_cutover_checks(st)
         elif st.get('strict_transition') == RESERVATION_CUTOVER:
             reservation_cutover_manifests(st['previous']['manifest'], target['manifest'])
@@ -1307,7 +1394,7 @@ class Staging(PdfWorkerAdmission):
         if requires_restore and st['phase'] in ('START', 'ACCEPTANCE', 'OPENING'):
             require(st.get('restored_backup_sha256') == st['backup']['sha256'],
                     'CUTOVER_EXTERNAL_RESTORE_REQUIRED')
-        if st.get('strict_transition') in (SPLIT_BILLS_CUTOVER, BROWSER_CUTOVER) and st['phase'] == 'ACCEPTANCE':
+        if st.get('strict_transition') in (SPLIT_BILLS_CUTOVER, *RESUMABLE_BROWSER_CUTOVERS) and st['phase'] == 'ACCEPTANCE':
             # A resumed acceptance must still describe the closed, untouched target.
             self.verify_participation_backup(st)
             require(self.cutover_backend(target, st['smoke_user'], smoke_port)['Id'] == st['smoke_container'],
@@ -1360,7 +1447,8 @@ class Staging(PdfWorkerAdmission):
         if st['phase'] == 'START':
             app = self.cutover_backend(target, st['smoke_user'], smoke_port)
             require(app['Id'] == st['smoke_container'], 'CUTOVER_START_ID_CHANGED')
-            restart = (st.get('strict_transition') == BROWSER_CUTOVER and app['State']['Status'] == 'exited'
+            restart = (st.get('strict_transition') in RESUMABLE_BROWSER_CUTOVERS
+                       and app['State']['Status'] == 'exited'
                        and not app['State']['Running'])
             if app['State']['Status'] == 'created' or restart:
                 self.verify_participation_backup(st)

@@ -534,6 +534,7 @@ fun Route.guestTableResolveRoutes(
     post("/table/session/end") {
         val userId = call.requireUserId()
         val request = call.receive<TableSessionEndRequest>()
+        call.checkBrowserSeat(request.tableSessionId, request.tableToken)
         val token = validateTableToken(request.tableToken)
         val expected = parseVisitGeneration(request.expectedVisitGeneration) ?: throw VisitVersionRequiredException()
         val tableSessionId =
@@ -549,7 +550,9 @@ fun Route.guestTableResolveRoutes(
                     tableId = table.tableId,
                     tableSessionId = tableSessionId,
                     expectedVisitGeneration = expected,
+                    verifySeat = if (call.browserSeatToken() == null) null else call::verifyBrowserGrant,
                 )
+            if (result == null && call.browserSeatToken() != null) throw NotFoundException()
             if (result != null) {
                 call.respond(
                     TableSessionEndResponse(

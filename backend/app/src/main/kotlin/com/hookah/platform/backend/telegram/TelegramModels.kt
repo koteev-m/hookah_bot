@@ -53,7 +53,18 @@ data class User(
     val username: String? = null,
     @SerialName("first_name") val firstName: String? = null,
     @SerialName("last_name") val lastName: String? = null,
-)
+) {
+    // Only set on a per-delivery copy by the transactional sender lookup. Never read from the wire.
+    @kotlinx.serialization.Transient
+    internal var identity: com.hookah.platform.backend.identity.TelegramIdentity? = null
+
+    internal val telegramSubject: Long get() = identity?.telegramId?.value ?: id
+
+    internal fun asActor(): User {
+        val resolved = identity ?: return this
+        return copy(id = resolved.userId.value).also { it.identity = resolved }
+    }
+}
 
 @Serializable
 data class WebAppData(

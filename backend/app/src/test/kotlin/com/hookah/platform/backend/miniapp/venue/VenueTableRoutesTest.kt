@@ -15,6 +15,8 @@ import com.hookah.platform.backend.miniapp.venue.tables.VenueTableRotateTokensRe
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.test.assertApiErrorEnvelope
+import com.lowagie.text.pdf.PRStream
+import com.lowagie.text.pdf.PdfName
 import com.lowagie.text.pdf.PdfReader
 import com.lowagie.text.pdf.parser.PdfTextExtractor
 import io.ktor.client.HttpClient
@@ -40,6 +42,7 @@ import kotlinx.serialization.json.JsonElement
 import org.h2.jdbcx.JdbcDataSource
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import java.awt.image.BufferedImage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
@@ -313,7 +316,7 @@ class VenueTableRoutesTest {
             val bytes = response.body<ByteArray>()
             val entries = mutableListOf<String>()
             var manifestContent: String? = null
-            var decodedTableQr: String? = null
+            val decodedTableQr = mutableMapOf<String, String>()
             ZipInputStream(bytes.inputStream()).use { zip ->
                 while (true) {
                     val entry = zip.nextEntry ?: break
@@ -321,10 +324,10 @@ class VenueTableRoutesTest {
                     if (entry.name == "manifest.json") {
                         manifestContent = zip.readBytes().toString(Charsets.UTF_8)
                     }
-                    if (entry.name == "table_1.png") {
+                    if (entry.name.endsWith(".png")) {
                         val image = ImageIO.read(zip.readBytes().inputStream())
                         val bitmap = BinaryBitmap(HybridBinarizer(BufferedImageLuminanceSource(image)))
-                        decodedTableQr = MultiFormatReader().decode(bitmap).text
+                        decodedTableQr[entry.name] = MultiFormatReader().decode(bitmap).text
                     }
                     zip.closeEntry()
                 }
@@ -334,9 +337,10 @@ class VenueTableRoutesTest {
             assertTrue(entries.contains("table_2.png"))
             assertTrue(entries.contains("manifest.json"))
             assertNotNull(manifestContent)
-            assertEquals(fixture.qrText, decodedTableQr)
-            assertTrue(manifestContent!!.contains(fixture.qrText))
-            assertTrue(manifestContent!!.contains("https://t.me/hookah_test_bot?start=token-two"))
+            assertEquals(fixture.universalQr, decodedTableQr["table_1.png"])
+            assertEquals("https://example.com/miniapp/table.html#token-two", decodedTableQr["table_2.png"])
+            assertTrue(manifestContent!!.contains(fixture.universalQr))
+            assertTrue(manifestContent!!.contains("https://example.com/miniapp/table.html#token-two"))
         }
 
     @Test
@@ -560,10 +564,61 @@ class VenueTableRoutesTest {
         }
 
     @Test
+    fun `NFC exports the active table QR link on demand with an audit that excludes the link`() =
+        testApplication {
+            val jdbcUrl = buildJdbcUrl("nfc")
+            val config = buildConfig(jdbcUrl, "https://example.com/miniapp/", "hookah_test_bot")
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+            val venue = seedVenueWithRole(jdbcUrl, TELEGRAM_USER_ID, "MANAGER")
+            val table = seedTable(jdbcUrl, venue, 20)
+            val inactive = seedTable(jdbcUrl, venue, 21)
+            seedTableToken(jdbcUrl, table, "synthetic-table-20")
+            seedTableToken(jdbcUrl, inactive, "synthetic-inactive")
+            testDataSource(jdbcUrl).connection.use { connection ->
+                connection.createStatement().use {
+                    it.executeUpdate("UPDATE venue_tables SET is_active = false WHERE id = $inactive")
+                }
+            }
+            val path = "/api/venue/tables/qr-package?venueId=$venue&format=link"
+
+            suspend fun link(query: String) =
+                client.get(path + query) {
+                    headers { append(HttpHeaders.Authorization, "Bearer ${issueToken(config)}") }
+                }
+            val before = tableCounts(jdbcUrl)
+            for (query in listOf("", "&tableId=0", "&tableId=$table&tableId=$inactive")) {
+                assertEquals(HttpStatusCode.BadRequest, link(query).status)
+            }
+            assertEquals(HttpStatusCode.NotFound, link("&tableId=$inactive").status)
+            val response = link("&tableId=$table")
+            assertEquals(HttpStatusCode.OK, response.status)
+            assertEquals("no-store", response.headers[HttpHeaders.CacheControl])
+            assertEquals(
+                json.parseToJsonElement("""{"url":"https://example.com/miniapp/table.html#synthetic-table-20"}"""),
+                json.parseToJsonElement(response.bodyAsText()),
+            )
+            assertEquals(before, tableCounts(jdbcUrl))
+            testDataSource(jdbcUrl).connection.use { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery("SELECT payload_json FROM audit_log WHERE action = 'TABLE_QR_EXPORT'").use {
+                        assertTrue(it.next())
+                        assertEquals(
+                            json.parseToJsonElement("""{"format":"link","count":1}"""),
+                            json.parseToJsonElement(it.getString(1)),
+                        )
+                        assertFalse(it.next())
+                    }
+                }
+            }
+        }
+
+    @Test
     fun `png and pdf carry correct table labels and legacy default zip without token rotation`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("png-pdf")
-            val config = buildConfig(jdbcUrl, botUsername = "hookah_test_bot")
+            val config = buildConfig(jdbcUrl, "https://example.com/miniapp/", "hookah_test_bot")
             environment { this.config = config }
             application { module() }
             client.get("/health")
@@ -588,7 +643,7 @@ class VenueTableRoutesTest {
                     HybridBinarizer(BufferedImageLuminanceSource(ImageIO.read(png.body<ByteArray>().inputStream()))),
                 )
             assertEquals(
-                "https://t.me/hookah_test_bot?start=synthetic-table-20",
+                "https://example.com/miniapp/table.html#synthetic-table-20",
                 MultiFormatReader().decode(bitmap).text,
             )
             val pdf =
@@ -599,6 +654,21 @@ class VenueTableRoutesTest {
             val reader = PdfReader(pdf.body<ByteArray>())
             assertEquals(1, reader.numberOfPages)
             assertTrue(PdfTextExtractor(reader).getTextFromPage(1).contains("Table 20"))
+            val resources = reader.getPageN(1).getAsDict(PdfName.RESOURCES).getAsDict(PdfName.XOBJECT)
+            val imageStream = resources.getDirectObject(resources.keys.single()) as PRStream
+            assertEquals(PdfName.IMAGE, imageStream.getAsName(PdfName.SUBTYPE))
+            val width = imageStream.getAsNumber(PdfName.WIDTH).intValue()
+            val height = imageStream.getAsNumber(PdfName.HEIGHT).intValue()
+            val bytes = PdfReader.getStreamBytes(imageStream)
+            val image = BufferedImage(width, height, BufferedImage.TYPE_3BYTE_BGR)
+            assertEquals(PdfName.DEVICERGB, imageStream.getAsName(PdfName.COLORSPACE))
+            assertEquals(width * height * 3, bytes.size)
+            image.raster.setDataElements(0, 0, width, height, bytes)
+            val embedded = BinaryBitmap(HybridBinarizer(BufferedImageLuminanceSource(image)))
+            assertEquals(
+                "https://example.com/miniapp/table.html#synthetic-table-20",
+                MultiFormatReader().decode(embedded).text,
+            )
             reader.close()
             val legacy =
                 client.get("/api/venue/tables/qr-package?venueId=$venueId") {
@@ -610,12 +680,14 @@ class VenueTableRoutesTest {
                 listOf(TELEGRAM_USER_ID, otherVenue, otherTable, 403L),
                 listOf(8002L, venueId, tableId, 403L),
             )) {
-                val denied =
-                    client.get("/api/venue/tables/qr-package?venueId=$venue&format=png&tableId=$id") {
-                        headers { append(HttpHeaders.Authorization, "Bearer ${issueToken(config, user)}") }
-                    }
-                assertEquals(status.toInt(), denied.status.value)
-                assertFalse(denied.bodyAsText().contains("synthetic-"))
+                for (format in listOf("png", "link")) {
+                    val denied =
+                        client.get("/api/venue/tables/qr-package?venueId=$venue&format=$format&tableId=$id") {
+                            headers { append(HttpHeaders.Authorization, "Bearer ${issueToken(config, user)}") }
+                        }
+                    assertEquals(status.toInt(), denied.status.value)
+                    assertFalse(denied.bodyAsText().contains("synthetic-"))
+                }
             }
             assertEquals(before, tableCounts(jdbcUrl))
         }
@@ -625,7 +697,7 @@ class VenueTableRoutesTest {
         testApplication {
             val jdbcUrl = buildJdbcUrl("delivery")
             val config =
-                buildConfig(jdbcUrl, botUsername = "hookah_test_bot").apply {
+                buildConfig(jdbcUrl, "https://example.com/miniapp/", "hookah_test_bot").apply {
                     put("telegram.enabled", "true")
                     put("telegram.token", "synthetic-test-token")
                     put("telegram.mode", "webhook")
@@ -790,7 +862,7 @@ class VenueTableRoutesTest {
     fun `bulk export rejects more than five hundred tables while single PNG still works`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("export-limit")
-            val config = buildConfig(jdbcUrl, botUsername = "hookah_test_bot")
+            val config = buildConfig(jdbcUrl, "https://example.com/miniapp/", "hookah_test_bot")
             environment { this.config = config }
             application { module() }
             client.get("/health")
@@ -1032,7 +1104,7 @@ class VenueTableRoutesTest {
     private data class TableQrFixture(
         val botUsername: String,
         val tableToken: String,
-        val qrText: String,
+        val universalQr: String,
     )
 
     @Serializable

@@ -1,8 +1,8 @@
-import { scopedApiDeps } from '../shared/api/auth'
+import { scopedApiDeps } from '../shared/api/guestAccess'
 import { guestTransferDecision, guestTransferPreview, guestTransferRequests } from '../shared/api/guestApi'
 import type { GuestTabDto, TransferDecision, TransferScope, TransferView } from '../shared/api/guestDtos'
 import { getTableContext, verifyRejectedBillVisit } from '../shared/state/tableContext'
-import { getTelegramContext } from '../shared/telegram'
+import { guestActor } from '../shared/api/guestAccess'
 import { el } from '../shared/ui/dom'
 import { formatGuestTabLabel } from '../shared/utils/guestTabLabels'
 import { guestAuthor, organizerProposal, pendingTransfer, transferAmount, transferItems, validPositions } from './guestBillTransfer'
@@ -32,7 +32,7 @@ export function createGuestTransfers(
 ) {
   const root = el('section', { className: 'guest-transfer-slot' })
   root.setAttribute('aria-label', 'Перенос позиций')
-  const actor = getTelegramContext().telegramUserId
+  const actor = guestActor()
   let read: AbortController | null = null
   let write: AbortController | null = null
   let timer: number | undefined
@@ -85,7 +85,7 @@ export function createGuestTransfers(
   }
   function available() {
     const now = getTableContext()
-    return now !== suspended && root.isConnected && !!actor && actor === getTelegramContext().telegramUserId &&
+    return now !== suspended && root.isConnected && !!actor && actor === guestActor() &&
       now.status === 'resolved' && now.orderAllowed && !now.billVerificationPending &&
       !!now.tableSessionId && !!now.tableToken && now.visitGeneration !== undefined
   }

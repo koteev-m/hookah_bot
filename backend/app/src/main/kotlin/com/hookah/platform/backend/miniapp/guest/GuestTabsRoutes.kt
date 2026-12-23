@@ -34,6 +34,7 @@ import com.hookah.platform.backend.miniapp.guest.db.sharePersonalTab
 import com.hookah.platform.backend.miniapp.guest.db.startTransfer
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.requireUserId
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
@@ -87,7 +88,7 @@ fun Route.guestTabsRoutes(
         call.respond(GuestTabsResponse(tabs = tabs.map { it.toDto(userId) }))
     }
 
-    suspend fun <T> mutate(
+    suspend fun <T> ApplicationCall.mutate(
         sessionId: Long,
         generation: String?,
         userId: Long,
@@ -104,8 +105,10 @@ fun Route.guestTabsRoutes(
             platformOwnerUserId,
             guestTableContextLifecycleRepository,
             tableSessionConfig?.ttl,
+            tableToken = browserSeatToken(),
             touchOnSuccess = !readOnly,
         ) { connection ->
+            verifyBrowserGrant(connection)
             if (!readOnly && preparePersonal && userId == platformOwnerUserId) {
                 guestTabsRepository.ensurePersonalTab(
                     connection,
@@ -120,20 +123,22 @@ fun Route.guestTabsRoutes(
 
     post("/tabs/personal") {
         val request = call.receive<CreatePersonalTabRequest>()
+        call.checkBrowserSeat(request.tableSessionId)
         val userId = call.requireUserId()
         val tab =
-            mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
+            call.mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
                 guestTabsRepository.ordinaryPersonalTab(connection, session, userId)
             }
         call.respond(GuestTabResponse(tab.toDto(userId)))
     }
     post("/tabs/shared") {
         val request = call.receive<CreateSharedTabRequest>()
+        call.checkBrowserSeat(request.tableSessionId)
         val userId = call.requireUserId()
         val creation = request.requestId?.let { SplitBillTabRequest.parse(it, request.label) }
         if (request.label != null && creation == null) throw InvalidInputException("Не указан ключ операции.")
         val tab =
-            mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
+            call.mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
                 if (creation == null) {
                     guestTabsRepository.createSharedTab(connection, session.venueId, session.id, userId)
                 } else {
@@ -151,18 +156,20 @@ fun Route.guestTabsRoutes(
     }
     post("/tabs/share-preview") {
         val request = call.receive<GuestTabShareRequest>()
+        call.checkBrowserSeat(request.tableSessionId)
         val actor = call.requireUserId()
         val preview =
-            mutate(request.tableSessionId, request.expectedVisitGeneration, actor, readOnly = true) { c, session ->
+            call.mutate(request.tableSessionId, request.expectedVisitGeneration, actor, readOnly = true) { c, session ->
                 c.previewTabShare(session, actor, request)
             }
         call.respond(preview)
     }
     post("/tabs/share") {
         val request = call.receive<GuestTabShareRequest>()
+        call.checkBrowserSeat(request.tableSessionId)
         val actor = call.requireUserId()
         val tab =
-            mutate(
+            call.mutate(
                 request.tableSessionId,
                 request.expectedVisitGeneration,
                 actor,
@@ -174,18 +181,20 @@ fun Route.guestTabsRoutes(
     }
     post("/tabs/transfer-preview") {
         val request = call.receive<GuestTabTransferContext>()
+        call.checkBrowserSeat(request.tableSessionId)
         val actor = call.requireUserId()
         call.respond(
-            mutate(request.tableSessionId, request.expectedVisitGeneration, actor, readOnly = true) { c, session ->
+            call.mutate(request.tableSessionId, request.expectedVisitGeneration, actor, readOnly = true) { c, session ->
                 guestTabsRepository.previewTransfer(c, session, actor, request, platformOwnerUserId)
             },
         )
     }
     post("/tabs/join-transfer") {
         val request = call.receive<GuestTabTransferStart>()
+        call.checkBrowserSeat(request.context.tableSessionId)
         val actor = call.requireUserId()
         call.respond(
-            mutate(
+            call.mutate(
                 request.context.tableSessionId,
                 request.context.expectedVisitGeneration,
                 actor,
@@ -197,10 +206,16 @@ fun Route.guestTabsRoutes(
     }
     post("/tabs/transfer-requests") {
         val request = call.receive<GuestTabTransferScope>()
+        call.checkBrowserSeat(request.tableSessionId)
         val actor = call.requireUserId()
         call.respond(
             GuestTabTransferList(
-                mutate(request.tableSessionId, request.expectedVisitGeneration, actor, readOnly = true) { c, session ->
+                call.mutate(
+                    request.tableSessionId,
+                    request.expectedVisitGeneration,
+                    actor,
+                    readOnly = true,
+                ) { c, session ->
                     c.listTransfers(session, actor, platformOwnerUserId)
                 },
             ),
@@ -208,9 +223,10 @@ fun Route.guestTabsRoutes(
     }
     post("/tabs/transfer-decision") {
         val request = call.receive<GuestTabTransferDecision>()
+        call.checkBrowserSeat(request.context.tableSessionId)
         val actor = call.requireUserId()
         call.respond(
-            mutate(
+            call.mutate(
                 request.context.tableSessionId,
                 request.context.expectedVisitGeneration,
                 actor,
@@ -222,12 +238,13 @@ fun Route.guestTabsRoutes(
     }
     post("/tabs/{tabId}/invite") {
         val request = call.receive<CreateTabInviteRequest>()
+        call.checkBrowserSeat(request.tableSessionId)
         val tabId =
             call.parameters["tabId"]?.toLongOrNull()?.takeIf { it > 0 } ?: throw InvalidInputException("Invalid tabId")
         val userId = call.requireUserId()
         val expiresAt = Instant.now().plus(normalizeInviteTtl(request.ttlSeconds))
         val code =
-            mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
+            call.mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
                 guestTabsRepository.deleteExpiredInvites(connection)
                 repeat(INVITE_CODE_MAX_ATTEMPTS) {
                     val candidate = generateInviteCode()
@@ -255,11 +272,12 @@ fun Route.guestTabsRoutes(
     }
     post("/tabs/join-target") {
         val request = call.receive<JoinTabRequest>()
+        call.checkBrowserSeat(request.tableSessionId)
         val userId = call.requireUserId()
         val token = request.token.trim()
         if (token.isEmpty() || token.length > 128) throw InvalidInputException("Invalid invite")
         val target =
-            mutate(
+            call.mutate(
                 request.tableSessionId,
                 request.expectedVisitGeneration,
                 userId,
@@ -272,6 +290,7 @@ fun Route.guestTabsRoutes(
     }
     post("/tabs/join") {
         val request = call.receive<JoinTabRequest>()
+        call.checkBrowserSeat(request.tableSessionId)
         val userId = call.requireUserId()
         val token = request.token.trim()
         if (!request.consent || token.isEmpty() || token.length > 128) {
@@ -282,7 +301,7 @@ fun Route.guestTabsRoutes(
         val inviteId = request.inviteId?.toLongOrNull()?.takeIf { it > 0 } ?: throw VisitVersionRequiredException()
         val tabId = request.expectedTabId?.takeIf { it > 0 } ?: throw VisitVersionRequiredException()
         val tab =
-            mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
+            call.mutate(request.tableSessionId, request.expectedVisitGeneration, userId) { connection, session ->
                 guestTabsRepository.joinByInvite(
                     connection, session.venueId, session.id, userId, token, inviteId, tabId,
                 )

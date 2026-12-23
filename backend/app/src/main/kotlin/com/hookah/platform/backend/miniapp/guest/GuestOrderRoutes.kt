@@ -152,6 +152,7 @@ fun Route.guestOrderRoutes(
                     expectedTableId = table.tableId,
                     expectedTableSessionId = tableSessionId,
                 ) { connection, tableSession ->
+                    call.verifyBrowserGrant(connection)
                     if (
                         !guestTabsRepository.isTabMember(
                             connection = connection,
@@ -220,6 +221,7 @@ fun Route.guestOrderRoutes(
 
     post("/order/preview") {
         val request = call.receive<CartPreviewRequest>()
+        call.checkBrowserSeat(request.tableSessionId, request.tableToken)
         val token = validateTableToken(request.tableToken)
         val tabId = normalizeTabId(request.tabId)
         val normalizedItems = normalizeItems(request.items)
@@ -288,6 +290,7 @@ fun Route.guestOrderRoutes(
 
     post("/order/bill-request") {
         val request = call.receive<GuestBillRequestRequest>()
+        call.checkBrowserSeat(request.tableSessionId, request.tableToken)
         val expected = requiredVisitGeneration(request.tableSessionId, request.expectedVisitGeneration)
         val orderId = requiredOrderId(request.expectedOrderId)
         val token = validateTableToken(request.tableToken)
@@ -369,6 +372,7 @@ fun Route.guestOrderRoutes(
                     expectedTableId = table.tableId,
                     expectedTableSessionId = request.tableSessionId,
                 ) { connection, tableSession ->
+                    call.verifyBrowserGrant(connection)
                     tableSessionRepository.checkVisitGeneration(connection, userId, tableSession.id, expected)
                     if (
                         !guestTabsRepository.isTabMember(
@@ -480,6 +484,7 @@ fun Route.guestOrderRoutes(
 
         post {
             val request = call.receive<AddBatchRequest>()
+            call.checkBrowserSeat(request.tableSessionId, request.tableToken)
             val token = validateTableToken(request.tableToken)
             val tabId = normalizeTabId(request.tabId)
             val idempotencyKey = normalizeIdempotencyKey(request.idempotencyKey)
@@ -496,6 +501,7 @@ fun Route.guestOrderRoutes(
                 connection: Connection,
                 session: TableSessionRecord,
             ): Result<CreatedOrderBatch> {
+                call.verifyBrowserGrant(connection)
                 val sharedTarget = guestTabsRepository.isScopedSharedTab(connection, tabId, table.venueId, session.id)
 
                 fun isMember() =

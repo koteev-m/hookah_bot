@@ -14,6 +14,13 @@ export type TableAvailability = { venueId: number; timezone: string; enabled: bo
 export type SeatingCommand = { requestId: string; action: string; id?: number; revision?: number; tableId?: number | null; hallId?: number | null; name?: string; phone?: string | null; comment?: string | null; active?: boolean; number?: number; capacity?: number | null; layout?: Layout | null; rules?: SeatingRules; localStart?: string | null; localEnd?: string | null; partySize?: number; bookingId?: number; shorterVisitAcknowledged?: boolean; reconcileLegacySession?: boolean; expectedSessionId?: number; planId?: string; confirmPlanReplacement?: boolean }
 export const seatingDeps = { isDebug: false, clearSession, getAccessToken }
 export const hallRead = (base: string, venue: number, signal?: AbortSignal) => requestApi<HallState>(base, `/api/venue/${venue}/hall`, { signal }, seatingDeps)
+export function confirmBrowserGuest(
+  base: string, venue: number, guest: { tableId: number; sessionId: number; code: string }, signal: AbortSignal
+) {
+  return requestApi<{ confirmed: boolean }>(base, `/api/venue/${venue}/hall/browser-guest`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(guest), signal
+  }, seatingDeps)
+}
 export const bookingTableAvailability = (base: string, venue: number, booking: number, signal?: AbortSignal) => requestApi<TableAvailability>(base, `/api/venue/${venue}/hall/booking-availability/${booking}`, { signal }, seatingDeps)
 export const hallCommand = (base: string, venue: number, command: SeatingCommand) => requestApi<{ id: number; revision: number }>(base, `/api/venue/${venue}/hall/commands`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(command) }, seatingDeps)
 export const hallPlan = (base: string, venue: number, hall: Hall, guest: boolean, signal?: AbortSignal) => requestBinary(base, `/api/${guest ? 'guest/venues' : 'venue'}/${venue}/hall/${hall.id}/plans/${hall.planId}`, { signal }, seatingDeps)
