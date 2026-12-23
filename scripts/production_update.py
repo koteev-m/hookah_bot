@@ -113,6 +113,10 @@ BROWSER_INPUTS = {
     "backend/app/src/main/resources/application.conf", "miniapp/package.json", "miniapp/package-lock.json",
     "miniapp/vite.config.ts", "miniapp/web.html",
 }
+BROWSER_TRANSITIONS = {
+    profile.BROWSER_ACCESS_TRANSITION: BROWSER_INPUTS,
+    profile.UNIFIED_ACCOUNT_TRANSITION: BROWSER_INPUTS | {"miniapp/table.html"},
+}
 BROWSER_CONTROLLER_PATHS = {
     "deploy/production/media_backup.py", "scripts/simple_staging.py", "scripts/test_simple_staging.py",
     "scripts/test_production_media_backup.py", "scripts/test-production-media-restore.py",
@@ -136,10 +140,10 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
     migration_dir = "backend/app/src/main/resources/db/migration/"
     tooling = []
     permitted_tooling = RELEASE_TOOLING_PATHS
-    browser = migrating and strict_pair == profile.BROWSER_ACCESS_TRANSITION
-    if browser:
+    inputs = BROWSER_TRANSITIONS.get(strict_pair) if migrating else None
+    if inputs:
         require(operator_sha, "browser release requires a reviewed operator checkout")
-        permitted_tooling = permitted_tooling | BROWSER_INPUTS
+        permitted_tooling = permitted_tooling | inputs
     elif migrating and strict_pair == profile.OPERATIONAL_ORDERS_TRANSITION:
         permitted_tooling = permitted_tooling | V155_RELEASE_PATHS
     elif migrating and strict_pair in SPLIT_RELEASES:
@@ -156,9 +160,9 @@ def compatible_diff(old, new, operator_sha=None, *, migrating=False, strict_pair
             continue
         raise Refused("strict procedure required: changes outside ordinary application scope")
     controller_paths = PRODUCTION_CONTROLLER_PATHS
-    if browser:
+    if inputs:
         controller_paths = controller_paths | BROWSER_CONTROLLER_PATHS
-        tooling = sorted(set(tooling) | BROWSER_INPUTS)
+        tooling = sorted(set(tooling) | inputs)
     if strict_pair in SPLIT_RELEASES:
         # V155 images preceding #345 also pick up its media registry. Only the
         # separately enrolled, restore-qualified operator supplies the reviewed schema extensions.
@@ -340,10 +344,14 @@ def staging(release, *, venue_branding=False, browser=False):
         observed = dict(row.split("=", 1) for row in env)
         profile.verify_web_environment(env, observed)
         profile.check_web_auth(observed, STAGING_WEB_ORIGIN)
+        profile.check_providers(observed)
         production = profile.runtime(OPERATOR / "runtime.env")
+        credentials = profile.BROWSER_KEYS - {"WEB_AUTH_ORIGIN", "WEB_POSTMARK_FROM"}
+        require({observed[k] for k in credentials & observed.keys()}.isdisjoint(
+                    production[k] for k in credentials & production.keys()),
+                "browser release needs independent HT70 and production credentials")
         require(observed.get("CORS_ALLOWED_HOSTS") == STAGING_WEB_ORIGIN
-                and profile.WEB_KEYS <= observed.keys() and profile.WEB_KEYS <= production.keys()
-                and observed["WEB_AUTH_SECRET"] != production["WEB_AUTH_SECRET"],
+                and profile.WEB_KEYS <= observed.keys() and profile.WEB_KEYS <= production.keys(),
                 "browser release needs independent HT70 and production credentials")
     if venue_branding:
         expected = {profile.BRANDING_FLAG: "true", "VENUE_INFO_MEDIA_R2_ENABLED": "true",
@@ -446,7 +454,7 @@ class Update:
         self.record["phase"] = phase
 
     def verify_staging(self):
-        if self.target_schema == profile.BROWSER_ACCESS_SCHEMA:
+        if self.target_schema in profile.BROWSER_SCHEMAS:
             staging(self.release, browser=True)
         elif self.enable_venue_branding:
             staging(self.release, venue_branding=True)
@@ -484,10 +492,11 @@ class Update:
         profile.verify_plan_pin(self.new)
         doc = json.loads(self.new.read_bytes())
         profile.confirm_transition(self.old, self.new.read_bytes(), offline=self.offline)
-        if self.target_schema == profile.BROWSER_ACCESS_SCHEMA or doc.get("x-hookah-schema") == profile.BROWSER_ACCESS_SCHEMA:
+        if self.target_schema in profile.BROWSER_SCHEMAS or doc.get("x-hookah-schema") in profile.BROWSER_SCHEMAS:
             values = profile.runtime(OPERATOR / "runtime.env")
-            require(self.target_schema == profile.plan_schema(doc) == profile.BROWSER_ACCESS_SCHEMA
-                    and all(values.get(k) == doc["services"]["backend"]["environment"][k] for k in profile.WEB_KEYS),
+            require(self.target_schema == profile.plan_schema(doc) in profile.BROWSER_SCHEMAS
+                    and all(values.get(k) == doc["services"]["backend"]["environment"].get(k)
+                            for k in profile.BROWSER_KEYS),
                     "browser settings differ from the admitted plan")
         require(doc["x-hookah-transition"].get(profile.BRANDING_APPROVAL, False) is self.enable_venue_branding,
                 "admitted branding approval differs from this operation")
@@ -670,18 +679,15 @@ class ParticipationCutover(Update):
                  AND backend_type='client backend' AND pid<>pg_backend_pid()) AND NOT EXISTS
                  (SELECT FROM pg_prepared_xacts WHERE database=current_database())"""
         require(profile.pg_query(cid, "postgres", sql) == "t", "database still has other clients or prepared transactions")
+        contract = profile.STRICT_TRANSITIONS.get((self.source_schema, self.target_schema))
+        if not migrating and contract and contract.source_sql:
+            require(profile.pg_query(cid, "postgres", (profile.PROFILE / contract.source_sql).read_text()) == "t",
+                    "unexpected strict migration objects on source database")
         return cid
 
     def inventory(self, cid, *, schema=None):
-        checksum = hashlib.sha256()
-        cmd = ["docker", "exec", "-i", cid, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
-               "-v", f"cutover_from={schema or self.source_schema}", "-U", "postgres", "-d", "hookah_prod"]
-        with (profile.PROFILE / self.inventory_file).open("rb") as sql:
-            with subprocess.Popen(cmd, stdin=sql, stdout=subprocess.PIPE, **profile.host.lock_args()) as reader:
-                for chunk in iter(lambda: reader.stdout.read(65536), b""):
-                    checksum.update(chunk)
-                require(reader.wait() == 0, "production data inventory failed")
-        return checksum.hexdigest()
+        return media_backup.database_inventory(
+            cid, self.inventory_file, schema or self.source_schema, **profile.host.lock_args())
 
     def fence(self):
         schedule(False)
@@ -723,6 +729,8 @@ class ParticipationCutover(Update):
                         postgres=json.loads(plan.read_bytes())["services"]["postgres"]["image"],
                         tools=media_backup.recovery_tools(ROOT), result="PASS")
         request = "target-restore" if online else "cold-restore"
+        if (self.source_schema, self.target_schema) == profile.UNIFIED_ACCOUNT_TRANSITION:
+            expected["inventory_sha256"] = self.record["target_inventory" if online else "inventory"]
         require(ask(request, point=point.name, pin=pin) == expected, "off-site maintenance restore did not match")
         return expected
 
@@ -804,12 +812,23 @@ class ParticipationCutover(Update):
         self.arm_backups()
         self.scheduled()
 
+    def check_qualified_inventories(self):
+        if (self.source_schema, self.target_schema) != profile.UNIFIED_ACCOUNT_TRANSITION:
+            return
+        for receipt, field in (("restore", "inventory"), ("target_restore", "target_inventory")):
+            if receipt in self.record:
+                evidence = self.record[receipt]
+                require(evidence.get("inventory_sha256") == self.record[field]
+                        and evidence["tools"] == media_backup.recovery_tools(ROOT),
+                        "qualified database inventory or recovery tools changed")
+
     def run(self):
         fresh = not self.record
         if fresh:
             require(not self.args.accept_jvm, "start maintenance before accepting it")
             self.prepare()
         self.plans()
+        self.check_qualified_inventories()
         contract = profile.STRICT_TRANSITIONS.get((self.source_schema, self.target_schema))
         opening_clearance = contract is not None and contract.opening_clearance
         if opening_clearance and self.record["phase"] in ("closing", "cold-backup", "replacement", "migration"):
@@ -1112,8 +1131,15 @@ def handle_request(message, config, args, port, release):
             points.pull_point(points.SOURCE + "participation/", directory, state, name)
             proof = points.external_point(directory, state, name)
             require(proof["pin"] == pin and proof["schema"] == schema, "cold copy differs from source")
+            inventory = strict and tuple(map(int, strict.split(":"))) == profile.UNIFIED_ACCOUNT_TRANSITION
+            options = ["--account-inventory"] if inventory else []
             result = json.loads(subprocess.check_output([sys.executable, profile.PROFILE / "restore-scheduled.py",
-                                directory / name, pin, proof["postgres"]], timeout=7000))
+                                directory / name, pin, proof["postgres"], *options], timeout=7000))
+            if inventory:
+                checksum = result.get("inventory_sha256")
+                require(isinstance(checksum, str) and re.fullmatch("[0-9a-f]{64}", checksum),
+                        "missing isolated account inventory")
+                proof["inventory_sha256"] = checksum
             require(result == dict(proof, tools=media_backup.recovery_tools(ROOT), result="PASS") and
                     points.external_disk(config["toshiba_uuid"])["DeviceNode"] == disk["DeviceNode"],
                     "isolated cold restore proof mismatch")
@@ -1150,12 +1176,13 @@ def mac(args, release):
     if operator_sha:
         require(output("git", "--no-optional-locks", "rev-parse", "HEAD") == operator_sha,
                 "run from the exact approved operator checkout")
-        if cumulative or strict in ("155:158", "158:160"):
+        inputs = BROWSER_TRANSITIONS.get(tuple(map(int, strict.split(":"))), set()) if strict else set()
+        if cumulative or strict == "155:158" or inputs:
             subprocess.run(["git", "--no-optional-locks", "merge-base", "--is-ancestor", args.approved_sha, operator_sha],
                            check=True)
         require(not output("git", "--no-optional-locks", "status", "--porcelain", "--",
                            "scripts", "deploy", "backend/app/src/main/resources/db/migration/postgresql",
-                           *sorted(RELEASE_TOOLING_PATHS | V155_RELEASE_PATHS | (BROWSER_INPUTS if strict == "158:160" else set())),
+                           *sorted(RELEASE_TOOLING_PATHS | V155_RELEASE_PATHS | inputs),
                            ":(exclude)scripts/dev"), "operator tools differ from their approved Git revision")
     elif maintenance:
         require(args.compatible_from == profile.PARTICIPATION_SOURCE["revision"] and

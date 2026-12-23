@@ -138,6 +138,7 @@ internal fun Route.miniAppAuthRoutes(
                     user =
                         MiniAppUserDto(
                             telegramUserId = result.actor.telegramId.value,
+                            userId = result.actor.userId.value,
                             username = result.user.username,
                             firstName = result.user.first_name,
                             lastName = result.user.last_name,
@@ -222,7 +223,12 @@ private class TelegramAuthService(
                 throw DatabaseUnavailableException()
             } ?: throw ForbiddenException()
         val issuedToken =
-            sessionTokenService.issueToken(actor.userId.value, now = tokenClock.instant(), generalOnly = true)
+            sessionTokenService.issueToken(
+                actor.userId.value,
+                now = tokenClock.instant(),
+                generalOnly = true,
+                telegramSubject = actor.telegramId.value,
+            )
 
         return TelegramAuthResult(actor = actor, token = issuedToken, user = validated.user)
     }

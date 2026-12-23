@@ -38,13 +38,14 @@ internal class PersonalSession(
     val expiry: Long,
     val verifiedUntil: Long,
     val verification: String,
+    val guestOnly: Boolean = false,
 ) {
     fun requireRecent(now: Long) {
-        if (now >= verifiedUntil) throw WebDenied("CONFIRM_REQUIRED", 403)
+        if (guestOnly || now >= verifiedUntil) throw WebDenied("CONFIRM_REQUIRED", 403)
     }
 }
 
-internal fun Connection.requireVenueActor(user: Long) {
+internal fun Connection.hasVenue(user: Long): Boolean {
     val allowed =
         rows(
             """
@@ -54,13 +55,18 @@ internal fun Connection.requireVenueActor(user: Long) {
             """.trimIndent(),
             user,
         ) { true }
-    if (allowed.isEmpty()) throw ForbiddenException()
+    return allowed.isNotEmpty()
+}
+
+internal fun Connection.requireVenueActor(user: Long) {
+    if (!hasVenue(user)) throw ForbiddenException()
 }
 
 internal fun Connection.personal(
     device: BrowserDevice?,
     now: Long,
     lock: Boolean = false,
+    allowGuest: Boolean = false,
 ): PersonalSession {
     if (device == null) throw UnauthorizedException()
     val sql =
@@ -73,9 +79,10 @@ internal fun Connection.personal(
             PersonalSession(
                 it.getString("device_id"), it.getLong("user_id"), it.getString("user_handle"),
                 it.getBoolean("trusted"), it.getLong("expires_epoch"), it.getLong("verified_until"),
-                it.getString("verification_id"),
+                it.getString("verification_id"), it.getBoolean("guest_only"),
             )
         }.singleOrNull() ?: throw UnauthorizedException()
+    if (row.guestOnly && !allowGuest) throw ForbiddenException()
     if (device.id.isNotEmpty() && row.id != device.id) throw UnauthorizedException()
     return row
 }
@@ -84,6 +91,9 @@ internal class BrowserStore(
     private val dataSource: DataSource?,
     val config: BrowserConfig,
     val clock: Clock,
+    val providers: IdentityProviders = IdentityProviders.none(),
+    val botName: String? = null,
+    val reservedOwner: Long? = null,
 ) {
     val now get() = clock.instant().epochSecond
 
@@ -151,6 +161,7 @@ internal class BrowserStore(
         user: Long,
         trusted: Boolean,
         old: BrowserDevice?,
+        guestOnly: Boolean = false,
     ): Pair<PersonalSession, String> {
         val token = opaque()
         val current = now
@@ -160,13 +171,13 @@ internal class BrowserStore(
         c.write(
             """
             INSERT INTO browser_sessions(device_id,user_id,token_hash,trusted,created_epoch,last_seen_epoch,
-                expires_epoch,verified_until,verification_id) VALUES (?,?,?,?,?,?,?,?,?)
+                expires_epoch,verified_until,verification_id,guest_only) VALUES (?,?,?,?,?,?,?,?,?,?)
             """.trimIndent(),
             id, user, config.digest("device", token), trusted, current, current,
             current + if (trusted) TRUST_SECONDS else 86400L,
-            current + CHALLENGE_SECONDS, UUID.randomUUID().toString(),
+            if (guestOnly) 0L else current + CHALLENGE_SECONDS, UUID.randomUUID().toString(), guestOnly,
         )
-        return c.personal(BrowserDevice(id, config.digest("device", token)), current) to token
+        return c.personal(BrowserDevice(id, config.digest("device", token)), current, allowGuest = true) to token
     }
 
     fun confirm(
@@ -192,7 +203,7 @@ internal class BrowserStore(
         c: Connection,
         device: BrowserDevice?,
     ): PersonalSession {
-        val session = c.personal(device, now, lock = true)
+        val session = c.personal(device, now, lock = true, allowGuest = true)
         val current = now
         c.write(
             "UPDATE browser_sessions SET last_seen_epoch=?, expires_epoch=? WHERE device_id=?",
@@ -200,7 +211,7 @@ internal class BrowserStore(
             if (session.trusted) current + TRUST_SECONDS else session.expiry,
             session.id,
         )
-        return c.personal(device, current)
+        return c.personal(device, current, allowGuest = true)
     }
 
     fun recoveryCodes(

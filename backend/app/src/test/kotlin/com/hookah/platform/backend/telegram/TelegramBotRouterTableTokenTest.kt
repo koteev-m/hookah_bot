@@ -2873,7 +2873,11 @@ class TelegramBotRouterTableTokenTest {
             val tables = VenueTableRepository(ds)
             val table = tables.listTables(venue).single().tableId
             val bot =
-                routerWithWebAppPublicUrl(null, botUsername = "test_qr_bot", venueTableRepositoryOverride = tables)
+                routerWithWebAppPublicUrl(
+                    "https://example.com/miniapp/",
+                    botUsername = "test_qr_bot",
+                    venueTableRepositoryOverride = tables,
+                )
             coEvery { venueAccessRepository.hasVenueAdminOrOwner(actor, venue) } returns true
             coEvery { venueAccessRepository.hasVenueOwner(actor, venue) } returns true
             coEvery { apiClient.sendPhotoBytes(any(), any(), any(), any(), any()) } returns true
@@ -2882,6 +2886,15 @@ class TelegramBotRouterTableTokenTest {
             val prompts = captureTableQrReissuePrompts()
             processBotCallback(92_001L, "show-missing", view, bot)
             val original = tables.listTablesWithTokens(venue).single().token
+            coVerify {
+                apiClient.sendPhotoBytes(
+                    any(),
+                    any(),
+                    any(),
+                    match { it?.contains("https://example.com/miniapp/table.html#$original") == true },
+                    any(),
+                )
+            }
             val resolver = TableTokenRepository(ds)
             processBotCallback(92_002L, "show-existing", view, bot)
             assertTrue(tables.ensureActiveToken(venue, table, actor))
@@ -3021,7 +3034,11 @@ class TelegramBotRouterTableTokenTest {
                 access.hasVenueOwner(actor, venue)
             }
             val bot =
-                routerWithWebAppPublicUrl(null, botUsername = "test_qr_bot", venueTableRepositoryOverride = tables)
+                routerWithWebAppPublicUrl(
+                    "https://example.com/miniapp/",
+                    botUsername = "test_qr_bot",
+                    venueTableRepositoryOverride = tables,
+                )
             val action =
                 if (rotate) {
                     val prompts = captureTableQrReissuePrompts()

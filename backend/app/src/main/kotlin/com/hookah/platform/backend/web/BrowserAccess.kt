@@ -1,6 +1,5 @@
 package com.hookah.platform.backend.web
 
-import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.miniapp.auth.verifiedBrowserLaunch
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseConfig
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseProtection
@@ -40,6 +39,12 @@ import java.sql.Connection
 import java.time.Duration
 import java.time.Instant
 
+private fun accountName(parts: List<String>): String? =
+    parts.map { it.replace(Regex("[\\p{Cc}\\p{Cf}]"), " ").trim() }
+        .filter { part -> part.any(Char::isLetter) && '@' !in part && !Regex("\\d{7,}").containsMatchIn(part) }
+        .joinToString(" ")
+        .takeIf { it.isNotBlank() }
+
 internal val browserWork = AttributeKey<Boolean>("BrowserWork")
 
 @Serializable
@@ -61,6 +66,7 @@ internal class BrowserRequest(
     val initialProof: String = "",
     val attempt: String = "",
     val code: String = "",
+    val destination: String = "",
 )
 
 // Login traffic must not spend the budget for ending access.
@@ -83,8 +89,14 @@ internal fun Route.browserRoutes(auth: BrowserAccess) {
         MiniAppAbuseProtection(
             MiniAppAbuseConfig(authPreSource = MiniAppRateLimitPolicy(10, Duration.ofMinutes(5))),
         )
+    val deliveries =
+        MiniAppAbuseProtection(
+            MiniAppAbuseConfig(authPreSource = MiniAppRateLimitPolicy(5, Duration.ofMinutes(10))),
+        )
     val operations =
         listOf(
+            "identity/options", "identity/profile", "identity/start", "identity/finish",
+            "identity/telegram", "identity/bind", "identity/remove",
             "session", "telegram", "password", "passkey/start", "passkey/finish", "setup/start", "setup/finish",
             "handoff/create", "handoff/status", "handoff/approve", "handoff/cancel", "handoff/prepare",
             "handoff/claim", "handoff/check", "handoff/start", "handoff/finish",
@@ -104,8 +116,19 @@ internal fun Route.browserRoutes(auth: BrowserAccess) {
             }
             val request = call.receiveBoundedJson<BrowserRequest>(Json, 65536)
             try {
+                if (action == "identity/start" && request.method in setOf("PHONE", "EMAIL")) {
+                    enforceMiniAppRateLimit(call, deliveries.tryAuthPreValidation(source))
+                }
                 val subject =
                     when (action) {
+                        "identity/start" ->
+                            if (request.method in setOf("EMAIL", "PHONE")) {
+                                val recipient = request.destination.trim().lowercase()
+                                auth.store.config.digest("delivery", request.method + recipient)
+                            } else {
+                                null
+                            }
+                        "identity/bind" -> auth.store.config.digest("bind-rate", request.attempt)
                         "password" -> "login:" + loginName(request.login)
                         "setup/start" ->
                             when (request.via) {
@@ -142,6 +165,7 @@ internal class BrowserAccess(
         )
     private val config = store.config
     private val now get() = store.now
+    private val identities = AccountIdentities(store, policy)
     private val handoff = PasskeyHandoff(store, app, policy)
     private val setup = BrowserSetup(store, invites, staff, owners, audit, policy)
 
@@ -157,11 +181,21 @@ internal class BrowserAccess(
         val device = config.device(call)
         val old = config.device(call, discover = true)
         when (action) {
+            "identity/finish" -> {
+                val result = identities.finish(request, device, old)
+                if (result == null) call.respond(ok()) else signedIn(call, result)
+            }
+            "identity/options" -> call.respond(identities.options())
+            "identity/profile" -> call.respond(identities.profile(device))
+            "identity/start" -> call.respond(identities.start(request, device, old))
+            "identity/telegram" -> call.respond(identities.telegram(device))
+            "identity/bind" -> call.respond(identities.bind(device, request))
+            "identity/remove" -> call.respond(identities.remove(device, request))
             "session" -> {
                 val session =
                     store.transaction { c ->
                         val row = store.renew(c, if (call.request.headers[WEB_DEVICE] == null) old else device)
-                        checkActor(row.user)
+                        c.allowAccount(row.user, policy)
                         row
                     }
                 if (session.trusted) call.deviceCookie(checkNotNull(call.request.cookies[COOKIE]), true)
@@ -178,7 +212,7 @@ internal class BrowserAccess(
                 val user =
                     store.transaction { c ->
                         val row = c.personal(device, now)
-                        checkActor(row.user)
+                        c.allowAccount(row.user, policy)
                         row.user
                     }
                 call.respond(
@@ -194,8 +228,7 @@ internal class BrowserAccess(
                                 "SELECT telegram_user_id FROM users WHERE telegram_subject=? FOR UPDATE",
                                 user,
                             ) { it.getLong(1) }.singleOrNull() ?: reject()
-                        checkActor(id)
-                        c.requireVenueActor(id)
+                        c.allowAccount(id, policy)
                         val hash = launchHash(launch)
                         if (c.rows(
                                 "SELECT 1 FROM staff_work_sessions WHERE launch_hash=?",
@@ -265,10 +298,6 @@ internal class BrowserAccess(
         }
     }
 
-    private fun checkActor(user: Long) {
-        if (!policy.allowsMiniAppUser(user)) throw ForbiddenException()
-    }
-
     private fun authenticated(
         c: Connection,
         user: Long,
@@ -276,7 +305,7 @@ internal class BrowserAccess(
         device: BrowserDevice?,
         old: BrowserDevice?,
     ): Pair<PersonalSession, String> {
-        checkActor(user)
+        c.allowAccount(user, policy)
         return if (request.confirm) {
             store.confirm(c, device, user)
         } else {
@@ -328,13 +357,30 @@ internal class BrowserAccess(
         call.respond(describe(row))
     }
 
-    private fun describe(
+    private suspend fun describe(
         row: PersonalSession,
         codes: List<String> = emptyList(),
     ): JsonObject {
+        val (subject, displayName, member) =
+            store.transaction { c ->
+                val sql =
+                    "SELECT telegram_subject, first_name, last_name, guest_display_name " +
+                        "FROM users WHERE telegram_user_id=?"
+                val (id, name) =
+                    c.rows(sql, row.user) {
+                        val telegramId = it.getLong(1).takeUnless { _ -> it.wasNull() }
+                        val parts = listOfNotNull(it.getString(2), it.getString(3))
+                        telegramId to (accountName(listOfNotNull(it.getString(4))) ?: accountName(parts))
+                    }.single()
+                Triple(id, name, !row.guestOnly && c.hasVenue(row.user))
+            }
         val jwt = tokens.personalToken(row.user, row.id, store.clock.instant(), Instant.ofEpochSecond(row.expiry))
         return buildJsonObject {
             put("userId", row.user)
+            displayName?.let { put("displayName", it) }
+            if (subject != null && !row.guestOnly) put("telegramUserId", subject)
+            put("guestOnly", row.guestOnly)
+            put("hasVenue", member)
             put("deviceId", row.id)
             put("trusted", row.trusted)
             put("expiresAt", row.expiry)
@@ -352,7 +398,7 @@ internal class BrowserAccess(
         request: BrowserRequest,
         call: ApplicationCall,
     ): JsonObject {
-        val row = c.personal(device, now, lock = true)
+        val row = c.personal(device, now, lock = true, allowGuest = action == "logout")
         if (action in revocations) {
             // Use the verified, stable device id even when reauthentication rotates its secret.
             enforceMiniAppRateLimit(call, revokeDevices.tryAuthPreValidation(row.id))
@@ -362,7 +408,7 @@ internal class BrowserAccess(
             c.write("DELETE FROM browser_sessions WHERE device_id=?", row.id)
             return ok()
         }
-        checkActor(user)
+        c.allowAccount(user, policy)
         if (action == "devices") return devices(c, row)
         row.requireRecent(now)
         when (action) {

@@ -47,7 +47,7 @@ class AiTelegramHandler(
         from: User?,
     ): Boolean {
         val userId = from?.id ?: return false
-        if (chatId <= 0 || chatId != userId) return false
+        if (chatId <= 0 || chatId != from.telegramSubject) return false
         val access = resolveSelectedVenueAiAccess(chatId, userId, promptIfMultiple = true) ?: return false
         if (access.role !in setOf(AiVenueRole.OWNER, AiVenueRole.MANAGER)) {
             enqueueMessage(chatId, "Помощник доступен менеджеру или владельцу.")
@@ -61,8 +61,9 @@ class AiTelegramHandler(
         chatId: Long,
         userId: Long,
         data: String,
+        telegramSubject: Long = userId,
     ) {
-        if (chatId <= 0 || chatId != userId) return
+        if (chatId <= 0 || chatId != telegramSubject) return
         when {
             data.startsWith("venue_ai:") || data.startsWith("vm_ai:") -> showRoot(chatId, userId, data)
             data.startsWith("venue_ai_diag:") || data.startsWith("vm_ai_diag:") ->
@@ -89,7 +90,7 @@ class AiTelegramHandler(
         text: String,
         state: DialogState,
     ) {
-        if (chatId <= 0 || chatId != from?.id) return
+        if (chatId <= 0 || chatId != from?.telegramSubject) return
         val kind =
             DraftKind.fromState(state.state)
                 ?: run {
@@ -98,7 +99,7 @@ class AiTelegramHandler(
                 }
         val venueId = state.payload["venueId"]?.toLongOrNull()
         val origin = state.payload["origin"]?.let { runCatching { AiAssistantOrigin.valueOf(it) }.getOrNull() }
-        val userId = chatId
+        val userId = from.id
         if (venueId == null || origin == null) {
             dialogStateRepository.clear(chatId)
             enqueueMessage(chatId, "Не удалось подготовить черновик. Откройте помощника ещё раз.")

@@ -1,5 +1,6 @@
 import './style.css'
 import './web.css'
+import { completeRedirect } from './screens/unifiedAccount'
 import { enableBrowserEntry } from './shared/api/webDevice'
 import { mountWebAccess } from './screens/webAccess'
 import { bindAppTheme } from './shared/ui/appTheme'
@@ -31,7 +32,7 @@ function render() {
   if (access?.working()) return
   access?.dispose()
   access = undefined
-  if (hash === '#/login') {
+  if (hash === '#/account' || hash === '#/login') {
     access = mountWebAccess(root)
     return
   }
@@ -55,7 +56,9 @@ function render() {
   if (screen) {
     const back = el('a', { text: '← К выбору входа' })
     back.href = '#/'
-    append(root, el('p', { text: screen.message }), back)
+    const account = el('a', { text: 'Войти или создать аккаунт' })
+    account.href = '#/account'
+    append(root, el('p', { text: screen.message }), account, back)
   } else {
     const nav = el('nav')
     nav.setAttribute('aria-label', 'Выбор входа')
@@ -83,5 +86,5 @@ window.addEventListener('hashchange', navigate)
 window.addEventListener('keydown', event => {
   if (!access?.working() && event.key === 'Escape' && !event.defaultPrevented && location.hash !== '#/') location.hash = '#/'
 })
-render()
+if (!completeRedirect(root)) render()
 handled = location.href

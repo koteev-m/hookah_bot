@@ -151,3 +151,51 @@ test('personal links separate short venue payloads from legacy generated table Q
   }, token)
   expect(legacy).toEqual({ tableToken: token, status: 'valid', auto: true, scanned: token, venueScan: null })
 })
+
+test('a linked Telegram launch keeps one browser actor across navigation and rejects account switches', async ({ page }) => {
+  const actor = 2 ** 52 + 71
+  const hash = `#${new URLSearchParams({ tgWebAppData: telegramLaunchInitData })}`
+  await openContext(page, false, hash)
+  let exchanges = 0
+  await page.route('**/api/auth/telegram', route => {
+    exchanges++
+    const { staffInitialProof } = route.request().postDataJSON()
+    return route.fulfill({ json: {
+      user: { telegramUserId: 7001, userId: actor },
+      token: 'linked-general', expiresAtEpochSeconds: 4102444800, staffSessionSupported: true,
+      staffSession: { token: 'linked-work', userId: actor, sessionId: 'linked-session',
+        expiresAtEpochSeconds: 4102444800, absoluteExpiresAtEpochSeconds: 4102444900, refreshToken: staffInitialProof }
+    } })
+  })
+  const state = await page.evaluate(async () => {
+    const authPath = '/miniapp/src/shared/api/auth.ts'
+    const telegramPath = '/miniapp/src/shared/telegram.ts'
+    const { getAccessToken } = await import(authPath)
+    const { getTelegramContext, captureTelegramAccount } = await import(telegramPath)
+    const same = captureTelegramAccount()
+    const guest = await getAccessToken()
+    const work = await getAccessToken('venue')
+    history.replaceState({}, '', location.pathname)
+    const context = getTelegramContext()
+    return { guest: guest.data?.token, work: work.data?.token, actor: context.telegramUserId,
+      subject: context.telegramSubject, current: same() }
+  })
+  expect(state).toEqual({ guest: 'linked-general', work: 'linked-work', actor, subject: 7001, current: true })
+  await page.reload()
+  const switched = await page.evaluate(async () => {
+    const authPath = '/miniapp/src/shared/api/auth.ts'
+    const telegramPath = '/miniapp/src/shared/telegram.ts'
+    const { getAccessToken, getStoredSession } = await import(authPath)
+    const { getTelegramContext, captureTelegramAccount } = await import(telegramPath)
+    const same = captureTelegramAccount()
+    const restored = getTelegramContext().telegramUserId
+    const initData = new URLSearchParams({ user: JSON.stringify({ id: 7002 }) }).toString()
+    Object.assign(window, { Telegram: { WebApp: { initData, initDataUnsafe: { user: { id: 7001 } } } } })
+    const mismatch = await getAccessToken('venue')
+    Reflect.get(window, 'Telegram').WebApp.initDataUnsafe.user.id = 7002
+    return { restored, current: same(), actor: getTelegramContext().telegramUserId,
+      denied: !mismatch.ok, stale: getStoredSession() }
+  })
+  expect(switched).toEqual({ restored: actor, current: false, actor: 7002, denied: true, stale: null })
+  expect(exchanges).toBe(1)
+})

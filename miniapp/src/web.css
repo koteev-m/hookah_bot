@@ -31,3 +31,21 @@ body { margin: 0; }
 .browser-entry a:hover { border-color: currentColor; text-decoration: underline; }
 .browser-entry strong { font-size: 1.15rem; }
 .browser-entry span, .browser-entry p { font-weight: 400; color: var(--app-muted); line-height: 1.5; }
+
+.web-access .account-options {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.web-access .account-options :is(form, label) {
+  display: grid;
+  gap: 8px;
+}
+.web-access .account-options :is(p:empty, div:empty) { display: none; }
+.web-access .account-options a { color: var(--tg-theme-link-color, #318be0); }
+.web-access .account-options details[open] > button {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+}

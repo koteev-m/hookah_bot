@@ -18,9 +18,11 @@ import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.shift.GuestShiftExtensionOptionsResponse
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
+import com.hookah.platform.backend.miniapp.venue.orders.OrdersQueueResponse
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
 import com.hookah.platform.backend.miniapp.venue.seating.SeatingCommand
 import com.hookah.platform.backend.miniapp.venue.seating.SeatingRepository
+import com.hookah.platform.backend.miniapp.venue.seating.write
 import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.telegram.GuestCheckoutNotifications
 import com.hookah.platform.backend.telegram.StaffChatNotifier
@@ -44,6 +46,9 @@ import com.hookah.platform.backend.telegram.db.TelegramOutboxRepository
 import com.hookah.platform.backend.telegram.db.VenueRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
+import com.hookah.platform.backend.web.BrowserConfig
+import com.hookah.platform.backend.web.BrowserStore
+import com.hookah.platform.backend.web.opaque
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import io.ktor.client.request.get
@@ -72,7 +77,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
@@ -114,11 +123,78 @@ open class GuestTableResolveAvailabilityTest {
             "",
         )
 
+    @Test
+    fun `public table reads only active guest menu and never grants participation`() =
+        withFixture("ACTIVE") { connection, _ ->
+            connection.createStatement().use { sql ->
+                sql.executeUpdate(
+                    "INSERT INTO menu_categories(id, venue_id, name, sort_order) " +
+                        "OVERRIDING SYSTEM VALUE VALUES (701, 101, 'Drinks', 0), (702, 102, 'Other', 0)",
+                )
+                sql.executeUpdate(
+                    "INSERT INTO menu_items(id, venue_id, category_id, name, price_minor, currency, is_available) " +
+                        "OVERRIDING SYSTEM VALUE VALUES (801,101,701,'Tea',100,'RUB',true)," +
+                        "(802,101,701,'Hidden',200,'RUB',false),(803,102,702,'Foreign',300,'RUB',true)",
+                )
+                sql.executeUpdate("DELETE FROM venue_subscriptions WHERE venue_id = 101")
+            }
+
+            suspend fun read(
+                path: String = "",
+                pointer: String = "availability-token",
+            ) = client.get("/api/public/table$path") { headers { append("X-Table-Token", pointer) } }
+            val before = snapshot(connection)
+            val label = read()
+            assertEquals(HttpStatusCode.OK, label.status)
+            assertEquals("private, no-store", label.headers[HttpHeaders.CacheControl])
+            val fields = Json.parseToJsonElement(label.bodyAsText()).jsonObject
+            assertTrue(fields.keys.all { it in setOf("venueName", "tableNumber", "botUsername", "direct") })
+            assertEquals("1", fields["tableNumber"].toString())
+            val menu = read("/menu")
+            assertEquals(HttpStatusCode.OK, menu.status)
+            val body = menu.bodyAsText()
+            assertTrue(body.contains("Tea"))
+            for (privateText in listOf("Hidden", "Foreign", "tableSessionId", "staffChatId", "availability-token")) {
+                assertFalse(body.contains(privateText))
+            }
+            assertEquals(HttpStatusCode.NotFound, read("?tableId=202").status)
+            assertEquals(HttpStatusCode.NotFound, read(pointer = "not-the-table").status)
+            val tableRead = "table/resolve?tableToken=availability-token&resolveMode=create"
+            for (path in listOf(tableRead, "order/active", "tabs")) {
+                assertEquals(HttpStatusCode.Unauthorized, client.get("/api/guest/$path").status)
+            }
+            for (path in listOf("order/add-batch", "staff-call", "order/bill-request")) {
+                val denied =
+                    client.post("/api/guest/$path") {
+                        headers { append("X-Table-Token", "availability-token") }
+                    }
+                assertEquals(HttpStatusCode.Unauthorized, denied.status)
+            }
+            assertEquals(before, snapshot(connection))
+            connection.createStatement().use { statement ->
+                for (change in listOf(
+                    "UPDATE venue_tables SET is_active=false WHERE id=201",
+                    "UPDATE venues SET status='PAUSED' WHERE id=101",
+                    "UPDATE table_tokens SET is_active=false WHERE table_id=201",
+                )) {
+                    statement.executeUpdate(change)
+                    assertEquals(HttpStatusCode.NotFound, read().status)
+                    assertEquals(HttpStatusCode.NotFound, read("/menu").status)
+                    statement.executeUpdate("UPDATE venue_tables SET is_active=true WHERE id=201")
+                    statement.executeUpdate("UPDATE venues SET status='PUBLISHED' WHERE id=101")
+                }
+            }
+            assertEquals(before, snapshot(connection))
+        }
+
     @ParameterizedTest
     @ValueSource(strings = ["CANCELED", "SUSPENDED", "SUSPENDED_BY_PLATFORM"])
     fun `blocked subscription never creates session tab membership or analytics`(subscription: String) =
         withFixture(subscription) { connection, token ->
             val before = snapshot(connection)
+            val publicMenu =
+                client.get("/api/public/table/menu") { headers { append("X-Table-Token", "availability-token") } }
+            assertEquals(HttpStatusCode.NotFound, publicMenu.status)
             for (query in listOf("", "&resolveMode=create", "&tableSessionId=987654&resolveMode=create")) {
                 val response = resolve(token, query)
                 assertEquals(HttpStatusCode.OK, response.status)
@@ -768,6 +844,555 @@ open class GuestTableResolveAvailabilityTest {
             } else {
                 runCycle(null) { error("Browser fixture is disabled") }
             }
+        }
+
+    private suspend fun seatBrowserGuests(
+        connection: Connection,
+        config: MapApplicationConfig,
+    ): Long {
+        connection.createStatement().use { sql ->
+            sql.executeUpdate("UPDATE venues SET name='Микс' WHERE id=101")
+            sql.executeUpdate("UPDATE venue_tables SET capacity=6, table_number=105 WHERE id=201")
+            sql.executeUpdate("INSERT INTO venue_members(venue_id,user_id,role) VALUES (101,502,'STAFF')")
+            for (day in 1..7) {
+                sql.executeUpdate(
+                    "INSERT INTO venue_booking_hours(venue_id,weekday,opens_at,closes_at,is_closed) " +
+                        "VALUES(101,$day,TIME '00:00',TIME '00:00',false)",
+                )
+            }
+            sql.executeUpdate(
+                "INSERT INTO menu_categories(id,venue_id,name,sort_order) " +
+                    "OVERRIDING SYSTEM VALUE VALUES(701,101,'Напитки',0)",
+            )
+            sql.executeUpdate(
+                "INSERT INTO menu_items(id,venue_id,category_id,name,price_minor,currency,is_available) " +
+                    "OVERRIDING SYSTEM VALUE VALUES (702,101,701,'Клюквенный морс',20000,'RUB',true)," +
+                    "(703,101,701,'Жасминовый чай',45000,'RUB',true)",
+            )
+        }
+        return newSeating(connection, config)
+    }
+
+    private suspend fun newSeating(
+        connection: Connection,
+        config: MapApplicationConfig,
+    ): Long {
+        fixtureDataSource(config).use { ds ->
+            SeatingRepository(ds).command(
+                101,
+                502,
+                SeatingCommand(UUID.randomUUID().toString(), "SEAT", tableId = 201, partySize = 3),
+            )
+        }
+        return connection.createStatement().use { sql ->
+            sql.executeQuery("SELECT table_session_id FROM table_seatings WHERE released_at IS NULL").use {
+                assertTrue(it.next())
+                it.getLong(1)
+            }
+        }
+    }
+
+    @Test
+    fun `browser participant requires the live seating and staff not a copied pointer or code`() =
+        withFixture("ACTIVE", platformOwner = false) { connection, stranger, config ->
+            val staff = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(502).token
+
+            suspend fun start() =
+                client.post("/api/public/table/visit") {
+                    headers { append("X-Table-Token", "availability-token") }
+                }
+
+            suspend fun verify(proof: String) =
+                client.post("/api/public/table/visit/check") {
+                    headers {
+                        append("X-Table-Token", "availability-token")
+                        append("X-Visit-Key", proof)
+                    }
+                }
+            assertEquals(HttpStatusCode.Conflict, start().status)
+            val session = seatBrowserGuests(connection, config)
+            val expired = Json.parseToJsonElement(start().bodyAsText()).jsonObject
+            connection.createStatement().use { it.executeUpdate("UPDATE table_browser_visits SET requested_epoch=0") }
+            assertEquals(HttpStatusCode.Conflict, verify(expired.getValue("key").jsonPrimitive.content).status)
+            val challenge = Json.parseToJsonElement(start().bodyAsText()).jsonObject
+            val key = challenge.getValue("key").jsonPrimitive.content
+            val code = challenge.getValue("code").jsonPrimitive.content
+
+            suspend fun approve(
+                access: String,
+                target: Long = session,
+            ) = client.post("/api/venue/101/hall/browser-guest") {
+                headers { append(HttpHeaders.Authorization, "Bearer $access") }
+                contentType(ContentType.Application.Json)
+                setBody("""{"tableId":201,"sessionId":$target,"code":"$code"}""")
+            }
+            assertEquals(HttpStatusCode.Forbidden, approve(stranger).status)
+            assertEquals(HttpStatusCode.Conflict, approve(staff, session + 1).status)
+            assertEquals(HttpStatusCode.Unauthorized, verify(code).status)
+            assertTrue(Json.parseToJsonElement(verify(key).bodyAsText()).jsonObject.containsKey("pending"))
+            coroutineScope {
+                val approvals = List(2) { async { approve(staff).status } }
+                approvals.forEach { assertEquals(HttpStatusCode.OK, it.await()) }
+            }
+            val grant = Json.parseToJsonElement(verify(key).bodyAsText()).jsonObject
+            val token = grant.getValue("token").jsonPrimitive.content
+
+            suspend fun read(path: String) =
+                client.get("/api/$path") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                }
+            assertEquals(HttpStatusCode.Forbidden, read("venue/me").status)
+            assertEquals(
+                HttpStatusCode.Forbidden,
+                read("guest/table/resolve?tableToken=availability-token&resolveMode=create").status,
+            )
+            assertEquals(HttpStatusCode.Forbidden, read("guest/tabs?table_session_id=9999").status)
+            assertEquals(HttpStatusCode.OK, read("guest/tabs?table_session_id=$session").status)
+            assertEquals(1, snapshot(connection).getValue("tab_member").size)
+            assertTrue(snapshot(connection).getValue("orders").isEmpty())
+            assertEquals(
+                HttpStatusCode.Forbidden,
+                client.post("/api/guest/tabs/personal") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"tableSessionId":9999,"expectedVisitGeneration":"0"}""")
+                }.status,
+            )
+            val seat =
+                connection.createStatement().use { sql ->
+                    sql.executeQuery("SELECT id FROM table_seatings WHERE released_at IS NULL").use {
+                        assertTrue(it.next())
+                        it.getLong(1)
+                    }
+                }
+            fixtureDataSource(config).use { ds ->
+                SeatingRepository(
+                    ds,
+                ).command(101, 502, SeatingCommand(UUID.randomUUID().toString(), "RELEASE", seat, 0))
+            }
+            val next = newSeating(connection, config)
+            assertNotEquals(session, next)
+            assertEquals(HttpStatusCode.Conflict, verify(key).status)
+            assertEquals(HttpStatusCode.Conflict, approve(staff, next).status)
+            assertEquals(HttpStatusCode.Unauthorized, read("guest/tabs?table_session_id=$session").status)
+            assertEquals(HttpStatusCode.Unauthorized, read("guest/tabs?table_session_id=$next").status)
+            assertEquals(HttpStatusCode.OK, start().status)
+        }
+
+    @Test
+    fun `browser seating move and new sticker require fresh confirmation and preserve actor then exit is final`() =
+        withFixture("ACTIVE", platformOwner = false) { connection, _, config ->
+            val session = seatBrowserGuests(connection, config)
+            val staff = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(502).token
+            val ticket =
+                client.post("/api/public/table/visit") {
+                    headers { append("X-Table-Token", "availability-token") }
+                }
+            val challenge = Json.parseToJsonElement(ticket.bodyAsText()).jsonObject
+            val key = challenge.getValue("key").jsonPrimitive.content
+
+            suspend fun confirm(
+                table: Int,
+                offer: JsonObject,
+            ) {
+                val approval =
+                    client.post("/api/venue/101/hall/browser-guest") {
+                        headers { append(HttpHeaders.Authorization, "Bearer $staff") }
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"tableId":$table,"sessionId":$session,"code":${offer.getValue("code")}}""")
+                    }
+                assertEquals(HttpStatusCode.OK, approval.status)
+            }
+
+            suspend fun probe(
+                step: String,
+                pointer: String = "availability-token",
+            ) = client.post("/api/public/table/visit/$step") {
+                headers {
+                    append("X-Table-Token", pointer)
+                    append("X-Visit-Key", key)
+                }
+            }
+
+            suspend fun data(
+                step: String,
+                pointer: String = "availability-token",
+            ): JsonObject {
+                val response = probe(step, pointer)
+                assertEquals(HttpStatusCode.OK, response.status)
+                return Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            }
+            confirm(201, challenge)
+            val original = data("check")
+            val waiting =
+                BrowserGrant(
+                    original.getValue("actor").jsonPrimitive.content.toLong(),
+                    session,
+                    "availability-token",
+                    0,
+                    0,
+                )
+            waiting.verify(connection)
+            val before = snapshot(connection).getValue("tab_member")
+            val id =
+                connection.createStatement().use { sql ->
+                    sql.executeUpdate(
+                        "INSERT INTO venue_tables(id,venue_id,table_number,capacity) " +
+                            "OVERRIDING SYSTEM VALUE VALUES(203,101,106,6)",
+                    )
+                    sql.executeUpdate("INSERT INTO table_tokens(token,table_id) VALUES ('other-seat',203)")
+                    sql.executeQuery("SELECT id FROM table_seatings WHERE released_at IS NULL").use {
+                        assertTrue(it.next())
+                        it.getLong(1)
+                    }
+                }
+            fixtureDataSource(config).use { ds ->
+                SeatingRepository(ds).command(
+                    101,
+                    502,
+                    SeatingCommand(UUID.randomUUID().toString(), "MOVE", id, 0, tableId = 203),
+                )
+            }
+            assertEquals(HttpStatusCode.Conflict, probe("check").status)
+            assertEquals(HttpStatusCode.Conflict, probe("check", "other-seat").status)
+            assertTrue(data("locate")["pointer"].let { it == null || it == JsonNull })
+            fixtureDataSource(config).use { ds ->
+                SeatingRepository(ds).command(
+                    101,
+                    502,
+                    SeatingCommand(UUID.randomUUID().toString(), "MOVE", id, 1, tableId = 201),
+                )
+            }
+            // Back at the original QR does not reinstate the original permission.
+            assertEquals(HttpStatusCode.Conflict, probe("check").status)
+            val stale =
+                client.get("/api/guest/tabs?table_session_id=$session") {
+                    headers {
+                        append(
+                            HttpHeaders.Authorization,
+                            "Bearer " + original.getValue("token").jsonPrimitive.content,
+                        )
+                    }
+                }
+            assertEquals(HttpStatusCode.Unauthorized, stale.status)
+            org.junit.jupiter.api.Assertions.assertThrows(
+                com.hookah.platform.backend.api.VisitGenerationChangedException::class.java,
+            ) { waiting.verify(connection) }
+            confirm(201, data("reconnect"))
+            assertEquals(original["actor"], data("check")["actor"])
+            fixtureDataSource(config).use { ds ->
+                SeatingRepository(ds).command(
+                    101,
+                    502,
+                    SeatingCommand(UUID.randomUUID().toString(), "MOVE", id, 2, tableId = 203),
+                )
+            }
+            confirm(203, data("reconnect"))
+            assertEquals("other-seat", data("locate").getValue("pointer").jsonPrimitive.content)
+            val moved = data("check", "other-seat")
+            assertEquals(original["actor"], moved["actor"])
+            connection.createStatement().use { sql ->
+                sql.executeUpdate(
+                    "UPDATE table_tokens SET is_active=false, revoked_at=CURRENT_TIMESTAMP WHERE table_id=203",
+                )
+                sql.executeUpdate("INSERT INTO table_tokens(token,table_id) VALUES ('fresh-seat',203)")
+            }
+            assertEquals(HttpStatusCode.NotFound, probe("check", "other-seat").status)
+            confirm(203, data("reconnect"))
+            val current = data("check", "fresh-seat")
+            assertEquals(original["actor"], current["actor"])
+            assertEquals(before, snapshot(connection).getValue("tab_member"))
+
+            suspend fun tabs(access: JsonObject) =
+                client.get("/api/guest/tabs?table_session_id=$session") {
+                    headers {
+                        append(
+                            HttpHeaders.Authorization,
+                            "Bearer " + access.getValue("token").jsonPrimitive.content,
+                        )
+                    }
+                }
+            assertEquals(HttpStatusCode.Unauthorized, tabs(original).status)
+            assertEquals(HttpStatusCode.Unauthorized, tabs(moved).status)
+            assertEquals(HttpStatusCode.OK, tabs(current).status)
+            repeat(2) {
+                val exit =
+                    client.post("/api/guest/table/session/end") {
+                        headers {
+                            append(
+                                HttpHeaders.Authorization,
+                                "Bearer " + current.getValue("token").jsonPrimitive.content,
+                            )
+                        }
+                        contentType(ContentType.Application.Json)
+                        setBody(
+                            """{"tableToken":"fresh-seat","tableSessionId":$session,"expectedVisitGeneration":"0"}""",
+                        )
+                    }
+                assertEquals(HttpStatusCode.OK, exit.status)
+                assertEquals("true", Json.parseToJsonElement(exit.bodyAsText()).jsonObject.getValue("ended").toString())
+            }
+            assertEquals(HttpStatusCode.Unauthorized, tabs(current).status)
+            assertEquals(HttpStatusCode.Unauthorized, probe("reconnect").status)
+            assertEquals(HttpStatusCode.Unauthorized, probe("check", "fresh-seat").status)
+        }
+
+    @Test
+    fun `browser claim binds only the locked participant once with current account and explicit consent`() =
+        withFixture("ACTIVE", platformOwner = false, accountLink = true) { connection, _, config ->
+            val session = seatBrowserGuests(connection, config)
+            val staff = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(502).token
+
+            suspend fun enter(): String {
+                val reply =
+                    client.post("/api/public/table/visit") {
+                        headers { append("X-Table-Token", "availability-token") }
+                    }
+                val ticket = Json.parseToJsonElement(reply.bodyAsText()).jsonObject
+                val approve =
+                    client.post("/api/venue/101/hall/browser-guest") {
+                        headers { append(HttpHeaders.Authorization, "Bearer $staff") }
+                        contentType(ContentType.Application.Json)
+                        setBody("""{"tableId":201,"sessionId":$session,"code":${ticket.getValue("code")}}""")
+                    }
+                assertEquals(HttpStatusCode.OK, approve.status)
+                return ticket.getValue("key").jsonPrimitive.content
+            }
+            val first = enter()
+            val second = enter()
+            val before = snapshot(connection)
+            fixtureDataSource(config).use { ds ->
+                val store = BrowserStore(ds, checkNotNull(BrowserConfig.from(config)), java.time.Clock.systemUTC())
+
+                suspend fun device(user: Long) =
+                    store.transaction { c ->
+                        c.write("INSERT INTO browser_accounts(user_id,user_handle) VALUES (?,?)", user, opaque())
+                        val (row, secret) = store.createSession(c, user, false, null, guestOnly = true)
+                        row.id to secret
+                    }
+                val owner = device(501)
+                val other = device(502)
+
+                suspend fun invoke(
+                    path: String,
+                    request: String,
+                    actor: Pair<String, String> = owner,
+                    origin: String = "https://venue.example",
+                ) = client.post("/api/auth/web/$path") {
+                    headers {
+                        append(HttpHeaders.Origin, origin)
+                        append("X-HT-Web", "1")
+                        append("X-HT-Device", actor.first)
+                        append(HttpHeaders.Cookie, "__Host-ht-device=" + actor.second)
+                    }
+                    contentType(ContentType.Application.Json)
+                    setBody(request)
+                }
+
+                suspend fun history(actor: Pair<String, String>) =
+                    Json.parseToJsonElement(invoke("identity/profile", "{}", actor).bodyAsText()).jsonObject
+
+                val body = """{"key":"$first"}"""
+                assertEquals(
+                    HttpStatusCode.Forbidden,
+                    invoke("visit/preview", body, origin = "https://other.example").status,
+                )
+                assertEquals(
+                    HttpStatusCode.Unauthorized,
+                    invoke("visit/preview", body, owner.first to other.second).status,
+                )
+                val preview = invoke("visit/preview", body)
+                assertEquals(HttpStatusCode.OK, preview.status)
+                val selected = Json.parseToJsonElement(preview.bodyAsText()).jsonObject.getValue("selected")
+                assertTrue(history(owner).getValue("visits").jsonArray.isEmpty())
+                val claim = """{"key":"$first","selected":$selected,"confirmed":true}"""
+                assertEquals(HttpStatusCode.BadRequest, invoke("visit/claim", claim.replace("true", "false")).status)
+                assertEquals(HttpStatusCode.Conflict, invoke("visit/claim", claim.replace(first, second)).status)
+                coroutineScope {
+                    val pair = List(2) { async { invoke("visit/claim", claim).status } }
+                    pair.forEach { assertEquals(HttpStatusCode.OK, it.await()) }
+                }
+                assertEquals(HttpStatusCode.Conflict, invoke("visit/claim", claim, other).status)
+                assertEquals(before, snapshot(connection))
+                connection.createStatement().use { sql ->
+                    sql.executeQuery("SELECT owner_id FROM table_browser_visits WHERE owner_id IS NOT NULL").use {
+                        assertTrue(it.next())
+                        assertEquals(501L, it.getLong(1))
+                        assertFalse(it.next())
+                    }
+                    sql.executeUpdate("UPDATE table_tokens SET is_active=false, revoked_at=CURRENT_TIMESTAMP")
+                }
+                assertEquals(HttpStatusCode.Conflict, invoke("visit/claim", claim).status)
+                val saved = history(owner)
+                assertEquals(
+                    "Микс",
+                    saved.getValue("visits").jsonArray.single().jsonObject.getValue("venue").jsonPrimitive.content,
+                )
+                assertTrue(saved.getValue("orders").jsonArray.isEmpty())
+                assertTrue(history(other).getValue("visits").jsonArray.isEmpty())
+                connection.createStatement().use { sql ->
+                    sql.executeUpdate(
+                        "UPDATE table_seatings SET released_at=CURRENT_TIMESTAMP WHERE table_session_id=$session",
+                    )
+                }
+                assertEquals(saved, history(owner))
+                // Closed visit. The other participant ordered later, but that timestamp is private.
+                connection.createStatement().use { sql ->
+                    sql.executeUpdate(
+                        "INSERT INTO orders(id,venue_id,table_id,table_session_id,status," +
+                            "display_number,display_date) " +
+                            "OVERRIDING SYSTEM VALUE VALUES (601,101,201,$session,'CLOSED',1,CURRENT_DATE)",
+                    )
+                    sql.executeUpdate(
+                        "INSERT INTO order_batches(order_id,tab_id,source,status,created_at) " +
+                            "SELECT 601,t.id,'MINIAPP','DELIVERED'," +
+                            "CASE WHEN p.owner_id IS NULL THEN CURRENT_TIMESTAMP " +
+                            "ELSE TIMESTAMP '2025-01-01 12:00:00' END FROM table_browser_visits p " +
+                            "JOIN tab t ON t.owner_user_id=p.actor_id AND t.table_session_id=p.table_session_id",
+                    )
+
+                    fun record(ownerCondition: String) =
+                        sql.executeUpdate(
+                            "INSERT INTO guest_batch_idempotency(venue_id,table_session_id,user_id," +
+                                "idempotency_key,order_id,batch_id) " +
+                                "SELECT 101,$session,p.actor_id,'committed',601,b.id FROM order_batches b " +
+                                "JOIN tab t ON t.id=b.tab_id " +
+                                "JOIN table_browser_visits p ON p.actor_id=t.owner_user_id " +
+                                "WHERE p.owner_id IS $ownerCondition",
+                        )
+                    assertEquals(1, record("NULL"))
+                    assertEquals(saved, history(owner))
+                    assertEquals(1, record("NOT NULL"))
+                    val own = history(owner).getValue("orders").jsonArray.single().jsonObject
+                    val stamp =
+                        sql.executeQuery("SELECT MIN(created_at) FROM order_batches WHERE order_id=601").use {
+                            assertTrue(it.next())
+                            it.getTimestamp(1).toInstant().epochSecond
+                        }
+                    assertEquals(stamp.toString(), own.getValue("time").jsonPrimitive.content)
+                    assertTrue(history(other).getValue("orders").jsonArray.isEmpty())
+                }
+            }
+        }
+
+    @Test
+    fun `two confirmed browser guests order independently on Chromium`() = orderInBrowser("chromium")
+
+    @Test
+    fun `two confirmed browser guests order independently on WebKit`() = orderInBrowser("webkit")
+
+    private fun orderInBrowser(engine: String) =
+        withFixture("ACTIVE", platformOwner = false) { connection, _, config ->
+            org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getenv("HT_GUEST_VISIT_BROWSER_TEST") == "1" &&
+                    connection.metaData.databaseProductName == "PostgreSQL",
+            )
+            val session = seatBrowserGuests(connection, config)
+            val staff = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(502).token
+            val seating =
+                connection.createStatement().use { sql ->
+                    sql.executeUpdate(
+                        "INSERT INTO venue_tables(id,venue_id,table_number,capacity) " +
+                            "OVERRIDING SYSTEM VALUE VALUES(203,101,106,6)",
+                    )
+                    sql.executeUpdate("INSERT INTO table_tokens(token,table_id) VALUES ('other-seat',203)")
+                    sql.executeQuery("SELECT id FROM table_seatings WHERE released_at IS NULL").use {
+                        assertTrue(it.next())
+                        it.getLong(1)
+                    }
+                }
+            val tlsPort = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val origin = "https://localhost:$tlsPort"
+            config.put("api.browser.origin", origin)
+            config.put("api.browser.secret", opaque())
+            config.put("cors.allowedHosts", origin)
+            withBrowserServer(config) { miniapp, port ->
+                runBrowser(
+                    miniapp,
+                    port,
+                    "browser-order",
+                    engine,
+                    session.toString(),
+                    staff,
+                    seating.toString(),
+                    tlsPort.toString(),
+                )
+            }
+            connection.createStatement().use { sql ->
+                sql.executeQuery(
+                    "SELECT COUNT(*),SUM(CASE WHEN p.owner_id IS NOT NULL THEN 1 ELSE 0 END) " +
+                        "FROM order_batches b JOIN orders o ON o.id=b.order_id " +
+                        "JOIN guest_batch_idempotency g ON g.batch_id=b.id AND g.order_id=o.id " +
+                        "JOIN table_browser_visits p ON p.actor_id=g.user_id AND p.table_session_id=o.table_session_id",
+                ).use {
+                    assertTrue(it.next())
+                    assertEquals(3, it.getInt(1))
+                    assertEquals(2, it.getInt(2))
+                }
+            }
+            val result = snapshot(connection)
+            assertEquals(1, result.getValue("table_sessions").size)
+            assertEquals(1, result.getValue("orders").size)
+            assertEquals(3, result.getValue("order_batches").size)
+            assertEquals(3, result.getValue("guest_batch_idempotency").size)
+            val queue =
+                client.get("/api/venue/orders/queue?venueId=101&status=new") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $staff") }
+                }
+            assertEquals(HttpStatusCode.OK, queue.status)
+            val row = Json.decodeFromString<OrdersQueueResponse>(queue.bodyAsText()).items.single()
+            assertEquals(3, row.activeBatchesCount)
+            assertEquals(85000L, row.orderTotalMinor)
+            assertEquals("106", row.tableNumber)
+        }
+
+    @Test
+    fun `table QR web preview stays separate from two authenticated guests and the operational queue`() =
+        withFixture("ACTIVE", platformOwner = false) { connection, _, config ->
+            connection.createStatement().use { sql ->
+                sql.executeUpdate(
+                    "INSERT INTO menu_categories(id, venue_id, name, sort_order) " +
+                        "OVERRIDING SYSTEM VALUE VALUES (701, 101, 'Напитки', 0)",
+                )
+                sql.executeUpdate(
+                    "INSERT INTO menu_items(id, venue_id, category_id, name, price_minor, currency, is_available) " +
+                        "OVERRIDING SYSTEM VALUE VALUES (702,101,701,'Морс',20000,'RUB',true)",
+                )
+                sql.executeUpdate("INSERT INTO venue_members(venue_id, user_id, role) VALUES (101,502,'STAFF')")
+            }
+            val staff = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(502).token
+            val before = snapshot(connection)
+            org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getenv("HT_GUEST_VISIT_BROWSER_TEST") == "1" &&
+                    connection.metaData.databaseProductName == "PostgreSQL",
+            )
+            config.put("telegram.webAppPublicUrl", "https://example.com/miniapp/")
+            config.put("telegram.botUsername", "hookah_test_bot")
+            config.put("telegram.mainMiniAppConfigured", "true")
+            withBrowserServer(config) { miniapp, port ->
+                for (engine in listOf("chromium", "webkit")) {
+                    runBrowser(miniapp, port, "public-table", engine)
+                    assertEquals(before, snapshot(connection))
+                }
+                for (engine in listOf("chromium", "webkit")) {
+                    runBrowser(miniapp, port, "direct-table", engine)
+                }
+            }
+            val result = snapshot(connection)
+            assertEquals(1, result.getValue("table_sessions").size)
+            assertEquals(2, result.getValue("tab_member").size)
+            assertEquals(1, result.getValue("orders").size)
+            assertEquals(2, result.getValue("order_batches").size)
+            assertEquals(2, result.getValue("guest_batch_idempotency").size)
+            val queue =
+                client.get("/api/venue/orders/queue?venueId=101&status=new") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $staff") }
+                }
+            assertEquals(HttpStatusCode.OK, queue.status)
+            val row = Json.decodeFromString<OrdersQueueResponse>(queue.bodyAsText()).items.single()
+            assertEquals(2, row.activeBatchesCount)
+            assertEquals(60000L, row.orderTotalMinor)
+            assertEquals("1", row.tableNumber)
         }
 
     @Test
@@ -1435,8 +2060,8 @@ open class GuestTableResolveAvailabilityTest {
             assertEquals("10000", record.getValue("priceMinor").toString())
             val acceptedState = snapshot(connection)
             val changedRevision =
-                kotlinx.serialization.json.JsonObject(
-                    newTerms.jsonObject + ("revision" to kotlinx.serialization.json.JsonPrimitive("1")),
+                JsonObject(
+                    newTerms.jsonObject + ("revision" to JsonPrimitive("1")),
                 )
             assertEquals(HttpStatusCode.Conflict, submit("review10-confirmed", changedRevision).status)
             assertEquals(acceptedState, snapshot(connection))
@@ -2568,6 +3193,7 @@ open class GuestTableResolveAvailabilityTest {
         subscription: String,
         platformOwner: Boolean,
         enableCheckoutOutbox: Boolean = false,
+        accountLink: Boolean = false,
         test: suspend ApplicationTestBuilder.(Connection, String, MapApplicationConfig) -> Unit,
     ) = testApplication {
         val (url, user, password) = database()
@@ -2585,6 +3211,11 @@ open class GuestTableResolveAvailabilityTest {
                 // between snapshots, independently of the resolve request under test.
                 "billing.subscription.intervalSeconds" to "0",
             )
+        if (accountLink) {
+            config.put("api.browser.origin", "https://venue.example")
+            config.put("api.browser.secret", opaque())
+            config.put("cors.allowedHosts", "https://venue.example")
+        }
         if (platformOwner) config.put("telegram.platformOwnerId", "501")
         environment { this.config = config }
         application {

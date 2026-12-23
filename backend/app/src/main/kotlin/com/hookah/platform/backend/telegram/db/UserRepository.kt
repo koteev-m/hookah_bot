@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.identity.BROWSER_USER_ID_BASE
 import com.hookah.platform.backend.identity.TelegramIdentity
 import com.hookah.platform.backend.identity.TelegramUserId
 import com.hookah.platform.backend.identity.UserId
@@ -35,7 +36,7 @@ class UserRepository(private val dataSource: DataSource?) {
     /** A collision with an internal account is never a request to link it. */
     internal suspend fun upsert(user: User): TelegramIdentity? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
-        if (user.id <= 0) return null
+        if (user.id !in 1 until BROWSER_USER_ID_BASE) return null
         return withContext(Dispatchers.IO) {
             ds.connection.use { connection ->
                 resolveSenderOnConnection(connection, user)
@@ -227,7 +228,7 @@ internal fun resolveSenderOnConnection(
     connection: Connection,
     user: User,
 ): TelegramIdentity? {
-    if (user.id <= 0) return null
+    if (user.id !in 1 until BROWSER_USER_ID_BASE) return null
     val h2 = isH2(connection.metaData.databaseProductName)
     val mutation =
         if (h2) {
@@ -235,7 +236,7 @@ internal fun resolveSenderOnConnection(
             MERGE INTO users u
             USING (VALUES (CAST(? AS BIGINT), CAST(? AS VARCHAR), CAST(? AS VARCHAR), CAST(? AS VARCHAR)))
                 AS incoming(id, username, first_name, last_name)
-            ON u.telegram_user_id = incoming.id
+            ON u.telegram_subject = incoming.id OR u.telegram_user_id = incoming.id
             WHEN MATCHED AND u.telegram_subject = incoming.id THEN UPDATE SET
                 username = incoming.username, first_name = incoming.first_name,
                 last_name = incoming.last_name, updated_at = CURRENT_TIMESTAMP
@@ -245,11 +246,13 @@ internal fun resolveSenderOnConnection(
         } else {
             """
             INSERT INTO users (telegram_user_id, telegram_subject, username, first_name, last_name)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT (telegram_user_id) DO UPDATE SET
+            SELECT ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM users WHERE telegram_user_id = ? AND telegram_subject IS NULL
+            )
+            ON CONFLICT (telegram_subject) DO UPDATE SET
                 username = EXCLUDED.username, first_name = EXCLUDED.first_name,
                 last_name = EXCLUDED.last_name, updated_at = CURRENT_TIMESTAMP
-            WHERE users.telegram_subject = EXCLUDED.telegram_subject
             """.trimIndent()
         }
     val sql =
@@ -265,6 +268,7 @@ internal fun resolveSenderOnConnection(
         statement.setString(start, user.username)
         statement.setString(start + 1, user.firstName)
         statement.setString(start + 2, user.lastName)
+        if (!h2) statement.setLong(6, user.id)
         statement.executeQuery().use { rows ->
             if (!rows.next()) return null
             TelegramIdentity.linked(UserId(rows.getLong(1)), TelegramUserId(rows.getLong(2)))

@@ -1,4 +1,5 @@
 import './platformVenueCockpit.css'
+import { browserInvitation } from './browserInvitation'
 import { getTelegramContext } from '../shared/telegram'
 import { mountPlatformInvoiceCorrection, pendingInvoiceCorrectionIds } from './platformInvoiceCorrection'
 import { mountPlatformVenueHistory } from './platformVenueHistory'
@@ -101,6 +102,7 @@ type DetailRefs = {
   inviteInstructions: HTMLParagraphElement
   inviteLink: HTMLAnchorElement
   inviteCopyButton: HTMLButtonElement
+  browserInvite: HTMLDivElement
   trialEndInput: HTMLInputElement
   paidStartInput: HTMLInputElement
   basePriceInput: HTMLInputElement
@@ -257,6 +259,7 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
   inviteLink.className = 'venue-link-code'
   inviteLink.target = '_blank'
   inviteLink.rel = 'noopener'
+  const browserInvite = el('div')
   const inviteCopyButton = el('button', { className: 'button-small', text: 'Скопировать' }) as HTMLButtonElement
   append(
     inviteResult,
@@ -266,9 +269,12 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
     inviteExpires,
     inviteInstructions,
     inviteLink,
-    inviteCopyButton
+    inviteCopyButton,
+    browserInvite
   )
-  append(inviteCard, inviteTitle, inviteRow, inviteResult)
+  append(inviteCard, inviteTitle,
+    el('p', { className: 'field-help', text: 'Первый владелец может принять приглашение на сайте без Telegram. Передавайте код только будущему владельцу. После принятия он получит права владельца.' }),
+    inviteRow, inviteResult)
   append(panes.access, ownersCard, inviteCard)
 
   const subscriptionCard = el('div', { className: 'card' })
@@ -415,6 +421,7 @@ function buildDetailDom(root: HTMLDivElement): DetailRefs {
     inviteInstructions,
     inviteLink,
     inviteCopyButton,
+    browserInvite,
     trialEndInput,
     paidStartInput,
     basePriceInput,
@@ -822,9 +829,13 @@ export function renderPlatformVenueDetailScreen(options: PlatformVenueDetailOpti
 
   const renderInvite = () => {
     if (!currentInvite) {
+      refs.browserInvite.replaceChildren()
       refs.inviteResult.hidden = true
       return
     }
+    const invite = currentInvite
+    refs.browserInvite.replaceChildren(browserInvitation(invite.code, 'Владелец', invite.expiresAt,
+      () => !disposed && currentInvite === invite))
     refs.inviteCode.textContent = currentInvite.code
     refs.inviteExpires.textContent = formatDateTime(currentInvite.expiresAt)
     refs.inviteInstructions.textContent = currentInvite.instructions

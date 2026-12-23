@@ -18,11 +18,11 @@ import backup_points as bp
 import media_backup as media
 
 
-def point(root, name):
+def point(root, name, *, schema=143):
     dest = root / name
     dest.mkdir()
     for file, data in [("database.dump.age", b"encrypted dump fixture"), ("postgres-image", b"postgres@sha256:" + b"a"*64),
-                       ("schema-version", b"143"), ("media.tar.age", b"encrypted media fixture"),
+                       ("schema-version", str(schema).encode()), ("media.tar.age", b"encrypted media fixture"),
                        ("source-coordinate", b"123|456|1|A/FF")]:
         (dest / file).write_bytes(data)
     files = ("database.dump.age", "postgres-image", "schema-version", "media.tar.age", "source-coordinate")

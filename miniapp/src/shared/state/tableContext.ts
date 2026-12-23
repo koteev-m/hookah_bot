@@ -1,3 +1,4 @@
+import { checkBrowserAccess, isTableBrowser } from '../api/guestAccess'
 import { getBackendBaseUrl } from '../api/backend'
 import { REQUEST_ABORTED_CODE } from '../api/abort'
 import { clearSession, getAccessToken } from '../api/auth'
@@ -42,6 +43,7 @@ export type TableContextSnapshot = {
   unavailableReason: string | null
   tableLabel: string | null
   orderAllowed: boolean
+  launchRejoin?: boolean
   billVerificationPending?: boolean
   blockReasonText: string | null
   error: ApiErrorInfo | null
@@ -139,7 +141,7 @@ function pendingLaunch(): LaunchEntry | undefined {
 }
 
 // An unresolved SDK command can only be checked against its original session.
-type SdkRejoinAttempt = { sessionId: number | null; tokenDigest: string; requiresScan?: boolean; intentId?: string }
+type SdkRejoinAttempt = { sessionId: number | null; tokenDigest: string; requiresScan?: boolean; intentId?: string; direct?: boolean }
 
 function sdkRejoinKey(): string | null {
   return getTelegramContext().telegramUserId ? resolveTableSessionStorageKey() + ':sdk-rejoin' : null
@@ -338,6 +340,12 @@ function updateSnapshot(snapshot: TableContextSnapshot) {
   listeners.forEach((listener) => listener(currentSnapshot))
 }
 
+export function bindBrowserTable(payload: TableResolveResponse | null, token: string) {
+  if (!isTableBrowser()) return
+  if (payload) bindGuestTabParticipation(payload.tableSessionId, payload.visitGeneration!)
+  updateSnapshot(payload ? buildResolvedSnapshot(payload, token) : buildEmptySnapshot('missing'))
+}
+
 export function getTableContext(): TableContextSnapshot {
   return currentSnapshot
 }
@@ -371,6 +379,7 @@ export async function refresh(options?: {
   selection?: Selection
   confirmRejoin?: (table: TableResolveResponse) => boolean
 }): Promise<TableContextSnapshot | null> {
+  if (isTableBrowser()) { checkBrowserAccess(); return null }
   failedLoad = null
   const entry = options?.entry
   const isScan = options?.scannedToken !== undefined
@@ -500,7 +509,7 @@ export async function refresh(options?: {
         if (eligibility !== 'current') return selectionFailure(eligibility)
       }
       if (currentSnapshot.tableToken === nextToken && currentSnapshot.tableSessionId === table.tableSessionId) {
-        updateSnapshot(buildResolvedSnapshot(table, nextToken))
+        updateSnapshot({ ...buildResolvedSnapshot(table, nextToken), launchRejoin: currentSnapshot.launchRejoin })
       }
       if (!table.exitEventId) return buildEmptySnapshot('rejoinUnavailable')
       if (table.available && !table.tableSessionActive && options.confirmRejoin?.(table)) {
@@ -546,6 +555,8 @@ export async function refresh(options?: {
       return selectionFailure('superseded')
     }
     const resolved = buildResolvedSnapshot(result.data, nextToken)
+    if (entry?.forceResolveSession && result.data.exitEventId && resolved.available &&
+        resolved.tableSessionInactiveReason === 'TABLE_SESSION_EXITED') resolved.launchRejoin = true
     if (isScan && !resolved.orderAllowed) return resolved
 
     if (selection && resolved.orderAllowed) {
@@ -800,6 +811,11 @@ export function formatTableStatus(snapshot: TableContextSnapshot): TableStatusPr
       }
       return { title: 'Не удалось загрузить стол. Проверьте соединение и повторите попытку.', severity: 'error' }
     case 'resolved': {
+      if (snapshot.launchRejoin) return {
+        title: 'Вы завершили визит за столом №' + snapshot.tableNumber + '.',
+        details: 'Подтвердите повторный вход, если вы снова за этим столом.',
+        severity: 'warn'
+      }
       if (!snapshot.tableSessionActive) {
         return {
           title: resolveTableSessionInactiveText(snapshot.tableSessionInactiveReason),
@@ -821,17 +837,44 @@ export function formatTableStatus(snapshot: TableContextSnapshot): TableStatusPr
   }
 }
 
+// One admission per Telegram launch in this WebView. Keep only the most recent
+// signed timestamp and fingerprints, never raw launch data or a reusable credential.
+async function claimDirectLaunch(initData: string): Promise<boolean> {
+  const fields = new URLSearchParams(initData)
+  const at = Number(fields.get('auth_date'))
+  const signature = fields.get('hash')
+  if (!signature || !Number.isSafeInteger(at) || at <= 0) return false
+  const key = resolveTableSessionStorageKey() + ':direct-launch'
+  const fingerprint = await sdkTokenDigest(signature)
+  const last = JSON.parse(sessionStorage.getItem(key) ?? '{"at":0,"seen":[]}')
+  if (at < last.at) return false
+  const seen: string[] = last.at === at ? last.seen : []
+  if (seen.length >= 16 || seen.includes(fingerprint)) return false
+  sessionStorage.setItem(key, JSON.stringify({ at, seen: [...seen, fingerprint] }))
+  return true
+}
+
 export function initTableContext(): void {
   if (initialized) {
     return
   }
   initialized = true
-  const { tableTokenStatus, tableToken, tableTokenAutoResolve, tableTokenFromUrl, tableSessionId, telegramUserId } = getTelegramContext()
+  const launch = getTelegramContext()
+  const { tableTokenStatus, tableToken, tableTokenAutoResolve, tableTokenFromUrl, tableSessionId, telegramUserId } = launch
   const pointer = storedVisit()
   // A reload of the previous Guest entry is passive. Only a new launch URL or the
   // scanner can identify a replacement for a lost pointer.
   const navigation = window.performance?.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
-  const freshQr = tableTokenAutoResolve && tableTokenFromUrl && !window.history.state?.hookahGuestNavigation &&
+  // Telegram echoes a direct link in initData. A plain URL, stale SDK context or
+  // mismatched start parameter must not upgrade a passive read to admission.
+  const params = new URLSearchParams(location.search)
+  const fields = new URLSearchParams(launch.initData ?? '')
+  const starts = fields.getAll('start_param')
+  const launchParams = ['tgWebAppStartParam', 'startapp', 'start_param'].flatMap(name => params.getAll(name))
+  const newLaunch = tableTokenFromUrl ? launchParams.length === 1 : pointer === null && !params.has('mode') && !params.has('screen')
+  const directTable = newLaunch && !!telegramUserId && !!tableToken && starts.length === 1 && starts[0] === tableToken &&
+    !params.has('visit') && !params.has('tableToken') && !params.has('table_token') && !params.has('tableSessionId') && !params.has('table_session_id')
+  const freshQr = tableTokenAutoResolve && (tableTokenFromUrl || directTable) && !window.history.state?.hookahGuestNavigation &&
     navigation?.type !== 'reload' && navigation?.type !== 'back_forward'
   const previous = pendingLaunch()
   if (navigation?.type === 'reload' && previous && !window.history.state?.hookahGuestNavigation?.visitEnded &&
@@ -846,9 +889,22 @@ export function initTableContext(): void {
     return
   }
   clearPendingLaunch()
-  if (!freshQr && tableTokenAutoResolve && !tableTokenFromUrl) {
+  if (tableTokenAutoResolve && (!tableTokenFromUrl || navigation?.type === 'reload')) {
     try {
-      if (pendingSdkRejoin()) { requestNewScan('lost'); return }
+      const pending = pendingSdkRejoin()
+      if (pending && !tableTokenFromUrl) { requestNewScan('lost'); return }
+      if (pending?.direct && pending.intentId && !pending.requiresScan && tableSessionId &&
+          pending.sessionId === tableSessionId && tableToken) {
+        // A passive rejection here would mark the pending session as closed. Only
+        // resume the same selection, on explicit retry, via its exact verifyOnly read.
+        const version = requestCounter
+        void sdkTokenDigest(tableToken).catch(() => null).then(digest => {
+          if (version !== requestCounter || telegramUserId !== getTelegramContext().telegramUserId) return
+          if (digest !== pending.tokenDigest) { requestNewScan('lost'); return }
+          updateSnapshot({ ...buildEmptySnapshot('rescan', tableToken), tableSessionId, launchRejoin: true })
+        })
+        return
+      }
     } catch { requestNewScan('lost'); return }
   }
   if (typeof pointer === 'string' && !freshQr) {
@@ -857,11 +913,22 @@ export function initTableContext(): void {
   }
   if (tableTokenStatus === 'valid' && tableToken && tableTokenAutoResolve) {
     updateSnapshot(buildEmptySnapshot('resolving', tableToken))
-    // Capture the explicit choice before Guest navigation rewrites the launch history.
-    const forceResolveSession = typeof pointer === 'string' && freshQr && tableSessionId === null
-    const selection = freshQr && telegramUserId && !getTelegramContext().unboundBotTableButton ? startTableSelection() : undefined
-    const entry = selection ? { tableToken, tableSessionId, forceResolveSession, intent: selection.intent } : undefined
-    void refresh({ selection, entry, forceResolveSession })
+    const load = () => {
+      const forceResolveSession = freshQr && tableSessionId === null &&
+        (directTable || (typeof pointer === 'string' && !starts.length))
+      const selection = freshQr && telegramUserId && !launch.unboundBotTableButton ? startTableSelection() : undefined
+      const entry = selection ? { tableToken, tableSessionId, forceResolveSession, intent: selection.intent } : undefined
+      void refresh({ selection, entry, forceResolveSession })
+    }
+    if (freshQr && directTable && launch.initData) {
+      const version = requestCounter
+      void claimDirectLaunch(launch.initData).catch(() => false).then(fresh => {
+        if (version !== requestCounter || launch.initData !== getTelegramContext().initData) return
+        if (fresh) load()
+        else if (pointer && typeof pointer === 'object' && pointer.tableToken === tableToken) void refresh({ verifyOnly: true })
+        else requestNewScan('lost')
+      })
+    } else load()
     return
   }
   if (tableTokenStatus === 'missing') {

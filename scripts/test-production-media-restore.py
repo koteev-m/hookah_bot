@@ -706,9 +706,82 @@ def browser_points(root, cid, recipient, image):
           THEN RAISE EXCEPTION 'restored browser access differs'; END IF;
         END $$;""")
     pin = capture(populated, cid, recipient, image, include_bytes=True, schema=160)
-    sql(cid, "DROP INDEX browser_sessions_expiry")
-    require(sql(cid, physical) == "f", "missing browser expiry index accepted")
-    return (closed, closed_pin, "--release-json"), (populated, pin, assertions)
+    negative = physical.replace("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",
+                                "BEGIN; DROP INDEX browser_sessions_expiry;").replace("COMMIT;", "ROLLBACK;")
+    require(sql(cid, negative) == "f", "missing browser expiry index accepted")
+    return ((closed, closed_pin, "--release-json"), (populated, pin, assertions),
+            *unified_points(root, cid, recipient, image, populated, pin))
+
+
+def unified_points(root, cid, recipient, image, cold, cold_pin):
+    contract = strict_transition(160, 162)
+    source = (PROFILE / contract.source_sql).read_text()
+    pristine = (PROFILE / contract.pristine_sql).read_text()
+    physical = (PROFILE / "unified-account-schema.sql").read_text()
+    visits = (PROFILE / "table-browser-visits-schema.sql").read_text()
+    partial = "\\set unified_partial_161 1\n" + pristine
+    require(sql(cid, source) == "t", "V160 source is already modified")
+    before = media_backup.database_inventory(cid, contract.inventory_sql, 160)
+    migrate_source(root, cid, 161)
+    require(sql(cid, source) == "f" and sql(cid, partial) == "t" and sql(cid, physical) == "t" and
+            media_backup.database_inventory(cid, contract.inventory_sql, 160) == before,
+            "V161 changed the V160 projection or granted new access")
+    migrate_source(root, cid, 162)
+    require(sql(cid, partial) == "f" and sql(cid, pristine) == "t" and sql(cid, physical) == "t" and
+            sql(cid, visits) == "t" and media_backup.database_inventory(cid, contract.inventory_sql, 160) == before,
+            "V162 changed the V160 projection or granted new access")
+    closed, populated = root / "closed162", root / "populated162"
+    closed_hash = media_backup.database_inventory(cid, contract.inventory_sql, 162)
+    closed_pin = capture(closed, cid, recipient, image, include_bytes=True, schema=162)
+    sql(cid, """
+        INSERT INTO table_seatings(id, venue_id, table_id, visit_id, table_session_id, party_size, started_at, created_by_user_id)
+          VALUES (17001,17001,17001,17001,17001,2,now(),17001);
+        INSERT INTO table_browser_visits(key_digest,code_digest,table_token,table_session_id,seating_id,
+                                         movement_id,requested_epoch)
+          VALUES ('pending','pending-code','fixture',17001,17001,0,42);
+    """)
+    require(sql(cid, pristine) == "f", "pending browser visit accepted before opening")
+    pending = media_backup.database_inventory(cid, contract.inventory_sql, 162)
+    sql(cid, """
+        INSERT INTO table_browser_visits(key_digest,code_digest,table_token,table_session_id,seating_id,
+                                         movement_id,requested_epoch,actor_id,approved_by,approved_epoch,access_version)
+          VALUES ('approved','approved-code','fixture',17001,17001,0,42,17002,17001,43,1);
+    """)
+    approved = media_backup.database_inventory(cid, contract.inventory_sql, 162)
+    sql(cid, "UPDATE table_browser_visits SET owner_id=17001 WHERE actor_id=17002")
+    claimed = media_backup.database_inventory(cid, contract.inventory_sql, 162)
+    require(len({pending, approved, claimed}) == 3, "approval or owner missing from V162 inventory")
+    sql(cid, """
+        INSERT INTO browser_identities VALUES ('PHONE', repeat('a',64), repeat('b',43), 17001, 42);
+        UPDATE users SET telegram_subject=90001 WHERE telegram_user_id=4503599627370497;
+        INSERT INTO browser_sessions VALUES ('guest',17001,'synthetic-guest',false,1,2,3,2,'guest-proof',true);
+    """)
+    require(sql(cid, pristine) == "f" and sql(cid, physical) == "t" and sql(cid, visits) == "t",
+            "populated V162 misclassified")
+    full_hash = media_backup.database_inventory(cid, contract.inventory_sql, 162)
+    require(full_hash not in (closed_hash, claimed), "populated account inventory not reflected")
+    pin = capture(populated, cid, recipient, image, include_bytes=True, schema=162)
+    for change in ("DROP INDEX idx_browser_visit_expiry", "DROP INDEX idx_browser_visit_owner",
+                   "ALTER TABLE table_browser_visits DROP CONSTRAINT table_browser_visits_actor_id_key",
+                   "ALTER TABLE table_browser_visits DROP CONSTRAINT table_browser_visits_owner_id_fkey",
+                   "ALTER TABLE table_browser_visits DROP CONSTRAINT table_browser_visits_check1",
+                   "ALTER TABLE table_browser_visits ALTER COLUMN access_version DROP DEFAULT"):
+        negative = visits.replace("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",
+                                  f"BEGIN; {change};").replace("COMMIT;", "ROLLBACK;")
+        require(sql(cid, negative) == "f", "browser visit catalog drift accepted")
+    # A restored equivalent cast is valid. Changing the provider set must never be accepted.
+    sql(cid, """ALTER TABLE browser_identities DROP CONSTRAINT browser_identities_provider_check,
+        ADD CONSTRAINT browser_identities_provider_check CHECK (provider IN ('PHONE', 'EMAIL', 'YANDEX', 'OTHER'))""")
+    require(sql(cid, physical) == "f", "expanded provider set accepted")
+    sql(cid, """ALTER TABLE browser_identities DROP CONSTRAINT browser_identities_provider_check,
+        ADD CONSTRAINT browser_identities_provider_check CHECK (provider IN ('PHONE', 'EMAIL', 'YANDEX'))""")
+    require(sql(cid, physical) == "t", "restored provider constraint rejected")
+    sql(cid, "ALTER TABLE browser_identities DROP CONSTRAINT browser_identities_pkey")
+    require(sql(cid, physical) == "f", "missing provider uniqueness accepted")
+    # Keep the V160 domain-specific SQL assertions as well as both real release receipts.
+    return ((cold, cold_pin, {"schema": "160", "inventory_sha256": before}),
+            (closed, closed_pin, {"schema": "162", "inventory_sha256": closed_hash}),
+            (populated, pin, {"schema": "162", "inventory_sha256": full_hash}))
 
 
 def rehearse_staff_sessions(root, image):
@@ -789,9 +862,18 @@ def rehearse_staff_sessions(root, image):
     # The source container must be gone before the isolated restore admission.
     for point, pin, extra in ((cold, cold_pin, "--release-json"), (closed, closed_pin, "--release-json"),
                               (populated, populated_pin, assertions), *browser):
-        subprocess.run(["bash", PROFILE / "restore-test.sh", point, identity, image,
-                        extra, "--point-sha256", pin], **options)
-    print("PASS V155→V158 and V158→V160 cold, closed and populated encrypted restore with financial and access history")
+        command = ["bash", PROFILE / "restore-test.sh", point, identity, image]
+        if isinstance(extra, dict):
+            proof = subprocess.run([*command, "--point-sha256", pin, "--release-json", "--account-inventory"],
+                                   stdout=subprocess.PIPE,
+                                   **options)
+            receipt = json.loads(proof.stdout)
+            require(receipt["result"] == "PASS" and receipt["schema"] == extra["schema"] and receipt["pin"] == pin
+                    and receipt["inventory_sha256"] == extra["inventory_sha256"],
+                    "restored account or visit data differs from the captured point")
+        else:
+            subprocess.run([*command, extra, "--point-sha256", pin], **options)
+    print("PASS V155→V158→V160→V161→V162 cold, closed and populated encrypted restore with financial, account and visit history")
 
 
 if __name__ == "__main__":

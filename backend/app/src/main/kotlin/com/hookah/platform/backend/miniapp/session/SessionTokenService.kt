@@ -91,6 +91,7 @@ class SessionTokenService(private val config: SessionTokenConfig) {
         userId: Long,
         now: Instant = Instant.now(),
         generalOnly: Boolean = false,
+        telegramSubject: Long? = null,
     ): IssuedToken =
         sign(
             userId,
@@ -98,6 +99,22 @@ class SessionTokenService(private val config: SessionTokenConfig) {
             now.plusSeconds(config.ttlSeconds),
             UUID.randomUUID().toString(),
             if (generalOnly) "general" else null,
+            telegramSubject = telegramSubject?.takeUnless { it == userId },
+        )
+
+    internal fun visitToken(
+        actor: Long,
+        session: Long,
+        version: Long,
+        now: Instant = Instant.now(),
+    ): IssuedToken =
+        sign(
+            actor,
+            now,
+            now.plusSeconds(minOf(config.ttlSeconds, 900)),
+            UUID.randomUUID().toString(),
+            "visit",
+            "$session.$version",
         )
 
     internal fun personalToken(
@@ -123,6 +140,7 @@ class SessionTokenService(private val config: SessionTokenConfig) {
         jwtId: String,
         scope: String?,
         sessionId: String? = null,
+        telegramSubject: Long? = null,
     ): IssuedToken {
         val token =
             JWT.create()
@@ -135,6 +153,7 @@ class SessionTokenService(private val config: SessionTokenConfig) {
                 .apply {
                     if (scope != null) withClaim("scope", scope)
                     if (sessionId != null) withClaim("sid", sessionId)
+                    if (telegramSubject != null) withClaim("tg", telegramSubject)
                 }
                 .sign(algorithm)
 

@@ -16,13 +16,15 @@ import urllib.request
 import zipfile
 
 import production_host as host
-from simple_staging import (WEB_KEYS, browser_image, check_web_auth, verify_web_environment, IMAGE_RE, PDF_FLAG, PDF_IPC, R2_CONNECTION_KEYS, REPO, SOURCE,
+from simple_staging import (WEB_KEYS, PROVIDER_KEYS, browser_image, check_web_auth, check_providers, verify_web_environment,
+                            IMAGE_RE, PDF_FLAG, PDF_IPC, R2_CONNECTION_KEYS, REPO, SOURCE,
                             NoCiRedirect, REQUIRED_JOBS, PdfWorkerAdmission, Refused, public_ci_json, add_pdf_worker, digest, history_for, manifest, require)
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = ROOT / "deploy/production"
 PRODUCTION_WEB_ORIGIN = "https://hookahtootah.club"
 PRODUCTION_PROJECT = "hookah_production"
+BROWSER_KEYS = WEB_KEYS | PROVIDER_KEYS
 GATE = host.GATE
 SECRET_KEYS = {
     "POSTGRES_ADMIN_PASSWORD", "DB_PASSWORD", "API_SESSION_JWT_SECRET", "BILLING_WEBHOOK_SECRET",
@@ -65,11 +67,12 @@ def runtime(path):
         if not line or line.startswith("#"):
             continue
         key, sep, value = line.partition("=")
-        require(sep and key in KEYS | MEDIA_KEYS | WEB_KEYS and key not in values, "unknown, malformed or duplicate runtime setting")
+        require(sep and key in KEYS | MEDIA_KEYS | BROWSER_KEYS and key not in values, "unknown, malformed or duplicate runtime setting")
         values[key] = value
     require(KEYS <= values.keys(), "incomplete runtime settings")
     check_media(values)
     check_web_auth(values, PRODUCTION_WEB_ORIGIN)
+    check_providers(values)
     require(re.fullmatch(r"postgres@sha256:[a-f0-9]{64}", values["POSTGRES_IMAGE"]), "official PG digest required")
     for key in SECRET_KEYS:
         require(re.fullmatch("[a-f0-9]{64}", values[key]) and len(set(values[key])) >= 8,
@@ -119,12 +122,13 @@ def render(values, release, *, bind_directory=None, venue_branding=False):
         overlay = json.dumps(doc).encode()
         args.extend(["-f", "-"])
     raw = subprocess.check_output(args + ["config", "--format", "json"], input=overlay, env=env)
-    if overlay is None and WEB_KEYS.isdisjoint(values):
+    if overlay is None and BROWSER_KEYS.isdisjoint(values):
         return raw
     doc = json.loads(raw)
-    if not WEB_KEYS.isdisjoint(values):
+    if not BROWSER_KEYS.isdisjoint(values):
         check_web_auth(values, PRODUCTION_WEB_ORIGIN)
-        doc["services"]["backend"]["environment"].update({k: values[k] for k in sorted(WEB_KEYS)})
+        check_providers(values)
+        doc["services"]["backend"]["environment"].update({k: values[k] for k in sorted(BROWSER_KEYS & values.keys())})
     if overlay is not None:
         limits = doc["services"]["pdf-worker"]["ulimits"]
         # Compose omits both zero fields in its JSON output. Persist an executable plan.
@@ -150,10 +154,16 @@ TAB_TRANSFER_SCHEMA = 157  # Interrupted migration only, never a serving plan.
 STAFF_SESSIONS_SCHEMA = 158
 USER_IDENTITY_SCHEMA = 159
 BROWSER_ACCESS_SCHEMA = 160
+UNIFIED_ACCOUNT_SCHEMA = 161  # Interrupted migration or isolated archive only.
+TABLE_BROWSER_VISITS_SCHEMA = 162
+UNIFIED_ACCOUNT_TRANSITION = (BROWSER_ACCESS_SCHEMA, TABLE_BROWSER_VISITS_SCHEMA)
+BROWSER_SCHEMAS = (BROWSER_ACCESS_SCHEMA, TABLE_BROWSER_VISITS_SCHEMA)
 BROWSER_ACCESS_TRANSITION = (STAFF_SESSIONS_SCHEMA, BROWSER_ACCESS_SCHEMA)
 STAFF_SESSIONS_TRANSITION = (OPERATIONAL_ORDERS_SCHEMA, STAFF_SESSIONS_SCHEMA)
 BRANDING_TRANSITION = (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA)
 RESTORE_MANIFESTS = {
+    TABLE_BROWSER_VISITS_SCHEMA: "f7bab30023fe203dbf2f12dc5da9381c408311b18503c02b9d17ddda64d9ab73",
+    UNIFIED_ACCOUNT_SCHEMA: "49391b44d58064ce1e1821849cd1c19e15a244a957471b25de6b8ea0fa1a562c",
     BROWSER_ACCESS_SCHEMA: "722d1be30b6fed33cb181c09eb910f866f4bd04601baa764f501ada175ca9b00",
     USER_IDENTITY_SCHEMA: "7c7eefe764063274e67fd373f2f6488c615f8342171df25343b5fedf9c8926e2",
     STAFF_SESSIONS_SCHEMA: "78b9188b054152bcbd1ac77767b86184a8262f74e8319b76ecd941d8e6b8ffee",
@@ -169,7 +179,7 @@ RESTORABLE_SCHEMAS = (142, 143, 147, *RESTORE_MANIFESTS)
 # an explicit transition profile before production can execute them.
 ORDINARY_SCHEMAS = (
     143, 147, MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA, BILLING_CORRECTIONS_SCHEMA,
-    OPERATIONAL_ORDERS_SCHEMA, SPLIT_BILLS_SCHEMA, STAFF_SESSIONS_SCHEMA, BROWSER_ACCESS_SCHEMA,
+    OPERATIONAL_ORDERS_SCHEMA, SPLIT_BILLS_SCHEMA, STAFF_SESSIONS_SCHEMA, *BROWSER_SCHEMAS,
 )
 
 
@@ -178,9 +188,13 @@ class StrictTransition:
     inventory_sql: str
     pristine_sql: str
     opening_clearance: bool = False
+    source_sql: str = ""
 
 
 STRICT_TRANSITIONS = {
+    UNIFIED_ACCOUNT_TRANSITION: StrictTransition(
+        "unified-account-inventory.sql", "unified-account-pristine.sql", opening_clearance=True,
+        source_sql="unified-account-source.sql"),
     BROWSER_ACCESS_TRANSITION: StrictTransition(
         "browser-access-inventory.sql", "browser-access-pristine.sql", opening_clearance=True),
     STAFF_SESSIONS_TRANSITION: StrictTransition(
@@ -209,6 +223,10 @@ RECOVERY_PRISTINE = {
     USER_IDENTITY_SCHEMA: (),
     # Recovery-point credentials may already have been used or revoked after capture.
     BROWSER_ACCESS_SCHEMA: ("browser_sessions", "browser_challenges", "browser_recovery_codes"),
+    # Preserve permanent identities. Reconcile their current ownership before releasing a replacement.
+    UNIFIED_ACCOUNT_SCHEMA: (),
+    # As with tab membership, an archive cannot grant access to a table on a replacement.
+    TABLE_BROWSER_VISITS_SCHEMA: ("table_browser_visits",),
 }
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",
@@ -392,8 +410,8 @@ def verify_images(values, release, measurements=None, allocations=(), *, schema=
             require(b"VENUE_BRANDING_ENABLED" in package.read("com/hookah/platform/backend/ApplicationKt.class")
                     and "com/hookah/platform/backend/miniapp/venue/media/VenueBrandingService.class" in package.namelist(),
                     "image lacks the venue branding runtime contract")
-        if schema == BROWSER_ACCESS_SCHEMA:
-            require(browser_image(package), "image lacks the reviewed browser settings or credentials contract")
+        if schema in BROWSER_SCHEMAS:
+            require(browser_image(package, schema), "image lacks the reviewed browser settings or credentials contract")
     require(manifest(jar) == source_manifest(
         historical=schema == 143, restore_schema=schema if schema > 147 else None), "packaged migration manifest differs")
 
@@ -407,7 +425,7 @@ def check_history(raw, allowed=(143,)):
     require(len(actual) in allowed and actual == expected[:len(actual)], "Flyway versions, scripts or checksums differ")
 
 
-def compare_update(previous, desired, *, enable_branding=False, enable_browser=False):
+def compare_update(previous, desired, *, enable_branding=False, enable_browser=False, enable_providers=False):
     old = json.loads(previous.read_bytes())
     new = json.loads(desired)
     previous_sha = old["services"]["backend"]["environment"]["APP_VERSION"]
@@ -420,6 +438,11 @@ def compare_update(previous, desired, *, enable_branding=False, enable_browser=F
         # Only the reviewed closed transition may add the two settings. Never rotate on update.
         for key in WEB_KEYS:
             del new["services"]["backend"]["environment"][key]
+    if enable_providers:
+        # V160 had no provider settings. Preserve its key and origin byte-for-byte.
+        env = new["services"]["backend"]["environment"]
+        for key in PROVIDER_KEYS:
+            env.pop(key, None)
     for doc in (old, new):
         doc.pop("x-hookah-transition", None)
         doc.pop("x-hookah-schema", None)
@@ -450,7 +473,8 @@ def confirm_transition(previous, desired, *, offline=False):
         require(offline and versions == BRANDING_TRANSITION and transition[BRANDING_APPROVAL] is True,
                 "branding approval is valid only for strict V149 to V150")
     compare_update(previous, desired, enable_branding=enable_branding,
-                   enable_browser=offline and versions == BROWSER_ACCESS_TRANSITION)
+                   enable_browser=offline and versions == BROWSER_ACCESS_TRANSITION,
+                   enable_providers=offline and versions == UNIFIED_ACCOUNT_TRANSITION)
     if offline and versions == (147, 149):
         require(release_identity(old) == CUMULATIVE_SOURCE and release_identity(new) == CUMULATIVE_TARGET,
                 "offline V147 to V149 requires the exact approved releases")
@@ -659,13 +683,17 @@ def plan_schema(document):
     branding_enabled(document)
     services = document.get("services", {})
     env = services.get("backend", {}).get("environment", {})
-    if version == BROWSER_ACCESS_SCHEMA:
+    if version in BROWSER_SCHEMAS:
         require(WEB_KEYS <= env.keys() and env.get("CORS_ALLOWED_HOSTS") == PRODUCTION_WEB_ORIGIN,
                 "browser release requires its reviewed origin, key and CORS")
         check_web_auth(env, PRODUCTION_WEB_ORIGIN)
     else:
         require(WEB_KEYS.isdisjoint(env), "browser settings require V160")
-    require(all(WEB_KEYS.isdisjoint(config.get("environment", {})) for name, config in services.items()
+    if version == TABLE_BROWSER_VISITS_SCHEMA:
+        check_providers(env)
+    else:
+        require(PROVIDER_KEYS.isdisjoint(env), "optional providers require V162")
+    require(all(BROWSER_KEYS.isdisjoint(config.get("environment", {})) for name, config in services.items()
                 if name != "backend"), "browser settings are backend-only")
     return version
 
@@ -697,6 +725,11 @@ def cluster_identity(plan):
 
 def schema_contracts(schema):
     # Each admitted prefix retains all earlier physical contracts, including on restore.
+    if schema == TABLE_BROWSER_VISITS_SCHEMA:
+        return schema_contracts(UNIFIED_ACCOUNT_SCHEMA) + ("table-browser-visits-schema.sql",)
+    if schema == UNIFIED_ACCOUNT_SCHEMA:
+        # Includes the replacement constraints for users, browser and staff sessions.
+        return schema_contracts(TAB_TRANSFER_SCHEMA) + ("unified-account-schema.sql",)
     return tuple(contract for version, contract in (
         (BILLING_CORRECTIONS_SCHEMA, BILLING_CORRECTIONS_CONTRACT),
         (OPERATIONAL_ORDERS_SCHEMA, OPERATIONAL_ORDERS_CONTRACT),
@@ -727,6 +760,13 @@ def database_identity(plan, transition_from=None, *, before_start=False):
     for contract in schema_contracts(actual):
         require(pg_query(identity["container"], "hookah_app", (PROFILE / contract).read_text()) == "t",
                 f"production schema differs from {contract}")
+    if transition_from is not None and pair == UNIFIED_ACCOUNT_TRANSITION:
+        contract = strict_transition(*pair)
+        if actual in (predecessor, UNIFIED_ACCOUNT_SCHEMA) or before_start:
+            check = contract.source_sql if actual == predecessor else contract.pristine_sql
+            prefix = "\\set unified_partial_161 1\n" if actual == UNIFIED_ACCOUNT_SCHEMA else ""
+            require(pg_query(identity["container"], "postgres", prefix + (PROFILE / check).read_text()) == "t",
+                    "unified account migration has unexpected objects or early writes")
     # A two-plan observation also runs after public activation. Only a first migration
     # start needs pristine V160. V159 has no serving writer under any circumstances.
     if transition_from is not None and pair == BROWSER_ACCESS_TRANSITION and (

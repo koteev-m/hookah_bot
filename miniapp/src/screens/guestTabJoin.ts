@@ -1,11 +1,11 @@
-import { scopedApiDeps } from '../shared/api/auth'
+import { scopedApiDeps } from '../shared/api/guestAccess'
 import { guestGetTabs, guestInspectTabInvite, guestJoinTab, guestJoinTransfer, guestTransferPreview } from '../shared/api/guestApi'
 import { joinWithPositions, transferItems, validPositions } from './guestBillTransfer'
 import type { GuestTabDto, TransferContext, TransferPreview } from '../shared/api/guestDtos'
 import { getCartSnapshot } from '../shared/state/cartStore'
 import { chooseGuestTab, getSelectedGuestTabId } from '../shared/state/guestTabSelection'
 import { getTableContext, verifyRejectedBillVisit } from '../shared/state/tableContext'
-import { getTelegramContext } from '../shared/telegram'
+import { guestActor } from '../shared/api/guestAccess'
 import { append, el } from '../shared/ui/dom'
 import { formatGuestTabLabel } from '../shared/utils/guestTabLabels'
 
@@ -87,7 +87,7 @@ export function createTabJoin(
   append(dialog, table, title, prior, hint, input, error, inspect, extra, submit, cancel)
   append(root, open, el('span', { className: 'guest-bill-caption', text: 'Если вам уже дали код' }), notice, dialog)
 
-  const actor = getTelegramContext().telegramUserId
+  const actor = guestActor()
   let visit: ReturnType<typeof getTableContext> | null = null
   let target: { tabId: number; context: TransferContext; offer: TransferPreview; member: boolean;
     plan: ReturnType<typeof checkoutAfterJoin>; requestId?: string } | null = null
@@ -98,7 +98,7 @@ export function createTabJoin(
   let request: AbortController | null = null
   function valid(scope = visit) {
     const now = getTableContext()
-    return !!actor && actor === getTelegramContext().telegramUserId && now.status === 'resolved' &&
+    return !!actor && actor === guestActor() && now.status === 'resolved' &&
       now.orderAllowed && !now.billVerificationPending && !!now.tableToken && !!now.tableSessionId &&
       now.visitGeneration !== undefined && (!scope || (scope.tableSessionId === now.tableSessionId &&
         scope.tableToken === now.tableToken && scope.visitGeneration === now.visitGeneration &&

@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
+import java.sql.Connection
 import java.sql.SQLException
 import javax.sql.DataSource
 
@@ -17,7 +18,19 @@ class IdempotencyRepository(private val dataSource: DataSource?) {
         chatId: Long?,
         messageId: Long?,
         sender: User? = null,
-    ): Boolean {
+    ): Boolean =
+        withUpdate(updateId, chatId, messageId) { connection ->
+            if (sender == null) return@withUpdate true
+            sender.identity = resolveSenderOnConnection(connection, sender)
+            sender.identity != null
+        } ?: false
+
+    internal suspend fun <T : Any> withUpdate(
+        updateId: Long,
+        chatId: Long?,
+        messageId: Long?,
+        process: (Connection) -> T,
+    ): T? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         return withContext(Dispatchers.IO) {
             try {
@@ -46,8 +59,7 @@ class IdempotencyRepository(private val dataSource: DataSource?) {
                                 statement.executeUpdate() > 0
                             }
                         // A transient profile write failure must leave the same update retryable.
-                        val accepted =
-                            acquired && (sender == null || resolveSenderOnConnection(connection, sender) != null)
+                        val accepted = if (acquired) process(connection) else null
                         connection.commit()
                         accepted
                     } catch (error: Exception) {

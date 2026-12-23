@@ -25,6 +25,7 @@ data class MiniAppUserDto(
     val username: String? = null,
     val firstName: String? = null,
     val lastName: String? = null,
+    val userId: Long = telegramUserId,
 )
 
 @Serializable

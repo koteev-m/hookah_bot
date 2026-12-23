@@ -19,7 +19,9 @@ sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 import production_host as host
 from production_profile import (BROWSER_ACCESS_SCHEMA, BILLING_CORRECTIONS_SCHEMA, MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA,
                                 OPERATIONAL_ORDERS_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS, SPLIT_BILLS_SCHEMA,
-                                STAFF_SESSIONS_SCHEMA, USER_IDENTITY_SCHEMA, VENUE_BRANDING_SCHEMA, Refused, check_media, require,
+                                STAFF_SESSIONS_SCHEMA, USER_IDENTITY_SCHEMA, UNIFIED_ACCOUNT_SCHEMA,
+                                TABLE_BROWSER_VISITS_SCHEMA, VENUE_BRANDING_SCHEMA,
+                                Refused, check_media, require,
                                 schema_contracts, verified_database)
 
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -46,6 +48,8 @@ MEDIA_INVENTORIES = {
     STAFF_SESSIONS_SCHEMA: MediaInventory(None, ()),
     USER_IDENTITY_SCHEMA: MediaInventory(None, ()),
     BROWSER_ACCESS_SCHEMA: MediaInventory(None, ()),
+    UNIFIED_ACCOUNT_SCHEMA: MediaInventory(None, ()),
+    TABLE_BROWSER_VISITS_SCHEMA: MediaInventory(None, ()),
 }
 
 
@@ -73,7 +77,7 @@ def recovery_tools(root):
     contracts = {contract.sql for contract in MEDIA_INVENTORIES.values() if contract.sql}
     contracts.update("deploy/production/" + name for schema in RESTORABLE_SCHEMAS for name in schema_contracts(schema))
     contracts.update("deploy/production/" + name for transition in STRICT_TRANSITIONS.values()
-                     for name in (transition.inventory_sql, transition.pristine_sql))
+                     for name in (transition.inventory_sql, transition.pristine_sql, transition.source_sql) if name)
     files.extend(sorted(contracts))
     files += ["scripts/" + n for n in ("production_profile.py", "production_host.py", "production_traffic.py",
                                       "simple_staging.py")]
@@ -85,6 +89,19 @@ def recovery_tools(root):
     for name in files:
         h.update(name.encode() + b"\0" + hashlib.sha256((root / name).read_bytes()).digest())
     return h.hexdigest()
+
+
+def database_inventory(cid, inventory_file, schema, **process_args):
+    """Use exactly the same raw psql stream on the fenced DB and the isolated restore."""
+    checksum = hashlib.sha256()
+    cmd = ["docker", "exec", "-i", cid, "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
+           "-v", f"cutover_from={schema}", "-U", "postgres", "-d", "hookah_prod"]
+    with (HERE / inventory_file).open("rb") as sql:
+        with subprocess.Popen(cmd, stdin=sql, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **process_args) as reader:
+            for chunk in iter(lambda: reader.stdout.read(65536), b""):
+                checksum.update(chunk)
+            require(reader.wait() == 0 and checksum.digest() != hashlib.sha256().digest(), "database inventory failed")
+    return checksum.hexdigest()
 
 
 def inventory(raw, schema=MENU_ITEM_PHOTO_SCHEMA):

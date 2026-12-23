@@ -3,6 +3,7 @@
   color: var(--app-muted);
   font-size: .9rem;
 }
+.work-account summary, .venue-owner-shell .venue-access-help { overflow-wrap: anywhere; }
 .work-account summary { cursor: pointer; padding-block: .65rem; color: var(--app-accent); font-weight: 600; }
 .work-account p { margin: 0 0 .75rem; }
 .order-workspace > * { min-width: 0; }

@@ -864,7 +864,8 @@ Future recovery plan, after publication and separate execution authorization:
 
 HT70 refuses ordinary deployments crossing V144–V147 (guest participation),
 V151 (billing), V153 (open reservations), V154–V155 (operational visits and
-orders), V156 (split bills) or V159–V160 (browser access). Ordinary compatibility attestations do not
+orders), V156 (split bills), V159–V160 (browser access) or V161–V162 (accounts and browser visits).
+Ordinary compatibility attestations do not
 override these checks. Compatible additions outside that set keep the
 exact-manifest attestation requirement. Ordinary rollback requires identical manifests.
 
@@ -1097,3 +1098,59 @@ HTTPS, polling, PDF worker и прежний runtime. Следующие V151 �
 и физическими проверками. Запрещены параллельный писатель и возврат V158.
 После ACCEPTANCE требуется отдельный `participation-open`. Проверьте оба
 интерфейса через HTTPS, права, привязку к правильному origin и штатный выход.
+
+### Строгий staging-переход V160 → V162
+
+Пара `160:162` выпускает единый аккаунт и браузерный визит за одну закрытую
+операцию. Целевой образ применяет V161 и V162 подряд. Запрещены обычный
+`deploy`, отдельный выпуск V161 и запуск прежнего образа после V161.
+Старое приложение не понимает разделение идентификаторов и признак `guest_only`.
+Начинайте только с подтверждённой V160, прежней привязки PostgreSQL, точной
+истории Flyway и завершённой предыдущей операции.
+
+1. Сверьте принятую ревизию контроллера и файлы `UNIFIED_SQL` с правами
+   `0600` рядом с ним. В комплект из `deploy/production/` входят
+   `billing-corrections`, `operational-orders`, `split-bills`, `tab-transfer`,
+   `user-identity`, `browser-access`, `table-browser-visits` с суффиксом `-schema.sql` и
+   `unified-account-{source,inventory,schema,pristine}.sql`.
+   Сохраните действующие `WEB_AUTH_ORIGIN` и `WEB_AUTH_SECRET` HT70.
+   Проверьте восстановление отдельной зашифрованной копии ключа до закрытия.
+   Вход через новых поставщиков по умолчанию выключен. Не добавляйте
+   значения-заглушки в `runtime`.
+2. По команде из раздела V150 → V151 запустите `participation-cutover`
+   с `--strict-transition 160:162`, точным кандидатом и номером успешной
+   попытки main CI, согласованным пользователем и свободным портом loopback.
+   Сохраните ID операции. В PREPARE при остановленных процессах записи
+   проверьте исходную опись, SHA-256 холодного дампа и привязку БД.
+   Существующие учётные записи, ключи и сессии на V160 допустимы.
+   Столбца `guest_only` и таблиц `browser_identities` и `table_browser_visits`
+   на V160 быть не должно.
+3. По [профилю HT70](#отдельный-зашифрованный-backup-ht70) вынесите копию
+   с хоста, восстановите именно этот дамп в изоляции и сравните данные
+   с источником. Для сравнения выполните `unified-account-inventory.sql`
+   через `psql -XqAtw -v ON_ERROR_STOP=1 -v cutover_from=160`, сравните
+   SHA-256 полного успешного вывода без публикации строк. Отдельно проверьте
+   физическую схему и историю. Только после успеха продолжайте
+   `participation-cutover --directory /opt/hookah-bot --operation "$OPERATION" --restored-backup-sha256 "$RESTORED_DUMP_SHA256"`.
+   Здесь передаётся SHA-256 восстановленного дампа. Хеш описи служит для
+   сравнения данных.
+4. При прерывании установите фазу, фактическую БД и состояние процесса.
+   Используйте прежний ID. В START допустим только тот же закрытый контейнер
+   целевой версии с прежней привязкой, неизменной проекцией V160 и точной
+   историей V160, V161 либо V162. На промежуточной V161 контроллер проверяет
+   схему единого аккаунта, отсутствие браузерных визитов и преждевременных
+   записей через `unified-account-pristine.sql` с `-v unified_partial_161=1`.
+   Не запускайте вторую операцию или ручные миграции. При расхождении
+   сохраните закрытый режим и журнал. В закрытой ACCEPTANCE проверьте
+   точную V162, прежние строки в проекции V160, ограничения, пустые
+   `browser_identities`, `table_browser_visits` и отсутствие гостевых входов.
+   В этой фазе допустимо только чтение.
+5. Остановитесь до отдельного разрешения на `participation-open` с тем же ID.
+   После открытия проверьте через HTTPS `/miniapp/`, `/miniapp/web.html`
+   и `/miniapp/table.html` на согласованном тестовом столе, а также polling,
+   PDF worker, привязку БД и финальный статус. Для восстановления заполненной
+   V162 используйте полную опись с `cutover_from=162`, включая ожидающие
+   и подтверждённые визиты и привязки владельцев, и физические проверки схем
+   без требования пустоты. При замене обслуживающей БД действуют
+   [условия восстановления доступа](PRODUCTION_PILOT.md#строгий-переход-v160--v162).
+   Ключи, данные и копии сред остаются раздельными.

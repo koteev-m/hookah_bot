@@ -1,7 +1,7 @@
 import { scopedApiDeps } from '../shared/api/auth'
 import { requestApi } from '../shared/api/request'
 import { guestBookingScope, matchesGuestBookingScope, onGuestBookingResume } from '../shared/guestBookingScope'
-import { parseTelegramUserIdFromInitData } from '../shared/telegram'
+import { getTelegramContext, parseTelegramUserIdFromInitData } from '../shared/telegram'
 import { el } from '../shared/ui/dom'
 
 export function guestAccountScope(root: HTMLElement, backendUrl: string, isDebug: boolean, discard?: () => void) {
@@ -9,7 +9,7 @@ export function guestAccountScope(root: HTMLElement, backendUrl: string, isDebug
   // A WebView may expose a new launch alongside the previous unsafe user id.
   // This is only a consistency check. Authorization still requires the server session.
   const consistent = owner.telegramUserId !== null &&
-    (owner.initData === null || parseTelegramUserIdFromInitData(owner.initData) === owner.telegramUserId)
+    (owner.initData === null || parseTelegramUserIdFromInitData(owner.initData) === getTelegramContext().telegramSubject)
   const controller = new AbortController()
   const current = () => {
     if (controller.signal.aborted) return false

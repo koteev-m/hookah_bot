@@ -10,7 +10,7 @@ import org.flywaydb.core.api.MigrationInfoService;
 
 /** Test-only launcher using the image's actual Flyway and PostgreSQL driver. */
 public final class V126RuntimeFixture {
-    private static final int CURRENT_SCHEMA = 160;
+    private static final int CURRENT_SCHEMA = 162;
 
     public static void main(String[] args) throws Exception {
         String url = System.getenv("DB_JDBC_URL");

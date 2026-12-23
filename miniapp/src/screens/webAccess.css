@@ -41,6 +41,13 @@
 .access-wide .access-group { grid-column: 1; }
 .access-wide .personal-detail { grid-area: 1/2/3/3; min-width: 0; }
 .access-wide .personal-detail:empty { display: none; }
+.web-access .access-actor { color: var(--app-text); font-size: 1.12rem; line-height: 1.35; overflow-wrap: anywhere; }
+.web-access .access-phone summary { color: var(--app-accent); font-size: .93rem; }
+.web-access .access-success { border-inline-start: .2rem solid var(--app-accent); padding: .65rem .8rem; background: var(--app-soft); }
+.access-panel > .access-group + .access-group { border-top: 1px solid var(--app-border); padding-top: 1rem; }
+.access-wide .access-panel > .access-group + .access-group { padding-top: clamp(1rem, 3vw, 1.45rem); }
+.web-access :is(button,summary,select) { overflow-wrap: anywhere; min-height: 44px; white-space: normal; }
+.web-access :is(button,summary,a,input,select):focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
 .access-role { color: var(--app-accent); font-size: .95rem; }
 .access-period { margin-block: 1rem; }
 .access-period button { flex: 1; padding-inline: .35rem; }

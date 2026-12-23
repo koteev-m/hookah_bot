@@ -123,7 +123,7 @@ class StaffWorkSessionMigrationTest {
             assertEquals("Internal", name.single())
         }
         val identityHistory = identity.info().applied().map { Triple(it.version, it.script, it.checksum) }
-        val browser = Flyway.configure().dataSource(source).locations(location).load()
+        val browser = Flyway.configure().dataSource(source).locations(location).target((expected + 1).toString()).load()
         assertEquals(listOf("V${expected + 1}__browser_access.sql"), browser.info().pending().map { it.script })
         assertEquals(1, browser.migrate().migrationsExecuted)
         browser.validate()
@@ -136,10 +136,78 @@ class StaffWorkSessionMigrationTest {
         source.connection.use { connection ->
             assertEquals(before, snapshot(connection))
             verifyBrowserUpgrade(connection)
+            connection.write("INSERT INTO browser_accounts(user_id,user_handle) VALUES (7,'original')")
+            connection.write(
+                "INSERT INTO browser_sessions(device_id,user_id,token_hash,trusted,created_epoch,last_seen_epoch," +
+                    "expires_epoch,verified_until,verification_id) VALUES ('existing',7,'token',true,1,1,5,3,'v')",
+            )
+            connection.write(
+                "INSERT INTO browser_passkeys(credential_id,user_id,public_key_cose,signature_count," +
+                    "backup_eligible,created_epoch) VALUES ('credential',7,'public',5,true,1)",
+            )
+        }
+        val accessHistory = browser.info().applied().map { Triple(it.version, it.script, it.checksum) }
+        val unified = Flyway.configure().dataSource(source).locations(location).target((expected + 2).toString()).load()
+        assertEquals(listOf("V${expected + 2}__unified_account.sql"), unified.info().pending().map { it.script })
+        assertEquals(1, unified.migrate().migrationsExecuted)
+        unified.validate()
+        assertEquals(
+            accessHistory,
+            unified.info().applied().dropLast(1).map { Triple(it.version, it.script, it.checksum) },
+        )
+        assertEquals(0, unified.migrate().migrationsExecuted)
+        source.connection.use { c ->
+            assertEquals(before, snapshot(c))
+            verifyBrowserUpgrade(c, populated = true)
+            assertEquals(
+                listOf("original"),
+                c.rows(
+                    "SELECT a.user_handle FROM browser_accounts a JOIN browser_sessions s ON s.user_id=a.user_id " +
+                        "JOIN browser_passkeys p ON p.user_id=a.user_id WHERE s.device_id='existing' " +
+                        "AND NOT s.guest_only AND s.trusted AND s.token_hash='token' " +
+                        "AND p.credential_id='credential' AND p.signature_count=5",
+                ) { it.getString(1) },
+            )
+            assertEquals(0, c.rows("SELECT COUNT(*) FROM browser_identities") { it.getInt(1) }.single())
+            val web = 4503599627370511L
+            c.write("INSERT INTO users(telegram_user_id,telegram_subject) VALUES (?,12)", web)
+            assertEquals(UserId(web), runBlocking { users.resolveTelegram(TelegramUserId(12)) }?.userId)
+            assertFailsWith<SQLException> { c.write("UPDATE users SET telegram_subject=13 WHERE telegram_user_id=9") }
+            assertFailsWith<SQLException> {
+                c.write(
+                    "UPDATE users SET telegram_subject=7 WHERE telegram_user_id=?",
+                    web,
+                )
+            }
+        }
+        val historyBeforeVisits = unified.info().applied().map { Triple(it.version, it.script, it.checksum) }
+        val visits = Flyway.configure().dataSource(source).locations(location).load()
+        assertEquals(listOf("V${expected + 3}__table_browser_visits.sql"), visits.info().pending().map { it.script })
+        assertEquals(1, visits.migrate().migrationsExecuted)
+        visits.validate()
+        assertEquals(
+            historyBeforeVisits,
+            visits.info().applied().dropLast(1).map { Triple(it.version, it.script, it.checksum) },
+        )
+        assertEquals(0, visits.migrate().migrationsExecuted)
+        source.connection.use { c ->
+            assertEquals(before, snapshot(c))
+            assertEquals(0, c.rows("SELECT COUNT(*) FROM table_browser_visits") { it.getInt(1) }.single())
+            assertEquals(
+                listOf(4503599627370511L),
+                c.rows("SELECT telegram_user_id FROM users WHERE telegram_subject=12") { it.getLong(1) },
+            )
+            assertEquals(
+                listOf("token"),
+                c.rows("SELECT token_hash FROM browser_sessions WHERE NOT guest_only") { it.getString(1) },
+            )
         }
     }
 
-    private fun verifyBrowserUpgrade(connection: Connection) {
+    private fun verifyBrowserUpgrade(
+        connection: Connection,
+        populated: Boolean = false,
+    ) {
         assertEquals(
             listOf(7L to 7L, 8L to 8L, 9L to null, 10L to null, 11L to 11L),
             connection.rows("SELECT telegram_user_id,telegram_subject FROM users ORDER BY telegram_user_id") {
@@ -163,7 +231,9 @@ class StaffWorkSessionMigrationTest {
                 "browser_challenges",
             )
         for (table in tables) {
-            assertEquals(0, connection.rows("SELECT COUNT(*) FROM $table") { it.getInt(1) }.single(), table)
+            val seeded = table in setOf("browser_accounts", "browser_sessions", "browser_passkeys")
+            val count = if (populated && seeded) 1 else 0
+            assertEquals(count, connection.rows("SELECT COUNT(*) FROM $table") { it.getInt(1) }.single(), table)
         }
         assertFailsWith<SQLException> {
             connection.write("UPDATE staff_work_sessions SET browser_device_id='unknown' WHERE session_id='s'")

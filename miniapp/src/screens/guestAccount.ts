@@ -1,3 +1,5 @@
+import { captureTelegramAccount, getTelegramContext } from '../shared/telegram'
+import { accountControls, requestBrowserSetup } from './workAccess'
 import { renderGuestVenueApplication } from './guestVenueApplication'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
@@ -119,6 +121,28 @@ function renderAccountHome(
     button.appendChild(arrow)
     button.addEventListener('click', action)
     section.appendChild(button)
+  }
+  const ctx = getTelegramContext()
+  const subject = ctx.telegramSubject ?? ctx.telegramUserId
+  if (ctx.initData && subject) {
+    const current = captureTelegramAccount()
+    const setup = el('button', { className: 'button-secondary guest-account-row', text: accountControls.setup })
+    setup.type = 'button'
+    const hint = el('p', { className: 'status' })
+    hint.setAttribute('role', 'status')
+    hint.hidden = true
+    setup.onclick = () => {
+      hint.hidden = false
+      if (!current()) {
+        hint.textContent = 'Аккаунт изменился. Заново откройте профиль из Telegram.'
+        return
+      }
+      hint.textContent = requestBrowserSetup(subject)
+        ? 'Сохраните изменения и завершите оформление заказа перед закрытием. В течение 10 минут заново откройте Mini App из бота. Выберите «Создать ключ в браузере» или «Способы входа и устройства».'
+        : 'Разрешите хранение настроек в приложении и повторите попытку.'
+      hint.scrollIntoView({ block: 'nearest' })
+    }
+    section.append(setup, hint)
   }
   root.replaceChildren(section)
   return () => undefined

@@ -16,7 +16,8 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
-from production_profile import GATE, RESTORABLE_SCHEMAS, Refused, check_history, require, schema_contracts
+from production_profile import (GATE, RESTORABLE_SCHEMAS, UNIFIED_ACCOUNT_TRANSITION, Refused, check_history,
+                                require, schema_contracts, strict_transition)
 import media_backup
 
 LABEL = "club.hookahtootah.production.restore-attempt"
@@ -131,7 +132,7 @@ def check_pair(point, metadata):
     require(point_schema(point) <= point_schema(metadata), "later recovery point has an older schema")
 
 
-def restore(point, identity, image, assertions, attempt, metadata=None, keep=False):
+def restore(point, identity, image, assertions, attempt, metadata=None, keep=False, *, account_inventory=False):
     name = "ht-restore-" + attempt
     volume = name + "-data"
     label = LABEL + "=" + attempt
@@ -205,6 +206,11 @@ def restore(point, identity, image, assertions, attempt, metadata=None, keep=Fal
                         b"NOT (SELECT rolcanlogin FROM pg_roles WHERE rolname='hookah_app'), "
                         b"NOT has_schema_privilege('hookah_app','hookah_recovery','USAGE') FROM hookah_recovery.objects")
         require(result == f"{counts['selected']}|t|t|t", "recovered database isolation or object count mismatch")
+    if account_inventory:
+        require(schema in UNIFIED_ACCOUNT_TRANSITION and not (assertions or keep or metadata),
+                "full account inventory requires the reviewed single-point schema")
+        contract = strict_transition(*UNIFIED_ACCOUNT_TRANSITION)
+        counts["inventory_sha256"] = media_backup.database_inventory(cid, contract.inventory_sql, schema)
     return counts
 
 
@@ -237,7 +243,10 @@ def main():
     parser.add_argument("--metadata-sha256")
     parser.add_argument("--keep-quarantine", action="store_true")
     parser.add_argument("--release-json", action="store_true", help="emit a full single-point rehearsal result after cleanup")
+    parser.add_argument("--account-inventory", action="store_true",
+                        help="return a full database digest for the closed unified account transition")
     args = parser.parse_args()
+    require(not args.account_inventory or args.release_json, "account inventory requires a release receipt")
     if args.release_json:
         require(args.point_sha256 and not (args.assertions or args.metadata_point or args.keep_quarantine)
                 and (args.point / "media.tar.age").is_file(), "complete isolated single-point rehearsal required")
@@ -276,7 +285,9 @@ def main():
             os.link(f.name, journal)
             synced(state)
         try:
-            counts = restore(point, identity, image, args.assertions, attempt, args.metadata_point, args.keep_quarantine)
+            options = {"account_inventory": True} if args.account_inventory else {}
+            counts = restore(point, identity, image, args.assertions, attempt, args.metadata_point, args.keep_quarantine,
+                             **options)
             if args.keep_quarantine:
                 receipt = state / (attempt + "-quarantine.json")
                 journal.rename(receipt)
@@ -289,7 +300,8 @@ def main():
     if args.release_json:
         print(json.dumps({"point": point.name, "pin": args.point_sha256, "source": coordinate(point)[0],
                           "postgres": image, "schema": (point / "schema-version").read_text().strip(),
-                          "tools": media_backup.recovery_tools(HERE.parents[1]), "result": "PASS"}))
+                          "tools": media_backup.recovery_tools(HERE.parents[1]), "result": "PASS",
+                          **({"inventory_sha256": counts["inventory_sha256"]} if args.account_inventory else {})}))
     else:
         print("Isolated restore, integrity and cleanup passed")
 

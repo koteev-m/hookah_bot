@@ -122,9 +122,10 @@ class VisitFeedbackRepositoryTest {
     fun `allowlist filters before limit without mutating older denied request`() =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("visit-feedback-allowlist-limit")
-            val fixture = seedBase(jdbcUrl)
+            val linkedActor = (1L shl 52) + 13
+            val fixture = seedBase(jdbcUrl, linkedActor)
             val deniedVisitId = seedClosedOrderVisit(jdbcUrl, fixture, GUEST_USER)
-            val allowedVisitId = seedClosedOrderVisit(jdbcUrl, fixture, OTHER_GUEST)
+            val allowedVisitId = seedClosedOrderVisit(jdbcUrl, fixture, linkedActor)
             val repository = VisitFeedbackRepository(dataSource(jdbcUrl))
             val scheduleNow = Instant.parse("2030-05-10T12:00:00Z")
             val deniedRequest = repository.scheduleFeedbackRequestForVisit(deniedVisitId, scheduleNow)
@@ -151,6 +152,7 @@ class VisitFeedbackRepositoryTest {
                 )
 
             assertEquals(listOf(allowedVisitId), due.map { it.visitId })
+            assertEquals(OTHER_GUEST, due.single().userId)
             assertEquals(deniedBefore, feedbackRequestSnapshot(jdbcUrl, deniedRequest.id))
             assertEquals(true, repository.markRequestSent(allowedRequest.id))
             assertEquals(1, feedbackRequestSnapshot(jdbcUrl, allowedRequest.id).attempts)
@@ -463,18 +465,22 @@ class VisitFeedbackRepositoryTest {
             password = ""
         }
 
-    private fun seedBase(jdbcUrl: String): Fixture =
+    private fun seedBase(
+        jdbcUrl: String,
+        otherActor: Long = OTHER_GUEST,
+    ): Fixture =
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             listOf(GUEST_USER, OTHER_GUEST).forEach { userId ->
                 connection.prepareStatement(
                     """
-                    INSERT INTO users (telegram_user_id, username, first_name)
-                    VALUES (?, ?, ?)
+                    INSERT INTO users (telegram_user_id, username, first_name, telegram_subject)
+                    VALUES (?, ?, ?, ?)
                     """.trimIndent(),
                 ).use { statement ->
-                    statement.setLong(1, userId)
+                    statement.setLong(1, if (userId == OTHER_GUEST) otherActor else userId)
                     statement.setString(2, "user$userId")
                     statement.setString(3, "User $userId")
+                    statement.setLong(4, userId)
                     statement.executeUpdate()
                 }
             }

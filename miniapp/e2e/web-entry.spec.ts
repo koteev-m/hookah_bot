@@ -10,9 +10,16 @@ for (const [width, height] of [[320, 640], [390, 844], [820, 1024], [1366, 820]]
       if (req.method() !== 'POST' || req.headers()['x-ht-web'] !== '1' || req.headers()['x-ht-device']) unexpected.push('session request')
       await route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
     })
+    await page.route('**/api/auth/web/identity/options', async route => {
+      const req = route.request()
+      const headers = req.headers()
+      if (req.method() !== 'POST' || headers['x-ht-web'] !== '1' || headers['x-ht-device'] ||
+          headers.authorization || Object.keys(req.postDataJSON()).length) unexpected.push('provider options request')
+      await route.fulfill({ json: { methods: [] } })
+    })
     page.on('request', request => {
       const url = new URL(request.url())
-      if (url.hostname !== '127.0.0.1' || (url.pathname.startsWith('/api/') && url.pathname !== '/api/auth/web/session')) unexpected.push(url.pathname)
+      if (url.hostname !== '127.0.0.1' || (url.pathname.startsWith('/api/') && !['/api/auth/web/session', '/api/auth/web/identity/options'].includes(url.pathname))) unexpected.push(url.pathname)
     })
     await page.addInitScript(() => {
       Object.defineProperty(window, 'Telegram', { get() { throw new Error('Telegram accessed') } })
@@ -29,7 +36,7 @@ for (const [width, height] of [[320, 640], [390, 844], [820, 1024], [1366, 820]]
     await page.getByRole('link', { name: /Персоналу/ }).click()
     await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
     await page.reload()
-    await expect(page.getByRole('heading', { name: 'Кабинет заведения' })).toBeFocused()
+    await expect(page.getByRole('heading', { name: 'Вход на сайт' })).toBeFocused()
     await page.goBack()
     await page.getByRole('link', { name: /Гостю/ }).click()
     await expect(page.getByRole('heading', { name: 'Меню вашего стола' })).toBeVisible()

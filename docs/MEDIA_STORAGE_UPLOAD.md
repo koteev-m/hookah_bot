@@ -29,6 +29,12 @@ cleanup waits seven days, retries unacknowledged deletes, and rechecks tombstone
 uploads are never published. A photo detached by a cascading item/venue deletion is discovered by
 the same maintenance writer and scheduled for physical cleanup.
 
+The browser table menu uses `GET /api/public/table/menu/items/{itemId}/photo/{photoId}` and
+its `/thumbnail` variant, with the active table header. The venue comes from the verified table.
+The server checks the current guest-visible item and photo, then rechecks the table and publication
+after reading. Responses are private and not stored. No management images, storage addresses, staff
+photos or other venue materials are included. Hidden or revoked items have no usable preview.
+
 Guest Mini App and favorite items request `GET /api/guest/venue/{id}/menu/items/{itemId}/photo/{photoId}/thumbnail`
 only for visible rows. The original authenticated route without the suffix still returns the full
 normalized image. Details reuse the visible preview while the full image decodes. Bot delivery and

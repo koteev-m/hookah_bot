@@ -47,8 +47,8 @@ class TelegramAuthRouteTest {
     @Test
     fun `maintenance auth issues allowed session and denies valid unlisted identity before user write`() =
         testApplication {
-            val allowedUserId = 711111111111111111L
-            val deniedUserId = 722222222222222222L
+            val allowedUserId = 71111111111111L
+            val deniedUserId = 72222222222222L
             val jdbcUrl =
                 "jdbc:h2:mem:miniapp-auth-maintenance;MODE=PostgreSQL;" +
                     "DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1"
@@ -155,7 +155,7 @@ class TelegramAuthRouteTest {
     @Test
     fun `product mode authenticates a new identity as guest without granting venue or platform access`() =
         testApplication {
-            val newUserId = 712345678901234560L
+            val newUserId = 71234567894560L
             val jdbcUrl =
                 "jdbc:h2:mem:miniapp-auth-product;MODE=PostgreSQL;" +
                     "DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1"
@@ -241,8 +241,8 @@ class TelegramAuthRouteTest {
     @Test
     fun `valid initData for disallowed user returns generic forbidden before user write`() =
         testApplication {
-            val deniedUserId = 712345678901234567L
-            val allowedUserId = 712345678901234568L
+            val deniedUserId = 71234567894567L
+            val allowedUserId = 71234567894568L
             val deniedBotToken = "777777:SENSITIVE_AUTH_TOKEN"
             val payloadSentinel = "AUTH_INITDATA_PAYLOAD_SENTINEL"
             val jdbcUrl =

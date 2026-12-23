@@ -52,7 +52,7 @@ internal class BrowserSetup(
         device: BrowserDevice?,
     ): PersonalSession {
         val row = c.personal(device, now, lock = true)
-        permitted(row.user)
+        c.allowAccount(row.user, policy)
         row.requireRecent(now)
         return row
     }
@@ -79,6 +79,16 @@ internal class BrowserSetup(
                     val row = recent(c, device)
                     Target(row.user, row.handle, row.verification)
                 }
+            "GUEST" ->
+                if (device == null) {
+                    Target(newBrowserUserId(), opaque(), "")
+                } else {
+                    store.transaction { c ->
+                        val row = c.personal(device, now, lock = true, allowGuest = true)
+                        if (!c.canEnrollGuest(row, now)) reject()
+                        Target(row.user, row.handle, row.verification)
+                    }
+                }
             "INVITE" -> {
                 val code = inviteCode(request)
                 when (invites.previewInvite(code)) {
@@ -102,7 +112,7 @@ internal class BrowserSetup(
     ): JsonObject {
         val target = target(request, device)
         val user = target.user
-        permitted(user)
+        if (request.via != "SESSION") permitted(user)
         return when (request.method) {
             "PASSWORD" -> {
                 val name = loginName(request.login)
@@ -182,8 +192,27 @@ internal class BrowserSetup(
         val state = store.consume(request.challenge)
         val user = state.user
         if (state.via == "LOGIN") reject()
-        permitted(user)
+        if (state.via != "SESSION") permitted(user)
         return when (state.via) {
+            "GUEST" ->
+                store.transaction { c ->
+                    if (state.binding.isNotEmpty()) {
+                        val row = c.personal(device, now, lock = true, allowGuest = true)
+                        if (user != row.user || row.verification != state.binding) reject()
+                        if (!c.canEnrollGuest(row, now)) reject()
+                        saveMethod(c, state, request)
+                        c.write("DELETE FROM browser_sessions WHERE user_id=? AND device_id<>?", user, row.id)
+                        c.write("UPDATE browser_sessions SET guest_only=FALSE WHERE device_id=?", row.id)
+                        val (session, token) = store.confirm(c, device, user)
+                        return@transaction Enrollment(session, token, store.recoveryCodes(c, user))
+                    }
+                    if (old != null && c.liveBrowser(old, now)) conflict()
+                    c.addBrowserAccount(user, state.handle)
+                    saveMethod(c, state, request)
+                    val codes = store.recoveryCodes(c, user)
+                    val (session, token) = store.createSession(c, user, request.trusted, old)
+                    Enrollment(session, token, codes)
+                }
             "INVITE" -> {
                 val code = inviteCode(request)
                 if (config.digest("invite", code) != state.binding) reject()
@@ -216,6 +245,7 @@ internal class BrowserSetup(
                     if (proof.user != user || proof.binding != state.binding) reject()
                     c.write("DELETE FROM browser_sessions WHERE user_id=?", user)
                     c.write("DELETE FROM browser_passkeys WHERE user_id=?", user)
+                    c.write("DELETE FROM browser_identities WHERE user_id=?", user)
                     c.write(
                         "UPDATE browser_accounts SET login_name=NULL,password_hash=NULL," +
                             "totp_cipher=NULL,last_step=NULL " +

@@ -27,7 +27,10 @@ import com.hookah.platform.backend.billing.BillingOverview
 import com.hookah.platform.backend.billing.BillingOverviewService
 import com.hookah.platform.backend.billing.InvoiceStatus
 import com.hookah.platform.backend.booking.formatBookingDisplayLabel
+import com.hookah.platform.backend.identity.BROWSER_USER_ID_BASE
 import com.hookah.platform.backend.identity.TelegramUserId
+import com.hookah.platform.backend.identity.UserId
+import com.hookah.platform.backend.identity.isBrowserUserId
 import com.hookah.platform.backend.location.VenueGeography
 import com.hookah.platform.backend.location.VenueLocationDisplay
 import com.hookah.platform.backend.location.buildYandexVenueRouteUrl
@@ -71,6 +74,7 @@ import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
 import com.hookah.platform.backend.miniapp.guest.db.attendanceScheduleVersionEpochSeconds
 import com.hookah.platform.backend.miniapp.guest.mutateParticipation
 import com.hookah.platform.backend.miniapp.guest.requireConfirmedPlatformGuestMutation
+import com.hookah.platform.backend.miniapp.guest.tableQrUrl
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseProtection
 import com.hookah.platform.backend.miniapp.security.MiniAppRateLimitDecision
 import com.hookah.platform.backend.miniapp.shift.CreateShiftExtensionRequestCommand
@@ -260,6 +264,7 @@ import com.hookah.platform.backend.telegram.db.VenueStatsReport
 import com.hookah.platform.backend.telegram.db.VenueStatsRepository
 import com.hookah.platform.backend.telegram.db.placementDayEnd
 import com.hookah.platform.backend.telegram.db.placementPresetPeriod
+import com.hookah.platform.backend.venue.links.VenuePublicLinkConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -406,6 +411,7 @@ class TelegramBotRouter internal constructor(
     private val productAbuseLimiter: TelegramProductAbuseLimiter = TelegramProductAbuseLimiter(),
     private val miniAppAbuseProtection: MiniAppAbuseProtection = MiniAppAbuseProtection(),
     private val recipientLocks: TelegramRecipientLockRegistry = TelegramRecipientLockRegistry(),
+    private val telegramLink: ((java.sql.Connection, String, Long) -> String)? = null,
 ) {
     private val logger = LoggerFactory.getLogger(TelegramBotRouter::class.java)
 
@@ -468,6 +474,8 @@ class TelegramBotRouter internal constructor(
     private val botBookingScreenMessageIds = ConcurrentHashMap<BotBookingScreenKey, Long>()
     private val productCallbackVenueIds = ConcurrentHashMap<String, Long>()
     private val platformGuestQrPendingStore = PlatformGuestQrPendingConfirmationStore()
+    private val tableLinks =
+        VenuePublicLinkConfig.from(config.webAppPublicUrl, config.botUsername, appEnv = config.appEnv)
     private val tableQrReissueConfirmations = TableQrReissueConfirmations()
     private val venueBookingCancelReasonDrafts = ConcurrentHashMap<Long, VenueBookingCancelReasonDraft>()
     private val botVenuePreviewContexts = ConcurrentHashMap<Long, BotVenuePreviewContext>()
@@ -928,6 +936,7 @@ class TelegramBotRouter internal constructor(
                 }
             }
         }
+        val sender = (update.message?.fromUser ?: update.callbackQuery?.from)?.copy()
         try {
             if (trafficPolicy.productMode && !isProductInboundAuthorized(update)) {
                 logger.info("Telegram inbound update denied source=router reason=PRODUCT_AUTHORITY_REQUIRED")
@@ -935,7 +944,9 @@ class TelegramBotRouter internal constructor(
             }
             val chatId = update.message?.chat?.id ?: update.callbackQuery?.message?.chat?.id
             val messageId = update.message?.messageId
-            val sender = update.message?.fromUser ?: update.callbackQuery?.from
+            // Claim a browser attempt before first-contact upsert. Even expired attempts
+            // must not accidentally create a second profile for this sender.
+            if (handleBrowserLink(update)) return
             if (!idempotencyRepository.tryAcquire(update.updateId, chatId, messageId, sender)) return
         } catch (error: DatabaseUnavailableException) {
             if (trafficPolicy.productMode && config.mode == TelegramBotConfig.Mode.LONG_POLLING) {
@@ -944,11 +955,45 @@ class TelegramBotRouter internal constructor(
             throw error
         }
 
+        // Domain handlers use the historical internal key. Keep the wire chat and
+        // verified subject separate for private-address checks and Telegram API calls.
+        val actor = sender?.asActor()
         when {
-            update.message != null -> handleMessage(update.message)
-            update.callbackQuery != null -> handleCallback(update.callbackQuery)
+            update.message != null -> handleMessage(update.message.copy(fromUser = actor))
+            update.callbackQuery != null && actor != null -> handleCallback(update.callbackQuery.copy(from = actor))
             else -> logger.debug("Ignored update without message or callback")
         }
+    }
+
+    private suspend fun handleBrowserLink(update: TelegramUpdate): Boolean {
+        val message = update.message ?: return false
+        val text = message.text?.trim() ?: return false
+        val command = parseCommand(text) ?: return false
+        val argument = command.argument ?: return false
+        if (command.name != "/start" || !argument.startsWith("bind_")) return false
+        val subject = message.fromUser?.id ?: return true
+        val chat = message.chat
+        if (update.callbackQuery != null || chat.type != "private" || chat.id != subject ||
+            subject !in 1 until BROWSER_USER_ID_BASE
+        ) {
+            return true
+        }
+        val token = argument.removePrefix("bind_")
+        val unavailable = "Не удалось подтвердить привязку. Вернитесь в браузер и запросите новую ссылку."
+        val reply =
+            idempotencyRepository.withUpdate(update.updateId, chat.id, message.messageId) { connection ->
+                if (subject == config.platformOwnerId || !token.matches(Regex("[A-Za-z0-9_-]{16,59}")) ||
+                    text.split(Regex("\\s+")).size != 2
+                ) {
+                    unavailable
+                } else {
+                    telegramLink?.invoke(connection, token, subject) ?: unavailable
+                }
+            } ?: return true
+        // Reply only to this verified private launch. Do not persist a confirmation
+        // code in the outbox or admit an unbound address for any other delivery.
+        apiClient.sendMessage(chat.id, reply)
+        return true
     }
 
     private suspend fun isProductInboundAuthorized(update: TelegramUpdate): Boolean {
@@ -2240,7 +2285,12 @@ class TelegramBotRouter internal constructor(
             data?.startsWith("owner_venue_hub_setup:") == true ->
                 showOwnerSelectedVenueSetupByCallback(chatId, callbackQuery.from.id, data)
             data?.let(AiTelegramHandler::isCallbackData) == true ->
-                aiTelegramHandler.handleCallback(chatId, callbackQuery.from.id, data)
+                aiTelegramHandler.handleCallback(
+                    chatId,
+                    callbackQuery.from.id,
+                    data,
+                    callbackQuery.from.telegramSubject,
+                )
             data?.let(::isVenueMarketingCallbackData) == true ->
                 handleVenueMarketingCallback(chatId, callbackQuery.from.id, data)
             data?.startsWith("venue_booking_hold_settings:") == true ->
@@ -2826,7 +2876,7 @@ class TelegramBotRouter internal constructor(
         val command = parts.firstOrNull()?.substringBefore("@") ?: ""
         val token = if (command == "/start") parts.getOrNull(1) else null
         if (com.hookah.platform.backend.venue.links.isVenuePayload(token)) {
-            if (chatId != from?.id) return
+            if (chatId != from?.telegramSubject) return
             val venueId = com.hookah.platform.backend.venue.links.parseVenuePayload(token)
             val venue = venueId?.let { venueRepository.findCatalogVenueByIdForGuest(it) }
             val base = buildHomeWebAppUrl(config.webAppPublicUrl, config.miniAppEntryEnabled)
@@ -2845,7 +2895,9 @@ class TelegramBotRouter internal constructor(
             return
         }
         if (token.isNullOrBlank()) {
-            if (buildHomeWebAppUrl(config.webAppPublicUrl, config.miniAppEntryEnabled) != null && chatId == from?.id) {
+            if (buildHomeWebAppUrl(config.webAppPublicUrl, config.miniAppEntryEnabled) != null &&
+                chatId == from?.telegramSubject
+            ) {
                 val context = chatContextRepository.get(chatId)
                 if (context == null) {
                     if (isPlatformOwner(from.id)) {
@@ -5672,7 +5724,7 @@ class TelegramBotRouter internal constructor(
             )
             return
         }
-        val targetChatId = if (sourceChatType == "private") chatId else user.id
+        val targetChatId = if (sourceChatType == "private") chatId else user.telegramSubject
         try {
             dialogStateRepository.set(
                 targetChatId,
@@ -5857,7 +5909,7 @@ class TelegramBotRouter internal constructor(
                 requiredPermission = VenuePermission.BOOKING_MANAGE,
             ) ?: return
         if (parsed.reasonToken == "other") {
-            val targetChatId = if (sourceChatType == "private") chatId else user.id
+            val targetChatId = if (sourceChatType == "private") chatId else user.telegramSubject
             dialogStateRepository.set(
                 targetChatId,
                 DialogState(
@@ -7547,7 +7599,7 @@ class TelegramBotRouter internal constructor(
             )
             return
         }
-        val targetChatId = if (sourceChatType == "private") chatId else user.id
+        val targetChatId = if (sourceChatType == "private") chatId else user.telegramSubject
         dialogStateRepository.set(
             targetChatId,
             DialogState(
@@ -7637,8 +7689,14 @@ class TelegramBotRouter internal constructor(
             enqueueMessage(chatId, "База недоступна, попробуйте позже.")
             return
         }
+        val recipient = privateAddress(thread.guestUserId)
+        if (recipient == null) {
+            dialogStateRepository.clear(chatId)
+            enqueueMessage(chatId, "Ответ сохранён. У гостя нет привязанного Telegram для уведомления.")
+            return
+        }
         dialogStateRepository.set(
-            thread.guestUserId,
+            recipient,
             DialogState(
                 DialogStateType.GUEST_FEEDBACK_WAIT_REPLY,
                 mapOf(
@@ -7648,7 +7706,7 @@ class TelegramBotRouter internal constructor(
             ),
         )
         enqueueMessage(
-            thread.guestUserId,
+            recipient,
             "Сообщение от ${thread.venueName} по вашему отзыву:\n\n" +
                 "$replyText\n\n" +
                 "Вы можете ответить на это сообщение здесь.",
@@ -18906,8 +18964,8 @@ class TelegramBotRouter internal constructor(
             enqueueMessage(chatId, "Стол отключён. Включите его, чтобы перевыпустить QR.")
             return
         }
-        if (config.botUsername?.trim()?.removePrefix("@").isNullOrBlank()) {
-            enqueueMessage(chatId, "Не удалось сформировать QR: не задан TELEGRAM_BOT_USERNAME.")
+        if (tableLinks == null) {
+            enqueueMessage(chatId, "Не настроена HTTPS-ссылка на меню или имя бота.")
             return
         }
         val reference = tableQrReissueConfirmations.offer(userId, chatId, venueId, tableId, table.token, Instant.now())
@@ -18978,11 +19036,10 @@ class TelegramBotRouter internal constructor(
             return
         }
         val table = loadOwnerVenueTable(chatId, venueId, tableId, "load table qr actions") ?: return
-        val botUsername = config.botUsername?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
-        if (botUsername == null) {
+        if (tableLinks == null) {
             enqueueMessage(
                 chatId,
-                "Не удалось сформировать QR: не задан TELEGRAM_BOT_USERNAME.",
+                "Не настроена HTTPS-ссылка на меню или имя бота.",
                 buildVenueOwnerTableActions(userId, venueId, table),
             )
             return
@@ -18994,7 +19051,7 @@ class TelegramBotRouter internal constructor(
             enqueueMessage(chatId, "Не удалось сформировать QR: у стола отсутствует активный токен.")
             return
         }
-        val startUrl = buildTelegramStartUrl(botUsername, token)
+        val startUrl = tableLinks.tableQrUrl(token)
         val qrBytes =
             runCatching { generateQrPng(startUrl) }
                 .onFailure { logBestEffort("generate table qr image", it) }
@@ -37010,7 +37067,8 @@ class TelegramBotRouter internal constructor(
         userId: Long,
     ): ChatAdminCheckResult {
         if (!config.requireStaffChatAdmin) return ChatAdminCheckResult.Allowed
-        val member = apiClient.getChatMember(chatId, userId) ?: return ChatAdminCheckResult.Failed
+        val subject = privateAddress(userId) ?: return ChatAdminCheckResult.Failed
+        val member = apiClient.getChatMember(chatId, subject) ?: return ChatAdminCheckResult.Failed
         return when (member.status) {
             "creator", "administrator" -> ChatAdminCheckResult.Allowed
             else -> ChatAdminCheckResult.NotAllowed
@@ -37161,6 +37219,13 @@ class TelegramBotRouter internal constructor(
     private fun parseStaffCallReason(value: String): StaffCallReason =
         runCatching { StaffCallReason.valueOf(value.uppercase(Locale.ROOT)) }
             .getOrDefault(StaffCallReason.OTHER)
+
+    private suspend fun privateAddress(userId: Long): Long? =
+        if (userId.isBrowserUserId()) {
+            userRepository.telegramIdentity(UserId(userId))?.privateChat()?.value
+        } else {
+            userId.takeIf { it > 0 }
+        }
 
     private suspend fun enqueueMessage(
         chatId: Long,

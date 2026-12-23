@@ -5,10 +5,11 @@ import type { HallState, SeatingCommand } from '../src/shared/api/seating'
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 const initial = () => structuredClone(wire.empty) as HallState
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64')
-async function mount(page: Page, mode = 'work', role = 'OWNER', venue = 1, navigate = true, user = 1001, hash = '') {
+async function mount(page: Page, mode = 'work', role = 'OWNER', venue = 1, navigate = true, user = 1001, hash = '',
+  permissions = ['TABLE_VIEW', 'BOOKING_VIEW', 'BOOKING_MANUAL_CREATE', 'SEATING_OPERATE', 'ORDER_QUEUE_VIEW', 'ORDER_STATUS_UPDATE']) {
   await page.route('**/miniapp/hall-test', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body: '<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/miniapp/src/style.css"><link rel="stylesheet" href="/miniapp/src/theme.css"></head><body><div id="test-root"></div></body></html>' }))
   if (navigate) await page.goto(`hall-test${hash}`)
-  await page.evaluate(async ({ mode, role, venue, user }) => {
+  await page.evaluate(async ({ mode, role, venue, user, permissions }) => {
     sessionStorage.setItem(`hookah_session_token:${location.host}:user:unknown`, JSON.stringify({ token: 'synthetic', expiresAtEpochSeconds: Math.floor(Date.now() / 1000) + 3600 }))
     const themePath = '/miniapp/src/shared/ui/appTheme.ts'
     const { bindAppTheme } = await import(themePath)
@@ -18,8 +19,8 @@ async function mount(page: Page, mode = 'work', role = 'OWNER', venue = 1, navig
     const module = await import(path)
     Reflect.get(window, 'hallDispose')?.()
     Reflect.set(window, 'hallDispose', module.renderVenueHall({ root: document.querySelector('#test-root'), backendUrl: location.origin, venueId: venue, userId: user, mode,
-      access: { venueId: venue, role, permissions: ['TABLE_VIEW', 'BOOKING_VIEW', 'BOOKING_MANUAL_CREATE', 'SEATING_OPERATE', 'ORDER_QUEUE_VIEW', 'ORDER_STATUS_UPDATE'] } }))
-  }, { mode, role, venue, user })
+      access: { venueId: venue, role, permissions } }))
+  }, { mode, role, venue, user, permissions })
 }
 async function api(page: Page, state: HallState, mutate?: (cmd: SeatingCommand) => void) {
   const commands: SeatingCommand[] = []
@@ -40,6 +41,81 @@ async function api(page: Page, state: HallState, mutate?: (cmd: SeatingCommand) 
   await page.route('**/api/venue/*/hall/*/plans/*', r => r.fulfill({ contentType: 'image/png', body: image }))
   return commands
 }
+
+function seatedHall() {
+  const state = initial()
+  const table = state.tables[1]
+  table.state = 'OCCUPIED'
+  table.seating = { id: 41, tableId: 2, visitId: 42, tableSessionId: 73, bookingId: null, partySize: 2,
+    startedAt: '2030-01-07T15:00:00Z', agreedEndAt: null, revision: 0 }
+  state.visits = [{ id: 42, bookingId: null, bookingNumber: null, guestName: null, partySize: 2,
+    arrivedAt: table.seating.startedAt, reservedTableId: null, seating: table.seating, activeOrderId: null, activeCallIds: [] }]
+  return state
+}
+
+test('browser guest code stays out of drafts and only confirms the displayed seating once', async ({ page }) => {
+  const commands = await api(page, seatedHall())
+  const requests: unknown[] = []
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/venue/visits/42/tabs?*', r => r.fulfill({ json: { tabs: [] } }))
+  await page.route('**/api/venue/1/hall/browser-guest', async route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers().authorization).toBe('Bearer synthetic')
+    requests.push(route.request().postDataJSON())
+    if (requests.length === 1) return route.fulfill({ status: 409, json: { error: { code: 'CONFLICT' } } })
+    await pending
+    await route.fulfill({ json: { confirmed: true } })
+  })
+  await mount(page, 'work', 'STAFF', 1, true, 1001, '#/hall?work=table&tableVenue=1&tableId=2&workVisitId=42')
+  const panel = page.locator('[data-work-table="2"] .venue-guest-confirmation')
+  await panel.getByText('Подключить гостя по коду').click()
+  await expect(panel).toContainText('гость за столом №3')
+  const field = panel.getByLabel('6 цифр с экрана гостя')
+  const confirm = panel.getByRole('button', { name: 'Подтвердить гостя' })
+  for (const invalid of ['12345', '123a56', '0000001']) {
+    await field.fill(invalid)
+    await expect(confirm).toBeDisabled()
+  }
+  await field.fill('012345')
+  expect(requests).toEqual([])
+  expect(await page.evaluate(() => JSON.stringify(sessionStorage))).not.toContain('012345')
+  await confirm.click()
+  await expect(panel.getByRole('status')).toContainText('Сверьте стол')
+  await expect(field).toHaveValue('')
+  await field.fill('056789')
+  await confirm.click()
+  await expect(field).toBeDisabled()
+  await expect(confirm).toBeDisabled()
+  await expect.poll(() => requests.length).toBe(2)
+  release()
+  await expect(panel.getByRole('status')).toHaveText('Гость подключён к столу №3.')
+  await expect(field).toHaveValue('')
+  expect(requests).toEqual([{ tableId: 2, sessionId: 73, code: '012345' }, { tableId: 2, sessionId: 73, code: '056789' }])
+  expect(commands).toEqual([])
+  expect(page.url()).not.toMatch(/012345|056789/)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('browser guest confirmation requires a physical seating and seating permission, revocation removes access', async ({ page }) => {
+  const state = seatedHall()
+  await api(page, state)
+  await page.route('**/api/venue/1/hall/browser-guest', r => r.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } }))
+  const open = page.getByText('Подключить гостя по коду')
+  await mount(page, 'work', 'STAFF', 1, true, 1001, '#/hall?work=table&tableVenue=1&tableId=2', ['TABLE_VIEW'])
+  await expect(page.locator('[data-work-table="2"]')).toBeVisible()
+  await expect(open).toHaveCount(0)
+  await mount(page, 'work', 'STAFF')
+  await page.locator('[data-hall-table-id="1"]').getByText('Действия со столом').click()
+  await expect(page.getByText('Посадить без брони')).toBeVisible()
+  await expect(open).toHaveCount(0)
+  await page.locator('[data-hall-table-id="2"]').getByText('Действия со столом').click()
+  await open.click()
+  await page.getByLabel('6 цифр с экрана гостя').fill('011223')
+  await page.getByRole('button', { name: 'Подтвердить гостя' }).click()
+  await expect(page.getByText(/Нет доступа к подтверждению гостей/)).toBeVisible()
+  await expect(open).toHaveCount(0)
+})
 
 test('real wire defaults show unknown values and separate future reserve from occupied state', async ({ page }) => {
   const state = structuredClone(wire.booked) as HallState

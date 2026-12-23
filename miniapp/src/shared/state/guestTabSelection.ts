@@ -1,5 +1,5 @@
 import type { GuestTabDto } from '../api/guestDtos'
-import { getTelegramContext } from '../telegram'
+import { guestActor } from '../api/guestAccess'
 
 const STORAGE_KEY = 'hookahMiniAppGuestTabSelection'
 const CONFIRMED_SELECTION_KEY = /^user:\d+:session:\d+:visit:\d+$/
@@ -15,7 +15,7 @@ function normalizeId(value: number | null | undefined): number | null {
 }
 
 function resolveUserStoragePart(): string {
-  const userId = getTelegramContext().telegramUserId
+  const userId = guestActor()
   return userId ? `user:${userId}` : 'user:unknown'
 }
 
@@ -130,7 +130,7 @@ export function restoreGuestTabSelection(sessionId: number, hasDraft: boolean): 
 
 export function guestReadableTabs(tabs: GuestTabDto[], tableSessionId: number | null): GuestTabDto[] {
   if (!tableSessionId) return []
-  const actor = getTelegramContext().telegramUserId
+  const actor = guestActor()
   return tabs.filter(tab => tab.status === 'ACTIVE' && tab.tableSessionId === tableSessionId &&
     Number.isSafeInteger(tab.id) && tab.id > 0 &&
     (tab.type === 'SHARED' || (tab.type === 'PERSONAL' && (tab.ownerUserId == null || tab.ownerUserId === actor))))

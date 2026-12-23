@@ -268,7 +268,7 @@ private fun ApplicationCall.requireLongParameter(name: String): Long {
     return raw.toLongOrNull() ?: throw InvalidInputException("$name must be a number")
 }
 
-private fun MenuModel.toResponse(photoIds: Map<Long, String>): MenuResponse =
+internal fun MenuModel.toResponse(photoIds: Map<Long, String>): MenuResponse =
     MenuResponse(
         venueId = venueId,
         categories = categories.map { it.toDto(photoIds) },

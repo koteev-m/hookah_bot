@@ -151,7 +151,7 @@ class ProductionMediaBackupTest(unittest.TestCase):
     def test_restore_manifests_and_queries_do_not_grant_production_admission(self):
         from production_profile import history_for, recovery_admission_sql, source_manifest
 
-        self.assertTrue({148, 149, 150, 151, 155, 156, 158, 159, 160}.issubset(media.RESTORABLE_SCHEMAS))
+        self.assertTrue({148, 149, 150, 151, 155, 156, 158, 159, 160, 161, 162}.issubset(media.RESTORABLE_SCHEMAS))
         for schema, rows in ((147, source_manifest()), *((n, source_manifest(restore_schema=n))
                              for n in media.RESTORABLE_SCHEMAS if n > 147)):
             with self.subTest(schema=schema):
@@ -168,13 +168,32 @@ class ProductionMediaBackupTest(unittest.TestCase):
                     with self.assertRaises(Refused):
                         plan_schema({"x-hookah-schema": schema})
 
+    def test_database_digest_uses_the_whole_psql_stream_and_rejects_partial_or_empty_output(self):
+        raw = b"browser_identities\ntable_browser_visits\n" + b"d" * 70000 + b"\n"
+        with patch.object(subprocess, "Popen") as popen:
+            reader = popen.return_value.__enter__.return_value
+            for schema in (160, 162):
+                for payload, status in ((raw, 1), (b"", 0), (raw, 0)):
+                    reader.stdout = io.BytesIO(payload)
+                    reader.wait.return_value = status
+                    if status or not payload:
+                        with self.assertRaises(Refused):
+                            media.database_inventory("db", "unified-account-inventory.sql", schema)
+                    else:
+                        self.assertEqual(media.database_inventory("db", "unified-account-inventory.sql", schema),
+                                         hashlib.sha256(raw).hexdigest())
+                        self.assertIn(f"cutover_from={schema}", popen.call_args.args[0])
+                        self.assertIn("-XqAtw", popen.call_args.args[0])
+
     def test_split_bill_sql_is_bound_to_the_qualified_restore_tools(self):
         root = PROFILE.parents[1]
         approved = media.recovery_tools(root)
         original = Path.read_bytes
         for part in ("split-bills-inventory", "split-bills-pristine", "split-bills-schema",
                      "staff-sessions-inventory", "staff-sessions-pristine", "staff-sessions-schema", "tab-transfer-schema", "user-identity-schema",
-                     "browser-access-inventory", "browser-access-pristine", "browser-access-schema"):
+                     "browser-access-inventory", "browser-access-pristine", "browser-access-schema",
+                     "unified-account-inventory", "unified-account-pristine", "unified-account-schema",
+                     "unified-account-source", "table-browser-visits-schema"):
             changed = PROFILE / f"{part}.sql"
             with self.subTest(part=part), patch.object(
                     Path, "read_bytes", lambda path: original(path) + (b"\n" if path == changed else b"")):
@@ -182,7 +201,7 @@ class ProductionMediaBackupTest(unittest.TestCase):
 
     def test_financial_and_order_migrations_have_no_new_media_keys_or_repair_tables(self):
         flatten = lambda n: tuple(table for contract in media.media_inventories(n) for table in contract.repair_tables)
-        for schema in (151, 155, 156, 158, 159, 160):
+        for schema in (151, 155, 156, 158, 159, 160, 161, 162):
             with self.subTest(schema=schema):
                 self.assertEqual(media.inventory_sql(150), media.inventory_sql(schema))
                 self.assertEqual(media.branding_inventory_sql(150), media.branding_inventory_sql(schema))

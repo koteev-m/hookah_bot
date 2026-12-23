@@ -1,5 +1,5 @@
 import { captureDevice, isBrowserEntry } from './api/webDevice'
-import { boundSessionActor } from './api/sessionBinding'
+import { boundTelegramSubject, telegramActor } from './api/sessionBinding'
 import { validateTableToken } from './validation/tableToken'
 
 const tableTokenSessionStorageKey = 'hookah_guest_table_token'
@@ -64,7 +64,9 @@ export type TelegramContext = {
   tableTokenFromUrl: boolean
   unboundBotTableButton: boolean
   startParam: string | null
+  // Historical screen API. This is the internal actor once the server resolves a launch.
   telegramUserId: number | null
+  telegramSubject?: number | null
   webApp: TelegramWebAppLike | null
 }
 
@@ -202,15 +204,15 @@ export function parseTelegramUserIdFromInitData(initData: string | null): number
 // This only guards stale UI work. Access is decided by the server.
 export function captureTelegramAccount() {
   if (isBrowserEntry()) return captureDevice()
-  const { telegramUserId, initData, webApp } = getTelegramContext()
+  const { telegramSubject, initData, webApp } = getTelegramContext()
   const launchId = parseTelegramUserIdFromInitData(initData)
   const hashOnly = !!initData && !webApp?.initData && launchId !== null
   return () => {
     const current = getTelegramContext()
-    if (launchId !== null && launchId !== telegramUserId) return false
-    if (current.telegramUserId !== telegramUserId) return false
+    if (launchId !== null && launchId !== telegramSubject) return false
+    if (current.telegramSubject !== telegramSubject) return false
     // Navigation consumes #tgWebAppData once. Only a still-bound session can replace it.
-    return current.initData === initData || (hashOnly && !current.initData && boundSessionActor() === launchId)
+    return current.initData === initData || (hashOnly && !current.initData && boundTelegramSubject() === launchId)
   }
 }
 
@@ -286,8 +288,9 @@ export function getTelegramContext(): TelegramContext {
     parsePositiveNumber(getQueryParam(params, 'tableSessionId')) ??
     parsePositiveNumber(getQueryParam(params, 'table_session_id'))
   const rawUserId = webApp?.initDataUnsafe?.user?.id
-  const telegramUserId =
-    typeof rawUserId === 'number' && rawUserId > 0 ? rawUserId : initData ? parseTelegramUserIdFromInitData(initData) : boundSessionActor()
+  const telegramSubject =
+    typeof rawUserId === 'number' && rawUserId > 0 ? rawUserId : initData ? parseTelegramUserIdFromInitData(initData) : boundTelegramSubject()
+  const telegramUserId = telegramActor(telegramSubject)
   return {
     isTelegram: Boolean(webApp),
     hasTelegramLaunchData: normalizeNonEmpty(initData) !== null,
@@ -301,6 +304,7 @@ export function getTelegramContext(): TelegramContext {
       getQueryParam(params, 'mode') === 'guest' && screen === 'menu',
     startParam,
     telegramUserId,
+    telegramSubject,
     webApp
   }
 }

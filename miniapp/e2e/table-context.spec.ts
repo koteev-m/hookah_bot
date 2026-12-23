@@ -35,6 +35,7 @@ function createContext(records = new Map<string, VisitRecord>()) {
     removeItem: (key: string) => data.delete(key)
   })
   const deps: Record<string, unknown> = {
+    '../api/guestAccess': { isTableBrowser: () => false, checkBrowserAccess: () => { throw new Error('Unexpected browser visit in Telegram') } },
     '../api/backend': { getBackendBaseUrl: () => 'http://synthetic.invalid' },
     '../api/abort': { REQUEST_ABORTED_CODE: ApiErrorCodes.REQUEST_ABORTED },
     '../api/auth': { getAccessToken: () => 'synthetic', clearSession: () => {} },
@@ -61,7 +62,7 @@ function createContext(records = new Map<string, VisitRecord>()) {
     const source = readFileSync(new URL(`../src/shared/state/${name}.ts`, import.meta.url), 'utf8')
     const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
     const exports = {}
-    runInNewContext(output, { exports, window, performance, crypto: webcrypto, AbortController, require: (name: string) => {
+    runInNewContext(output, { exports, window, performance, URLSearchParams, location: { search: '' }, crypto: webcrypto, AbortController, require: (name: string) => {
       if (!(name in deps)) throw new Error(`Unexpected dependency: ${name}`)
       return deps[name]
     } })

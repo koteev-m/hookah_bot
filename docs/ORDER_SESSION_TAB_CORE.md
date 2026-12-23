@@ -491,10 +491,39 @@ smoke is [`ORDER-CONTEXT-MANUAL-001`](DEFERRED_MANUAL_SMOKE_BACKLOG.md#order-con
 
 ## Guest UX
 
-- In table context, guest is inside an active `TABLE_SESSION`.
-- Mini App scanner accepts the generated HTTPS `t.me/<bot>?start=` form, existing `startapp`, same-origin Mini App token URLs and raw base64url tokens. URL parameters are decoded once; duplicate/conflicting tokens, foreign origins and unsupported routes are rejected. When launch context includes a bot username it must match; otherwise Telegram bot-link recognition is structural and backend token validation remains mandatory.
+- QR and NFC contain the same HTTPS table URL. A camera opens the chooser with the opaque pointer
+  in the fragment. Public label, menu and [menu photos](MEDIA_STORAGE_UPLOAD.md) use one
+  `X-Table-Token` header, no query, no credentials and `private, no-store`. Every read needs an active
+  table, token, publication and guest availability. Opening, previewing or choosing a channel never
+  seats a guest, reserves a table, provisions a trial or grants access to an order.
+- In the browser the initial cart is an estimate and survives reload in the same tab. At an occupied
+  table the guest explicitly asks for a five-minute code. A [staff member in Hall](VENUE_OPERATIONS.md)
+  verifies the person and confirms that code on the exact current seating. Each guest needs their own
+  confirmation. An empty or unseated table remains browse-only until ordinary seating.
+- The browser retains a separate random proof for this visit in session storage. Revalidation returns
+  a short-lived, restricted participant token. An order, reorder, staff call, bill request or tab change
+  uses the regular server checks. Approval creates one participant and personal tab, never an order
+  or payment. Staff still accept each submission. Joining a shared bill requires the usual invitation.
+- A confirmed draft and pending checkout use the existing transactional cart, scoped by participant,
+  session and generation. Reuse the original command for a retry. On a move or QR replacement, hide
+  the old view and reconfirm the same participant at the current seat. Reconcile any unresolved checkout
+  by its author and original key before permitting a new one. Do not replay it at a new destination.
+  A cancelled navigation or network failure never ends participation. Exit remains subject to existing
+  obligations. A released or replaced seating cannot grant the next party access to the previous one.
+- In «Сервис» the guest may save the link to an authenticated account using a separate preview and
+  explicit consent through `GuestVisitBridge`. Only this participant gains an owner association.
+  The [saved visit](UNIFIED_ACCOUNT.md#сохранение-браузерного-визита) remains in account history
+  after exit. Only committed submissions by that participant contribute to the personal order timestamp.
+  Original authors, payments, loyalty facts, role grants and the cart destination remain unchanged.
+  The association supplies no authority to resume another channel or merge drafts by matching QR.
+- A new Telegram launch matching its initData start parameter can request existing server QR admission.
+  A replay in the same WebView can verify the saved session only. A guest who previously left must
+  confirm rejoining the exact session and exit event. Reload, focus and browser history do not confirm.
+- Mini App scanner accepts the exact same-origin HTTPS table page, existing `t.me/<bot>?start=` and
+  `startapp` forms for the known bot, same-origin Mini App token URLs and raw base64url tokens.
+  Duplicate/conflicting tokens, foreign origins and unsupported routes are rejected. Scanned URLs are never opened.
 - QR scanning inside Mini App and phone-camera `/start` entry use the same backend table resolution. Scanner cancellation, malformed/unsupported QR and rejected replacement tokens preserve the previous working context; successful scans cannot grant access without backend validation. If a scan cancels an unfinished restore, rejection returns to the last stable state (initially no table), not an abandoned loading state; another scan remains available. Explicit visit exit invalidates late responses. Repeated scanner delivery is consumed once per scan.
-- After ordinary Guest QR entry, the bot first removes its old reply keyboard and offers Mini App or bot ordering. Changing the interface or re-entering the same active visit preserves session/tab, cart and active order; the full bot order keyboard is shown on explicit bot choice.
+- After ordinary Guest QR entry via the Bot, the bot first removes its old reply keyboard and offers Mini App or bot ordering. Changing the interface or re-entering the same active visit preserves session/tab, cart and active order; the full bot order keyboard is shown on explicit bot choice.
 - Existing bot and Mini App selected-tab state remains local to each interface. This change preserves each selection and server-side tab membership; it does not add a cross-client shared-tab selection synchronization contract.
 - `Мой заказ` / `Мой счёт` shows the guest's personal tab or joined shared tab, not every guest's personal bill at the physical table.
 - `Дозаказать` creates a new `ORDER_BATCH` in the current active order/session and current selected tab.

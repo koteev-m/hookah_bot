@@ -1,4 +1,6 @@
 import './webAccess.css'
+import { accountControls, accountLabel, browserExitHelp, requestBrowserSetup } from './workAccess'
+import { mountIdentity } from './unifiedAccount'
 import { append, el } from '../shared/ui/dom'
 import { captureTelegramAccount, getTelegramContext } from '../shared/telegram'
 import { clearToast } from '../shared/ui/toast'
@@ -10,7 +12,7 @@ import { pendingAttempt } from '../shared/passkeyAttempt'
 import { mountPasskeyHandoff } from './passkeyHandoff'
 import { renderPersonal, type AccountActions } from './webPersonal'
 
-type Via = 'SESSION' | 'INVITE' | 'RECOVERY'
+type Via = 'SESSION' | 'INVITE' | 'RECOVERY' | 'GUEST'
 type Action = () => void | Promise<void>
 const note = (text: string) => el('p', { text, className: 'access-note' })
 function button(text: string, run: Action, tone = 'button-secondary') {
@@ -41,7 +43,7 @@ function trust() {
   const check = el('input')
   check.type = 'checkbox'
   const row = append(el('label', { className: 'access-trust' }), check,
-    append(el('span', { text: 'Запомнить на этом устройстве' }), el('small', { text: 'До 90 дней. Только на личном устройстве.' })))
+    append(el('span', { text: 'Запомнить на этом устройстве' }), el('small', { text: 'До 90 дней. На общем компьютере оставьте выключенным и выйдите из аккаунта перед уходом.' })))
   return { check, row }
 }
 function form(parent: HTMLElement, label: string, run: Action, ...fields: HTMLElement[]) {
@@ -82,6 +84,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
   let page = new AbortController()
   let release = () => {}
   let connecting = false
+  let concealCount = 0
   let busy = false
   let disposed = false
   let working = false
@@ -127,6 +130,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     working = false
     reconnectPersonal = false
     root.hidden = false
+    delete root.dataset.accountArea
     root.replaceChildren()
   }
   function screen(title: string, back?: Action, wide = false) {
@@ -151,15 +155,15 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     venueId = proof = undefined
     clearBrowserWork()
     forgetDevice()
-    if (!telegram) history.replaceState(null, '', location.pathname + '#/venue')
+    if (!telegram) history.replaceState(null, '', location.pathname + (location.hash === '#/account' ? '#/account' : '#/venue'))
   }
-  function exit(message = '') {
+  function exit(message = '', confirmedLogout = false) {
     ending = undefined
     retryDelay = 3000
     clear()
     if (telegram) {
       screen('Вход через браузер').append(note(message || 'Настройка закрыта. Для работы заново откройте Mini App.'), closeTelegram())
-    } else login(undefined, message)
+    } else login(undefined, message, confirmedLogout)
   }
   function closeTelegram() {
     return button('Закрыть Mini App', () => getTelegramContext().webApp?.close?.())
@@ -243,10 +247,14 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
   }
   function confirmLogin(next: Action, message = '') {
     if (telegram) {
-      screen('Нужен свежий запуск').append(note('Закройте Mini App и снова выберите подключение входа в браузере.'), closeTelegram())
+      const ctx = getTelegramContext()
+      const subject = ctx.telegramSubject ?? ctx.telegramUserId
+      screen('Нужен новый запуск').append(note(subject && requestBrowserSetup(subject)
+        ? 'Закройте Mini App и откройте её из бота в течение 10 минут. Выберите «Способы входа и устройства».'
+        : 'Заново откройте Mini App из бота. В кабинете заведения выберите «Ещё» → «Настроить вход на сайте».'), closeTelegram())
     } else login(next, message)
   }
-  function accept(identity: Personal, next: Action) {
+  function accept(identity: Personal, next: Action, issuedAt = concealCount) {
     const fresh = !device()
     const guard = logoutGuard()
     if (guard && guard !== 'login') return blocked(guard)
@@ -260,13 +268,30 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     }
     // A confirmation can hand off directly to a new request.
     busy = false
-    if (identity.recoveryCodes?.length) codes(identity.recoveryCodes)
+    if (identity.recoveryCodes?.length) codes(identity.recoveryCodes, issuedAt)
     else void next()
   }
-  function login(next?: Action, message = '') {
+  function identityOptions(box: HTMLElement, area: 'login' | 'methods' | 'guest') {
+    const context = { area, telegram, signal: page.signal }
+    mountIdentity(box, {
+      ...context, post, run, accept: identity => accept(identity, home), security,
+      // Re-authentication replaces the panel. A link must begin on the visible account screen.
+      recent: action => {
+        if (area !== 'methods' || confirmed()) return recent(action)
+        confirmLogin(security, 'После подтверждения выберите способ ещё раз.')
+      },
+      logout: () => logout(false), home, join: () => recent(join),
+      register: () => setup('GUEST', 'PASSKEY'), registerPassword: () => setup('GUEST', 'PASSWORD')
+    })
+  }
+  function login(next?: Action, message = '', confirmedLogout = false) {
     const confirm = !!next
-    const box = screen(confirm ? 'Подтвердите вход' : 'Кабинет заведения', confirm ? home : undefined)
-    status.textContent = message
+    const box = screen(confirm ? 'Подтвердите вход' : 'Вход на сайт', confirm ? home : undefined)
+    if (confirmedLogout) {
+      const success = el('p', { className: 'access-success', text: message })
+      success.setAttribute('role', 'status')
+      box.append(success)
+    } else status.textContent = message
     if (confirm) box.append(note('Используйте ключ или пароль этого же аккаунта. Для нового кода дождитесь его смены в приложении.'))
     const remember = trust()
     const loginFailed = (error: unknown) => {
@@ -282,8 +307,13 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       const identity = await post<Personal>('passkey/finish', { challenge: options.challenge, credential, confirm, trusted: remember.check.checked })
       accept(identity, next ?? home)
     }, loginFailed), 'button-primary')
-    if (supportsKey()) box.append(key, note('По лицу, отпечатку или коду разблокировки устройства.'))
-    else box.append(note(messages.KEY_UNAVAILABLE))
+    if (!confirm) box.append(remember.row)
+    if (supportsKey()) {
+      const phone = el('details', { className: 'access-phone' })
+      phone.append(el('summary', { text: 'Как войти с ключом на телефоне?' }),
+        note('В диалоге браузера выберите другое устройство, если такой вариант есть. Включите Bluetooth, отсканируйте QR-код телефоном и подтвердите вход. Если вариант недоступен, используйте пароль и код из приложения.'))
+      box.append(key, note('По лицу, отпечатку, коду разблокировки или с аппаратным ключом.'), phone)
+    } else box.append(note(messages.KEY_UNAVAILABLE))
     const account = field('Логин', 'text', 'username')
     if (next && methods?.login) account.input.value = methods.login
     const password = field('Пароль', 'password', 'current-password')
@@ -300,25 +330,34 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     if (!confirm) {
       const back = el('a', { text: '← К выбору входа' })
       back.href = '#/'
-      box.append(remember.row, button('У меня есть приглашение', () => setup('INVITE')),
+      const guestEntry = location.hash === '#/account'
+      if (guestEntry) identityOptions(box, 'login')
+      box.append(button('У меня есть приглашение', () => setup('INVITE')),
+        note('Сотрудник или первый владелец может принять код и без Telegram.'),
         button('Восстановить доступ', () => setup('RECOVERY'), 'access-link'),
-        note('Уже работаете в Telegram? В кабинете заведения откройте «Ещё» → «Вход в браузере».'), back)
+        note('Уже пользуетесь Mini App? В профиле гостя или в разделе «Ещё» заведения выберите «Настроить вход на сайте».'))
+      if (!guestEntry) identityOptions(box, 'login')
+      box.append(back)
     }
   }
 
   function setup(via: Via, preferred?: 'PASSWORD' | 'PASSKEY') {
     const existing = via === 'SESSION'
     const recovery = via === 'RECOVERY'
-    const back = existing ? security : () => login()
-    const box = screen(existing ? 'Настройка входа' : recovery ? 'Восстановить доступ' : 'Принять приглашение', back)
+    const guest = via === 'GUEST'
+    const upgrade = guest && device()?.guestOnly === true
+    const back = existing ? security : upgrade ? home : () => login()
+    const box = screen(existing || upgrade ? 'Настройка входа' : guest ? 'Создать аккаунт' : recovery ? 'Восстановить доступ' : 'Принять приглашение', back)
     const code = field(recovery ? 'Резервный код' : 'Код приглашения', 'password')
     const remember = trust()
-    if (!existing) box.append(note(recovery
-      ? 'Новый способ входа заменит все прежние ключи, пароль и резервные коды. Все браузеры выйдут из аккаунта, их рабочие сессии завершатся. Роли и история сохранятся.'
+    if (upgrade) box.append(note('Способ входа будет добавлен в ваш гостевой аккаунт. История сохранится. В других браузерах придётся войти заново. Для работы в заведении понадобится приглашение.'))
+    else if (guest) box.append(note('Создайте личный аккаунт. Для доступа к заведению потребуется приглашение.'), remember.row)
+    else if (!existing) box.append(note(recovery
+      ? 'Новый способ входа заменит все прежние ключи, пароль и резервные коды. Телефон, почта и Яндекс ID будут отключены. Во всех браузерах завершатся вход и работа. Привязка Telegram, роли, история и кассовая смена сохранятся.'
       : 'Для нового сотрудника или владельца без Telegram. Если у вас уже есть аккаунт, войдите и примите приглашение в личном кабинете, чтобы сохранить историю.'), code.row, remember.row)
-    const source = () => existing ? {} : recovery ? { recoveryCode: code.input.value.trim() } : { inviteCode: code.input.value.trim() }
-    const label = recovery ? 'Восстановить с ключом доступа' : existing ? 'Создать ключ доступа' : 'Принять приглашение с ключом'
-    const valid = () => existing || code.input.reportValidity()
+    const source = () => existing || guest ? {} : recovery ? { recoveryCode: code.input.value.trim() } : { inviteCode: code.input.value.trim() }
+    const label = recovery ? 'Восстановить с ключом доступа' : existing || guest ? 'Создать ключ доступа' : 'Принять приглашение с ключом'
+    const valid = () => existing || guest || code.input.reportValidity()
     let submitted = false
     const failed = (error: unknown) => {
       if (submitted && error instanceof WebFailure && (!error.status || error.status >= 500)) return unknownSetup()
@@ -337,12 +376,17 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
           const credential = await usePasskey(options, signal)
           if (!active(signal)) return
           submitted = true
+          const issuedAt = concealCount
           const identity = await post<Personal>('setup/finish', { ...input, challenge: options.challenge, credential, trusted: remember.check.checked })
-          accept(identity, home)
+          accept(identity, home, issuedAt)
         }, failed)
       }, 'button-primary'))
     }
     if (preferred === 'PASSKEY' && supportsKey(true)) {
+      if (guest) {
+        box.append(button('Настроить пароль и приложение', () => setup('GUEST', 'PASSWORD')))
+        return
+      }
       box.append(button(methods?.login ? 'Вернуться к способам входа' : 'Настроить пароль и приложение',
         () => methods?.login ? security() : setup('SESSION', 'PASSWORD')))
       return
@@ -356,7 +400,8 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     const content = el('details', { className: 'access-choice' })
     content.open = !!preferred || !supportsKey(true)
     content.append(el('summary', { text: 'Пароль и приложение для кодов' }))
-    if (existing && methods?.login) content.append(note('Новый пароль и приложение для кодов заменят старые. На других устройствах потребуется войти заново.'))
+    if (existing) content.append(note('Пароль и приложение для кодов заменят прежние, если они были. Другие браузеры выйдут из аккаунта, работа в них завершится. Mini App и кассовая смена останутся без изменений.'))
+    content.append(note('Используйте приложение-аутентификатор. При каждом входе с паролем потребуется новый шестизначный код.'))
     box.append(content)
     form(content, 'Настроить приложение для кодов', () => {
       if (!valid()) return
@@ -383,9 +428,10 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
         const next = screen('Подключите приложение для кодов', () => setup(via, preferred))
         next.append(note('Отсканируйте QR в приложении-аутентификаторе. На этом телефоне можно ввести ключ вручную. Не сообщайте его другим.'), canvas, manual)
         const digits = otp()
-        form(next, recovery ? 'Заменить доступ и выйти на других устройствах' : existing ? 'Сохранить способ входа' : 'Принять приглашение', () => run(async () => {
+        form(next, recovery ? 'Заменить доступ и выйти на других устройствах' : existing || upgrade ? 'Сохранить способ входа' : guest ? 'Создать аккаунт' : 'Принять приглашение', () => run(async () => {
+          const issuedAt = concealCount
           const identity = await post<Personal>('setup/finish', { ...input, challenge: seed.challenge, totp: digits.input.value, trusted: remember.check.checked })
-          accept(identity, home)
+          accept(identity, home, issuedAt)
         }, error => {
           if (error instanceof WebFailure && (!error.status || error.status >= 500)) return unknownSetup()
           setup(via, preferred)
@@ -398,11 +444,22 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     screen('Проверить результат настройки').append(note('Ответ потерян. Сначала проверьте вход. Если новые резервные коды не сохранились, замените их в личном кабинете.'),
       button('Проверить вход', () => void discover(true)))
   }
-  function codes(items: string[]) {
+  function codes(items: string[], issuedAt: number) {
     const box = screen('Сохраните резервные коды')
+    const expired = () => {
+      const title = root.querySelector('h1')
+      if (title) title.textContent = 'Резервные коды скрыты'
+      box.replaceChildren(note('При сворачивании мы скрыли резервные коды. Если не успели их сохранить, выпустите новые в разделе «Способы входа и устройства».'), button(accountControls.security, security))
+    }
+    if (issuedAt !== concealCount || document.hidden) return expired()
+    const remove = () => {
+      if (box.isConnected) expired()
+    }
+    window.addEventListener('pagehide', remove, { signal: page.signal })
+    document.addEventListener('visibilitychange', () => { if (document.hidden) remove() }, { signal: page.signal })
     const list = el('ul', { className: 'access-codes' })
     for (const item of items) list.append(el('li', { text: item }))
-    box.append(note('Показываем их один раз. Запишите коды и храните отдельно от устройства. Один код позволяет заменить все способы входа.'), list,
+    box.append(note('Показываем их один раз. При сворачивании они исчезнут. Запишите коды и храните отдельно от устройства. Один код позволяет заменить все способы входа.'), list,
       button('Коды сохранены', () => { list.replaceChildren(); void home() }, 'button-primary'))
   }
   function ask(title: string, warning: string, label: string, action: Action) {
@@ -412,7 +469,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     method.append(note(configured
       ? 'Вход подключён. Для работы без Telegram войдите в обычном браузере.'
       : 'Вход ещё не подключён. Настройте пароль и приложение для кодов, затем войдите в обычном браузере.'))
-    method.append(note('Ключи доступа могут быть недоступны в Telegram. В обычном браузере откройте «Вход и устройства» → «Добавить ключ доступа».'))
+    method.append(note('Telegram может не поддерживать ключи доступа. В обычном браузере откройте «Способы входа и устройства» → «Добавить ключ доступа».'))
     if (!configured) return
     const url = location.origin + '/miniapp/web.html#/venue'
     const app = getTelegramContext().webApp
@@ -422,20 +479,28 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     method.append(note(url))
   }
   function security() {
-    const box = screen('Вход и устройства', telegram ? undefined : home)
+    const box = screen(accountControls.security, telegram ? undefined : home)
     void run(async () => {
       const data = await post<Methods>('devices')
       methods = data
       const login = data.login
       const method = el('div', { className: 'access-group' })
-      method.append(el('h2', { text: 'Способы входа' }))
+      const actor = accountLabel(device()?.displayName)
+      method.append(el('strong', { className: 'access-actor', text: actor }),
+        note(telegram ? 'Настройка через Telegram · Рабочий кабинет здесь не открыт' : 'Личный кабинет · Сайт'),
+        el('h2', { text: 'Способы входа' }))
       if (telegram) browserGuide(method, !!login || data.passkeyIds.length > 0)
-      if (login) method.append(note('Логин · ' + login))
+      if (login) method.append(note('Логин — ' + login), note('Подключены пароль и приложение для одноразовых кодов.'))
       method.append(button(login ? 'Заменить пароль и приложение' : 'Настроить пароль и приложение', () => recent(() => setup('SESSION', 'PASSWORD'))))
       data.passkeyIds.forEach((keyId, i) => {
         const label = 'Ключ ' + (i + 1) + ' · …' + keyId.slice(-6)
-        const remove = button('Удалить', () => ask('Удалить ключ?', label + ' перестанет действовать. Другие браузерные сессии завершатся.', 'Удалить ключ', () => run(async () => {
-          await post('passkey/remove', { keyId })
+        if (data.passkeyIds.length === 1 && !login) {
+          method.append(el('span', { text: label }), note('Это последний способ входа с полным доступом. Чтобы удалить ключ, сначала добавьте другой ключ или пароль с приложением для кодов.'))
+          return
+        }
+        const remove = button('Удалить', () => ask('Удалить ключ?', label + ' перестанет действовать. В других браузерах завершатся личный вход и работа. Mini App и кассовая смена останутся без изменений.', 'Удалить ключ', () => run(async () => {
+          const reply = await post<{ ok: boolean }>('passkey/remove', { keyId })
+          if (reply.ok !== true) throw new WebFailure(0, 'NETWORK')
           security()
         })), 'access-link')
         remove.setAttribute('aria-label', 'Удалить ' + label)
@@ -444,17 +509,22 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       if (!supportsKey(true)) method.append(note(messages.KEY_UNAVAILABLE))
       else if (data.passkeyIds.length < 10) method.append(button('Добавить ключ доступа', () => recent(() => setup('SESSION', 'PASSKEY'))))
       if (login || data.passkeyIds.length) method.append(button('Новые резервные коды', () => ask('Заменить резервные коды?', 'Все старые коды перестанут действовать. Сохраните новый комплект сразу.', 'Выпустить новые коды', () => run(async () => {
-        codes((await post<{ recoveryCodes: string[] }>('codes')).recoveryCodes)
+        const issuedAt = concealCount
+        codes((await post<{ recoveryCodes: string[] }>('codes')).recoveryCodes, issuedAt)
       }))))
       const devices = el('div', { className: 'access-group' })
-      devices.append(el('h2', { text: 'Устройства' }))
-      const time = (s: number) => new Date(s * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
-      for (const item of data.devices) {
+      devices.append(el('h2', { text: 'Устройства' }),
+        note('Здесь показаны входы в браузерах. Один компьютер может встречаться несколько раз. Работу в Mini App завершайте отдельно в Telegram.'))
+      const time = (s: number) => new Date(s * 1000).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'medium' })
+      for (const [index, item] of data.devices.entries()) {
         const row = el('article')
-        const label = item.current ? 'Это устройство' : 'Вход ' + time(item.createdAt)
-        row.append(el('strong', { text: label }), note((item.trusted ? 'Доверенное' : 'Временное') + ' · до ' + time(item.expiresAt)))
-        if (!item.current) row.append(note('Последняя активность ' + time(item.lastSeen)),
-          button('Отозвать доступ', () => ask('Отозвать доступ?', label + '. На этом устройстве закроются личный и рабочий кабинеты.', 'Отозвать', () => run(async () => {
+        const label = item.current ? 'Это устройство' : 'Браузер №' + (index + 1) + ' · Вход ' + time(item.createdAt)
+        row.setAttribute('aria-label', label)
+        row.append(el('strong', { text: label }),
+          note((item.trusted ? 'Вход сохранён' : 'Временный вход') + ' · до ' + time(item.expiresAt)),
+          note('Последняя активность · ' + time(item.lastSeen)))
+        if (!item.current) row.append(
+          button('Отозвать доступ', () => ask('Отозвать доступ?', label + '. Только в выбранном браузере закроются личный и рабочий кабинеты. Войти снова можно прежним способом. Mini App и кассовая смена останутся без изменений.', 'Отозвать', () => run(async () => {
             const reply = await post<{ ok: boolean }>('devices/revoke', { deviceId: item.deviceId })
             if (reply.ok !== true) throw new WebFailure(0, 'NETWORK')
             security()
@@ -463,12 +533,15 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
           }, true))))
         devices.append(row)
       }
-      devices.append(button('Выйти на всех устройствах', () => ask('Завершить все входы?', 'Все браузерные сессии закроются, включая текущую. Кассовая смена останется без изменений.', 'Выйти везде', () => logout(true))))
-      box.append(method, devices)
-      if (telegram) box.append(button('Закрыть настройку', () => logout(false), 'button-primary'))
+      if (!telegram) devices.append(note(browserExitHelp), button(accountControls.logout, () => logout(false)))
+      devices.append(button('Завершить все входы на сайте', () => ask('Выйти во всех браузерах?', 'Закроются личный и рабочий кабинеты во всех браузерах, включая этот. Незавершённое подключение ключа отменится. Отдельные входы в Mini App и кассовая смена сохранятся.', 'Выйти во всех браузерах', () => logout(true))))
+      box.append(method)
+      identityOptions(box, 'methods')
+      box.append(devices)
+      if (telegram) box.append(note('Закрытие настройки завершит этот вход. Для работы заново откройте Mini App из бота.'), button('Закрыть настройку', () => logout(false), 'button-primary'))
     }, error => {
       status.textContent = explanation(error)
-      box.replaceChildren(button('Проверить снова', security), button('Выйти', () => logout(false)))
+      box.replaceChildren(button('Проверить снова', security), exitControl())
     })
   }
   function join() {
@@ -481,12 +554,17 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       proof = undefined
       clearBrowserWork()
       announce()
-      home()
+      if (location.hash === '#/account') history.replaceState(null, '', location.pathname + '#/venue')
+      if (device()?.guestOnly || device()?.hasVenue === false) await discover()
+      else home()
     }), fieldCode.row)
   }
   const storageWarning = 'Не удалось сохранить блокировку в браузере. Не передавайте устройство до подтверждения выхода. При необходимости отзовите доступ с другого устройства.'
   function exitControl() {
-    if (device()) return button('Выйти', () => logout(false))
+    if (device()) {
+      if (telegram) return button('Закрыть настройку', () => logout(false))
+      return append(el('div', { className: 'access-group' }), note(browserExitHelp), button(accountControls.logout, () => logout(false)))
+    }
     return button('Заблокировать вход на этом устройстве', () => {
       if (logoutGuard()) return changed()
       const saved = persistLogout('login')
@@ -539,7 +617,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       await endDevice(target, signal)
       if (!active(signal)) return
       persistLogout('login')
-      exit()
+      exit(telegram ? '' : target.all ? 'Вы вышли из аккаунта во всех браузерах.' : 'Вы вышли из аккаунта в этом браузере.', true)
       announce()
     } catch (error) {
       if (!active(signal)) return
@@ -563,7 +641,17 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     if (telegram) { security(); return }
     const identity = device()
     if (!identity) { login(); return }
-    const box = screen('Личный кабинет', undefined, true)
+    const guest = identity.guestOnly || identity.hasVenue === false || location.hash === '#/account'
+    const box = screen('Личный кабинет', undefined, !guest)
+    if (guest) {
+      status.textContent = message
+      root.dataset.accountArea = 'guest'
+      box.append(el('strong', { className: 'access-actor', text: accountLabel(identity.displayName) }),
+        note(identity.guestOnly ? 'Сайт · Только гостевой доступ' : 'Сайт · Личный кабинет'))
+      identityOptions(box, 'guest')
+      box.append(note('Выход закроет этот аккаунт во всех вкладках браузера. Другие устройства, Mini App и кассовая смена останутся без изменений.'))
+      return
+    }
     const actions: AccountActions = {
       change: id => { venueId = id; home() },
       start: id => { venueId = id; return recent(openWork) },
@@ -572,12 +660,12 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     void run(async signal => {
       status.textContent = message
       methods = await post<Methods>('devices')
-      const cleanup = await renderPersonal(box, identity, methods, venueId, actions, signal)
+      const cleanup = await renderPersonal(box, identity, venueId, actions, signal)
       if (active(signal)) release = cleanup
       else cleanup()
     }, error => {
       status.textContent = explanation(error)
-      box.replaceChildren(button('Обновить кабинет', () => home()), button('Выйти', actions.logout))
+      box.replaceChildren(button('Обновить кабинет', () => home()), exitControl())
     })
   }
   function openWork() {
@@ -601,23 +689,23 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       root.append(shell)
       release = mountVenueApp({ root: shell, backendUrl: location.origin,
         browser: {
-          name: methods?.login ?? 'Рабочая сессия',
+          name: accountLabel(device()?.displayName),
           switchAccount: () => logout(false),
-          finish: () => {
+          finish: target => {
             venueId = Number(new URL(location.href).searchParams.get('venueId')) || venueId
             clearBrowserWork()
             history.replaceState(null, '', location.pathname + '#/venue')
-            void discover()
+            void discover(false, target)
           }
         }, onAccountChanged: changed })
     }, error => {
       const retry = screen('Открытие рабочего кабинета', home)
       status.textContent = explanation(error)
-      retry.append(button('Открыть рабочий кабинет', openWork, 'button-primary'), button('Выйти', () => logout(false)))
+      retry.append(button('Открыть рабочий кабинет', openWork, 'button-primary'), exitControl())
     })
   }
 
-  async function discover(afterSetup = false) {
+  async function discover(afterSetup = false, target?: 'security') {
     // Exiting a handoff must not load another person's existing device cookie.
     if (location.hash === '#/login') return login()
     const box = screen('Проверяем вход…')
@@ -625,6 +713,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       await resumeDevice()
       if (!active(signal)) return
       watchExpiry()
+      if (target === 'security') return security()
       home(afterSetup ? 'Проверьте способы входа. Если коды не сохранились, выпустите новые.' : '')
     }, error => {
       if (error instanceof WebFailure && error.status === 401) exit(afterSetup ? 'Войдите настроенным способом, чтобы проверить результат.' : '')
@@ -632,7 +721,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
         status.textContent = explanation(error)
         const back = el('a', { text: '← К выбору входа' })
         back.href = '#/'
-        box.append(button('Проверить снова', () => discover(afterSetup)), exitControl(), back)
+        box.append(button('Проверить снова', () => discover(afterSetup, target)), exitControl(), back)
       }
     })
   }
@@ -653,9 +742,9 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
         venueId = undefined
         // The last membership may be gone. Device and invitation actions do not require /venue/me.
         denied.append(note('Проверьте доступные заведения в личном кабинете. Если вам выдали новое приглашение, примите его в этом аккаунте.'),
-          button('Принять приглашение', () => recent(join), 'button-primary'), button('Вход и устройства', security))
+          button('Принять приглашение', () => recent(join), 'button-primary'), button(accountControls.security, security))
       } else denied.append(note('Вход проверен. Перед повтором действия проверьте его результат.'))
-      denied.append(button('Личный кабинет', () => home()), button('Выйти', () => logout(false)))
+      denied.append(button(accountControls.personal, () => home()), exitControl())
     }).catch(error => {
       if (!active(signal)) return
       if (error instanceof WebFailure && [401, 403].includes(error.status)) exit(messages.UNAUTHORIZED)
@@ -684,7 +773,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       if (!active(signal)) return
       watchExpiry()
       root.hidden = false
-      if (!working && (reconnectPersonal || root.classList.contains('access-wide'))) home()
+      if (!working && (reconnectPersonal || root.classList.contains('access-wide') || root.dataset.accountArea === 'guest')) home()
     }).catch(error => {
       if (!active(signal)) return
       if (error instanceof WebFailure && [401, 403].includes(error.status)) exit(messages.UNAUTHORIZED)
@@ -708,6 +797,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     }).finally(() => { resuming = false })
   }
   function hide() {
+    concealCount++
     if (!device()) return
     clearToast()
     root.hidden = true
@@ -737,25 +827,30 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     connectKey(connect)
   } else if (telegram) {
     const ctx = getTelegramContext()
-    const resumeAttempt = ctx.telegramUserId && pendingAttempt(ctx.telegramUserId)
+    const subject = ctx.telegramSubject ?? ctx.telegramUserId
+    const resumeAttempt = subject && pendingAttempt(subject)
     if (resumeAttempt) connectKey(resumeAttempt)
     else {
-      const box = screen('Вход в браузере')
-      box.append(note('В браузере откроется тот же кабинет. Чтобы продолжить работу в Mini App после настройки, откройте её заново.'))
+      const box = screen(accountControls.setup)
+      const user = ctx.webApp?.initDataUnsafe?.user
+      const firstName = user?.id === subject && typeof user?.first_name === 'string' ? user.first_name.trim() : ''
+      box.append(el('strong', { className: 'access-actor', text: firstName ? accountLabel(firstName) : 'Ваш аккаунт Telegram' }),
+        note('На сайте откроется тот же аккаунт. Для работы в Mini App после настройки заново откройте её из бота.'))
       if (ctx.webApp?.initData && typeof crypto.randomUUID === 'function') {
         box.append(button('Создать ключ в браузере', () => {
           if (active(page.signal)) connectKey(crypto.randomUUID(), true)
-        }, 'button-primary'), note('На личном устройстве можно входить без пароля. Подтвердите подключение здесь и создайте ключ в обычном браузере.'))
+        }, 'button-primary'), note('Для первого входа без пароля откройте личный браузер, сверьте код в двух окнах и создайте ключ. На это есть три минуты.'))
       }
-      box.append(el('h2', { text: 'Пароль и коды' }), note('Подключите пароль и приложение для одноразовых кодов или проверьте способы входа.'),
-        button('Подключить вход', () => run(async () => {
+      box.append(el('h2', { text: 'Пароль и устройства' }), note('Здесь можно настроить пароль с приложением для кодов, проверить входы на сайт и отключить чужой браузер.'),
+        button(accountControls.security, () => run(async () => {
           if (!ctx.initData || !sameLaunch()) throw new WebFailure(401, 'UNAUTHORIZED')
           const identity = await post<Personal>('telegram', { initData: ctx.initData })
-          if (!sameLaunch() || identity.userId !== ctx.telegramUserId) { exit(messages.UNAUTHORIZED); return }
+          if (!sameLaunch() || !subject || (identity.telegramUserId ?? identity.userId) !== subject) { exit(messages.UNAUTHORIZED); return }
           accept(identity, security)
         }, error => {
-          status.textContent = error instanceof WebFailure && error.status === 409
-            ? 'Этот запуск уже использован для работы. Закройте и заново откройте Mini App для подключения.' : explanation(error)
+          if (error instanceof WebFailure && error.status === 409 && subject && requestBrowserSetup(subject)) {
+            status.textContent = 'Этот запуск уже использован. Закройте Mini App и откройте её из бота в течение 10 минут. Выберите настройку до начала работы.'
+          } else status.textContent = explanation(error)
         })), button('Продолжить в Mini App', () => location.reload(), 'access-link'), closeTelegram())
     }
   } else {

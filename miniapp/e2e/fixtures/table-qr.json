@@ -1,5 +1,6 @@
 {
   "botUsername": "hookah_test_bot",
   "tableToken": "htqr01_synthetic_table_token",
+  "universalQr": "https://example.com/miniapp/table.html#htqr01_synthetic_table_token",
   "qrText": "https://t.me/hookah_test_bot?start=htqr01_synthetic_table_token"
 }

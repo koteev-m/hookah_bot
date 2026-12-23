@@ -53,6 +53,36 @@ import kotlin.test.assertTrue
 
 class StaffWorkSessionPostgresTest {
     @Test
+    fun `linked browser actor keeps its grants and old Telegram proofs expire on a changed binding`() =
+        fixture {
+            val actor = (1L shl 52) + 23
+            source.connection.use { c ->
+                c.write("INSERT INTO users(telegram_user_id, telegram_subject) VALUES (?, 101)", actor)
+                c.write("INSERT INTO venue_members(venue_id,user_id,role) VALUES (?,?,'MANAGER')", venue, actor)
+            }
+            val launch = login(101)
+            assertEquals(101L, launch.user.telegramUserId)
+            assertEquals(actor, launch.user.userId)
+            val work = checkNotNull(launch.staffSession)
+            assertEquals(actor, work.userId)
+            assertEquals(200, get(launch.token, "/api/guest/_ping"))
+            assertEquals(200, get(work.token, dashboard))
+            assertEquals(403, get(work.token, "/api/venue/$foreign/dashboard"))
+            val renewed = renew(work)
+            assertEquals(actor, renewed.userId)
+            source.connection.use { c ->
+                assertEquals(
+                    0,
+                    c.rows("SELECT COUNT(*) FROM users WHERE telegram_user_id=101") { it.getInt(1) }.single(),
+                )
+                c.write("UPDATE users SET telegram_subject=102 WHERE telegram_user_id=?", actor)
+            }
+            assertEquals(401, get(launch.token))
+            assertEquals(403, get(renewed.token, dashboard))
+            assertEquals(401, rotate(renewed).status.value)
+        }
+
+    @Test
     fun `unlinked internal owner cannot be claimed by numeric Telegram match or stale credentials`() =
         fixture {
             val before = login()

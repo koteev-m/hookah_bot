@@ -8,6 +8,7 @@ import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.identity.UserId
+import com.hookah.platform.backend.miniapp.guest.tableQrUrl
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseProtection
 import com.hookah.platform.backend.miniapp.security.enforceMiniAppRateLimit
 import com.hookah.platform.backend.miniapp.security.throwMiniAppRateLimited
@@ -19,9 +20,9 @@ import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import com.hookah.platform.backend.miniapp.venue.resolveVenueRole
 import com.hookah.platform.backend.telegram.TelegramApiClient
 import com.hookah.platform.backend.telegram.TelegramCallResult
-import com.hookah.platform.backend.telegram.buildTelegramStartUrl
 import com.hookah.platform.backend.telegram.db.UserRepository
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
+import com.hookah.platform.backend.venue.links.VenuePublicLinkConfig
 import com.lowagie.text.Document
 import com.lowagie.text.Element
 import com.lowagie.text.Image
@@ -77,7 +78,7 @@ internal fun Route.venueTableRoutes(
     venueAccessRepository: VenueAccessRepository,
     venueTableRepository: VenueTableRepository,
     auditLogRepository: AuditLogRepository,
-    telegramBotUsername: String?,
+    tableLinks: VenuePublicLinkConfig?,
     telegramApiClient: TelegramApiClient? = null,
     abuseProtection: MiniAppAbuseProtection = MiniAppAbuseProtection(),
 ) {
@@ -252,8 +253,33 @@ internal fun Route.venueTableRoutes(
                     "Некорректный стол.",
                 )
             }
-            val file = prepareQrExport(venueTableRepository, venueId, telegramBotUsername, format, tableId)
+
+            suspend fun auditExport(count: Int) {
+                auditLogRepository.appendJson(
+                    userId,
+                    "TABLE_QR_EXPORT",
+                    "venue",
+                    venueId,
+                    buildJsonObject {
+                        put("format", format)
+                        put("count", count)
+                    },
+                )
+            }
             call.response.header(HttpHeaders.CacheControl, "no-store")
+            if (format == "link") {
+                if (tableId == null || call.request.queryParameters.getAll("tableId")?.size != 1) {
+                    throw InvalidInputException("Выберите один стол для записи NFC-метки.")
+                }
+                val table =
+                    venueTableRepository.listTablesWithTokens(venueId, tableId).singleOrNull()
+                        ?: throw NotFoundException()
+                val url = tableLinks.requireQrLinks().tableQrUrl(table.token)
+                auditExport(1)
+                call.respond(buildJsonObject { put("url", url) })
+                return@get
+            }
+            val file = prepareQrExport(venueTableRepository, venueId, tableLinks, format, tableId)
             call.response.header(
                 HttpHeaders.ContentDisposition,
                 ContentDisposition.Attachment.withParameter(
@@ -261,16 +287,7 @@ internal fun Route.venueTableRoutes(
                     file.filename,
                 ).toString(),
             )
-            auditLogRepository.appendJson(
-                userId,
-                "TABLE_QR_EXPORT",
-                "venue",
-                venueId,
-                buildJsonObject {
-                    put("format", format)
-                    put("count", file.count)
-                },
-            )
+            auditExport(file.count)
             call.respondBytes(file.bytes, file.contentType)
         }
 
@@ -300,7 +317,7 @@ internal fun Route.venueTableRoutes(
                 )
             }
             val file =
-                prepareQrExport(venueTableRepository, venueId, telegramBotUsername, request.format, request.tableId)
+                prepareQrExport(venueTableRepository, venueId, tableLinks, request.format, request.tableId)
             // Recheck current membership after generation and before disclosing the file to Telegram.
             val currentRole = resolveVenueRole(venueAccessRepository, userId, venueId)
             if (!VenuePermissions.forRole(
@@ -365,10 +382,13 @@ private data class QrExport(
     val count: Int,
 )
 
+private fun VenuePublicLinkConfig?.requireQrLinks() =
+    this ?: throw ConfigException("Configured HTTPS Mini App and bot are required for QR export")
+
 private suspend fun prepareQrExport(
     repository: VenueTableRepository,
     venueId: Long,
-    username: String?,
+    tableLinks: VenuePublicLinkConfig?,
     format: String,
     tableId: Long?,
 ): QrExport {
@@ -378,9 +398,7 @@ private suspend fun prepareQrExport(
     ) {
         throw InvalidInputException("Выберите PDF/ZIP для всех столов или PNG для одного стола.")
     }
-    val botUsername =
-        username?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
-            ?: throw ConfigException("telegram.botUsername is required for QR export")
+    val links = tableLinks.requireQrLinks()
     val tables = repository.listTablesWithTokens(venueId, tableId)
     if (tables.isEmpty()) {
         if (tableId != null) throw NotFoundException()
@@ -395,15 +413,15 @@ private suspend fun prepareQrExport(
     val contentType =
         when (format) {
             "pdf" -> {
-                writePdfPackage(output, tables, botUsername)
+                writePdfPackage(output, tables, links)
                 ContentType.Application.Pdf
             }
             "zip" -> {
-                writeZipPackage(output, tables, botUsername)
+                writeZipPackage(output, tables, links)
                 ContentType.Application.Zip
             }
             else -> {
-                output.write(generateQrPng(buildTelegramStartUrl(botUsername, tables.single().token)))
+                output.write(generateQrPng(links.tableQrUrl(tables.single().token)))
                 ContentType.Image.PNG
             }
         }
@@ -437,13 +455,13 @@ private class LimitedQrOutput : ByteArrayOutputStream() {
 private fun writeZipPackage(
     output: java.io.OutputStream,
     tables: List<VenueTableToken>,
-    botUsername: String,
+    links: VenuePublicLinkConfig,
 ) {
     ZipOutputStream(BufferedOutputStream(output)).use { zip ->
         val manifestEntries = mutableListOf<QrManifestEntry>()
         tables.forEach { table ->
             val label = "Стол №${table.tableNumber}"
-            val url = buildTelegramStartUrl(botUsername, table.token)
+            val url = links.tableQrUrl(table.token)
             val fileName = "table_${table.tableNumber}.png"
             val entry = ZipEntry(fileName).apply { time = 0 }
             zip.putNextEntry(entry)
@@ -471,7 +489,7 @@ private fun writeZipPackage(
 private fun writePdfPackage(
     output: java.io.OutputStream,
     tables: List<VenueTableToken>,
-    botUsername: String,
+    links: VenuePublicLinkConfig,
 ) {
     val document = Document(PageSize.A4)
     PdfWriter.getInstance(document, output)
@@ -480,7 +498,7 @@ private fun writePdfPackage(
         if (index > 0) {
             document.newPage()
         }
-        val url = buildTelegramStartUrl(botUsername, table.token)
+        val url = links.tableQrUrl(table.token)
         val title = Paragraph("Table ${table.tableNumber}").apply { alignment = Element.ALIGN_CENTER }
         document.add(title)
         val qrBytes = generateQrPng(url)

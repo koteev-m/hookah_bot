@@ -536,6 +536,9 @@ function mountGuestScreens(options: GuestAppOptions) {
   let sdkQrRetry = false
   let sdkRetryIntentId: string | undefined
   const launchToken = getTelegramContext().tableToken
+  const launchActor = getTelegramContext().telegramUserId
+  const canRejoinLaunch = () => tableSnapshot.launchRejoin && tableSnapshot.tableToken === launchToken &&
+    launchActor === getTelegramContext().telegramUserId && !!tableSnapshot.tableSessionId
   let sdkRetryToken = launchToken
   try {
     const attempt = pendingSdkRejoin()
@@ -559,10 +562,13 @@ function mountGuestScreens(options: GuestAppOptions) {
     const showVisit = activeVisit && !differentVenue && ['venue', 'cart', 'order'].includes(currentRoute.name)
     const presentation = formatTableStatus(tableSnapshot)
     const launch = getTelegramContext()
-    resumeLaunch.textContent = sdkQrRetry ? 'Повторить подключение по QR' : 'Подключиться по QR из Telegram'
+    const rejoin = canRejoinLaunch()
+    resumeLaunch.textContent = sdkQrRetry ? 'Повторить подключение по QR'
+      : rejoin ? 'Вернуться за стол' : 'Подключиться по QR из Telegram'
     resumeLaunch.disabled = resolvingQr || visitExitPending
-    resumeLaunch.hidden = (sdkQrAttempted && !sdkQrRetry) || (!sdkQrRetry && tableSnapshot.status !== 'rescan') || !launch.tableTokenAutoResolve ||
-      launch.tableTokenFromUrl || !launch.tableToken || guestRouteHash() === applicationHash
+    resumeLaunch.hidden = (sdkQrAttempted && !sdkQrRetry) || guestRouteHash() === applicationHash ||
+      (!rejoin && ((!sdkQrRetry && tableSnapshot.status !== 'rescan') || !launch.tableTokenAutoResolve ||
+        launch.tableTokenFromUrl || !launch.tableToken))
     retryRestore.hidden = !canRetryTableLoad(tableSnapshot)
     const storage = getCartSnapshot().draftStorage
     keepSaved.hidden = storage !== 'conflict' && storage !== 'capacity'
@@ -850,7 +856,7 @@ function mountGuestScreens(options: GuestAppOptions) {
 
   let cancelQrScan: (() => void) | null = null
   disposables.push(() => cancelQrScan?.())
-  const connectToQr = async (token: string, sdkLaunch = false) => {
+  const connectToQr = async (token: string, sdkLaunch = false, exactSession?: number) => {
     if (resolvingQr || visitExitPending) return
     const actor = getTelegramContext().telegramUserId
     const retry = sdkLaunch && sdkQrRetry && token === sdkRetryToken
@@ -869,17 +875,25 @@ function mountGuestScreens(options: GuestAppOptions) {
         sdkRetryToken = token
         sdkRetryIntentId = selection.intent.id
       }
+      let declined = false
       const snapshot = await refreshTableContext({
         scannedToken: token, selection, retryableScan: sdkLaunch,
-        retrySessionId: pending?.tokenDigest === tokenDigest ? pending.sessionId ?? undefined : undefined,
+        retrySessionId: exactSession ?? (pending?.tokenDigest === tokenDigest ? pending.sessionId ?? undefined : undefined),
         confirmRejoin: table => {
           const confirmed = window.confirm(`Визит завершён. Снова подключиться к столу №${table.tableNumber} в заведении «${table.venueName}»?`)
-          if (sdkLaunch && confirmed) rememberSdkRejoin({ sessionId: table.tableSessionId, tokenDigest, intentId: selection.intent.id })
+          declined = !confirmed
+          if (sdkLaunch && confirmed) rememberSdkRejoin({
+            sessionId: table.tableSessionId, tokenDigest, intentId: selection.intent.id, direct: !!exactSession
+          })
           return confirmed
         }
       })
       if (!mounted || !snapshot || actor !== getTelegramContext().telegramUserId) return
       if (!snapshot.orderAllowed) {
+        if (exactSession && declined) {
+          sdkQrAttempted = false
+          return
+        }
         if (snapshot.status === 'rescan' && pending?.tokenDigest === tokenDigest) {
           rememberSdkRejoin({ ...pending, requiresScan: true })
         }
@@ -888,7 +902,9 @@ function mountGuestScreens(options: GuestAppOptions) {
         if (sdkLaunch && sdkQrRetry) {
           const attempt = pendingSdkRejoin()
           if (attempt?.intentId !== selection.intent.id || attempt.tokenDigest !== tokenDigest) {
-            rememberSdkRejoin({ tokenDigest, sessionId: null, intentId: selection.intent.id })
+            rememberSdkRejoin({
+              tokenDigest, sessionId: exactSession ?? null, intentId: selection.intent.id, direct: !!exactSession
+            })
           }
         }
         const failure = formatTableStatus(snapshot)
@@ -914,6 +930,10 @@ function mountGuestScreens(options: GuestAppOptions) {
     }
   }
   resumeLaunch.addEventListener('click', () => {
+    if (canRejoinLaunch() && launchToken && tableSnapshot.tableSessionId) {
+      if (!sdkQrAttempted || sdkQrRetry) void connectToQr(launchToken, true, tableSnapshot.tableSessionId)
+      return
+    }
     const launch = getTelegramContext()
     if ((!sdkQrRetry && tableSnapshot.status !== 'rescan') || launch.tableTokenFromUrl || !launch.tableTokenAutoResolve || !launch.tableToken) return
     void connectToQr(launch.tableToken, true)

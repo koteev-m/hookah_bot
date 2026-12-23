@@ -4,6 +4,7 @@ import { normalizeErrorCode } from '../shared/api/errorMapping'
 import {
   venueCreateTablesBatch,
   venueExportQrPackage,
+  venueGetTableLink,
   venueGetTables,
   venueSendQrToTelegram,
   venueRotateTableToken,
@@ -147,7 +148,8 @@ function renderTableRow(
   onRotate: (tableId: number) => void,
   canExport: boolean,
   isTelegram: boolean,
-  onExport: (tableId: number, send: boolean) => void
+  onExport: (tableId: number, send: boolean) => void,
+  onCopyLink: (row: HTMLElement) => void
 ) {
   const row = el('div', { className: 'venue-table-row' })
   const info = el('div', { className: 'venue-table-info' })
@@ -166,6 +168,11 @@ function renderTableRow(
       const send = el('button', { className: 'button-small button-secondary', text: 'Отправить PNG в Telegram' })
       send.addEventListener('click', () => onExport(table.tableId, true))
       append(actions, send)
+    }
+    if (table.isActive) {
+      const copy = el('button', { className: 'button-small button-secondary', text: 'Скопировать ссылку для NFC' })
+      copy.addEventListener('click', () => onCopyLink(row))
+      append(actions, copy)
     }
   }
   const rotateButton = el('button', { className: 'button-small', text: 'Переиздать токен' }) as HTMLButtonElement
@@ -188,6 +195,8 @@ export function renderVenueTablesScreen(options: VenueTablesOptions) {
   const { hasTelegramLaunchData: isTelegram } = getTelegramContext()
   const refs = buildTablesDom(root, isTelegram)
   const deps = buildApiDeps(isDebug)
+  const nfcStatus = el('div', { className: 'venue-order-sub' })
+  nfcStatus.setAttribute('role', 'status')
 
   let disposed = false
   let loadAbort: AbortController | null = null
@@ -256,7 +265,8 @@ export function renderVenueTablesScreen(options: VenueTablesOptions) {
       return
     }
     tables.forEach((table) => {
-      refs.list.appendChild(renderTableRow(table, canRotate, (tableId) => void rotateToken(tableId), canExport, isTelegram, (tableId, send) => void exportQr('png', send, tableId)))
+      refs.list.appendChild(renderTableRow(table, canRotate, (tableId) => void rotateToken(tableId), canExport, isTelegram,
+        (tableId, send) => void exportQr('png', send, tableId), row => void copyLink(table, row)))
     })
   }
 
@@ -361,7 +371,8 @@ export function renderVenueTablesScreen(options: VenueTablesOptions) {
       showToast('Недостаточно прав')
       return
     }
-    if (!window.confirm('Переиздать QR этого стола? Старый QR перестанет работать. Потребуется заменить распечатку.')) return
+    if (!window.confirm('Переиздать QR этого стола? Старый QR и ссылка на NFC-метке перестанут работать. Замените распечатку и перезапишите метку.')) return
+    nfcStatus.remove()
     const result = await venueRotateTableToken(backendUrl, { venueId, tableId }, deps)
     if (disposed) return
     if (!result.ok) {
@@ -377,7 +388,8 @@ export function renderVenueTablesScreen(options: VenueTablesOptions) {
       showToast('Недостаточно прав')
       return
     }
-    if (!window.confirm('Переиздать QR всех столов? Все старые QR перестанут работать. Потребуется заменить распечатки.')) return
+    if (!window.confirm('Переиздать QR всех столов? Все старые QR и ссылки на NFC-метках перестанут работать. Замените распечатки и перезапишите метки.')) return
+    nfcStatus.remove()
     const result = await venueRotateTableTokens(backendUrl, { venueId, body: {} }, deps)
     if (disposed) return
     if (!result.ok) {
@@ -388,55 +400,92 @@ export function renderVenueTablesScreen(options: VenueTablesOptions) {
     void loadTables()
   }
 
-  const exportQr = async (format: 'pdf' | 'zip' | 'png', send = isTelegram, tableId?: number) => {
+  const runExport = async (action: () => Promise<void>) => {
     if (!canExport || exporting) return
-    if (isTelegram && format === 'zip') return
-    const sendToTelegram = isTelegram || send
     exporting = true
     const buttons = [...Array.from(refs.exportRow.querySelectorAll<HTMLButtonElement>('button')),
       ...Array.from(refs.list.querySelectorAll<HTMLButtonElement>('button'))]
     buttons.forEach((button) => { button.disabled = true })
     hideError()
-    setStatus(sendToTelegram ? 'Отправляем документ…' : 'Готовим файл…')
+    nfcStatus.remove()
+    nfcStatus.replaceChildren()
     try {
-      if (sendToTelegram && format !== 'zip') {
-        const result = await venueSendQrToTelegram(backendUrl, { venueId, format, tableId }, deps)
-        if (disposed) return
-        if (!result.ok) {
-          const error = result.error
-          if (error.status === 0 || error.status >= 500 || (typeof error.details === 'object' && error.details !== null &&
-              'deliveryOutcome' in error.details && error.details.deliveryOutcome === 'unknown')) {
-            showUnconfirmedDelivery()
-          } else {
-            showError(error)
-          }
-          return
-        }
-        if (result.data.sent === true) setStatus('Документ отправлен в ваш личный чат с ботом.')
-        else showUnconfirmedDelivery()
-        return
-      }
-      const result = await venueExportQrPackage(backendUrl, { venueId, format, tableId }, deps)
-      if (disposed) return
-      if (!result.ok) { showError(result.error); return }
-      const url = URL.createObjectURL(result.data.blob)
-      const link = refs.downloadLink
-      link.href = url
-      link.download = result.data.fileName ?? `venue-${venueId}-qr.${format}`
-      link.hidden = false
-      link.click()
-      // Keep the URL alive for asynchronous browser/WebView reads and a manual retry.
-      window.setTimeout(() => {
-        URL.revokeObjectURL(url)
-        if (link.getAttribute('href') === url) { link.removeAttribute('href'); link.hidden = true }
-      }, 5 * 60 * 1000)
-      setStatus('Файл подготовлен, сохранение запрошено. Если ничего не произошло, нажмите «Открыть подготовленный файл» или отправьте в Telegram.')
+      await action()
     } finally {
       exporting = false
       buttons.forEach((button) => { button.disabled = false })
       if (!disposed && !refs.error.hidden) setStatus('Действие не подтверждено. Форма сохранена.')
     }
   }
+
+  const copyLink = (table: VenueTableDto, row: HTMLElement) => runExport(async () => {
+    row.after(nfcStatus)
+    nfcStatus.textContent = 'Получаем ссылку на стол…'
+    const result = await venueGetTableLink(backendUrl, { venueId, tableId: table.tableId }, deps)
+    if (disposed || !row.isConnected) return
+    if (!result.ok) {
+      nfcStatus.textContent = 'Не удалось получить ссылку. Проверьте доступ и обновите список столов.'
+      showError(result.error)
+      return
+    }
+    const url = result.data?.url
+    if (typeof url !== 'string' || !/^https:\/\/[^/?#@\s]+\/miniapp\/table\.html#[A-Za-z0-9_-]{1,128}$/.test(url)) {
+      nfcStatus.textContent = 'Ссылка не подходит для записи. Проверьте настройку HTTPS-адреса Mini App.'
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(url)
+      nfcStatus.textContent = `Ссылка на стол №${table.tableNumber} скопирована. Запишите её на NFC-метку как URL.`
+    } catch {
+      if (disposed || !row.isConnected) return
+      const field = el('input', { className: 'venue-input' })
+      field.readOnly = true
+      field.value = url
+      field.setAttribute('aria-label', `Ссылка для NFC-метки стола №${table.tableNumber}`)
+      nfcStatus.textContent = 'Нет доступа к буферу обмена. Скопируйте ссылку вручную и запишите на NFC-метку как URL.'
+      nfcStatus.append(field)
+      field.focus()
+      field.select()
+    }
+  })
+
+  const exportQr = (format: 'pdf' | 'zip' | 'png', send = isTelegram, tableId?: number) => runExport(async () => {
+    if (isTelegram && format === 'zip') return
+    const sendToTelegram = isTelegram || send
+    setStatus(sendToTelegram ? 'Отправляем документ…' : 'Готовим файл…')
+    if (sendToTelegram && format !== 'zip') {
+      const result = await venueSendQrToTelegram(backendUrl, { venueId, format, tableId }, deps)
+      if (disposed) return
+      if (!result.ok) {
+        const error = result.error
+        if (error.status === 0 || error.status >= 500 || (typeof error.details === 'object' && error.details !== null &&
+            'deliveryOutcome' in error.details && error.details.deliveryOutcome === 'unknown')) {
+          showUnconfirmedDelivery()
+        } else {
+          showError(error)
+        }
+        return
+      }
+      if (result.data.sent === true) setStatus('Документ отправлен в ваш личный чат с ботом.')
+      else showUnconfirmedDelivery()
+      return
+    }
+    const result = await venueExportQrPackage(backendUrl, { venueId, format, tableId }, deps)
+    if (disposed) return
+    if (!result.ok) { showError(result.error); return }
+    const url = URL.createObjectURL(result.data.blob)
+    const link = refs.downloadLink
+    link.href = url
+    link.download = result.data.fileName ?? `venue-${venueId}-qr.${format}`
+    link.hidden = false
+    link.click()
+    // Keep the URL alive for asynchronous browser/WebView reads and a manual retry.
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url)
+      if (link.getAttribute('href') === url) { link.removeAttribute('href'); link.hidden = true }
+    }, 5 * 60 * 1000)
+    setStatus('Файл подготовлен, сохранение запрошено. Если ничего не произошло, нажмите «Открыть подготовленный файл» или отправьте в Telegram.')
+  })
 
   const disposables: Array<() => void> = []
   disposables.push(on(refs.createButton, 'click', () => void createTables()))
@@ -455,6 +504,7 @@ export function renderVenueTablesScreen(options: VenueTablesOptions) {
 
   return () => {
     disposed = true
+    nfcStatus.replaceChildren()
     loadAbort?.abort()
     disposables.forEach((dispose) => dispose())
   }

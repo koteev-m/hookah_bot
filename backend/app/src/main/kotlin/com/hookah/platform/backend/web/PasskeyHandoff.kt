@@ -271,7 +271,7 @@ internal class PasskeyHandoff(
         user: Long,
         lock: Boolean,
     ): String? {
-        if (!policy.allowsMiniAppUser(user)) return null
+        if (!policy.allowsMiniAppUser(c.subject(user) ?: return null)) return null
         val sql =
             """
             SELECT m.venue_id, m.role, m.created_at FROM venue_members m JOIN venues v ON m.venue_id=v.id
@@ -280,7 +280,7 @@ internal class PasskeyHandoff(
             """.trimIndent() + if (lock) " FOR UPDATE" else ""
         val rows =
             c.rows(sql, user) { "${it.getLong(1)}:${it.getString(2)}:${it.getTimestamp(3).toInstant()}" }
-        if (rows.isEmpty()) return null
+        // An empty set permits personal enrollment only. A change in either direction invalidates consent.
         return config.digest("connect-grants", rows.joinToString("|"))
     }
 
