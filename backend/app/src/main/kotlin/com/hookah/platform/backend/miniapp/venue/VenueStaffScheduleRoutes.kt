@@ -16,6 +16,7 @@ import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffModuleGuard
 import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffProfileRepository
 import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffScheduledShift
 import com.hookah.platform.backend.miniapp.venue.staff.computeStaffScheduleLifecycle
+import com.hookah.platform.backend.miniapp.venue.staff.hasScheduleDefaults
 import com.hookah.platform.backend.miniapp.venue.staff.invalidStaffScheduleAllowedActions
 import com.hookah.platform.backend.miniapp.venue.staff.isRestorableCanceledShift
 import com.hookah.platform.backend.miniapp.venue.staff.resolveStaffScheduleInterval
@@ -99,6 +100,7 @@ data class VenueStaffScheduleShiftDto(
     val storedStatus: String,
     val isGuestVisible: Boolean,
     val manuallyMarkedActive: Boolean,
+    val canChangeEnd: Boolean = false,
     val restoreAllowed: Boolean = false,
     val warning: VenueStaffScheduleWarningDto? = null,
 )
@@ -209,7 +211,13 @@ fun Route.venueStaffScheduleRoutes(
             val membership = call.requireStaffScheduleMembership(venueAccessRepository)
             membership.requirePermission(VenuePermission.STAFF_SCHEDULE_VIEW)
             staffModuleGuard.requireEnabledAfterAccessCheck(membership.venueId)
-            val context = resolveStaffScheduleContext(venueSettingsRepository, membership.venueId, clock)
+            val context =
+                resolveStaffScheduleContext(
+                    venueSettingsRepository,
+                    membership.venueId,
+                    clock,
+                    venueAccessRepository.duty(membership.userId, membership.venueId),
+                )
             val range = call.requireStaffScheduleRange(context.venueToday)
             val serviceDates = range.serviceDates()
             val hoursByDate =
@@ -238,9 +246,18 @@ fun Route.venueStaffScheduleRoutes(
 
         get("/{venueId}/staff/shifts/me") {
             val membership = call.requireStaffScheduleMembership(venueAccessRepository)
-            membership.requirePermission(VenuePermission.STAFF_SCHEDULE_VIEW_OWN)
+            val access = venueAccessRepository.duty(membership.userId, membership.venueId)
+            if (membership.role != VenueRole.MANAGER || !access.shifted) {
+                membership.requirePermission(VenuePermission.STAFF_SCHEDULE_VIEW_OWN)
+            }
             staffModuleGuard.requireEnabledAfterAccessCheck(membership.venueId)
-            val context = resolveStaffScheduleContext(venueSettingsRepository, membership.venueId, clock)
+            val context =
+                resolveStaffScheduleContext(
+                    venueSettingsRepository,
+                    membership.venueId,
+                    clock,
+                    access,
+                )
             val range = call.requireStaffScheduleRange(context.venueToday)
             val candidates =
                 venueStaffProfileRepository.listScheduledShifts(
@@ -275,7 +292,13 @@ fun Route.venueStaffScheduleRoutes(
             val membership = call.requireStaffScheduleMembership(venueAccessRepository)
             membership.requirePermission(VenuePermission.STAFF_SCHEDULE_MANAGE)
             staffModuleGuard.requireEnabledAfterAccessCheck(membership.venueId)
-            val context = resolveStaffScheduleContext(venueSettingsRepository, membership.venueId, clock)
+            val context =
+                resolveStaffScheduleContext(
+                    venueSettingsRepository,
+                    membership.venueId,
+                    clock,
+                    venueAccessRepository.duty(membership.userId, membership.venueId),
+                )
             val request = call.receive<VenueStaffScheduleCreateRequest>()
             if (request.staffProfileId <= 0) {
                 throw InvalidInputException("staffProfileId must be positive")
@@ -304,7 +327,13 @@ fun Route.venueStaffScheduleRoutes(
             val membership = call.requireStaffScheduleMembership(venueAccessRepository)
             membership.requirePermission(VenuePermission.STAFF_SCHEDULE_MANAGE)
             staffModuleGuard.requireEnabledAfterAccessCheck(membership.venueId)
-            val context = resolveStaffScheduleContext(venueSettingsRepository, membership.venueId, clock)
+            val context =
+                resolveStaffScheduleContext(
+                    venueSettingsRepository,
+                    membership.venueId,
+                    clock,
+                    venueAccessRepository.duty(membership.userId, membership.venueId),
+                )
             val request = call.receive<VenueStaffScheduleBatchRequest>()
             if (request.assignments.isEmpty() || request.assignments.size > MAX_STAFF_SCHEDULE_BATCH_SIZE) {
                 throw InvalidInputException("Batch должен содержать от 1 до 50 назначений.")
@@ -374,7 +403,13 @@ fun Route.venueStaffScheduleRoutes(
             membership.requirePermission(VenuePermission.STAFF_SCHEDULE_MANAGE)
             staffModuleGuard.requireEnabledAfterAccessCheck(membership.venueId)
             val shiftId = call.requireScheduleShiftId()
-            val context = resolveStaffScheduleContext(venueSettingsRepository, membership.venueId, clock)
+            val context =
+                resolveStaffScheduleContext(
+                    venueSettingsRepository,
+                    membership.venueId,
+                    clock,
+                    venueAccessRepository.duty(membership.userId, membership.venueId),
+                )
             val request = call.receive<VenueStaffScheduleUpdateRequest>()
             val input = request.toIntervalInput()
             val updated =
@@ -403,7 +438,13 @@ fun Route.venueStaffScheduleRoutes(
             membership.requirePermission(VenuePermission.STAFF_SCHEDULE_MANAGE)
             staffModuleGuard.requireEnabledAfterAccessCheck(membership.venueId)
             val shiftId = call.requireScheduleShiftId()
-            val context = resolveStaffScheduleContext(venueSettingsRepository, membership.venueId, clock)
+            val context =
+                resolveStaffScheduleContext(
+                    venueSettingsRepository,
+                    membership.venueId,
+                    clock,
+                    venueAccessRepository.duty(membership.userId, membership.venueId),
+                )
             val request = call.receive<VenueStaffScheduleRestoreRequest>()
             if ((request.startsAt == null) != (request.endsAt == null)) {
                 throw InvalidInputException("startsAt и endsAt нужно передать вместе.")
@@ -433,7 +474,13 @@ fun Route.venueStaffScheduleRoutes(
             membership.requirePermission(VenuePermission.STAFF_SCHEDULE_MANAGE)
             staffModuleGuard.requireEnabledAfterAccessCheck(membership.venueId)
             val shiftId = call.requireScheduleShiftId()
-            val context = resolveStaffScheduleContext(venueSettingsRepository, membership.venueId, clock)
+            val context =
+                resolveStaffScheduleContext(
+                    venueSettingsRepository,
+                    membership.venueId,
+                    clock,
+                    venueAccessRepository.duty(membership.userId, membership.venueId),
+                )
             val request = call.receive<VenueStaffScheduleCancelRequest>()
             val canceled =
                 venueStaffProfileRepository.cancelScheduledShift(
@@ -467,6 +514,7 @@ private data class StaffScheduleRequestContext(
     val now: Instant,
     val zoneId: ZoneId,
     val venueToday: LocalDate,
+    val access: DutyAccess,
 )
 
 private data class StaffScheduleRange(
@@ -541,6 +589,7 @@ private suspend fun resolveStaffScheduleContext(
     venueSettingsRepository: VenueSettingsRepository,
     venueId: Long,
     clock: Clock,
+    access: DutyAccess,
 ): StaffScheduleRequestContext {
     val zoneId =
         venueSettingsRepository.resolveZoneId(
@@ -552,6 +601,7 @@ private suspend fun resolveStaffScheduleContext(
         now = now,
         zoneId = zoneId,
         venueToday = LocalDateTime.ofInstant(now, zoneId).toLocalDate(),
+        access = access,
     )
 }
 
@@ -600,7 +650,12 @@ private fun normalizeNewStaffScheduleInterval(
         resolution.interval
             ?.takeIf { resolution.state == StaffScheduleIntervalState.VALID }
             ?: throw StaffShiftInvalidIntervalException()
-    if (!interval.startsAt.isAfter(context.now)) {
+    if (!interval.startsAt.isAfter(context.now) &&
+        !(
+            context.access.shifted && interval.endsAt>context.now &&
+                shiftDate>=context.venueToday.minusDays(1)
+        )
+    ) {
         throw InvalidInputException("Начало смены должно быть в будущем.")
     }
     return input
@@ -666,6 +721,10 @@ private fun VenueStaffScheduledShift.toAdminDto(context: StaffScheduleRequestCon
         storedStatus = shift.status,
         isGuestVisible = shift.isGuestVisible,
         manuallyMarkedActive = shift.manuallyMarkedActive,
+        canChangeEnd =
+            context.access.shifted && shift.hasScheduleDefaults() && interval != null &&
+                context.now >= interval.startsAt &&
+                context.now < interval.endsAt.plusSeconds(context.access.after * 60L),
         restoreAllowed = shift.isRestorableCanceledShift(context.now, context.venueToday, context.zoneId),
         warning =
             if (resolution.state == StaffScheduleIntervalState.INVALID) {

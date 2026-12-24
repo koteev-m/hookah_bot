@@ -20,7 +20,7 @@ import production_host as host
 from production_profile import (BROWSER_ACCESS_SCHEMA, BILLING_CORRECTIONS_SCHEMA, MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA,
                                 OPERATIONAL_ORDERS_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS, SPLIT_BILLS_SCHEMA,
                                 STAFF_SESSIONS_SCHEMA, USER_IDENTITY_SCHEMA, UNIFIED_ACCOUNT_SCHEMA,
-                                TABLE_BROWSER_VISITS_SCHEMA, VENUE_BRANDING_SCHEMA,
+                                TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA, VENUE_BRANDING_SCHEMA,
                                 Refused, check_media, require,
                                 schema_contracts, verified_database)
 
@@ -50,6 +50,7 @@ MEDIA_INVENTORIES = {
     BROWSER_ACCESS_SCHEMA: MediaInventory(None, ()),
     UNIFIED_ACCOUNT_SCHEMA: MediaInventory(None, ()),
     TABLE_BROWSER_VISITS_SCHEMA: MediaInventory(None, ()),
+    DUTY_SCHEMA: MediaInventory(None, ()),
 }
 
 

@@ -1,11 +1,14 @@
 package com.hookah.platform.backend.miniapp.venue.staff
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
+import com.hookah.platform.backend.api.DutyManagerLimitException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.StaffModuleSettingsStaleException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
 import com.hookah.platform.backend.miniapp.venue.VenuePermissions
+import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -110,6 +113,15 @@ class VenueStaffModuleSettingsRepository(
                     val current = persisted ?: defaults()
                     if (current.updatedAt != expectedUpdatedAt) {
                         throw StaffModuleSettingsStaleException()
+                    }
+                    val duty = DutyAccess.read(connection, actorUserId, venueId)
+                    duty.requireOperational()
+                    if (duty.shifted && duty.actorRole != VenueRole.OWNER &&
+                        current.teamScheduleModuleEnabled != input.teamScheduleModuleEnabled
+                    ) {
+                        throw DutyManagerLimitException(
+                            "В посменном режиме включить и отключить график может только владелец.",
+                        )
                     }
                     val changedFields = current.changedFields(input)
                     if (persisted != null && changedFields.isEmpty()) {

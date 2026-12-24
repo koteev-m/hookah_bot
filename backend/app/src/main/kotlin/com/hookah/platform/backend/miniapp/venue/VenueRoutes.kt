@@ -83,6 +83,7 @@ data class VenueAccessDto(
     val role: String,
     val permissions: List<String>,
     val teamScheduleModuleEnabled: Boolean = true,
+    val duty: DutySummary? = null,
 )
 
 @Serializable
@@ -269,7 +270,8 @@ data class VenueScheduleOverrideRangeUpdateRequest(
     val guestNote: String? = null,
 )
 
-fun Route.venueRoutes(
+internal fun Route.venueRoutes(
+    duties: PersonalDuties,
     venueAccessRepository: VenueAccessRepository,
     venueOnboardingService: VenueOnboardingService,
     staffChatLinkCodeRepository: StaffChatLinkCodeRepository,
@@ -287,6 +289,7 @@ fun Route.venueRoutes(
             val memberships = venueAccessRepository.listVenueMemberships(userId)
             val staffModuleSettings =
                 venueStaffModuleSettingsRepository.getAll(memberships.map { it.venueId })
+            val summaries = duties.discovery(userId)
             val venues =
                 memberships.mapNotNull { membership ->
                     val role = VenueRoleMapping.fromDb(membership.role)
@@ -297,8 +300,11 @@ fun Route.venueRoutes(
                         )
                         return@mapNotNull null
                     }
-                    val permissions = VenuePermissions.forRole(role)
+                    val access = summaries[membership.venueId] ?: return@mapNotNull null
+                    if (access.first.actorRole != role) return@mapNotNull null
+                    val permissions = access.first.permissions()
                     VenueAccessDto(
+                        duty = access.second,
                         venueId = membership.venueId,
                         venueName = membership.venueName,
                         venueCity = membership.venueCity,

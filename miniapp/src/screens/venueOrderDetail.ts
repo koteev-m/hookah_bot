@@ -515,7 +515,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
 
   const canUpdate = access.permissions.includes('ORDER_STATUS_UPDATE')
   const canReject = access.role !== 'STAFF'
-  const canEditBill = access.role !== 'STAFF'
+  const canEditBill = access.duty?.canWork !== false && access.role !== 'STAFF'
   const canConfirmShiftExtension = access.permissions.includes('SHIFT_EXTENSION_CONFIRM')
 
   const updateRefreshState = () => {
@@ -558,7 +558,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
 
   const renderActions = (order: OrderDetailDto) => {
     refs.actions.replaceChildren()
-    const canOpenShift = access.role === 'OWNER' || access.role === 'MANAGER' || access.role === 'STAFF' && !order.accountingShiftClosed
+    const canOpenShift = access.duty?.canWork !== false && (access.role === 'OWNER' || access.role === 'MANAGER' || access.role === 'STAFF' && !order.accountingShiftClosed)
     const closedShift = order.status === 'closed' && canOpenShift ? order.accountingShiftId : null
     refs.actionsCard.hidden = order.status === 'closed' ? !closedShift : !canUpdate
     if (refs.actionsCard.hidden) return
@@ -607,7 +607,8 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     refs.managementNotice.appendChild(
       el('p', {
         className: 'venue-order-sub',
-        text: 'Счёт доступен только для просмотра. Скидки заведения и исключение позиций доступны менеджеру или владельцу.'
+        text: access.duty?.canWork === false ? 'Вне смены счёт доступен только для просмотра.'
+          : 'Счёт доступен только для просмотра. Скидки заведения и исключение позиций доступны менеджеру или владельцу.'
       })
     )
   }
@@ -796,7 +797,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   }
   const renderLoyalty = (order: OrderDetailDto) => {
     refs.loyalty.replaceChildren()
-    const manages = access.role === 'OWNER' || access.role === 'MANAGER'
+    const manages = canEditBill
     const rewards = order.loyaltyRewards ?? []
     const expenses = !manages ? [] : order.loyaltyExpenses ?? []
     const units = !manages ? [] : order.loyaltyUnits ?? []

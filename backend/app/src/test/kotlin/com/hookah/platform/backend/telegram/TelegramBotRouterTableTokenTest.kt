@@ -82,12 +82,15 @@ import com.hookah.platform.backend.miniapp.subscription.SuspensionSource
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.subscription.db.VenueSubscriptionState
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.STAFF_CALL_ACK_AUDIT_ACTION
 import com.hookah.platform.backend.miniapp.venue.STAFF_CALL_AUDIT_SOURCE_TELEGRAM_STAFF_CHAT
 import com.hookah.platform.backend.miniapp.venue.STAFF_CALL_DONE_AUDIT_ACTION
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueRole
+import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
 import com.hookah.platform.backend.miniapp.venue.VenueStatus
+import com.hookah.platform.backend.miniapp.venue.dutyFixture
 import com.hookah.platform.backend.miniapp.venue.menu.BASE_FLAVOR_PROFILE_ALREADY_EXISTS_MESSAGE
 import com.hookah.platform.backend.miniapp.venue.menu.HookahBaseFlavorProfileApplyResult
 import com.hookah.platform.backend.miniapp.venue.menu.HookahFlavorProfileNormalizationResult
@@ -126,7 +129,10 @@ import com.hookah.platform.backend.miniapp.venue.seating.SeatingRepository
 import com.hookah.platform.backend.miniapp.venue.seating.checkoutCounts
 import com.hookah.platform.backend.miniapp.venue.seating.checkoutSeat
 import com.hookah.platform.backend.miniapp.venue.seating.cmd
+import com.hookah.platform.backend.miniapp.venue.seating.h2Seating
 import com.hookah.platform.backend.miniapp.venue.seating.seatingClock
+import com.hookah.platform.backend.miniapp.venue.seating.seedSeating
+import com.hookah.platform.backend.miniapp.venue.seating.write
 import com.hookah.platform.backend.miniapp.venue.staff.StaffInviteAcceptResult
 import com.hookah.platform.backend.miniapp.venue.staff.StaffInviteCodeResult
 import com.hookah.platform.backend.miniapp.venue.staff.StaffInviteCreateResult
@@ -138,6 +144,7 @@ import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffMutationSource
 import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffRemoveResult
 import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffRepository
 import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffUpdateResult
+import com.hookah.platform.backend.miniapp.venue.stopFixture
 import com.hookah.platform.backend.miniapp.venue.tables.VenueTableOwnerSummary
 import com.hookah.platform.backend.miniapp.venue.tables.VenueTableRepository
 import com.hookah.platform.backend.platform.PlatformEffectivePrice
@@ -431,6 +438,7 @@ class TelegramBotRouterTableTokenTest {
         dialogStateOverride: DialogStateRepository = dialogStateRepository,
         ordersOverride: OrdersRepository = ordersRepository,
         venueTableRepositoryOverride: VenueTableRepository = venueTableRepository,
+        accessOverride: VenueAccessRepository = venueAccessRepository,
     ): TelegramBotRouter =
         TelegramBotRouter(
             botPreparedCheckouts = preparedCheckouts,
@@ -469,7 +477,7 @@ class TelegramBotRouterTableTokenTest {
             venueMenuSectionImagesRepository = venueMenuSectionImagesRepository,
             venueMenuRepository = venueMenuRepositoryOverride,
             venueTableRepository = venueTableRepositoryOverride,
-            venueAccessRepository = venueAccessRepository,
+            venueAccessRepository = accessOverride,
             venueContextRepository = venueContextRepository,
             subscriptionRepository = subscriptionRepository,
             guestMenuRepository = guestMenuRepository,
@@ -694,6 +702,7 @@ class TelegramBotRouterTableTokenTest {
 
     @BeforeEach
     fun setup() {
+        venueAccessRepository.stubFreeBotDuty()
         coEvery {
             outboxEnqueuer.enqueueSendMessage(
                 any(),
@@ -3023,21 +3032,18 @@ class TelegramBotRouterTableTokenTest {
                 }
                 return allowed
             }
-            coEvery { venueAccessRepository.findVenueMembership(actor, venue) } coAnswers {
-                access.findVenueMembership(actor, venue)
-            }
-            coEvery { venueAccessRepository.hasVenueAdminOrOwner(actor, venue) } coAnswers {
-                val allowed = access.hasVenueAdminOrOwner(actor, venue)
-                if (rotate) allowed else revokeAfterCheck(allowed)
-            }
-            coEvery { venueAccessRepository.hasVenueOwner(actor, venue) } coAnswers {
-                access.hasVenueOwner(actor, venue)
+            // Revoke after all router checks so the real token transaction still has to deny the write.
+            coEvery { venueTableRepository.listOwnerTables(venue) } coAnswers { tables.listOwnerTables(venue) }
+            coEvery { venueTableRepository.ensureActiveToken(venue, table, actor) } coAnswers {
+                revokeAfterCheck(access.duty(actor, venue).canWork)
+                tables.ensureActiveToken(venue, table, actor)
             }
             val bot =
                 routerWithWebAppPublicUrl(
                     "https://example.com/miniapp/",
                     botUsername = "test_qr_bot",
-                    venueTableRepositoryOverride = tables,
+                    venueTableRepositoryOverride = if (rotate) tables else venueTableRepository,
+                    accessOverride = access,
                 )
             val action =
                 if (rotate) {
@@ -37218,6 +37224,76 @@ class TelegramBotRouterTableTokenTest {
         }
 
     @Test
+    fun `personal duty gates private callbacks and linked group actions per venue`() =
+        runBlocking<Unit> {
+            h2Seating().use { ds ->
+                val (venue, _) = seedSeating(ds)
+                val (other, _) = seedSeating(ds)
+                val group = -777L
+                val router =
+                    routerWithWebAppPublicUrl(
+                        null,
+                        trafficPolicyOverride = TelegramTrafficPolicy.product(),
+                        accessOverride = VenueAccessRepository(ds),
+                    )
+                coEvery { venueRepository.findVenueByStaffChatId(group) } returns VenueShort(venue, "Test", group)
+                coEvery { venueOrdersRepository.listOperationalQueueByOrder(any(), 20) } returns emptyList()
+                var sequence = 0L
+
+                suspend fun press(
+                    data: String,
+                    chat: Long = STAFF,
+                ) {
+                    val type = if (chat < 0) "supergroup" else "private"
+                    sequence++
+                    val button =
+                        CallbackQuery("duty-$sequence", User(STAFF), Message(sequence, Chat(chat, type)), data)
+                    router.process(TelegramUpdate(sequence, callbackQuery = button))
+                }
+                ds.connection.use { c ->
+                    c.write("UPDATE venues SET duty_epoch='shift' WHERE id=?", venue)
+                    press("staff_venue_orders_root:$venue")
+                    press("staff_venue_orders_root:$other")
+                    press("sc_call_ack:$venue:6", group)
+                    press("staff_booking_confirm:$venue:77")
+                    coVerify(exactly = 0) { venueOrdersRepository.listOperationalQueueByOrder(venue, 20) }
+                    coVerify(exactly = 1) { venueOrdersRepository.listOperationalQueueByOrder(other, 20) }
+                    coVerify { outboxEnqueuer.enqueueSendMessage(STAFF, DUTY_REQUIRED) }
+                    coVerify {
+                        outboxEnqueuer.enqueueVenueAnswerCallbackQuery(venue, group, "duty-3", DUTY_REQUIRED, true)
+                    }
+                    coVerify(exactly = 0) { staffCallRepository.ackStaffCall(any(), any(), any(), any(), any()) }
+                    coVerify(exactly = 0) {
+                        guestBookingRepository.updateByVenue(
+                            actorUserId = STAFF,
+                            bookingId = 77L,
+                            venueId = venue,
+                            nextStatus = BookingStatus.CONFIRMED,
+                        )
+                    }
+
+                    c.dutyFixture(venue, STAFF, Instant.now())
+                    press("staff_venue_orders_root:$venue")
+                    c.stopFixture(venue, STAFF)
+                    press("staff_venue_orders_root:$venue")
+                    coVerify(exactly = 1) { venueOrdersRepository.listOperationalQueueByOrder(venue, 20) }
+
+                    c.write(
+                        "UPDATE venue_members SET role='MANAGER', duty_policy='VIEW' WHERE venue_id=? AND user_id=?",
+                        venue,
+                        STAFF,
+                    )
+                    press("staff_venue_orders_root:$venue")
+                    press("staff_venue_orders_status:$venue:19:accepted")
+                    press("owner_venue_order_menu_item_stop:$venue:501:7001")
+                    coVerify(exactly = 2) { venueOrdersRepository.listOperationalQueueByOrder(venue, 20) }
+                    coVerify(exactly = 0) { venueOrdersRepository.loadOrderDetail(venue, 19L) }
+                    coVerify(exactly = 0) { venueMenuRepository.getMenu(venue) }
+                }
+            }
+        }
+
+    @Test
     fun `staff call active list contains guest name`() =
         runBlocking {
             coEvery { venueAccessRepository.listVenueMemberships(501L) } returns
@@ -40358,4 +40434,18 @@ class TelegramBotRouterTableTokenTest {
         inlineKeyboard.flatten().any { button ->
             button.text == text && button.callbackData.matchesGuestAction(callbackData)
         }
+}
+
+// Existing synthetic router fixtures model a venue running in FREE mode.
+internal fun VenueAccessRepository.stubFreeBotDuty() {
+    coEvery { duty(any(), any()) } coAnswers {
+        val role = VenueRoleMapping.fromDb(findVenueMembership(firstArg(), secondArg())?.role)
+        mockk<DutyAccess> {
+            every { actorRole } returns role
+            every { canWork } returns (role != null)
+            every { canRead } returns (role != null)
+            every { version } returns "free"
+        }
+    }
+    every { duty(any(), any(), any()) } answers { mockk<DutyAccess> { every { canWork } returns true } }
 }

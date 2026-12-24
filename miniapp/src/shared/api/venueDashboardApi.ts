@@ -1,3 +1,4 @@
+import type { Duty } from './venueDuty'
 import type { GuestVenueAvailabilityDto } from './venueDtos'
 import { requestApi, type RequestDependencies } from './request'
 
@@ -17,6 +18,7 @@ export type AttentionEvent = {
 }
 
 export type DashboardSnapshot = {
+  duty?: Duty | null
   venueId: number
   userId: number
   role: string

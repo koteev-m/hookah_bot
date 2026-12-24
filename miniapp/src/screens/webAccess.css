@@ -27,8 +27,8 @@
 .access-panel summary { cursor: pointer; padding-block: .7rem; font-weight: 600; }
 .access-choice, .access-group article { border-top: 1px solid var(--app-border); padding-top: .45rem; }
 .access-choice form { margin: .5rem auto; }
-.access-panel .access-trust { grid-template-columns: auto 1fr; align-items: center; gap: .6rem; }
-.access-trust input { margin: 0; width: 1.25rem; }
+.access-panel .access-trust { grid-template-columns: auto 1fr; align-items: start; gap: .6rem; }
+.access-trust input { margin: 0; width: 1.25rem; height: 1.25rem; min-height: auto; }
 .web-access :is(.access-link, a) { color: var(--app-accent); background: transparent; text-align: center; padding: .6rem .25rem; }
 .web-access .access-link:hover { text-decoration: underline; }
 .web-access .access-danger { background: var(--app-danger); color: var(--app-on-danger); }
@@ -75,4 +75,37 @@
   text-align: center;
   letter-spacing: .16em;
   padding: .65rem .2rem .65rem .36em;
+}
+
+.web-access .access-paths { display: grid; gap: .7rem; min-width: 0; }
+.web-access .access-paths > p:empty { display: none; }
+.web-access .access-alternative { border: 0; padding: 0; }
+.web-access .access-path {
+  display: block;
+  width: 100%;
+  padding: .9rem 1rem;
+  border: 1px solid var(--app-control-border);
+  border-radius: var(--app-control-radius);
+  background: var(--app-soft);
+  color: var(--app-text);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  list-style: none;
+}
+.web-access .access-path::-webkit-details-marker { display: none; }
+.web-access .access-path::before { content: '›'; float: right; margin-left: .5rem; color: var(--app-accent); font-size: 1.25rem; line-height: 1; }
+.web-access .access-path:hover, .web-access .access-alternative[open] > summary { border-color: var(--app-accent); }
+.web-access .access-alternative[open] > summary::before { transform: rotate(90deg); }
+.web-access .access-path small { margin-top: .35rem; line-height: 1.4; }
+.web-access .access-alternative[open] > :is(form, .access-note) { margin-top: .85rem; }
+.web-access .access-phone p + p { margin-top: .45rem; }
+.web-access .access-phone + .access-phone { margin-top: -.85rem; }
+.web-access .access-assist { display: flex; flex-wrap: wrap; justify-content: space-between; border-top: 1px solid var(--app-border); }
+.web-access .access-assist button { font-size: .89rem; }
+@media (max-width: 380px) {
+  .web-access .access-path { padding: .7rem; }
+  .web-access .access-bar { min-height: 2.75rem; }
+  .web-access h1 { margin-block: .9rem; }
 }

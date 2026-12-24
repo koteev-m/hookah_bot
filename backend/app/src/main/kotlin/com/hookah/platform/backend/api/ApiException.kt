@@ -34,6 +34,18 @@ class InvalidInputException(
         details = details,
     )
 
+class DutyManagerLimitException(message: String) : ApiException(
+    code = "DUTY_MANAGER_LIMIT",
+    httpStatus = HttpStatusCode.Forbidden,
+    message = message,
+)
+
+class DutyRequiredException : ApiException(
+    code = "DUTY_REQUIRED",
+    httpStatus = HttpStatusCode.Forbidden,
+    message = "Сейчас нет рабочего доступа. Проверьте график или обратитесь к руководителю.",
+)
+
 class ForbiddenException(
     message: String = "Forbidden",
     details: JsonObject? = null,

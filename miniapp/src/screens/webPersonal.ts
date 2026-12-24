@@ -1,6 +1,8 @@
 import { el, append } from '../shared/ui/dom'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { isVenueAccessForUser, venueGetMe, venueGetStats } from '../shared/api/venueApi'
+import { onDutyRequired } from '../shared/venueRecovery'
+import { dutyPlan, dutyStatus } from '../shared/api/venueDuty'
 import type { VenueAccessDto, VenueStatsPeriod } from '../shared/api/venueDtos'
 import { WebFailure, type Personal } from '../shared/api/webDevice'
 import { exactMoney } from '../shared/ui/venueStatsFormat'
@@ -40,8 +42,10 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
       ? 'Сайт · Вход сохранён на этом устройстве до 90 дней с последнего использования'
       : 'Сайт · Временный вход в этом браузере' }))
   profile.append(el('h2', { text: 'Аккаунт и доступ' }),
-    action(accountControls.security, actions.security), action('Принять приглашение', actions.join),
-    el('p', { className: 'access-note', text: browserExitHelp }),
+    action(accountControls.security, actions.security),
+    el('p', { className: 'access-note', text: 'Настройка ключей, пароля и приложения для кодов.' }),
+    action('Принять приглашение', actions.join),
+    el('p', { className: 'access-note', text: 'Чтобы сменить пользователя, выйдите из аккаунта. ' + browserExitHelp }),
     action(accountControls.logout, actions.logout, 'access-link'))
   root.append(rail, profile, details)
   if (!access) {
@@ -58,10 +62,36 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
     rail.append(append(el('label', { text: 'Заведение' }), picker))
   } else rail.append(el('h2', { text: name(access) }))
   const role = { OWNER: 'Владелец', MANAGER: 'Управляющий', STAFF: 'Сотрудник' }[access.role]
-  rail.append(el('strong', { text: role, className: 'access-role' }),
-    action('Открыть рабочий кабинет', () => actions.start(access.venueId), 'button-primary'),
-    el('p', { className: 'access-note', text: 'Для начала работы может понадобиться ключ или пароль с кодом. Кассовая смена не откроется.' }))
-  if (access.role !== 'STAFF') return stats(details, access.venueId)
+  rail.append(el('strong', { text: role, className: 'access-role' }))
+  const duty = access.duty
+  if (duty?.mode === 'SHIFT') {
+    rail.append(el('strong', { text: dutyStatus(duty) }))
+    const plan = dutyPlan(duty)
+    if (plan) rail.append(el('p', { className: 'access-note', text: 'По графику · ' + plan + ' · Время заведения' }))
+  }
+  rail.append(action('Открыть рабочий кабинет', () => actions.start(access.venueId), 'button-primary'),
+    el('p', { className: 'access-note', text: 'Для работы может понадобиться подтверждение. Работа в браузере завершится через 24 часа или после 4 часов без связи. Кассовая смена не откроется.' }))
+  if (duty?.mode === 'SHIFT' && !duty.canWork) {
+    rail.append(el('p', { className: 'access-note', text: 'В рабочем кабинете можно проверить табель и сообщить о расхождении. Доступ к работе откроется по графику.' }))
+  }
+  if (duty) {
+    const update = () => { if (!signal.aborted && root.isConnected) actions.change(access.venueId) }
+    const unbind = onDutyRequired(id => { if (id === access.venueId) update() })
+    let checking = false
+    const timer = window.setInterval(async () => {
+      if (checking || signal.aborted || document.hidden || !navigator.onLine) return
+      checking = true
+      const fresh = await venueGetMe(location.origin, deps, signal)
+      checking = false
+      if (signal.aborted) return
+      const next = fresh.ok && isVenueAccessForUser(fresh.data, account.userId)
+        ? fresh.data.venues.find(v => v.venueId === access.venueId) : null
+      if (!next || JSON.stringify(next) !== JSON.stringify(access)) update()
+    }, 15000)
+    signal.addEventListener('abort', () => { unbind(); window.clearInterval(timer) }, { once: true })
+  }
+  if (access.role !== 'STAFF' && duty?.canRead !== false) return stats(details, access.venueId)
+  if (access.role === 'MANAGER') rail.append(el('p', { className: 'access-note', text: 'Статистика доступна на смене.' }))
   if (access.permissions.includes('STAFF_SCHEDULE_VIEW_OWN') && access.teamScheduleModuleEnabled !== false) {
     return renderVenueStaffScheduleScreen({
       root: details, venueId: access.venueId, backendUrl: location.origin, isDebug: false,

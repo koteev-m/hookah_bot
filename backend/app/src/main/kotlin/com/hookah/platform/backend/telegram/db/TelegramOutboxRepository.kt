@@ -14,6 +14,10 @@ import com.hookah.platform.backend.miniapp.guest.db.reminderMatchesAnchor
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.write
 import com.hookah.platform.backend.telegram.GUEST_CHECKOUT_STAFF_METHOD
+import com.hookah.platform.backend.telegram.STAFF_PRIVATE_REPLY
+import com.hookah.platform.backend.telegram.StaffPrivateReply
+import com.hookah.platform.backend.telegram.StaffReplyGrant
+import com.hookah.platform.backend.telegram.StaffReplyScope
 import com.hookah.platform.backend.telegram.TelegramCallResult
 import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
 import kotlinx.coroutines.CancellationException
@@ -61,6 +65,8 @@ class TelegramOutboxRepository(
 ) {
     private val logger = LoggerFactory.getLogger(TelegramOutboxRepository::class.java)
 
+    internal val dutyDelivery = DutyDelivery(dataSource, ::allowsOutboundChat, ::enqueueLegacyOnConnection)
+
     internal suspend fun browserRecipient(userId: Long): Long? =
         UserRepository(dataSource).telegramIdentity(UserId(userId))?.privateChat()?.value
 
@@ -77,11 +83,26 @@ class TelegramOutboxRepository(
                 ds.connection.use { connection ->
                     connection.autoCommit = false
                     try {
-                        if (!isProductGenericEnqueueRecipientAuthorized(connection, chatId)) {
+                        val grant = coroutineContext[StaffReplyScope]?.grantFor(chatId, method)
+                        if (!isProductGenericEnqueueRecipientAuthorized(connection, chatId) ||
+                            (grant != null && !grant.permits(connection, chatId))
+                        ) {
                             connection.rollback()
                             false
                         } else {
-                            enqueueLegacyOnConnection(connection, chatId, method, payloadJson, dedupeKey)
+                            if (grant == null) {
+                                enqueueLegacyOnConnection(connection, chatId, method, payloadJson, dedupeKey)
+                            } else {
+                                val payload = Json.decodeFromString(JsonObject.serializer(), payloadJson)
+                                val reply = StaffPrivateReply(grant, method, payload)
+                                enqueueLegacyOnConnection(
+                                    connection,
+                                    chatId,
+                                    STAFF_PRIVATE_REPLY,
+                                    Json.encodeToString(StaffPrivateReply.serializer(), reply),
+                                    dedupeKey,
+                                )
+                            }
                             connection.commit()
                             true
                         }
@@ -621,6 +642,15 @@ class TelegramOutboxRepository(
             }
         }
     }
+
+    internal suspend fun permitsStaffReply(
+        chatId: Long,
+        grant: StaffReplyGrant,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            val ds = dataSource ?: throw DatabaseUnavailableException()
+            ds.connection.use { grant.permits(it, chatId) }
+        }
 
     suspend fun isRecipientAuthorized(
         chatId: Long,

@@ -94,12 +94,14 @@ import com.hookah.platform.backend.miniapp.shift.guestShiftExtensionRoutes
 import com.hookah.platform.backend.miniapp.shift.venueShiftExtensionRoutes
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.PersonalDuties
 import com.hookah.platform.backend.miniapp.venue.VenuePublicationService
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingRepository
 import com.hookah.platform.backend.miniapp.venue.accounting.accountingRoutes
 import com.hookah.platform.backend.miniapp.venue.bookings.venueBookingRoutes
 import com.hookah.platform.backend.miniapp.venue.dashboard.VenueDashboardRepository
 import com.hookah.platform.backend.miniapp.venue.dashboard.venueDashboardRoutes
+import com.hookah.platform.backend.miniapp.venue.dutyRoutes
 import com.hookah.platform.backend.miniapp.venue.feedback.venueFeedbackRoutes
 import com.hookah.platform.backend.miniapp.venue.location.VenueLocationProvider
 import com.hookah.platform.backend.miniapp.venue.location.createVenueLocationProvider
@@ -378,6 +380,7 @@ internal data class ModuleOverrides(
 private val staffDashboardPath = Regex("/api/venue/[1-9][0-9]*/dashboard")
 
 private class TelegramTrafficPolicySessionGuardConfig {
+    lateinit var duties: PersonalDuties
     lateinit var visits: BrowserTableVisits
     lateinit var users: UserRepository
     lateinit var workSessions: StaffWorkSessions
@@ -459,6 +462,7 @@ private val TelegramTrafficPolicySessionGuard =
                 }
                 else -> throw UnauthorizedException()
             }
+            pluginConfig.duties.authorize(call, actorId.value)
         }
     }
 
@@ -748,7 +752,12 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
         )
     val kpiRepository = KpiRepository(dataSource)
     val venueAccessRepository = VenueAccessRepository(dataSource)
-    val dashboard = VenueDashboardRepository(dataSource, stagingMaintenancePolicy.active)
+    val dashboard =
+        VenueDashboardRepository(
+            dataSource,
+            stagingMaintenancePolicy.active,
+            overrides.staffScheduleClock ?: Clock.systemUTC(),
+        )
     val aiAssistantService =
         AiAssistantService(
             config = aiAssistantConfig,
@@ -1164,6 +1173,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     apiClientProvider = { telegramApiClient },
                     hasGuestBinding = { chatContextRepository.get(it) != null },
                     checkoutNotifications = checkoutNotifications,
+                    dutyNotifications = true,
                     canDispatch = { productionGate?.telegramDispatchAllowed() != false },
                     json = telegramJson,
                     rateLimiter = outboxRateLimiter,
@@ -1491,6 +1501,11 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             dataSource,
             platformConfig.ownerUserId,
         )
+    val personalDuties =
+        PersonalDuties(dataSource, auditLogRepository, staffOperationsClock) { chat ->
+            telegramConfig.enabled && !telegramConfig.token.isNullOrBlank() &&
+                telegramTrafficPolicy.allowsOutboundChat(chat) && stagingMaintenancePolicy.allowsOutboundChat(chat)
+        }
     routing {
         venuePublicEntryRoutes(
             venuePublicLinks,
@@ -1661,6 +1676,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
 
         authenticate("miniapp-session") {
             install(TelegramTrafficPolicySessionGuard) {
+                this.duties = personalDuties
                 this.visits = visits
                 users = userRepository
                 this.workSessions = workSessions
@@ -1669,6 +1685,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                 maintenancePolicy = stagingMaintenancePolicy
             }
             route("/api") {
+                dutyRoutes(personalDuties)
                 visits.installStaff(this)
                 venuePublicationRoutes(
                     venuePublication,
@@ -1836,6 +1853,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     branding = venueBrandingService,
                 )
                 venueRoutes(
+                    duties = personalDuties,
                     venueAccessRepository = venueAccessRepository,
                     venueOnboardingService = venueOnboardingService,
                     staffChatLinkCodeRepository = staffChatLinkCodeRepository,

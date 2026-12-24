@@ -776,12 +776,93 @@ def unified_points(root, cid, recipient, image, cold, cold_pin):
     sql(cid, """ALTER TABLE browser_identities DROP CONSTRAINT browser_identities_provider_check,
         ADD CONSTRAINT browser_identities_provider_check CHECK (provider IN ('PHONE', 'EMAIL', 'YANDEX'))""")
     require(sql(cid, physical) == "t", "restored provider constraint rejected")
-    sql(cid, "ALTER TABLE browser_identities DROP CONSTRAINT browser_identities_pkey")
-    require(sql(cid, physical) == "f", "missing provider uniqueness accepted")
+    negative = physical.replace("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",
+                                "BEGIN; ALTER TABLE browser_identities DROP CONSTRAINT browser_identities_pkey;")
+    require(sql(cid, negative.replace("COMMIT;", "ROLLBACK;")) == "f", "missing provider uniqueness accepted")
     # Keep the V160 domain-specific SQL assertions as well as both real release receipts.
     return ((cold, cold_pin, {"schema": "160", "inventory_sha256": before}),
             (closed, closed_pin, {"schema": "162", "inventory_sha256": closed_hash}),
-            (populated, pin, {"schema": "162", "inventory_sha256": full_hash}))
+            (populated, pin, {"schema": "162", "inventory_sha256": full_hash}),
+            *duty_points(root, cid, recipient, image))
+
+
+def duty_points(root, cid, recipient, image):
+    contract = strict_transition(162, 163)
+    source = (PROFILE / contract.source_sql).read_text()
+    pristine = (PROFILE / contract.pristine_sql).read_text()
+    physical = (PROFILE / "personal-duty-schema.sql").read_text()
+
+    def digest(version):
+        return media_backup.database_inventory(cid, contract.inventory_sql, version)
+
+    sql(cid, """
+        INSERT INTO venue_members(venue_id, user_id, role) VALUES (17001,17002,'STAFF');
+        INSERT INTO staff_profiles(id, venue_id, linked_user_id, display_name, created_by_user_id)
+            OVERRIDING SYSTEM VALUE VALUES (18001,17001,17002,'Staff',17001);
+        INSERT INTO staff_shifts(id,venue_id,staff_profile_id,shift_date,starts_at,ends_at,
+                                 created_by_user_id,manually_marked_active) OVERRIDING SYSTEM VALUE VALUES
+            (18001,17001,18001,'2026-12-24','18:00','04:00',17001,false),
+            (18002,17001,18001,'2026-12-25',NULL,NULL,17001,true);
+    """)
+    require(sql(cid, source) == "t", "V162 source already has duty objects")
+    before = digest(162)
+    require(before == media_backup.database_inventory(cid, "unified-account-inventory.sql", 162),
+            "cold V162 inventory differs from the restore protocol")
+    cold, closed, populated = (root / name for name in ("duty162", "closed163", "populated163"))
+    cold_pin = capture(cold, cid, recipient, image, include_bytes=True, schema=162)
+    migrate_source(root, cid, 163)
+    require(sql(cid, source) == "f" and sql(cid, pristine) == "t" and sql(cid, physical) == "t"
+            and digest(162) == before, "V163 changed V162 rows or initial access")
+    require(sql(cid, "SELECT duty_subject_id FROM staff_shifts WHERE id=18001") == "17002" and
+            sql(cid, "SELECT duty_subject_id IS NULL FROM staff_shifts WHERE id=18002") == "t",
+            "duty backfill misclassified a planned or publicly displayed shift")
+    for change, check in (
+        ("UPDATE staff_shifts SET duty_subject_id=17001 WHERE id=18001", pristine),
+        ("UPDATE venues SET duty_epoch='early' WHERE id=17001", pristine),
+        ("UPDATE venues SET duty_unattended_key='early' WHERE id=17001", pristine),
+        ("UPDATE venue_members SET duty_telegram_subject=17002 WHERE venue_id=17001 AND user_id=17002", pristine),
+        ("UPDATE venue_members SET duty_telegram_since=now() WHERE venue_id=17001 AND user_id=17002", pristine),
+        ("ALTER TABLE venues ALTER COLUMN duty_unattended_key TYPE varchar(35)", physical),
+        ("ALTER TABLE venue_members DROP COLUMN duty_telegram_subject", physical),
+        ("ALTER TABLE venue_members ALTER COLUMN duty_telegram_since SET DEFAULT now()", physical),
+        ("ALTER TABLE staff_time_events DROP CONSTRAINT staff_time_events_actor_id_fkey", physical),
+        ("ALTER TABLE venue_members DROP CONSTRAINT venue_members_duty_policy_check", physical),
+        ("ALTER TABLE venues ALTER COLUMN duty_after_minutes SET DEFAULT 0", physical),
+        ("DROP INDEX idx_duty_plan", physical),
+        ("DROP INDEX idx_time_subject", physical),
+    ):
+        negative = check.replace("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",
+                                 f"BEGIN; {change};").replace("COMMIT;", "ROLLBACK;")
+        require(sql(cid, negative) == "f", "duty drift accepted")
+    closed_hash = digest(163)
+    closed_pin = capture(closed, cid, recipient, image, include_bytes=True, schema=163)
+    # The projection must ignore V163-only columns. The full receipt must cover each one.
+    hashes = {closed_hash}
+    for change in (
+        "UPDATE venues SET duty_unattended_key='fixture' WHERE id=17001",
+        "UPDATE venue_members SET duty_telegram_subject=17002 WHERE venue_id=17001 AND user_id=17002",
+        "UPDATE venue_members SET duty_telegram_since='2026-12-24 16:00+03' WHERE venue_id=17001 AND user_id=17002",
+    ):
+        sql(cid, change)
+        hashes.add(digest(163))
+    require(len(hashes) == 4 and digest(162) == before, "duty notification state missing or altered V162 projection")
+    sql(cid, """
+        UPDATE venues SET duty_epoch='fixture', duty_before_minutes=15 WHERE id=17001;
+        UPDATE staff_shifts SET duty_stopped_at='2026-12-25 03:00+03' WHERE id=18001;
+        INSERT INTO staff_time_events(venue_id,shift_id,subject_id,actor_id,actor_name,subject_name,kind,reason,
+                                      previous_start,previous_end,value_start,value_end)
+        VALUES (17001,18001,17002,17001,'Manager','Staff','CORRECT','Early departure',
+            '2026-12-24 18:00+03','2026-12-25 04:00+03','2026-12-24 18:00+03','2026-12-25 03:00+03'),
+            (17001,18001,17002,17002,'Staff','Staff','REPORT','Disagreement',
+            '2026-12-24 18:00+03','2026-12-25 03:00+03','2026-12-24 18:00+03','2026-12-25 04:30+03');
+    """)
+    full = digest(163)
+    require(sql(cid, pristine) == "f" and sql(cid, physical) == "t" and digest(162) == before
+            and full not in hashes, "populated V163 inventory missing or changed prior history")
+    pin = capture(populated, cid, recipient, image, include_bytes=True, schema=163)
+    return ((cold, cold_pin, {"schema": "162", "inventory_sha256": before}),
+            (closed, closed_pin, {"schema": "163", "inventory_sha256": closed_hash}),
+            (populated, pin, {"schema": "163", "inventory_sha256": full}))
 
 
 def rehearse_staff_sessions(root, image):
@@ -873,7 +954,7 @@ def rehearse_staff_sessions(root, image):
                     "restored account or visit data differs from the captured point")
         else:
             subprocess.run([*command, extra, "--point-sha256", pin], **options)
-    print("PASS V155→V158→V160→V161→V162 cold, closed and populated encrypted restore with financial, account and visit history")
+    print("PASS V155→V158→V160→V161→V162→V163 cold, closed and populated encrypted restore with account, finance, visit and duty history")
 
 
 if __name__ == "__main__":

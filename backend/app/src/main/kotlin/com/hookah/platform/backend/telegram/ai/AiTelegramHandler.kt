@@ -14,9 +14,11 @@ import com.hookah.platform.backend.telegram.DialogState
 import com.hookah.platform.backend.telegram.DialogStateType
 import com.hookah.platform.backend.telegram.InlineKeyboardMarkup
 import com.hookah.platform.backend.telegram.ReplyMarkup
+import com.hookah.platform.backend.telegram.StaffReplyScope
 import com.hookah.platform.backend.telegram.TelegramKeyboards
 import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
 import com.hookah.platform.backend.telegram.User
+import com.hookah.platform.backend.telegram.botRole
 import com.hookah.platform.backend.telegram.db.DialogStateRepository
 import com.hookah.platform.backend.telegram.db.TelegramVenueContextRepository
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
@@ -335,14 +337,10 @@ class AiTelegramHandler(
         userId: Long,
         venueId: Long,
     ): AiVenueRole? {
-        val role =
-            runCatching { venueAccessRepository.findVenueMembership(userId, venueId) }
-                .onFailure { logAiFailure("load_venue_membership", it) }
-                .getOrNull()
-                ?.role
-                ?.let(::mapRole)
+        val role = venueAccessRepository.botRole(userId, venueId)?.let { mapRole(it.name) }
         if (role == null) {
-            enqueueMessage(chatId, "Нет доступа к заведению.")
+            val denial = kotlin.coroutines.coroutineContext[StaffReplyScope]?.denial
+            enqueueMessage(chatId, denial ?: "Нет доступа к заведению.")
             return null
         }
         if (role !in setOf(AiVenueRole.OWNER, AiVenueRole.MANAGER)) {

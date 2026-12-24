@@ -8,6 +8,7 @@ import com.hookah.platform.backend.api.ShiftExtensionTermsChangedException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
 import com.hookah.platform.backend.miniapp.guest.db.GUEST_TAB_VISIBILITY
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.accounting.requireWritableBill
 import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingVenue
 import kotlinx.coroutines.Dispatchers
@@ -534,6 +535,7 @@ class ShiftExtensionRepository(
                     connection.autoCommit = false
                     try {
                         lockSeatingVenue(connection, venueId)
+                        DutyAccess.read(connection, actorUserId, venueId).requireOperational()
                         val decision =
                             loadRequestForDecision(connection, venueId, requestId)
                                 ?: throw NotFoundException()
@@ -628,6 +630,8 @@ class ShiftExtensionRepository(
                 ds.connection.use { connection ->
                     connection.autoCommit = false
                     try {
+                        lockSeatingVenue(connection, venueId)
+                        DutyAccess.read(connection, actorUserId, venueId).requireOperational()
                         val request =
                             loadRequestForDecision(connection, venueId, requestId)?.request
                                 ?: throw NotFoundException()

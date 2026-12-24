@@ -184,7 +184,9 @@ function buildStaffDom(root: HTMLDivElement, access: VenueAccessDto): StaffRefs 
   const profileDisabledPanel = el('div', { className: 'venue-module-disabled' }) as HTMLDivElement
   const profileDisabledCopy = el('p', {
     className: 'venue-order-sub',
-    text: 'Карточки команды и график смен отключены. Сохранённые данные не удалены, а доступ сотрудников к заказам и кабинету продолжает работать.'
+    text: access.duty?.mode === 'SHIFT'
+      ? 'Карточки и график отключены. Для доступа по назначениям владелец должен включить их в настройках команды.'
+      : 'Карточки команды и график смен отключены. Сохранённые данные не удалены, а доступ сотрудников к заказам и кабинету продолжает работать.'
   })
   const profileEnableButton = el('button', {
     className: 'button-small button-secondary',
@@ -2068,6 +2070,13 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       renderProfiles(currentProfiles)
       if (result.error.code === ApiErrorCodes.STAFF_PROFILE_LINK_CONFLICT) {
         await handleProfileLinkConflict(result.error, false, profile.id)
+        return
+      }
+      if (result.error.code === ApiErrorCodes.INVALID_INPUT && (body.linkedUserId !== undefined || body.unlinkUser)) {
+        const scheduled = 'У карточки есть назначения. Для другого сотрудника создайте отдельную карточку.'
+        const message = result.error.message === scheduled ? scheduled : 'Не удалось изменить привязку. Проверьте карточку и выбранного сотрудника.'
+        showError({ status: result.error.status, code: result.error.code, message })
+        refs.error.scrollIntoView({ block: 'nearest' })
         return
       }
       showError(result.error)

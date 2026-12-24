@@ -991,6 +991,26 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(s.Refused, 'UNIFIED_CUTOVER_MANIFEST'):
                 s.unified_cutover_manifests(before, after)
 
+    def test_duty_access_needs_exact_pair_quiet_restore_and_separate_open(self):
+        self.check_offline_product(162, 163)
+
+    def test_duty_access_refuses_reviewed_rolling_update_and_wrong_manifest(self):
+        rows = real_manifest()
+        old, new = rows[:162], rows[:163]
+        self.assertIn('162:163', s.STRICT_CUTOVERS)
+        s.duty_cutover_manifests(old, new)
+        with self.assertRaisesRegex(s.Refused, 'DUTY_OFFLINE'):
+            s.compatibility(old, new, dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
+                                           backward_compatible=True, reason='A V162 writer lacks duty enforcement'))
+        for before, after in ((old[:-1], new), (old, old), (new, old), (old, new + [new[-1]])):
+            with self.assertRaisesRegex(s.Refused, 'DUTY_CUTOVER_MANIFEST'):
+                s.duty_cutover_manifests(before, after)
+        for version in (1, 161, 162, 163):
+            changed = copy.deepcopy(new)
+            changed[version-1]['checksum'] += 1
+            with self.assertRaisesRegex(s.Refused, 'DUTY_CUTOVER_MANIFEST'):
+                s.duty_cutover_manifests(changed[:162], changed)
+
     def test_optional_web_providers_are_bound_to_the_backend_runtime(self):
         fixture = config()
         env = fixture['runtime']
@@ -1016,8 +1036,14 @@ class DeploymentTests(unittest.TestCase):
 
     def check_offline_product(self, previous, current):
         self.install()
-        browser, unified = current == 160, current == 162
-        pins = s.UNIFIED_SQL if unified else s.BROWSER_SQL if browser else s.SPLIT_BILLS_SQL
+        browser, unified, duty = current == 160, current == 162, current == 163
+        resumable = browser or unified or duty
+        pins, label, inventory_name = {
+            156: (s.SPLIT_BILLS_SQL, 'SPLIT_BILLS', 'split-bills-inventory.sql'),
+            160: (s.BROWSER_SQL, 'BROWSER', 'browser-access-inventory.sql'),
+            162: (s.UNIFIED_SQL, 'UNIFIED', 'unified-account-inventory.sql'),
+            163: (s.DUTY_SQL, 'DUTY', 'personal-duty-inventory.sql'),
+        }[current]
         self.install_split_sql(pins)
         runner = self.r
         runner.config['runtime'][s.PDF_FLAG] = 'true'
@@ -1025,7 +1051,9 @@ class DeploymentTests(unittest.TestCase):
         old, new = image('a'), image('b')
         old['manifest'], new['manifest'] = rows[:previous], rows[:current]
         runner.rows = s.history_for(old['manifest'])
-        if unified:
+        if duty:
+            runner.config['runtime']['WEB_SMS_RU_API_ID'] = 'fixture'
+        if unified or duty:
             runner.config['runtime'].update(WEB_AUTH_ORIGIN=s.STAGING_WEB_ORIGIN,
                                             WEB_AUTH_SECRET=s.base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('='))
         product = runner.document(old)
@@ -1043,9 +1071,9 @@ class DeploymentTests(unittest.TestCase):
                                             WEB_AUTH_SECRET=s.base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip('='))
         if unified:
             runner.config['runtime']['WEB_SMS_RU_API_ID'] = 'fixture'
-        files = runner.cutover_files(pins, 'UNIFIED' if unified else 'BROWSER' if browser else 'SPLIT_BILLS')
+        files = runner.cutover_files(pins, label)
         answers = {sql: b't\n' for sql in files.values()}
-        inventory = files['unified-account-inventory.sql' if unified else 'browser-access-inventory.sql' if browser else 'split-bills-inventory.sql']
+        inventory = files[inventory_name]
         answers[inventory] = b'original\n'
 
         def compose(*args, payload=None, **kwargs):
@@ -1074,11 +1102,11 @@ class DeploymentTests(unittest.TestCase):
             docker = mock('run', return_value=b'[{"Containers":{"db-original":{}}}]')
             start = ('participation-cutover', record(new), '123', None)
             options = dict(strict=f'{previous}:{current}', smoke_port=28080, attempt=2)
-            if unified:
+            if unified or duty:
                 with patch.dict(runner.config['runtime'], WEB_AUTH_SECRET='x'*43), self.assertRaisesRegex(
                         s.Refused, 'CUTOVER_CONFIG_CHANGED'):
                     runner.participation(*start, **options)
-            if browser or unified:
+            if resumable:
                 with patch.dict(runner.config['runtime'], API_SESSION_JWT_SECRET='r'*40),                         self.assertRaisesRegex(s.Refused, 'CUTOVER_CONFIG_CHANGED'):
                     runner.participation(*start, **options)
             answers[files['operational-orders-schema.sql']] = b'f'
@@ -1104,18 +1132,19 @@ class DeploymentTests(unittest.TestCase):
                 runner.participation(*resume, restored_backup_sha256=result['sha256'])
             self.assertEqual(runner.state()['phase'], 'PREPARE')
             answers[inventory] = b'original\n'
-            if browser or unified:
+            if resumable:
                 with patch.object(runner, 'ready', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
                     runner.participation(*resume)
                 self.assertEqual(runner.state()['phase'], 'START')
                 smoke['State'].update(Status='exited', Running=False)
-                runner.rows = s.history_for(rows[:161 if unified else 159])
+                runner.rows = s.history_for(rows[:163 if duty else 161 if unified else 159])
                 runner.rows[-1]['checksum'] += 1
                 with self.assertRaisesRegex(s.Refused, 'SOURCE_DATABASE_CHANGED'):
                     runner.participation(*resume)
-                runner.rows = s.history_for(rows[:161 if unified else 159])
-                if unified:
-                    partial = b'\\set unified_partial_161 1\n' + files['unified-account-pristine.sql']
+                runner.rows = s.history_for(rows[:163 if duty else 161 if unified else 159])
+                if unified or duty:
+                    partial = (files['personal-duty-pristine.sql'] if duty else
+                               b'\\set unified_partial_161 1\n' + files['unified-account-pristine.sql'])
                     with patch.dict(runner.config['runtime'], WEB_SMS_RU_API_ID='changed'), self.assertRaisesRegex(
                             s.Refused, 'CUTOVER_CONFIG_CHANGED'):
                         runner.participation(*resume)
@@ -1140,7 +1169,7 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(s.Refused, 'CUTOVER_BACKUP_CHANGED'):
                 runner.participation(*opening)
             dump.write_bytes(saved)
-            checks = s.UNIFIED_TARGET_CHECKS if unified else s.BROWSER_TARGET_CHECKS if browser else (
+            checks = s.DUTY_TARGET_CHECKS if duty else s.UNIFIED_TARGET_CHECKS if unified else s.BROWSER_TARGET_CHECKS if browser else (
                 *s.SPLIT_BILLS_SOURCE_CHECKS, 'split-bills-schema.sql', 'split-bills-pristine.sql')
             for name in checks:
                 answers[files[name]] = b'f'
@@ -1179,7 +1208,7 @@ class DeploymentTests(unittest.TestCase):
             commands = [c.args[0] for c in docker.call_args_list]
             self.assertEqual([cmd for cmd in commands if cmd[1] in ('rm', 'start')],
                              [['docker', 'rm', 'old'], ['docker', 'start', 'closed'],
-                              *([['docker', 'start', 'closed']] if browser or unified else []),
+                              *([['docker', 'start', 'closed']] if resumable else []),
                               ['docker', 'rm', 'closed'], ['docker', 'start', 'opened']])
             self.assertEqual(runner.state()['binding'], state['binding'])
             self.assertEqual(s.private_json(runner.compose_file), runner.document(new))
@@ -1350,7 +1379,7 @@ class ContractTests(unittest.TestCase):
     def test_current_manifest_is_exact_append_only_and_offline_versions_are_fenced(self):
         historical, current = real_manifest(True), real_manifest()
         self.assertEqual(current[:126], historical)
-        self.assertEqual([r['version'] for r in current], list(range(1, 163)))
+        self.assertEqual([r['version'] for r in current], list(range(1, 164)))
         self.assertEqual(current[126:144], [
             {'version': 127, 'script': 'V127__staff_profile_photos.sql',
              'sha256': '2034cdaf16b62e2f0eeacfc07bfd0d1941cad327cb5e6e7785af5e50ee514846', 'checksum': 881920632},
@@ -1408,6 +1437,7 @@ class ContractTests(unittest.TestCase):
             'V160__browser_access.sql',
             'V161__unified_account.sql',
             'V162__table_browser_visits.sql',
+            'V163__personal_duty.sql',
         ])
 
         self.assertEqual(current[147], {
@@ -1498,6 +1528,12 @@ class ContractTests(unittest.TestCase):
             'checksum': 1983975540,
         })
 
+        self.assertEqual(current[162], {
+            'version': 163, 'script': 'V163__personal_duty.sql',
+            'sha256': '6e081a01def39e85cb87c003eefeaf66ea62069cba40c12d7b17f4750271c47a',
+            'checksum': -558252316,
+        })
+
         def reviewed(old, new):
             return dict(from_manifest=s.digest(old), to_manifest=s.digest(new),
                         backward_compatible=True, reason='Synthetic exact compatibility fixture only.')
@@ -1521,7 +1557,7 @@ class ContractTests(unittest.TestCase):
             with self.subTest(version=version), self.assertRaisesRegex(s.Refused, 'MANIFEST_MISMATCH'):
                 s.operational_visit_cutover_manifests(current[:153], drift)
         v155 = current[:155]
-        for target in (current[:156], current[:157], current[:158], current[:159], current[:160], current):
+        for target in (current[:156], current[:157], current[:158], current[:159], current[:160], current[:162], current):
             s.compatibility(target, target)
             for attestation in (None, reviewed(v155, target)):
                 with self.subTest(end=len(target), reviewed=bool(attestation)), self.assertRaisesRegex(

@@ -88,7 +88,7 @@ export function renderVenueHall(options: Options) {
   let bookingFocused = false
   let tableShown = false
   let editorFocused = false
-  const manages = access.role === 'OWNER' || access.role === 'MANAGER'
+  const manages = access.duty?.canWork !== false && (access.role === 'OWNER' || access.role === 'MANAGER')
   const key = userId ? `hookah:hall:${userId}:${venueId}:${mode}${workspace ? `:${workspace.work}:${workspace.tableId ?? ''}` : focusedAction ? `:${focusedAction}:${bookingTarget ?? ''}` : ''}` : null
   let draft: Draft = { values: {} }
   try { if (key) draft = JSON.parse(sessionStorage.getItem(key) ?? '{"values":{}}') } catch { /* No persisted draft. */ }

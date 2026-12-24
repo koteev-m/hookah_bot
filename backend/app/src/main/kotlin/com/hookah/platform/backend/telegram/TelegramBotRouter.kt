@@ -958,10 +958,12 @@ class TelegramBotRouter internal constructor(
         // Domain handlers use the historical internal key. Keep the wire chat and
         // verified subject separate for private-address checks and Telegram API calls.
         val actor = sender?.asActor()
-        when {
-            update.message != null -> handleMessage(update.message.copy(fromUser = actor))
-            update.callbackQuery != null && actor != null -> handleCallback(update.callbackQuery.copy(from = actor))
-            else -> logger.debug("Ignored update without message or callback")
+        kotlinx.coroutines.withContext(StaffReplyScope(actor)) {
+            when {
+                update.message != null -> handleMessage(update.message.copy(fromUser = actor))
+                update.callbackQuery != null && actor != null -> handleCallback(update.callbackQuery.copy(from = actor))
+                else -> logger.debug("Ignored update without message or callback")
+            }
         }
     }
 
@@ -15379,6 +15381,11 @@ class TelegramBotRouter internal constructor(
             )
             return
         }
+        val current = resolveVenueRoleForVenue(chatId, userId, venueId) ?: return
+        if (current == VenueBotRole.STAFF) {
+            enqueueMessage(chatId, "Раздел «Заведение» доступен менеджеру.")
+            return
+        }
         saveSelectedVenueBestEffort(chatId, userId, venueId)
         val venueCard = loadOwnerVenueCardByVenueId(chatId, venueId) ?: return
         enqueueMessage(
@@ -15405,7 +15412,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -15540,7 +15547,7 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on hours screen", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -15627,7 +15634,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on weekday screen", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -15680,7 +15687,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on weekday edit", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -15731,7 +15738,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on close weekday", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -15784,7 +15791,7 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on overrides screen", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -15838,7 +15845,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on override add", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -15875,7 +15882,7 @@ class TelegramBotRouter internal constructor(
             }
         val (venueId, serviceDate, mode) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on override mode", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -15945,7 +15952,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, serviceDate) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on override edit", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -15995,7 +16002,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, serviceDate) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on override delete", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16023,7 +16030,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on hours back", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16052,7 +16059,7 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on description sections", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16116,7 +16123,7 @@ class TelegramBotRouter internal constructor(
         sectionId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on description section", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16189,7 +16196,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on add custom section", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16222,7 +16229,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on section text prompt", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16276,7 +16283,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, mediaId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on delete section media", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16323,7 +16330,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on section media", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16376,7 +16383,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on finish section media upload", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16400,7 +16407,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on section visibility", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16441,7 +16448,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on description back", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16469,6 +16476,7 @@ class TelegramBotRouter internal constructor(
         userId: Long,
         venueId: Long,
     ) {
+        resolveVenueRoleForVenue(chatId, userId, venueId) ?: return
         val state =
             try {
                 venuePublication.inspect(venueId, userId, checkReadiness = true)
@@ -16510,7 +16518,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on publish preview", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16541,6 +16549,7 @@ class TelegramBotRouter internal constructor(
             enqueueMessage(chatId, "Не удалось опубликовать кальянную. Попробуйте ещё раз.")
             return
         }
+        resolveVenueRoleForVenue(chatId, userId, venueId) ?: return
         val result =
             try {
                 venuePublication.publish(venueId, userId, VenuePublicationSource.OWNER_BOT)
@@ -16631,7 +16640,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(ownerUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(ownerUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on name update", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16686,7 +16695,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(ownerUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(ownerUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on city update", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16746,7 +16755,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(ownerUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(ownerUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on address update", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16800,7 +16809,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(ownerUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(ownerUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on contact update", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16854,7 +16863,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(ownerUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(ownerUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on card description update", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16908,7 +16917,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(ownerUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(ownerUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on create section", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -16959,7 +16968,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(ownerUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(ownerUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on update section text", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -17010,7 +17019,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(ownerUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(ownerUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on upload section media", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -17232,7 +17241,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(ownerUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(ownerUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on hours update", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -17817,7 +17826,7 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on staff root", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -17944,7 +17953,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, roleKey) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on staff role select", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -18459,7 +18468,7 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId, readOnly = true) }
                 .onFailure { logBestEffort("check venue owner access on tables root", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -18501,7 +18510,7 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId, readOnly = true) }
                 .onFailure { logBestEffort("check venue owner access on tables list", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -18806,7 +18815,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, tableId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId, readOnly = true) }
                 .onFailure { logBestEffort("check venue owner access on table details", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -18823,7 +18832,7 @@ class TelegramBotRouter internal constructor(
         tableId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId, readOnly = true) }
                 .onFailure { logBestEffort("check venue owner access on table details by ids", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -18893,7 +18902,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on tables qr", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19028,7 +19037,7 @@ class TelegramBotRouter internal constructor(
         qrReissued: Boolean = false,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on table qr", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19282,7 +19291,7 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on order menu root", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19341,7 +19350,7 @@ class TelegramBotRouter internal constructor(
         sectionId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on order menu section", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19378,7 +19387,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on order menu category type", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19418,7 +19427,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, type) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on set order menu category type", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19460,7 +19469,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on order menu item type", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19500,7 +19509,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on order menu item advanced", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19540,7 +19549,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId, type) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on set order menu item type", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19589,7 +19598,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on normalize section flavors prompt", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19611,7 +19620,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on normalize section flavors", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19632,7 +19641,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on add order menu section", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19685,7 +19694,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(currentUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(currentUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on add section submit", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19721,7 +19730,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on rename order menu section", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19777,7 +19786,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(currentUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(currentUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on rename section submit", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19822,7 +19831,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on delete order menu section", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19862,7 +19871,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on order menu item add", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19922,7 +19931,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(currentUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(currentUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on add item name", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -19975,7 +19984,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(currentUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(currentUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on add item price", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20032,7 +20041,7 @@ class TelegramBotRouter internal constructor(
         itemId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on order menu item", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20091,6 +20100,7 @@ class TelegramBotRouter internal constructor(
                     enqueueMessage(chatId, "Откройте фото позиции и подтвердите удаление заново.")
                     return
                 }
+                resolveVenueRoleForVenue(chatId, actor, scope.venue) ?: return
                 val id = state.payload["previous"]?.let(::menuPhotoUuid) ?: throw NotFoundException()
                 service.delete(scope, actor, id)
                 dialogStateRepository.clear(chatId)
@@ -20099,6 +20109,7 @@ class TelegramBotRouter internal constructor(
             }
             val venue = parts.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0 } ?: return
             val item = parts.getOrNull(2)?.toLongOrNull()?.takeIf { it > 0 } ?: return
+            resolveVenueRoleForVenue(chatId, actor, venue) ?: return
             val scope = MenuPhotoScope(venue, item)
             val id = service.managedId(scope, actor)
             val request = UUID.randomUUID().toString()
@@ -20169,6 +20180,7 @@ class TelegramBotRouter internal constructor(
         val chatId = message.chat.id
         val actor = message.fromUser?.id ?: return
         val scope = menuPhotoDialogScope(state, actor) ?: return
+        resolveVenueRoleForVenue(chatId, actor, scope.venue) ?: return
         val service = menuItemPhotoService ?: return
         val photo = message.photo?.maxByOrNull { it.width.toLong() * it.height }
         val document = message.document
@@ -20314,7 +20326,7 @@ class TelegramBotRouter internal constructor(
         itemId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on order menu flavor list", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20373,7 +20385,7 @@ class TelegramBotRouter internal constructor(
         optionId: Long,
     ) {
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on order menu flavor option", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20417,7 +20429,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on add flavor prompt", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20458,7 +20470,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on bulk add flavors", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20509,7 +20521,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on flavor advanced actions", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20544,7 +20556,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on normalize flavors prompt", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20580,7 +20592,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on normalize flavors", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20641,7 +20653,7 @@ class TelegramBotRouter internal constructor(
                     return
                 }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on add flavor profile", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20699,7 +20711,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId, optionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on rename flavor prompt", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20779,7 +20791,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(currentUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(currentUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on save flavor", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20911,7 +20923,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId, optionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on delete flavor prompt", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -20954,7 +20966,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId, optionId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on delete flavor", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -21007,7 +21019,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on rename order menu item", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -21075,7 +21087,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(currentUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(currentUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on rename item submit", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -21123,7 +21135,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on edit order menu item price", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -21184,7 +21196,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(currentUserId, venueId) }
+            runCatching { hasWorkingAdminAccess(currentUserId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on edit item price submit", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -21280,7 +21292,7 @@ class TelegramBotRouter internal constructor(
         }
         val (venueId, sectionId, itemId) = parsed
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on delete order menu item", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -21677,7 +21689,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue owner access on guest menu mode", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -22565,7 +22577,7 @@ class TelegramBotRouter internal constructor(
         userId: Long,
         venueId: Long,
     ) {
-        val role = resolveVenueRoleForVenue(chatId, userId, venueId) ?: return
+        val role = resolveVenueRoleForVenue(chatId, userId, venueId, readOnly = true) ?: return
         if (role !in setOf(VenueBotRole.OWNER, VenueBotRole.MANAGER)) {
             enqueueMessage(chatId, "Раздел статистики доступен владельцу или менеджеру.")
             return
@@ -22584,9 +22596,17 @@ class TelegramBotRouter internal constructor(
     ) {
         val parsed = parseVenueStatsPeriodData(data)
         val access =
-            parsed?.first?.let { venueId -> selectedVenueBotAccessForVenue(userId, venueId) }
-                ?: resolveSelectedVenueBotAccess(chatId, userId)
+            if (parsed != null) {
+                selectedVenueBotAccessForVenue(userId, parsed.first)
+            } else {
+                resolveSelectedVenueBotAccess(chatId, userId)
+            }
         if (access == null || access.role !in setOf(VenueBotRole.OWNER, VenueBotRole.MANAGER)) {
+            enqueueMessage(chatId, "Раздел статистики доступен владельцу или менеджеру.")
+            return
+        }
+        val currentRole = resolveVenueRoleForVenue(chatId, userId, access.venueId, readOnly = true) ?: return
+        if (currentRole !in setOf(VenueBotRole.OWNER, VenueBotRole.MANAGER)) {
             enqueueMessage(chatId, "Раздел статистики доступен владельцу или менеджеру.")
             return
         }
@@ -23267,7 +23287,7 @@ class TelegramBotRouter internal constructor(
         userId: Long,
         venueId: Long,
     ) {
-        val role = resolveVenueRoleForVenue(chatId, userId, venueId) ?: return
+        val role = resolveVenueRoleForVenue(chatId, userId, venueId, readOnly = true) ?: return
         if (role == VenueBotRole.OWNER) {
             showVenueOwnerVenueCardByUserId(chatId, userId)
             return
@@ -23331,7 +23351,7 @@ class TelegramBotRouter internal constructor(
         userId: Long,
         venueId: Long,
     ) {
-        val role = resolveVenueRoleForVenue(chatId, userId, venueId) ?: return
+        val role = resolveVenueRoleForVenue(chatId, userId, venueId, readOnly = true) ?: return
         val queueItems = loadVenueStaffOrderQueue(chatId, venueId) ?: return
         if (queueItems.isEmpty()) {
             enqueueMessage(
@@ -24577,16 +24597,7 @@ class TelegramBotRouter internal constructor(
         userId: Long,
         venueId: Long,
     ): VenueBotRole? {
-        val membership =
-            runCatching { venueAccessRepository.findVenueMembership(userId, venueId) }
-                .onFailure { logBestEffort("load venue membership for staff chat action", it) }
-                .getOrNull()
-        return when (membership?.role?.uppercase(Locale.ROOT)) {
-            "OWNER" -> VenueBotRole.OWNER
-            "ADMIN", "MANAGER" -> VenueBotRole.MANAGER
-            "STAFF" -> VenueBotRole.STAFF
-            else -> null
-        }
+        return resolveVenueRoleForVenueSilently(userId, venueId)
     }
 
     private fun formatStaffChatActionActor(user: User): String {
@@ -24634,7 +24645,7 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
         orderId: Long,
     ) {
-        val role = resolveVenueRoleForVenue(chatId, userId, venueId) ?: return
+        val role = resolveVenueRoleForVenue(chatId, userId, venueId, readOnly = true) ?: return
         val detail =
             try {
                 venueOrdersRepository.loadOrderDetail(venueId = venueId, orderId = orderId)
@@ -25260,7 +25271,7 @@ class TelegramBotRouter internal constructor(
         venueId: Long,
         orderId: Long,
     ) {
-        val role = resolveVenueRoleForVenue(chatId, userId, venueId) ?: return
+        val role = resolveVenueRoleForVenue(chatId, userId, venueId, readOnly = true) ?: return
         val detail =
             try {
                 venueOrdersRepository.loadOrderDetail(venueId = venueId, orderId = orderId)
@@ -25981,7 +25992,7 @@ class TelegramBotRouter internal constructor(
         userId: Long,
         venueId: Long,
     ) {
-        val role = resolveVenueRoleForVenue(chatId, userId, venueId) ?: return
+        val role = resolveVenueRoleForVenue(chatId, userId, venueId, readOnly = true) ?: return
         if (!role.hasPermission(VenuePermission.BOOKING_VIEW)) {
             enqueueMessage(chatId, "Нет доступа к управлению бронями.")
             return
@@ -26075,7 +26086,7 @@ class TelegramBotRouter internal constructor(
             return true
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue access on menu availability manage", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -26102,7 +26113,7 @@ class TelegramBotRouter internal constructor(
             return true
         }
         val hasAccess =
-            runCatching { venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) }
+            runCatching { hasWorkingAdminAccess(userId, venueId) }
                 .onFailure { logBestEffort("check venue access on table manage", it) }
                 .getOrDefault(false)
         if (!hasAccess) {
@@ -27571,12 +27582,21 @@ class TelegramBotRouter internal constructor(
         }
     }
 
+    private suspend fun hasWorkingAdminAccess(
+        userId: Long,
+        venueId: Long,
+        readOnly: Boolean = false,
+    ): Boolean =
+        venueAccessRepository.hasVenueAdminOrOwner(userId, venueId) &&
+            venueAccessRepository.botRole(userId, venueId, readOnly) in setOf(VenueRole.MANAGER, VenueRole.OWNER)
+
     private suspend fun resolveVenueRoleForVenue(
         chatId: Long,
         userId: Long,
         venueId: Long,
+        readOnly: Boolean = false,
     ): VenueBotRole? {
-        val role = resolveVenueRoleForVenueSilently(userId, venueId)
+        val role = resolveVenueRoleForVenueSilently(userId, venueId, readOnly)
         if (role == null) {
             enqueueMessage(chatId, "Нет доступа к заведению.")
             return null
@@ -27587,7 +27607,8 @@ class TelegramBotRouter internal constructor(
     private suspend fun resolveVenueRoleForVenueSilently(
         userId: Long,
         venueId: Long,
-    ): VenueBotRole? = resolveVenueBotAccess(userId, venueId)?.role
+        readOnly: Boolean = false,
+    ): VenueBotRole? = venueAccessRepository.botRole(userId, venueId, readOnly)?.let { mapVenueBotRole(it.name) }
 
     private suspend fun resolveVenueBotAccess(
         userId: Long,
@@ -27977,7 +27998,7 @@ class TelegramBotRouter internal constructor(
         val previewContext = botVenuePreviewContexts[chatId]
         if (previewContext?.venueId == venueId) {
             val hasAccess =
-                runCatching { venueAccessRepository.hasVenueAdminOrOwner(previewContext.ownerUserId, venueId) }
+                runCatching { hasWorkingAdminAccess(previewContext.ownerUserId, venueId) }
                     .onFailure { logBestEffort("check venue owner access in preview", it) }
                     .getOrDefault(false)
             if (!hasAccess) {
@@ -36925,7 +36946,8 @@ class TelegramBotRouter internal constructor(
                     chatId,
                     message.messageId,
                     authorize = { connection, venueId ->
-                        venueAccessRepository.hasVenueAdminOrOwner(connection, userId, venueId)
+                        venueAccessRepository.hasVenueAdminOrOwner(connection, userId, venueId) &&
+                            venueAccessRepository.duty(connection, userId, venueId).canWork
                     },
                     bind = { connection, venueId ->
                         venueRepository.bindStaffChatInTransaction(connection, venueId, chatId, userId)
@@ -37052,7 +37074,7 @@ class TelegramBotRouter internal constructor(
             )
             return
         }
-        val hasRole = venueAccessRepository.hasVenueAdminOrOwner(userId, venue.id)
+        val hasRole = hasWorkingAdminAccess(userId, venue.id)
         if (!hasRole) {
             enqueueVenueGroupMessageWithoutReplyKeyboard(venue.id, chatId, "Недостаточно прав.")
             return
@@ -37235,7 +37257,12 @@ class TelegramBotRouter internal constructor(
         dedupeKey: String? = null,
     ) {
         runCatching {
-            outboxEnqueuer.enqueueSendMessage(chatId, text, replyMarkup, parseMode, dedupeKey)
+            val denial = kotlin.coroutines.coroutineContext[StaffReplyScope]?.denial
+            if (denial != null) {
+                outboxEnqueuer.enqueueSendMessage(chatId, denial)
+            } else {
+                outboxEnqueuer.enqueueSendMessage(chatId, text, replyMarkup, parseMode, dedupeKey)
+            }
         }.onFailure { logBestEffort("outbox enqueue", it) }
     }
 
@@ -37344,17 +37371,23 @@ class TelegramBotRouter internal constructor(
     ) {
         val outboxChatId = chatId ?: 0L
         runCatching {
+            val denial = kotlin.coroutines.coroutineContext[StaffReplyScope]?.denial?.takeIf { text != null }
             val venueId = productCallbackVenueIds[callbackQueryId]
             if (venueId != null && outboxChatId < 0) {
                 outboxEnqueuer.enqueueVenueAnswerCallbackQuery(
                     venueId = venueId,
                     chatId = outboxChatId,
                     callbackQueryId = callbackQueryId,
-                    text = text,
-                    showAlert = showAlert,
+                    text = denial ?: text,
+                    showAlert = showAlert || denial != null,
                 )
             } else {
-                outboxEnqueuer.enqueueAnswerCallbackQuery(outboxChatId, callbackQueryId, text, showAlert)
+                outboxEnqueuer.enqueueAnswerCallbackQuery(
+                    outboxChatId,
+                    callbackQueryId,
+                    denial ?: text,
+                    showAlert || denial != null,
+                )
             }
         }.onFailure { logBestEffort("outbox enqueue callback", it) }
     }

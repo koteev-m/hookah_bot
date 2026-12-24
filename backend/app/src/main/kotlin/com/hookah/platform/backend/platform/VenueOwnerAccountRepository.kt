@@ -4,6 +4,7 @@ import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.location.VenueGeography
 import com.hookah.platform.backend.location.initializeVenueLocality
 import com.hookah.platform.backend.miniapp.session.revokeStaffSessions
+import com.hookah.platform.backend.miniapp.venue.RESET_MEMBER_DUTY
 import com.hookah.platform.backend.miniapp.venue.staff.invalidateStaffPhotosForMember
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -914,13 +915,14 @@ class VenueOwnerAccountRepository(private val dataSource: DataSource?) {
                 connection.prepareStatement(
                     """
                     UPDATE venue_members
-                    SET role = ?
+                    SET role = ?, $RESET_MEMBER_DUTY
                     WHERE venue_id = ? AND user_id = ?
                     """.trimIndent(),
                 ).use { statement ->
                     statement.setString(1, "OWNER")
-                    statement.setLong(2, venueId)
-                    statement.setLong(3, ownerUserId)
+                    statement.setString(2, java.util.UUID.randomUUID().toString())
+                    statement.setLong(3, venueId)
+                    statement.setLong(4, ownerUserId)
                     statement.executeUpdate()
                     revokeStaffSessions(connection, ownerUserId)
                     invalidateStaffPhotosForMember(connection, venueId, ownerUserId)

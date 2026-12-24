@@ -154,6 +154,8 @@ class TelegramBotRouterLinkCommandTest {
                 coEvery { apiClient.getChatMember(-700, 200) } returns ChatMember(User(200), "administrator")
                 coEvery { venueRepository.findVenueByStaffChatId(-700) } returns VenueShort(10, "Venue", -700)
                 coEvery { venueAccessRepository.hasVenueAdminOrOwner(actor, 10) } returns true
+                coEvery { venueAccessRepository.findVenueMembership(actor, 10) } returns
+                    VenueAccessRepository.VenueMembership(10L, "MANAGER")
                 val group = message.copy(chat = Chat(-700, "group"), text = "/link_test")
                 router.process(TelegramUpdate(4, group))
                 coVerify(exactly = 1) { apiClient.getChatMember(-700, 200) }
@@ -166,6 +168,7 @@ class TelegramBotRouterLinkCommandTest {
 
     @BeforeEach
     fun setup() {
+        venueAccessRepository.stubFreeBotDuty()
         coEvery { idempotencyRepository.tryAcquire(any(), any(), any(), any()) } returns true
     }
 

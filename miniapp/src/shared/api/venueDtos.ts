@@ -1,3 +1,4 @@
+import type { Duty } from './venueDuty'
 import type { SupportMessageDto, SupportThreadDto } from './supportDtos'
 import type {
   VenueDto,
@@ -21,6 +22,7 @@ export type GuestVenueAvailabilityDto = {
 }
 
 export type VenueAccessDto = {
+  duty?: Duty | null
   venueId: number
   venueName?: string | null
   venueCity?: string | null
@@ -434,6 +436,7 @@ export type VenueStaffScheduleAdminShiftDto = {
   storedStatus: VenueStaffShiftStatus
   isGuestVisible: boolean
   manuallyMarkedActive: boolean
+  canChangeEnd?: boolean
   restoreAllowed: boolean
   warning?: VenueStaffScheduleWarningDto | null
 }

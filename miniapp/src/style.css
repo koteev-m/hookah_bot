@@ -1811,6 +1811,12 @@ body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])) > .toast {
   gap: 0.75rem;
 }
 
+/* WebKit can extend the page to the longest option inside a native selector. */
+.venue-profile-field .venue-select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .venue-profile-field {
   display: grid;
   gap: 0.3rem;

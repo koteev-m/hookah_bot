@@ -368,6 +368,7 @@ class LoyaltyPaidMigrationTest {
                         "V160__browser_access.sql",
                         "V161__unified_account.sql",
                         "V162__table_browser_visits.sql",
+                        "V163__personal_duty.sql",
                     )
                 } else {
                     listOf(
@@ -397,12 +398,13 @@ class LoyaltyPaidMigrationTest {
                         "V161__browser_access.sql",
                         "V162__unified_account.sql",
                         "V163__table_browser_visits.sql",
+                        "V164__personal_duty.sql",
                     )
                 }
             assertEquals(expectedTail, current.info().pending().map { it.script })
             assertEquals(expectedTail.size, current.migrate().migrationsExecuted)
             current.validate()
-            assertEquals(if (dialect == "postgresql") "162" else "163", current.info().current().version.version)
+            assertEquals(if (dialect == "postgresql") "163" else "164", current.info().current().version.version)
             assertEquals(before, snapshot())
             assertEquals(
                 history,

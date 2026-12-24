@@ -181,7 +181,7 @@ class StaffWorkSessionMigrationTest {
             }
         }
         val historyBeforeVisits = unified.info().applied().map { Triple(it.version, it.script, it.checksum) }
-        val visits = Flyway.configure().dataSource(source).locations(location).load()
+        val visits = Flyway.configure().dataSource(source).locations(location).target((expected + 3).toString()).load()
         assertEquals(listOf("V${expected + 3}__table_browser_visits.sql"), visits.info().pending().map { it.script })
         assertEquals(1, visits.migrate().migrationsExecuted)
         visits.validate()
@@ -190,6 +190,28 @@ class StaffWorkSessionMigrationTest {
             visits.info().applied().dropLast(1).map { Triple(it.version, it.script, it.checksum) },
         )
         assertEquals(0, visits.migrate().migrationsExecuted)
+        val historyBeforeDuty = visits.info().applied().map { Triple(it.version, it.script, it.checksum) }
+        val duty = Flyway.configure().dataSource(source).locations(location).load()
+        assertEquals(listOf("V${expected + 4}__personal_duty.sql"), duty.info().pending().map { it.script })
+        assertEquals(1, duty.migrate().migrationsExecuted)
+        duty.validate()
+        assertEquals(
+            historyBeforeDuty,
+            duty.info().applied().dropLast(1).map { Triple(it.version, it.script, it.checksum) },
+        )
+        assertEquals(0, duty.migrate().migrationsExecuted)
+        source.connection.use { c ->
+            assertEquals(
+                0,
+                c.rows("SELECT COUNT(*) FROM venues WHERE duty_epoch IS NOT NULL") { it.getInt(1) }.single(),
+            )
+            assertEquals(
+                0,
+                c.rows(
+                    "SELECT COUNT(*) FROM venue_members WHERE duty_version IS NOT NULL OR duty_policy <> 'SHIFT'",
+                ) { it.getInt(1) }.single(),
+            )
+        }
         source.connection.use { c ->
             assertEquals(before, snapshot(c))
             assertEquals(0, c.rows("SELECT COUNT(*) FROM table_browser_visits") { it.getInt(1) }.single())

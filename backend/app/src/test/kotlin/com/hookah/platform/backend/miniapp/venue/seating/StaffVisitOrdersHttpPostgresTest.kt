@@ -11,9 +11,11 @@ import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingCommand
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingReport
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingState
+import com.hookah.platform.backend.miniapp.venue.dutyFixture
 import com.hookah.platform.backend.miniapp.venue.orders.OrderDetailResponse
 import com.hookah.platform.backend.miniapp.venue.orders.OrdersQueueResponse
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
+import com.hookah.platform.backend.miniapp.venue.stopFixture
 import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.telegram.db.OrderBatchItemInput
 import com.hookah.platform.backend.telegram.db.OrdersRepository
@@ -37,6 +39,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.time.Instant
 import javax.sql.DataSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -489,6 +492,38 @@ class StaffVisitOrdersHttpPostgresTest {
             }
         }
 
+    private suspend fun verifyDutyCutoff(
+        ds: DataSource,
+        venue: Long,
+        splitSaleId: String,
+        splitOrderPath: String,
+        partial: AccountingCommand,
+        accounting: suspend () -> AccountingReport,
+        send: suspend (String, String?, Long, HttpStatusCode) -> String,
+    ) {
+        val paidOnce = accounting()
+        assertEquals(100L, paidOnce.sales.single { it.id == splitSaleId }.paid)
+        ds.connection.use { c ->
+            c.write("UPDATE venues SET duty_epoch='schedule' WHERE id=?", venue)
+            c.dutyFixture(venue, STAFF, Instant.now())
+        }
+        val openOrder = send("$splitOrderPath?venueId=$venue", null, STAFF, HttpStatusCode.OK)
+        ds.connection.use { it.stopFixture(venue, STAFF) }
+        send("$splitOrderPath?venueId=$venue", null, STAFF, HttpStatusCode.Forbidden)
+        send(
+            "/api/venue/$venue/accounting/commands",
+            seatingJson.encodeToString(partial),
+            STAFF,
+            HttpStatusCode.Forbidden,
+        )
+        val protectedReport = accounting()
+        assertEquals(paidOnce.shiftId, protectedReport.shiftId)
+        assertEquals(paidOnce.totals, protectedReport.totals)
+        assertEquals(paidOnce.sales, protectedReport.sales)
+        ds.connection.use { it.write("UPDATE venues SET duty_epoch=NULL WHERE id=?", venue) }
+        assertEquals(openOrder, send("$splitOrderPath?venueId=$venue", null, STAFF, HttpStatusCode.OK))
+    }
+
     private fun transition(
         batchId: Long,
         tabId: Long?,
@@ -697,7 +732,7 @@ class StaffVisitOrdersHttpPostgresTest {
             val retries = List(2) { async { settle(partial) } }
             retries.forEach { it.await() }
         }
-        assertEquals(100L, accounting().sales.single { it.id == splitSaleId }.paid)
+        verifyDutyCutoff(ds, venue, splitSaleId, splitOrderPath, partial, accounting, send)
         val queue =
             Json.decodeFromString<OrdersQueueResponse>(
                 request("/api/venue/orders/queue?venueId=$venue&status=all"),

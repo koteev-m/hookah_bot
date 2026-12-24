@@ -1,5 +1,6 @@
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
+import { isShiftManager } from '../shared/api/venueDuty'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import {
   venueBatchStaffScheduleShifts,
@@ -535,6 +536,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
   const { root, backendUrl, isDebug, venueId, access, onOpenStaffModuleSettings } = options
   if (!root) return () => undefined
 
+  const restricted = access.role === 'MANAGER'
   if (access.teamScheduleModuleEnabled === false) {
     const card = el('section', { className: 'card venue-module-disabled' })
     append(
@@ -545,7 +547,9 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
         text: 'Карточки команды и график смен отключены. Сохранённые смены не удалены и снова появятся после включения модуля.'
       })
     )
-    if (access.permissions.includes('STAFF_MODULE_SETTINGS_MANAGE') && onOpenStaffModuleSettings) {
+    if (isShiftManager(access)) {
+      card.appendChild(el('p', { text: 'В посменном режиме модуль может включить владелец.' }))
+    } else if (access.permissions.includes('STAFF_MODULE_SETTINGS_MANAGE') && onOpenStaffModuleSettings) {
       const enableButton = el('button', {
         className: 'button-small button-secondary',
         text: 'Включить в настройках'
@@ -565,6 +569,12 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
   const deps = buildApiDeps(isDebug)
 
   refs.title.textContent = isStaffView ? 'Мои смены' : 'График смен'
+  if (restricted && canManage) {
+    refs.timezoneCopy.after(el('p', {
+      className: 'venue-order-sub',
+      text: 'Вы можете менять график коллег. Чтобы назначить или изменить свою смену, обратитесь к владельцу или другому управляющему.'
+    }))
+  }
 
   let disposed = false
   let loadAbort: AbortController | null = null
@@ -668,6 +678,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     admin.bulkControls.hidden = true
     admin.profileSelect.value = profiles[0] ? String(profiles[0].id) : ''
     admin.dateInput.disabled = false
+    admin.startInput.disabled = false
     admin.dateInput.value = ''
     admin.startInput.value = ''
     admin.endInput.value = ''
@@ -770,6 +781,10 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       return
     }
     const messages: Partial<Record<string, { title: string; message: string }>> = {
+      DUTY_MANAGER_LIMIT: {
+        title: 'Смену нельзя изменить',
+        message: error.message?.trim() || 'Чтобы изменить свою смену, обратитесь к владельцу или другому управляющему.'
+      },
       [ApiErrorCodes.STAFF_SHIFT_CANCELED_CONFLICT]: {
         title: 'Смена была отменена',
         message: 'Обновите график и выберите явное восстановление отменённой смены.'
@@ -1178,7 +1193,8 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     }
 
     const actions = el('div', { className: 'venue-schedule-shift-actions' })
-    if (canRestoreShift(shift)) {
+    const editable = canManage && (!restricted || profiles.some(profile => profile.id === shift.staffProfileId))
+    if (editable && canRestoreShift(shift)) {
       const restoreButton = el('button', {
         className: 'button-secondary button-small',
         text: 'Восстановить'
@@ -1186,15 +1202,15 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       restoreButton.addEventListener('click', () => openRestoreForm(shift))
       actions.appendChild(restoreButton)
     }
-    if (canEditShift(shift)) {
+    if (editable && (shift.canChangeEnd || canEditShift(shift))) {
       const editButton = el('button', {
         className: 'button-secondary button-small',
-        text: shift.warning ? 'Исправить' : 'Редактировать'
+        text: shift.canChangeEnd ? 'Изменить окончание' : shift.warning ? 'Исправить' : 'Редактировать'
       }) as HTMLButtonElement
       editButton.addEventListener('click', () => openEditForm(shift))
       actions.appendChild(editButton)
     }
-    if (canCancelShift(shift)) {
+    if (editable && canCancelShift(shift)) {
       const cancelButton = el('button', {
         className: 'button-secondary button-small',
         text: 'Отменить'
@@ -1295,6 +1311,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
           if (expandedDates.has(date)) expandedDates.delete(date)
           else expandedDates.add(date)
           update()
+          toggle.focus({ preventScroll: true })
         })
         if (isStaffView) (shifts as VenueStaffScheduleOwnShiftDto[]).forEach((shift) => body.appendChild(renderOwnShift(shift)))
         else (shifts as VenueStaffScheduleAdminShiftDto[]).forEach((shift) => body.appendChild(renderAdminShift(shift)))
@@ -1311,7 +1328,9 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
           className: 'card venue-schedule-empty',
           text: isStaffView
             ? 'На этой неделе у вас нет смен.'
-            : 'На этой неделе смен нет. График необязателен и не блокирует текущую работу заведения.'
+            : access.duty?.mode === 'SHIFT'
+              ? 'На этой неделе смен нет. Добавьте смену, чтобы предоставить сотруднику доступ к работе.'
+              : 'На этой неделе смен нет. График необязателен и не блокирует текущую работу заведения.'
         })
       )
     }
@@ -1349,6 +1368,10 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     const lookupState = effectiveHoursLookupStates.get(date)
     admin.manualTimeButton.hidden = true
     admin.applyHoursButton.hidden = true
+    if (editingShift?.canChangeEnd) {
+      admin.effectiveHoursStatus.textContent = 'Изменится время доступа по графику. Фактическое время указывается отдельно в табеле.'
+      return
+    }
 
     if (!hours) {
       if (applyAuto && timeSource === 'AUTO' && !editingShift) {
@@ -1522,7 +1545,8 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     } else {
       const [scheduleResult, profilesResult] = await Promise.all([
         venueGetStaffSchedule(backendUrl, { venueId, from, to }, deps, controller.signal),
-        venueGetStaffProfiles(backendUrl, venueId, deps, controller.signal)
+        canManage ? venueGetStaffProfiles(backendUrl, venueId, deps, controller.signal)
+          : { ok: true as const, data: { profiles: [] } }
       ])
       if (disposed || loadAbort !== controller || loadSeq !== seq) return
       loadAbort = null
@@ -1552,7 +1576,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       )
       storeShiftSnapshots(from, to, adminShifts)
       storeEffectiveHours(from, scheduleResult.data.effectiveHours ?? [])
-      profiles = profilesResult.data.profiles
+      profiles = profilesResult.data.profiles.filter(profile => !restricted || profile.isSelf === false)
       populateProfiles()
       syncEffectiveHoursForForm(true)
     }
@@ -1624,13 +1648,14 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     hideError()
     resetEditor()
     editingShift = shift
-    admin.formTitle.textContent = shift.warning ? 'Исправить смену' : 'Редактировать смену'
+    admin.formTitle.textContent = shift.canChangeEnd ? 'Изменить окончание' : shift.warning ? 'Исправить смену' : 'Редактировать смену'
+    admin.dateInput.disabled = admin.startInput.disabled = !!shift.canChangeEnd
     admin.previewButton.textContent = 'Проверить изменения'
     admin.profileField.hidden = false
     admin.bulkControls.hidden = true
     admin.profileSelect.value = String(shift.staffProfileId)
     admin.profileSelect.disabled = true
-    admin.dateInput.min = venueToday ?? ''
+    admin.dateInput.min = shift.canChangeEnd ? shift.shiftDate : venueToday ?? ''
     admin.dateInput.max = venueToday ? addIsoDays(venueToday, 90) : ''
     admin.dateInput.value = shift.shiftDate
     admin.startInput.value = shift.startsAt
@@ -1950,7 +1975,12 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
         text: `Время: ${formatInterval(shift.startsAt, shift.endsAt, shift.endsNextDay)}`
       })
     )
-    if (state === 'ACTIVE') {
+    if (access.duty?.mode === 'SHIFT') {
+      summary.appendChild(el('p', {
+        className: 'venue-schedule-active-warning',
+        text: 'Это назначение сразу перестанет давать доступ к работе на всех устройствах. Другие назначения, касса, заказы и учтённое время сохранятся.'
+      }))
+    } else if (state === 'ACTIVE') {
       summary.appendChild(
         el('p', {
           className: 'venue-schedule-active-warning',
@@ -2118,7 +2148,12 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
 
   const disposables: Array<() => void> = []
   disposables.push(
-    on(refs.refreshButton, 'click', () => { if (discardEditor()) { options.navigatePanel?.('#/shifts', true); void load() } }),
+    on(refs.refreshButton, 'click', () => {
+      if (!discardEditor()) return
+      refs.refreshButton.focus({ preventScroll: true })
+      options.navigatePanel?.('#/shifts', true)
+      void load()
+    }),
     on(resumeDraft, 'click', () => { if (editorId) showPanel('form') }),
     on(refs.previousButton, 'click', () => setWeek(addIsoDays(weekStart, -7), true)),
     on(refs.nextButton, 'click', () => setWeek(addIsoDays(weekStart, 7), true)),

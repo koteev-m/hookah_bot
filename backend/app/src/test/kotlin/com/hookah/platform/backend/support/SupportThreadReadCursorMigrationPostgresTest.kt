@@ -75,6 +75,7 @@ class SupportThreadReadCursorMigrationPostgresTest {
                     "160" to "V160__browser_access.sql",
                     "161" to "V161__unified_account.sql",
                     "162" to "V162__table_browser_visits.sql",
+                    "163" to "V163__personal_duty.sql",
                 ),
             ddlFailureContract = MigrationDdlFailureContract.TRANSACTIONAL,
             close = dataSource::close,
