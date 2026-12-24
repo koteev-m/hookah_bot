@@ -283,6 +283,15 @@ test('another account offers only a safe check and handoff exits never discover 
     expect(request.postDataJSON()).toEqual({})
     return route.fulfill({ json: { methods: [] } })
   })
+  // Only anonymous, non-confirming options are allowed on the explicit login page.
+  await page.route('**/api/auth/web/passkey/start', route => {
+    const request = route.request()
+    expect(request.headers()['x-ht-web']).toBe('1')
+    expect(request.headers()['x-ht-device']).toBeUndefined()
+    expect(request.headers().authorization).toBeUndefined()
+    expect(request.postDataJSON()).toEqual({ confirm: false })
+    return route.fulfill({ json: { challenge: 'fixture', publicKey: { challenge: 'AQID', userVerification: 'required' } } })
+  })
   await button(page, 'Перейти ко входу').click()
   await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
   await page.reload()

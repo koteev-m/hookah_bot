@@ -40,6 +40,17 @@ async function staff(page: Page, options: { recent?: boolean; drop?: boolean; st
       if (headers['x-ht-web'] !== '1' || headers.authorization || Object.keys(req.postDataJSON()).length) issues.push(path)
       return json({ methods: [] })
     }
+    if (path === '/api/auth/web/passkey/start') {
+      const { confirm } = req.postDataJSON()
+      if (headers['x-ht-web'] !== '1' || headers.authorization || typeof confirm !== 'boolean' ||
+        headers['x-ht-device'] !== (confirm ? deviceId : undefined)) issues.push('key preparation')
+      return json({ challenge: 'fixture', publicKey: { challenge: 'AQID', userVerification: 'required' } })
+    }
+    if (path === '/api/auth/web/passkey/finish') {
+      if (headers['x-ht-device'] !== deviceId || req.postDataJSON().confirm !== true) issues.push('key confirmation')
+      identity.confirmedUntil = now() + 300
+      return json(identity)
+    }
     if (headers['x-ht-web'] !== '1' || (path !== '/api/auth/web/session' && headers['x-ht-device'] !== deviceId)) issues.push(path)
     seen.push(path)
     if (path === '/api/auth/web/session') {
@@ -243,12 +254,25 @@ test('browser persistent personal 401 requires manual continuation even with a h
 
 test('browser logout has its own budget while discovery is throttled', async ({ page }) => {
   await page.clock.install()
+  await clickBoundKey(page)
+  let preparations = 0
+  page.on('request', req => { if (req.url().endsWith('/api/auth/web/passkey/start')) preparations++ })
   const api = await staff(page)
   await page.route('**/api/auth/web/devices', route => route.fulfill({ status: 429, headers: { 'Retry-After': '30' }, json: {} }))
   await page.reload()
   await button(page, 'Выйти из аккаунта в этом браузере').click()
   await expect(page.getByText('Войти с паролем и кодом')).toBeVisible()
   expect(api.seen.filter(p => p.endsWith('/logout'))).toHaveLength(1)
+  const key = button(page, 'Войти с ключом доступа')
+  await key.click()
+  await expect(page.getByRole('alert')).toContainText('Слишком много попыток')
+  expect(preparations).toBe(0)
+  await page.clock.fastForward(31_000)
+  await key.click()
+  await expect(page.getByText(/чтобы открыть окно браузера/)).toBeVisible()
+  expect(preparations).toBe(1)
+  await expect(page.locator('body')).not.toHaveAttribute('data-calls')
+  expect(api.issues).toEqual([])
 })
 
 test('browser truncated setup response offers reconciliation without resending the invitation', async ({ page }) => {
@@ -885,3 +909,174 @@ for (const delayed of [false, true]) {
     expect(api.issues).toEqual([])
   })
 }
+
+// Test instrumentation observes the click stack, not the browser's activation timeout.
+// No device credential is required. The first prompt deliberately fails before finish.
+async function clickBoundKey(page: Page) {
+  await page.addInitScript(() => {
+    let clicking = false
+    let prompts = 0
+    document.addEventListener('click', () => { clicking = true }, true)
+    document.addEventListener('click', () => { clicking = false })
+    class Key {
+      getClientExtensionResults() { return {} }
+      toJSON() { return { type: 'public-key', id: 'fixture' } }
+    }
+    Object.defineProperty(window, 'PublicKeyCredential', { value: Key })
+    Object.defineProperty(navigator, 'credentials', { value: {
+      get: async () => {
+        document.body.dataset.calls = (document.body.dataset.calls ?? '') + (clicking ? 'D' : 'A')
+        if (++prompts === 1) throw new DOMException('', 'NotAllowedError')
+        return new Key()
+      }
+    } })
+  })
+}
+
+test('passkey retry and work confirmation invoke the system prompt directly on each click', async ({ page }) => {
+  await clickBoundKey(page)
+  const api = await staff(page, { recent: false })
+  const requests: string[] = []
+  await page.route('**/api/auth/web/passkey/*', route => {
+    const req = route.request()
+    const { confirm, challenge } = req.postDataJSON()
+    expect(confirm).toBe(true)
+    expect(req.headers()['x-ht-device']).toBe(deviceId)
+    if (req.url().endsWith('/start')) {
+      requests.push('start')
+      return route.fulfill({ json: { challenge: 'attempt-' + requests.length, publicKey: { challenge: 'AQID', userVerification: 'required' } } })
+    }
+    requests.push(challenge)
+    return route.fallback()
+  })
+  await button(page, 'Открыть рабочий кабинет').click()
+  const key = button(page, 'Подтвердить ключом доступа')
+  await key.click()
+  await expect(page.getByRole('alert')).toContainText('Ключ не подтверждён')
+  await expect(page.locator('body')).toHaveAttribute('data-calls', 'D')
+  expect(api.proofs).toHaveLength(0)
+  await key.click()
+  await expect(page.locator('.work-account')).toBeVisible()
+  await expect(page.locator('body')).toHaveAttribute('data-calls', 'DD')
+  expect(requests).toEqual(['start', 'start', 'attempt-2'])
+  expect(api.issues).toEqual([])
+  expect(api.proofs).toHaveLength(1)
+})
+
+test('consumed work approval asks once and continues directly into the requested cabinet', async ({ page }) => {
+  const api = await staff(page)
+  await page.route('**/api/auth/web/work', r => r.fulfill({ status: 409, json: { code: 'WORK_UNAVAILABLE' } }), { times: 1 })
+  await button(page, 'Открыть рабочий кабинет').click()
+  await expect(page.getByRole('heading', { name: 'Подтвердите вход' })).toBeVisible()
+  if (!await page.locator('.access-choice').evaluate((e: HTMLDetailsElement) => e.open)) await page.locator('.access-choice summary').click()
+  await page.getByLabel('Пароль', { exact: true }).fill('just a test input')
+  await page.getByLabel('Код из приложения').fill('010222')
+  await button(page, 'Подтвердить вход').click()
+  await expect(page.locator('.work-account')).toBeVisible()
+  expect(api.confirmations()).toBe(1)
+  expect(api.proofs).toHaveLength(1)
+  expect(api.issues).toEqual([])
+})
+
+test('passkey login replaces aged options, separates browser and server errors and never retries an uncertain finish', async ({ page }) => {
+  await clickBoundKey(page)
+  let starts = 0
+  const finishes: string[] = []
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    expect(req.headers()['x-ht-device']).toBeUndefined()
+    const data = req.postDataJSON()
+    if (path.endsWith('/identity/options')) return route.fulfill({ json: { methods: [] } })
+    if (path.endsWith('/session')) return route.fulfill({ status: 401, json: {} })
+    if (path.endsWith('/passkey/start')) {
+      expect(data).toEqual({ confirm: false })
+      return route.fulfill({ json: { challenge: 'key-' + ++starts, publicKey: { challenge: 'AQID', userVerification: 'required' } } })
+    }
+    expect(path).toBe('/api/auth/web/passkey/finish')
+    expect(data.confirm).toBe(false)
+    expect(data.trusted).toBe(true)
+    finishes.push(data.challenge)
+    if (finishes.length === 1) return route.fulfill({ status: 401, json: { code: 'INVALID_CREDENTIALS' } })
+    return route.abort()
+  })
+  await page.goto(url)
+  const key = button(page, 'Войти с ключом доступа')
+  await expect(key).toBeEnabled()
+  await page.getByRole('checkbox', { name: /Запомнить/ }).check()
+  await page.clock.setFixedTime(new Date(Date.now() + 300_000))
+  await key.click()
+  await expect(page.getByText(/чтобы открыть окно браузера/)).toBeVisible()
+  await expect(page.locator('body')).not.toHaveAttribute('data-calls')
+  await key.click()
+  await expect(page.getByRole('alert')).toContainText('Ключ не подтверждён')
+  await key.click()
+  await expect(page.getByRole('alert')).toContainText('Сайт не принял ключ')
+  await expect(page.getByRole('alert')).not.toContainText('код из приложения')
+  await key.click()
+  await expect(button(page, 'Проверить вход')).toBeVisible()
+  await expect(page.locator('body')).toHaveAttribute('data-calls', 'DDD')
+  expect(finishes).toEqual(['key-3', 'key-4'])
+  expect(starts).toBe(4)
+  await button(page, 'Проверить вход').click()
+  await expect(key).toBeEnabled()
+  expect(finishes).toHaveLength(2)
+})
+
+test('another work denial after fresh confirmation cannot trap staff in a confirmation loop', async ({ page }) => {
+  const api = await staff(page, { recent: false })
+  let attempts = 0
+  await page.route('**/api/auth/web/work', r => {
+    attempts++
+    return r.fulfill({ status: 409, json: { code: 'WORK_UNAVAILABLE' } })
+  })
+  await button(page, 'Открыть рабочий кабинет').click()
+  if (!await page.locator('.access-choice').evaluate((e: HTMLDetailsElement) => e.open)) await page.locator('.access-choice summary').click()
+  await page.getByLabel('Пароль', { exact: true }).fill('just a test input')
+  await page.getByLabel('Код из приложения').fill('010222')
+  await button(page, 'Подтвердить вход').click()
+  await expect(page.getByRole('heading', { name: 'Личный кабинет' })).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('Рабочий кабинет не открылся')
+  expect(attempts).toBe(1)
+  expect(api.confirmations()).toBe(1)
+  expect(api.issues).toEqual([])
+})
+
+
+test('late key preparation denial cannot cancel a password confirmation in progress', async ({ page }) => {
+  await clickBoundKey(page)
+  const api = await staff(page, { recent: false })
+  let releaseKey!: () => void
+  let releasePassword!: () => void
+  const waitingKey = new Promise<void>(resolve => { releaseKey = resolve })
+  const waitingPassword = new Promise<void>(resolve => { releasePassword = resolve })
+  await page.route('**/api/auth/web/passkey/start', async route => {
+    expect(route.request().postDataJSON()).toEqual({ confirm: true })
+    await waitingKey
+    await route.fulfill({ status: 401, json: { code: 'UNAUTHORIZED' } })
+  })
+  await page.route('**/api/auth/web/password', async route => {
+    await waitingPassword
+    await route.fallback()
+  })
+  const loading = page.waitForRequest('**/api/auth/web/passkey/start')
+  await button(page, 'Открыть рабочий кабинет').click()
+  await loading
+  const key = button(page, 'Подтвердить ключом доступа')
+  await expect(key).toBeDisabled()
+  await page.locator('.access-choice summary').click()
+  await page.getByLabel('Пароль', { exact: true }).fill('just a test input')
+  await page.getByLabel('Код из приложения').fill('010222')
+  const submitted = page.waitForRequest('**/api/auth/web/password')
+  await button(page, 'Подтвердить вход').click()
+  await submitted
+  releaseKey()
+  try {
+    await expect(key).toBeEnabled()
+    expect(api.proofs).toHaveLength(0)
+  } finally { releasePassword() }
+  await expect(page.locator('.work-account')).toBeVisible()
+  expect(api.confirmations()).toBe(1)
+  expect(api.proofs).toHaveLength(1)
+  expect(api.issues).toEqual([])
+})

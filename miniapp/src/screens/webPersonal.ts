@@ -37,7 +37,7 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
   const actor = accountLabel(account.displayName)
   rail.append(el('strong', { className: 'access-actor', text: actor }),
     el('p', { className: 'access-note', text: account.trusted
-      ? 'Сайт · Вход сохранён на этом устройстве'
+      ? 'Сайт · Вход сохранён на этом устройстве до 90 дней с последнего использования'
       : 'Сайт · Временный вход в этом браузере' }))
   profile.append(el('h2', { text: 'Аккаунт и доступ' }),
     action(accountControls.security, actions.security), action('Принять приглашение', actions.join),
@@ -60,7 +60,7 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
   const role = { OWNER: 'Владелец', MANAGER: 'Управляющий', STAFF: 'Сотрудник' }[access.role]
   rail.append(el('strong', { text: role, className: 'access-role' }),
     action('Открыть рабочий кабинет', () => actions.start(access.venueId), 'button-primary'),
-    el('p', { className: 'access-note', text: 'Сейчас открыт личный кабинет. Для работы с заведением может понадобиться подтверждение входа. Кассовая смена не откроется.' }))
+    el('p', { className: 'access-note', text: 'Для начала работы может понадобиться ключ или пароль с кодом. Кассовая смена не откроется.' }))
   if (access.role !== 'STAFF') return stats(details, access.venueId)
   if (access.permissions.includes('STAFF_SCHEDULE_VIEW_OWN') && access.teamScheduleModuleEnabled !== false) {
     return renderVenueStaffScheduleScreen({
