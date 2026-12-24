@@ -5,10 +5,19 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.metrics.AppMetrics
+import com.hookah.platform.backend.miniapp.venue.VenueRole
+import com.hookah.platform.backend.miniapp.venue.dutyFixture
+import com.hookah.platform.backend.miniapp.venue.seating.STAFF
+import com.hookah.platform.backend.miniapp.venue.seating.h2Seating
+import com.hookah.platform.backend.miniapp.venue.seating.rows
+import com.hookah.platform.backend.miniapp.venue.seating.seedSeating
+import com.hookah.platform.backend.miniapp.venue.seating.write
+import com.hookah.platform.backend.miniapp.venue.stopFixture
 import com.hookah.platform.backend.telegram.db.StaffChatNotificationClaim
 import com.hookah.platform.backend.telegram.db.StaffChatNotificationRepository
 import com.hookah.platform.backend.telegram.db.TelegramOutboxRepository
 import com.hookah.platform.backend.telegram.db.TelegramOutboxStatus
+import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -19,10 +28,12 @@ import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
@@ -759,6 +770,91 @@ class TelegramOutboxWorkerTest {
             assertNull(refreshed.messageId)
 
             dataSource.close()
+        }
+
+    @Test
+    fun `personal duty drops old private replies at enqueue and dispatch without muting guests or groups`() =
+        runBlocking<Unit> {
+            h2Seating().use { ds ->
+                val (venue, _) = seedSeating(ds)
+                val access = VenueAccessRepository(ds)
+                val repository = TelegramOutboxRepository(ds, trafficPolicy)
+                val enqueuer = TelegramOutboxEnqueuer(repository, Json, trafficPolicy)
+                val api = mockk<TelegramApiClient>()
+                val group = -771L
+                val guest = 1003L
+                val now = Instant.now()
+
+                fun start(version: String) = ds.connection.use { it.dutyFixture(venue, STAFF, now, version) }
+
+                fun end() = ds.connection.use { it.stopFixture(venue, STAFF) }
+
+                fun statuses() =
+                    ds.connection.use { c ->
+                        c.rows("SELECT status FROM telegram_outbox WHERE method=? ORDER BY id", STAFF_PRIVATE_REPLY) {
+                            it.getString(1)
+                        }
+                    }
+                ds.connection.use { c ->
+                    c.write("UPDATE venues SET duty_epoch='shift', staff_chat_id=? WHERE id=?", group, venue)
+                }
+                start("first")
+                withContext(StaffReplyScope(User(STAFF))) {
+                    assertEquals(VenueRole.STAFF, access.botRole(STAFF, venue, readOnly = true))
+                    enqueuer.enqueueSendMessage(STAFF, "private order")
+                    enqueuer.enqueueVenueSendMessage(venue, group, "group order")
+                    enqueuer.enqueueSendMessage(guest, "guest receipt")
+                    end()
+                    assertEquals(
+                        TelegramOutboxEnqueueOutcome.SKIPPED_TRAFFIC_POLICY,
+                        enqueuer.enqueueSendMessage(STAFF, "expired before insert"),
+                    )
+                }
+                assertEquals(listOf("NEW"), statuses())
+                start("second")
+                withContext(StaffReplyScope(User(STAFF))) {
+                    assertEquals(VenueRole.STAFF, access.botRole(STAFF, venue))
+                    enqueuer.enqueueSendMessage(STAFF, "late action")
+                }
+                var permits = 0
+                coEvery { api.dispatchOutbox(any(), any(), any()) } returns TelegramCallResult.Success(JsonNull)
+                val worker =
+                    TelegramOutboxWorker(
+                        repository,
+                        { api },
+                        Json,
+                        TelegramRateLimiter { if (it == STAFF && ++permits == 2) end() },
+                        TelegramOutboxConfig(),
+                        this,
+                    )
+                worker.processOnce()
+                assertEquals(listOf("FAILED", "FAILED"), statuses())
+                coVerify(exactly = 0) { api.dispatchOutbox(STAFF, any(), any()) }
+                coVerify(exactly = 1) { api.dispatchOutbox(guest, "sendMessage", any()) }
+                coVerify(exactly = 1) { api.dispatchOutbox(group, "sendMessage", any()) }
+
+                ds.connection.use { c ->
+                    c.write(
+                        "UPDATE venue_members SET role='MANAGER', duty_policy='VIEW' WHERE venue_id=? AND user_id=?",
+                        venue,
+                        STAFF,
+                    )
+                }
+                withContext(StaffReplyScope(User(STAFF))) {
+                    assertFalse(access.duty(STAFF, venue).alerts)
+                    assertEquals(VenueRole.MANAGER, access.botRole(STAFF, venue, readOnly = true))
+                    enqueuer.enqueueSendMessage(STAFF, "requested view")
+                }
+                worker.processOnce()
+                assertEquals(listOf("FAILED", "FAILED", "SENT"), statuses())
+                coVerify(exactly = 1) {
+                    api.dispatchOutbox(
+                        STAFF,
+                        "sendMessage",
+                        match { it is JsonObject && "grant" !in it && it["text"] == JsonPrimitive("requested view") },
+                    )
+                }
+            }
         }
 
     @Test

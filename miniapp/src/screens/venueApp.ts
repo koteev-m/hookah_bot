@@ -5,7 +5,7 @@ import { renderOwnStaffPhotoScreen, type StaffPhotoNavigation } from './staffPho
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { getStoredSession, scopedApiDeps } from '../shared/api/auth'
 import { beginStaffSurface, endStaffSession, hasStaffCredential, hasStaffRecord, isStaffForeground, isStaffMonitorOnly, lockStaffSession, setStaffRecoveryRequired } from '../shared/api/staffSession'
-import { recoverVenueViews } from '../shared/venueRecovery'
+import { onDutyRequired, recoverVenueViews } from '../shared/venueRecovery'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import { venueGetConversationUnreadCount, venueGetMe } from '../shared/api/venueApi'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
@@ -22,6 +22,8 @@ import { renderPlacementsScreen } from './placements'
 import { renderVenueChatLinkScreen } from './venueChatLink'
 import { renderVenueCallsScreen } from './venueCalls'
 import { renderVenueBookingsScreen } from './venueBookings'
+import { mountVenueDuty } from './venueDuty'
+import { dutyKey, isShiftManager } from '../shared/api/venueDuty'
 import { renderVenueDashboardScreen } from './venueDashboard'
 import { renderVenueFeedbackScreen } from './venueFeedback'
 import { renderVenueGuestPreviewScreen } from './venueGuestPreview'
@@ -516,8 +518,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   connectionNotice.setAttribute('role', 'status')
   connectionNotice.hidden = true
   // A personal cookie can outlive a venue grant. During revalidation only show the notice.
-  if (options.browser) refs.app.before(connectionNotice)
-  else refs.content.before(connectionNotice)
+  refs.app.before(connectionNotice)
   let browserPause = 0
   let recoveryPending = false
   let recoveryRunning = false
@@ -525,6 +526,12 @@ export function mountVenueApp(options: VenueAppOptions) {
   let logoutInProgress = false
 
   let disposed = false
+  let dutyPanel: ReturnType<typeof mountVenueDuty>
+  let dutyMessage = ''
+  const dutyRoot = el('section', { className: 'venue-duty' })
+  dutyRoot.setAttribute('aria-label', 'Личная смена')
+  dutyRoot.hidden = true
+  refs.content.before(dutyRoot)
   let accessAbort: AbortController | null = null
   let conversationUnreadAbort: AbortController | null = null
   let accessList: VenueAccessDto[] = []
@@ -543,7 +550,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   let contextEpoch = 0
   const revokedContexts = new Set<string>()
   const accessContextKey = (userId: number, access: VenueAccessDto) =>
-    JSON.stringify([userId, access.venueId, access.role, [...access.permissions].sort()])
+    JSON.stringify([userId, access.venueId, access.role, [...access.permissions].sort(), access.teamScheduleModuleEnabled, dutyKey(access.duty)])
   const eventRoot = el('div', { className: 'venue-event-root' })
   refs.content.before(eventRoot)
   const paintHomeEventBadge = () => {
@@ -583,7 +590,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
   const syncEventMonitor = () => {
     const access = accessList.find(item => item.venueId === selectedVenueId)
-    const key = access && currentUserId && access.permissions.includes('ORDER_QUEUE_VIEW')
+    const key = access && currentUserId && access.duty?.canRead !== false && access.permissions.includes('ORDER_QUEUE_VIEW')
       ? accessContextKey(currentUserId, access) : ''
     if (key === eventMonitorKey) return
     disposeEventMonitor(); eventMonitorKey = key; eventRoot.replaceChildren()
@@ -599,7 +606,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       eventMonitor = mountVenueEventMonitor({
         root: eventRoot, backendUrl, isDebug, access, userId: currentUserId,
         onAccessChanged: reason => {
-          if (reason === 'changed' || !sameAccount()) { void loadAccess(); return }
+          if (reason === 'changed' || !sameAccount()) { revalidateVenueAccess(); return }
           deniedEventScope = key; revokedContexts.add(key)
           invalidateVenueContext()
           void loadAccess()
@@ -607,9 +614,13 @@ export function mountVenueApp(options: VenueAppOptions) {
       })
       eventMonitor.setCompact(true)
       unsubscribeEvents = eventMonitor.subscribe((snapshot, stale) => {
+        if (snapshot?.duty && !stale) dutyPanel?.refresh(snapshot.duty)
         if (hasStaffCredential() && stale) markRecovery()
         else if (hasStaffCredential() && snapshot && recoveryPending && isStaffForeground()) void recoverWork()
-        if (!snapshot || stale) {
+        if (access.duty?.alerts === false) {
+          paintQueueBadges()
+          eventSummary = null
+        } else if (!snapshot || stale) {
           paintQueueBadges()
           eventSummary = { badge: '?', description: 'События всего заведения: данные пока недоступны' }
         } else {
@@ -653,7 +664,9 @@ export function mountVenueApp(options: VenueAppOptions) {
   let currentPhotos: PhotoSession | null = null
   const photoKey = (access: VenueAccessDto, route: string) => JSON.stringify([currentUserId, access.venueId, access.role, [...access.permissions].sort(), access.teamScheduleModuleEnabled, route])
   let currentSchedule: ScheduleSession | null = null
-  const scheduleKey = (access: VenueAccessDto) => JSON.stringify([currentUserId, access.venueId, access.role, [...access.permissions].sort(), access.teamScheduleModuleEnabled])
+  const scheduleKey = (access: VenueAccessDto) => JSON.stringify([
+    currentUserId, access.venueId, access.role, [...access.permissions].sort(), access.teamScheduleModuleEnabled, isShiftManager(access)
+  ])
   const draftNotice = el('section', { className: 'card venue-draft-notice' })
   draftNotice.setAttribute('aria-label', 'Несохранённые черновики')
   draftNotice.hidden = true
@@ -811,32 +824,70 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
 
   const settingsDraftKey = (access: VenueAccessDto, section?: VenueSettingsSection) =>
-    JSON.stringify([currentUserId, access.venueId, access.role, [...access.permissions].sort(), section ?? 'all'])
+    JSON.stringify([currentUserId, access.venueId, access.role, [...access.permissions].sort(), section ?? 'all',
+      (!section || section === 'team') && isShiftManager(access)])
 
-  const invalidateVenueContext = (warn = true) => {
+  const releaseScreen = () => {
+    if (currentSchedule) {
+      const session = currentSchedule
+      const access = accessList.find((item) => item.venueId === session.venueId)
+      if (access && session.key === scheduleKey(access) && (session.controller.hasUnsavedChanges() || session.controller.isSaving())) {
+        scheduleSessions.set(session.key, session)
+        currentDispose = null
+      }
+      currentSchedule = null
+    }
+    if (currentPhotos) {
+      const session = currentPhotos
+      const access = accessList.find((item) => item.venueId === session.venueId)
+      if (access && session.key === photoKey(access, session.route) && session.controller.hasPending()) {
+        photoSessions.set(session.key, session)
+        currentDispose = null
+      }
+      currentPhotos = null
+    }
+    const retainedAccess = currentSettings && accessList.find((item) => item.venueId === currentSettings?.venueId)
+    if (currentSettings && retainedAccess && currentSettings.key === settingsDraftKey(retainedAccess, currentSettings.section) && needsRetention(currentSettings)) {
+      drafts.set(currentSettings.key, currentSettings)
+    } else currentDispose?.()
+    currentSettings = null
+    canLeaveScreen = null
+    currentDispose = null
+  }
+
+  const invalidateVenueContext = (warn = true, draftsPolicy: 'discard' | 'revalidate' = 'discard') => {
     contextEpoch++
+    dutyPanel?.dispose()
+    dutyPanel = undefined
     accessAbort?.abort(); accessAbort = null
     conversationUnreadAbort?.abort(); conversationUnreadAbort = null
     disposeEventMonitor(); eventMonitorKey = ''
-    currentDispose?.(); currentDispose = null
-    const privateDisposables = new Set([
-      ...[...drafts.values(), ...(currentSettings ? [currentSettings] : [])].map(draft => draft.dispose),
-      ...[...scheduleSessions.values(), ...(currentSchedule ? [currentSchedule] : [])].map(session => session.dispose),
-      ...[...photoSessions.values(), ...(currentPhotos ? [currentPhotos] : [])].map(session => session.dispose)
-    ])
-    privateDisposables.forEach(dispose => dispose())
+    // Detach editors while /me is pending. Only exact user, venue and permission matches can reopen.
+    if (draftsPolicy === 'revalidate' && currentUserId && sameAccount() && !logoutInProgress) {
+      releaseScreen()
+    } else {
+      currentDispose?.(); currentDispose = null
+      const privateDisposables = new Set([
+        ...[...drafts.values(), ...(currentSettings ? [currentSettings] : [])].map(draft => draft.dispose),
+        ...[...scheduleSessions.values(), ...(currentSchedule ? [currentSchedule] : [])].map(session => session.dispose),
+        ...[...photoSessions.values(), ...(currentPhotos ? [currentPhotos] : [])].map(session => session.dispose)
+      ])
+      privateDisposables.forEach(dispose => dispose())
+      drafts.clear(); scheduleSessions.clear(); photoSessions.clear()
+    }
     for (const position of queuePositions.values()) {
       try { sessionStorage.removeItem(position.storageKey) } catch { /* Memory only. */ }
     }
-    drafts.clear(); scheduleSessions.clear(); photoSessions.clear(); queuePositions.clear()
+    queuePositions.clear()
     currentSettings = null; currentSchedule = null; currentPhotos = null; canLeaveScreen = null
     accessList = []; selectedVenueId = null; currentUserId = null; currentRole = null; currentPermissions = []
     refs.content.replaceChildren()
     refs.content.inert = false
     recoveryPending = false
-    if (options.browser) refs.app.hidden = false
+    connectionNotice.hidden = true
+    refs.app.hidden = false
     setStaffRecoveryRequired(false)
-    draftNotice.replaceChildren(); draftNotice.hidden = true
+    draftNotice.replaceChildren(); draftNotice.hidden = true; draftNoticeContent = ''
     refs.venueSelect.replaceChildren(); refs.venueSelect.disabled = true; refs.venueSelect.hidden = true
     refs.app.classList.remove('venue-has-alerts')
     clearAccessError(); refs.errorTitle.textContent = ''; refs.errorMessage.textContent = ''
@@ -849,6 +900,26 @@ export function mountVenueApp(options: VenueAppOptions) {
       eventRoot.append(message, retry)
     }
     setConversationUnreadCount(0); updateAccessState(); updateNavVisibility()
+  }
+
+  const pruneDrafts = () => {
+    for (const [key, draft] of drafts) {
+      const access = accessList.find((item) => item.venueId === draft.venueId)
+      if (!access || key !== settingsDraftKey(access, draft.section)) { drafts.delete(key); draft.dispose() }
+    }
+    for (const [key, session] of scheduleSessions) {
+      const access = accessList.find((item) => item.venueId === session.venueId)
+      if (!access || key !== scheduleKey(access)) { scheduleSessions.delete(key); session.dispose() }
+    }
+    for (const [key, session] of photoSessions) {
+      const access = accessList.find((item) => item.venueId === session.venueId)
+      if (!access || key !== photoKey(access, session.route)) { photoSessions.delete(key); session.dispose() }
+    }
+  }
+
+  const revalidateVenueAccess = () => {
+    invalidateVenueContext(false, 'revalidate')
+    void loadAccess()
   }
 
   const loadAccess = async () => {
@@ -932,7 +1003,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     clearAccessError()
     if (recoveryPending) {
       recoveryPending = false
-      if (options.browser) refs.app.hidden = false
+      refs.app.hidden = false
       refs.content.inert = false
       setStaffRecoveryRequired(false)
       connectionNotice.hidden = true
@@ -940,18 +1011,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     sameAccount = account
     accessList = result.data.venues.filter(access => !revokedContexts.has(accessContextKey(result.data.userId, access)))
     currentUserId = result.data.userId
-    for (const [key, draft] of drafts) {
-      const access = accessList.find((item) => item.venueId === draft.venueId)
-      if (!access || key !== settingsDraftKey(access, draft.section)) { drafts.delete(key); draft.dispose() }
-    }
-    for (const [key, session] of scheduleSessions) {
-      const access = accessList.find((item) => item.venueId === session.venueId)
-      if (!access || key !== scheduleKey(access)) { scheduleSessions.delete(key); session.dispose() }
-    }
-    for (const [key, session] of photoSessions) {
-      const access = accessList.find((item) => item.venueId === session.venueId)
-      if (!access || key !== photoKey(access, session.route)) { photoSessions.delete(key); session.dispose() }
-    }
+    pruneDrafts()
     const telegramContext = getTelegramContext()
     if (ownerHandoff && !accessList.some(venue => venue.role === 'OWNER' && String(venue.venueId) === params.get('venueId'))) {
       returnToGuestApplication()
@@ -962,12 +1022,11 @@ export function mountVenueApp(options: VenueAppOptions) {
     selectedVenueId = null
     if (requestedVenueId && accessList.some((venue) => venue.venueId === requestedVenueId)) {
       selectedVenueId = requestedVenueId
-    } else if (accessList.length === 1) {
-      selectedVenueId = accessList[0].venueId
-    } else if (accessList.length > 0) {
+    } else if (accessList.length && !(unavailableVenueRequested && accessList.some(venue => venue.duty))) {
       selectedVenueId = accessList[0].venueId
     }
     refs.venueSelect.replaceChildren()
+    if (!selectedVenueId && accessList.length) refs.venueSelect.add(new Option('Выберите заведение', ''))
     accessList.forEach((venue) => {
       const option = new Option(venueSelectorLabel(venue), String(venue.venueId))
       refs.venueSelect.appendChild(option)
@@ -975,17 +1034,18 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (selectedVenueId) {
       refs.venueSelect.value = String(selectedVenueId)
     }
-    refs.venueSelect.hidden = accessList.length <= 1
-    refs.venueSelect.disabled = accessList.length <= 1
+    refs.venueSelect.hidden = refs.venueSelect.length <= 1
+    refs.venueSelect.disabled = refs.venueSelect.length <= 1
     updateAccessFromSelection()
-    persistSelectedVenue()
+    if (selectedVenueId) persistSelectedVenue()
     render()
   }
 
   function markRecovery() {
     if (!hasStaffCredential() || logoutInProgress) return
     recoveryPending = true
-    if (options.browser) refs.app.hidden = true
+    dutyPanel?.pause()
+    if (options.browser || selectedAccess()?.duty?.mode === 'SHIFT') refs.app.hidden = true
     setStaffRecoveryRequired(true)
     refs.content.inert = true
     connectionNotice.textContent = navigator.onLine ? 'Восстанавливаем связь…' : 'Нет связи. Обновим данные автоматически.'
@@ -1022,18 +1082,26 @@ export function mountVenueApp(options: VenueAppOptions) {
         return
       }
       const next = result.data.venues.find(item => item.venueId === venue)
-      if (!deps.hasCurrentToken() || result.data.userId !== actor || !access || !next ||
-          accessContextKey(actor, access) !== accessContextKey(actor, next)) {
+      if (!deps.hasCurrentToken() || result.data.userId !== actor || !access || !next) {
         invalidateVenueContext()
         void loadAccess()
         return
       }
+      if (accessContextKey(actor, access) !== accessContextKey(actor, next)) {
+        // This recovery response can already revoke a draft before the subsequent refresh.
+        accessList = result.data.venues
+        pruneDrafts()
+        revalidateVenueAccess()
+        return
+      }
+      if (!recoveryPending && next.duty) dutyPanel?.refresh(next.duty)
       if (recoveryPending) {
         const synced = await recoverVenueViews()
         if (!current()) return
         if (!synced) { markRecovery(); scheduleRecovery(); return }
         recoveryPending = false
-        if (options.browser) refs.app.hidden = false
+        refs.app.hidden = false
+        dutyPanel?.refresh(next.duty)
         setStaffRecoveryRequired(false)
         refs.content.inert = false
         connectionNotice.hidden = true
@@ -1069,7 +1137,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (logoutInProgress) return
     if (!sameAccount()) { handleStaffAccountChange(); return }
     if (!hasStaffCredential()) return
-    if (options.browser && !isStaffForeground()) pauseBrowserWork()
+    if ((options.browser || selectedAccess()?.duty?.mode === 'SHIFT') && !isStaffForeground()) pauseBrowserWork()
     else if (!isStaffForeground()) markRecovery()
     else if (recoveryPending) void recoverWork()
   }
@@ -1107,6 +1175,8 @@ export function mountVenueApp(options: VenueAppOptions) {
 
 
   function showMonitorOnly() {
+    dutyPanel?.dispose()
+    dutyPanel = undefined
     currentDispose?.()
     currentDispose = null
     refs.content.replaceChildren()
@@ -1125,6 +1195,9 @@ export function mountVenueApp(options: VenueAppOptions) {
     const finish = el('button', { className: 'button-secondary', text: endLabel })
     finish.type = 'button'
     finish.onclick = () => void finishStaffSession()
+    if (selectedAccess()?.duty?.canRead === false) {
+      connectionNotice.textContent = 'Сейчас вы вне графика. Наблюдение остановлено. Для работы в следующую смену подтвердите вход.'
+    }
     refs.content.append(el('p', { className: 'venue-access-help', text: endHelp }), finish)
     if (options.browser) {
       const logout = el('button', { className: 'button-secondary', text: accountControls.logout })
@@ -1177,6 +1250,26 @@ export function mountVenueApp(options: VenueAppOptions) {
     updateAccessState()
     updateNavVisibility()
     syncEventMonitor()
+    dutyPanel?.dispose()
+    const actor = currentUserId
+    const epoch = contextEpoch
+    const current = () => !disposed && sameAccount() && actor === currentUserId && selectedVenueId === selection &&
+      epoch === contextEpoch && !logoutInProgress
+    dutyPanel = access && actor ? mountVenueDuty({
+      root: dutyRoot, backendUrl, isDebug, access, userId: actor, current,
+      message: dutyMessage,
+      denied: error => {
+        if (!current()) return
+        invalidateVenueContext(false)
+        showAccessError(error)
+      },
+      reload: message => {
+        if (!current()) return
+        dutyMessage = message ?? ''
+        revalidateVenueAccess()
+      }
+    }) : undefined
+    dutyMessage = ''
   }
 
   const hasPermission = (permission: string) => currentPermissions.includes(permission)
@@ -1185,13 +1278,14 @@ export function mountVenueApp(options: VenueAppOptions) {
     selectedVenueId == null
       ? null
       : accessList.find((venue) => venue.venueId === selectedVenueId) ?? null
+  const ownScheduleOnly = () => currentRole === 'STAFF' || (currentRole === 'MANAGER' && selectedAccess()?.duty?.canRead === false)
   const staffOwnScheduleModuleDisabled = () =>
-    currentRole === 'STAFF' && selectedAccess()?.teamScheduleModuleEnabled === false
+    ownScheduleOnly() && selectedAccess()?.teamScheduleModuleEnabled === false
 
   const refreshConversationUnreadCount = async () => {
     const venueId = selectedVenueId
     const userId = currentUserId
-    if (!venueId || !userId || !hasPermission('SUPPORT_MANAGE')) {
+    if (!venueId || !userId || selectedAccess()?.duty?.alerts === false || !hasPermission('SUPPORT_MANAGE')) {
       conversationUnreadAbort?.abort()
       conversationUnreadAbort = null
       setConversationUnreadCount(0)
@@ -1245,7 +1339,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     refs.navButtons.shifts.hidden =
       staffOwnScheduleModuleDisabled() ||
       (!hasPermission('STAFF_SCHEDULE_VIEW') && !hasPermission('STAFF_SCHEDULE_VIEW_OWN'))
-    refs.navButtons.shifts.textContent = currentRole === 'STAFF' ? 'Мои смены' : 'График смен'
+    refs.navButtons.shifts.textContent = ownScheduleOnly() ? 'Мои смены' : 'График смен'
     refs.navButtons.stats.hidden = currentRole !== 'OWNER' && currentRole !== 'MANAGER'
     refs.navButtons.feedback.hidden = !hasPermission('FEEDBACK_VIEW')
     refs.navButtons.subscription.hidden = currentRole !== 'OWNER'
@@ -1255,12 +1349,21 @@ export function mountVenueApp(options: VenueAppOptions) {
       !hasPermission('SHIFT_EXTENSION_SETTINGS') &&
       !hasPermission('BOOKING_MANAGE') &&
       !hasPermission('STAFF_MODULE_SETTINGS_MANAGE')
+    if (selectedAccess()?.duty?.canWork === false) {
+      for (const [route, button] of Object.entries(refs.navButtons)) {
+        if (!canAccessRoute(route as RouteName)) button.hidden = true
+      }
+    }
     refs.navSections.forEach((section) => {
       section.element.hidden = section.buttons.every((button) => button.hidden || !section.element.contains(button))
     })
   }
 
   const canAccessRoute = (route: RouteName) => {
+    const duty = selectedAccess()?.duty
+    if (duty?.canWork === false && !['dashboard', 'more', 'shifts', 'ownership'].includes(route)) {
+      if (!duty.canRead || !['orders', 'order', 'calls', 'bookings', 'hall', 'menu', 'extensions', 'stats'].includes(route)) return false
+    }
     switch (route) {
       case 'more':
         return currentRole !== null
@@ -1426,6 +1529,17 @@ export function mountVenueApp(options: VenueAppOptions) {
       const retry = el('button', { text: 'Обновить доступ' })
       retry.onclick = () => void loadAccess()
       placeholder.append(retry)
+      if (unavailableVenueRequested && accessList.length) {
+        placeholder.append(el('p', { text: 'Выберите другое заведение, чтобы открыть его рабочий кабинет.' }))
+        for (const item of accessList) {
+          const choice = el('button', { className: 'button-secondary', text: venueSelectorLabel(item) })
+          choice.onclick = () => {
+            refs.venueSelect.value = String(item.venueId)
+            refs.venueSelect.dispatchEvent(new Event('change'))
+          }
+          placeholder.append(choice)
+        }
+      }
       refs.content.replaceChildren(placeholder)
       return () => undefined
     }
@@ -1434,11 +1548,13 @@ export function mountVenueApp(options: VenueAppOptions) {
       const staffScheduleDisabled = route.name === 'shifts' && staffOwnScheduleModuleDisabled()
       append(
         denied,
-        el('h2', { text: staffScheduleDisabled ? 'Мои смены недоступны' : 'Недостаточно прав' }),
+        el('h2', { text: staffScheduleDisabled ? 'Мои смены недоступны'
+          : access.duty?.canWork === false ? 'Раздел недоступен вне смены' : 'Недостаточно прав' }),
         el('p', {
           text: staffScheduleDisabled
             ? 'Карточки команды и график смен отключены в настройках заведения.'
-            : 'У вас нет доступа к этому разделу.'
+            : access.duty?.canWork === false ? 'Доступ открывается автоматически по графику. Проверьте время смены или обратитесь к руководителю.'
+              : 'У вас нет доступа к этому разделу.'
         })
       )
       refs.content.replaceChildren(denied)
@@ -1475,7 +1591,7 @@ export function mountVenueApp(options: VenueAppOptions) {
           ['Работа', [
             ['accounting', 'Учёт смены'], ['menu', 'Стоп-лист и меню'], ['hall', 'Рабочий зал'], ['calls', 'Вызовы персонала'],
             ['messages', 'Сообщения'], ['extensions', 'Запросы продления'],
-            ['shifts', currentRole === 'STAFF' ? 'Мои смены' : 'График смен']
+            ['shifts', ownScheduleOnly() ? 'Мои смены' : 'График смен']
           ]],
           ['Настройки', [['settings', 'Настройки заведения']]],
           ['Результаты', [['assistant', 'Помощник'], ['stats', 'Статистика'], ['feedback', 'Отзывы']]],
@@ -1545,7 +1661,7 @@ export function mountVenueApp(options: VenueAppOptions) {
               'Завершит работу здесь и откроет настройки аккаунта. Кассовая смена не закроется.')
             devices.onclick = () => void finishStaffSession('security')
           }
-          if (eventMonitor) {
+          if (eventMonitor && access.duty?.alerts !== false) {
             const watch = accountAction(accountControls.watch, options.browser
               ? 'Только просмотр событий. Заказы и вызовы будут видны. Принимать заказы и проводить оплаты нельзя. Личный кабинет останется доступен. Для работы снова подтвердите вход. Кассовая смена не закроется.'
               : 'Только просмотр событий. Заказы и вызовы будут видны. Принимать заказы и проводить оплаты нельзя. Для работы заново откройте Mini App из бота. Сайт и кассовая смена останутся без изменений.')
@@ -1567,6 +1683,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         return () => undefined
       }
       case 'dashboard': {
+        if (access.duty?.canRead === false) return () => undefined
         const key = accessContextKey(currentUserId ?? 0, access)
         const position = homePositions.get(key) ?? {}
         homePositions.set(key, position)
@@ -1690,7 +1807,7 @@ export function mountVenueApp(options: VenueAppOptions) {
           ? renderOwnStaffPhotoScreen(screenRoot, backendUrl, isDebug, venueId, setPhotoNavigation, updateDraftNotice)
           : renderVenueStaffScreen({ root: screenRoot, backendUrl, isDebug, venueId, access,
               currentUserId: currentUserId ?? 0, setPhotoNavigation, onPhotoChange: updateDraftNotice,
-              onOpenStaffModuleSettings: () => navigate('#/settings/team') })
+              onOpenStaffModuleSettings: isShiftManager(access) ? undefined : () => navigate('#/settings/team') })
         currentPhotos = { key, venueId, route: route.name, root: screenRoot, controller, dispose }
         return dispose
       }
@@ -1898,6 +2015,13 @@ export function mountVenueApp(options: VenueAppOptions) {
         refs.venueSelect.value = String(selectedVenueId)
         return
       }
+      if (selectedAccess()?.duty || accessList.find(item => item.venueId === Number(refs.venueSelect.value))?.duty) {
+        selectedVenueId = Number(refs.venueSelect.value)
+        if (window.location.hash !== '#/dashboard') window.history.replaceState(window.history.state, '', '#/dashboard')
+        persistSelectedVenue(true)
+        revalidateVenueAccess()
+        return
+      }
       updateAccessFromSelection()
       persistSelectedVenue(true)
       render()
@@ -2068,30 +2192,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       notifyRouteChange()
       return
     }
-    if (currentSchedule) {
-      const session = currentSchedule
-      const access = accessList.find((item) => item.venueId === session.venueId)
-      if (access && session.key === scheduleKey(access) && (session.controller.hasUnsavedChanges() || session.controller.isSaving())) {
-        scheduleSessions.set(session.key, session)
-        currentDispose = null
-      }
-      currentSchedule = null
-    }
-    if (currentPhotos) {
-      const session = currentPhotos
-      const access = accessList.find((item) => item.venueId === session.venueId)
-      if (access && session.key === photoKey(access, session.route) && session.controller.hasPending()) {
-        photoSessions.set(session.key, session)
-        currentDispose = null
-      }
-      currentPhotos = null
-    }
-    const retainedAccess = currentSettings && accessList.find((item) => item.venueId === currentSettings?.venueId)
-    if (currentSettings && retainedAccess && currentSettings.key === settingsDraftKey(retainedAccess, currentSettings.section) && needsRetention(currentSettings)) {
-      drafts.set(currentSettings.key, currentSettings)
-    } else currentDispose?.()
-    currentSettings = null
-    canLeaveScreen = null
+    releaseScreen()
     currentDispose = renderRouteContent(route, previousRoute)
     // Keep draft feedback below the hours editor so its first appearance cannot move the time input.
     if (route.name === 'settings' && route.settingsSection === 'hours') {
@@ -2209,6 +2310,13 @@ export function mountVenueApp(options: VenueAppOptions) {
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('popstate', onHashChange)
   window.addEventListener('hashchange', onHashChange)
+  disposables.push(onDutyRequired(id => {
+    if (disposed || !sameAccount() || logoutInProgress || selectedVenueId !== id) return
+    // A new shift could start before /me returns. Drop the denied venue's editors now.
+    accessList = accessList.filter(access => access.venueId !== id)
+    pruneDrafts()
+    revalidateVenueAccess()
+  }))
   const workWebApp = getTelegramContext().webApp
   if (managedWork) {
     document.addEventListener('visibilitychange', workLifecycle)
@@ -2223,7 +2331,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   // permission, an active access read still keeps the legitimate working session alive.
   const workHeartbeat = managedWork ? window.setInterval(() => {
     if (!sameAccount()) { handleStaffAccountChange(); return }
-    if (hasStaffCredential() && (!eventMonitor || recoveryPending)) void recoverWork()
+    if (hasStaffCredential() && ((!eventMonitor && selectedVenueId) || recoveryPending)) void recoverWork()
   }, 15000) : undefined
   void loadAccess()
   render()
@@ -2231,6 +2339,7 @@ export function mountVenueApp(options: VenueAppOptions) {
 
   return () => {
     disposed = true
+    dutyPanel?.dispose()
     window.clearInterval(workHeartbeat)
     window.clearTimeout(recoveryTimer)
     document.removeEventListener('visibilitychange', workLifecycle)

@@ -9,6 +9,7 @@ import com.hookah.platform.backend.api.MenuItemDeleteBlockedByFixedRewardExcepti
 import com.hookah.platform.backend.api.MenuShiftCheckStaleException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
 import com.hookah.platform.backend.miniapp.venue.VenuePermissions
@@ -428,6 +429,7 @@ class VenueMenuRepository(
                     val originalAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
+                        requireMenuAuthority(connection, venueId, actorUserId, VenuePermission.MENU_SHIFT_CHECK)
                         val requestedItemIds =
                             (
                                 itemChanges.map { it.itemId } +
@@ -1194,6 +1196,7 @@ class VenueMenuRepository(
                     val originalAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
+                        requireMenuAuthority(connection, venueId, actorUserId, VenuePermission.MENU_AVAILABILITY_MANAGE)
                         val existing = loadItemForUpdate(connection, itemId, venueId)
                         if (existing == null) {
                             connection.commit()
@@ -1761,6 +1764,7 @@ class VenueMenuRepository(
                     val originalAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
+                        requireMenuAuthority(connection, venueId, actorUserId, VenuePermission.MENU_AVAILABILITY_MANAGE)
                         val itemId = loadOptionItemId(connection, venueId, optionId)
                         val itemScope = itemId?.let { lockItemForOptionMutation(connection, venueId, it) }
                         if (itemId == null || itemScope == null) {
@@ -1822,10 +1826,11 @@ class VenueMenuRepository(
         }
     }
 
-    private fun requireOptionDeleteAuthority(
+    private fun requireMenuAuthority(
         connection: Connection,
         venueId: Long,
         actorUserId: Long,
+        permission: VenuePermission = VenuePermission.MENU_MANAGE,
     ) {
         // Follow the staff mutation lock order. PostgreSQL share locks allow other authorized menu writes to proceed.
         val lock = if (connection.metaData.databaseProductName == "PostgreSQL") "FOR SHARE" else "FOR UPDATE"
@@ -1846,9 +1851,8 @@ class VenueMenuRepository(
                 statement.setLong(2, actorUserId)
                 statement.executeQuery().use { if (it.next()) VenueRoleMapping.fromDb(it.getString("role")) else null }
             }
-        if (role == null || VenuePermission.MENU_MANAGE !in VenuePermissions.forRole(role)) {
-            throw ForbiddenException()
-        }
+        if (role == null || permission !in VenuePermissions.forRole(role)) throw ForbiddenException()
+        DutyAccess.read(connection, actorUserId, venueId).requireOperational()
     }
 
     suspend fun deleteOption(
@@ -1864,7 +1868,7 @@ class VenueMenuRepository(
                     val originalAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
-                        requireOptionDeleteAuthority(connection, venueId, actorUserId)
+                        requireMenuAuthority(connection, venueId, actorUserId)
                         val itemId = loadOptionItemId(connection, venueId, optionId)
                         if (itemId == null || lockItemForOptionMutation(connection, venueId, itemId) == null) {
                             connection.commit()
@@ -1915,7 +1919,7 @@ class VenueMenuRepository(
                     val originalAutoCommit = connection.autoCommit
                     connection.autoCommit = false
                     try {
-                        requireOptionDeleteAuthority(connection, venueId, actorUserId)
+                        requireMenuAuthority(connection, venueId, actorUserId)
                         val itemScope = lockItemForOptionMutation(connection, venueId, itemId)
                         if (itemScope == null) {
                             connection.commit()

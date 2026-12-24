@@ -320,7 +320,22 @@ UNIFIED_SQL = {
     'unified-account-source.sql': '4feec8f70a400d625fb974c5da0e2528b710d05f1a4e045ee57d4d70187ec156',
     'table-browser-visits-schema.sql': '0413c9e30c9d6914f3435420d541af00dae551a84e7b0ec4d0dabfaf06a78741',
 }
-RESUMABLE_BROWSER_CUTOVERS = (BROWSER_CUTOVER, UNIFIED_CUTOVER)
+# V162 does not enforce schedule-based access, including actions from the bot.
+DUTY_SOURCE = UNIFIED_TARGET
+DUTY_TARGET = 163
+DUTY_CUTOVER = f'{DUTY_SOURCE}:{DUTY_TARGET}'
+DUTY_MANIFESTS = (UNIFIED_MANIFESTS[1], '88edf98127c3385d21071046321708cb9c55c26be8a600ec08e3dbfb9edf704d')
+DUTY_BASE_CHECKS = UNIFIED_TARGET_CHECKS[:-1]
+DUTY_SOURCE_CHECKS = (*DUTY_BASE_CHECKS, 'personal-duty-source.sql')
+DUTY_TARGET_CHECKS = (*DUTY_BASE_CHECKS, 'personal-duty-schema.sql', 'personal-duty-pristine.sql')
+DUTY_SQL = {
+    **{name: UNIFIED_SQL[name] for name in DUTY_BASE_CHECKS},
+    'personal-duty-inventory.sql': '5cbda36c356ec8210630190a180cfe9f77f8743a84c018b66a2fbc960b3be68b',
+    'personal-duty-source.sql': '5ac72e0ae2b6b66cc4d3104f17c3de7989a6983ab86d8ecc89722d48556e65aa',
+    'personal-duty-pristine.sql': 'dbc2f41f8ca080a9d1fab3b2e4c71c144641508058009c82afab385dcaedf15f',
+    'personal-duty-schema.sql': 'd607dd1c80acfc3503110c6c9e3163ce54d7b21615a280f253847800ab52dd24',
+}
+RESUMABLE_BROWSER_CUTOVERS = (BROWSER_CUTOVER, UNIFIED_CUTOVER, DUTY_CUTOVER)
 EXTERNAL_RESTORE_CUTOVERS = (RESERVATION_CUTOVER, OPERATIONAL_VISIT_CUTOVER, SPLIT_BILLS_CUTOVER,
                              *RESUMABLE_BROWSER_CUTOVERS)
 STRICT_CUTOVERS = (BILLING_CUTOVER, *EXTERNAL_RESTORE_CUTOVERS)
@@ -340,6 +355,8 @@ def compatibility(old, new, review=None):
         # V160 writers assume equal Telegram and internal IDs and cannot enforce guest-only sessions.
         require(not any(row['version'] in (159, 160, UNIFIED_PARTIAL, UNIFIED_TARGET) for row in new[len(old):]),
                 'BROWSER_OFFLINE_CUTOVER_REQUIRED')
+        require(not any(row['version'] == DUTY_TARGET for row in new[len(old):]),
+                'DUTY_OFFLINE_CUTOVER_REQUIRED')
         require(review is not None and review.get('from_manifest') == digest(old)
                 and review.get('to_manifest') == digest(new)
                 and review.get('backward_compatible') is True
@@ -601,13 +618,23 @@ def browser_image(jar, schema=160):
     config = {
         160: 'e3c2b2d014a3c61988f0350b1a7b345778ee74c622c4116251e5be7de3a62d51',
         UNIFIED_TARGET: '2f45efc0790280610de2a9234e39480a07a6eecf82744ca41fc2c7c392aa4739',
+        DUTY_TARGET: '2f45efc0790280610de2a9234e39480a07a6eecf82744ca41fc2c7c392aa4739',
     }.get(schema)
     return (config is not None and 'com/hookah/platform/backend/web/BrowserConfig.class' in jar.namelist()
-            and (schema != UNIFIED_TARGET or (
+            and (schema != DUTY_TARGET or (
+                'com/hookah/platform/backend/miniapp/venue/DutyAccess.class' in jar.namelist()
+                and 'com/hookah/platform/backend/miniapp/venue/PersonalDuties.class' in jar.namelist()
+                and 'com/hookah/platform/backend/telegram/db/DutyDelivery.class' in jar.namelist()))
+            and (schema not in (UNIFIED_TARGET, DUTY_TARGET) or (
                 'com/hookah/platform/backend/web/IdentityProviders.class' in jar.namelist()
                 and 'com/hookah/platform/backend/miniapp/guest/BrowserTableVisits.class' in jar.namelist()))
             and 'application.conf' in jar.namelist()
             and hashlib.sha256(jar.read('application.conf')).hexdigest() == config)
+
+
+def duty_cutover_manifests(old, new):
+    require(len(old) == DUTY_SOURCE and len(new) == DUTY_TARGET and new[:len(old)] == old
+            and (digest(old), digest(new)) == DUTY_MANIFESTS, 'DUTY_CUTOVER_MANIFEST_MISMATCH')
 
 
 def unified_cutover_manifests(old, new):
@@ -701,7 +728,7 @@ class Staging(PdfWorkerAdmission):
                 require(len(files) == 1 and files[0].size < 64 * 1024 * 1024, 'PACKAGED_JAR_INVALID')
                 jar_bytes = archive.extractfile(files[0]).read()
                 rows = manifest(jar_bytes)
-                if len(rows) in (UNIFIED_SOURCE, UNIFIED_PARTIAL, UNIFIED_TARGET):
+                if len(rows) in (UNIFIED_SOURCE, UNIFIED_PARTIAL, UNIFIED_TARGET, DUTY_TARGET):
                     with zipfile.ZipFile(io.BytesIO(jar_bytes)) as jar:
                         require(browser_image(jar, len(rows)), 'BROWSER_IMAGE_CAPABILITY_REQUIRED')
                 if self.config['runtime'].get(PDF_FLAG) == 'true':
@@ -910,9 +937,9 @@ class Staging(PdfWorkerAdmission):
                     require(name not in existing, 'INITIAL_RESOURCE_EXISTS')
                 pg = self.inspect_image(self.config['postgres_image'])
                 require('PG_MAJOR=17' in pg['Config']['Env'], 'POSTGRES_17_REQUIRED')
-        require(WEB_KEYS.isdisjoint(self.config['runtime']) or len(target['manifest']) in (160, UNIFIED_TARGET),
+        require(WEB_KEYS.isdisjoint(self.config['runtime']) or len(target['manifest']) in (160, UNIFIED_TARGET, DUTY_TARGET),
                 'WEB_AUTH_REQUIRES_V160')
-        require(PROVIDER_KEYS.isdisjoint(self.config['runtime']) or len(target['manifest']) == UNIFIED_TARGET,
+        require(PROVIDER_KEYS.isdisjoint(self.config['runtime']) or len(target['manifest']) in (UNIFIED_TARGET, DUTY_TARGET),
                 'PROVIDER_SCHEMA_REQUIRED')
         old_pdf = bool(state and self.compose_file.exists() and 'pdf-worker' in private_json(self.compose_file)['services'])
         require(self.config['runtime'].get(BRANDING_FLAG) != 'true' or len(target['manifest']) >= VENUE_BRANDING_SCHEMA,
@@ -1018,6 +1045,11 @@ class Staging(PdfWorkerAdmission):
                             "WHERE database=current_database()) AND NOT EXISTS (SELECT FROM pg_subscription "
                             "WHERE subdbid=(SELECT oid FROM pg_database WHERE datname=current_database()) "
                             "AND subenabled)") == 't', 'BROWSER_DATABASE_NOT_QUIESCENT')
+            if transition == DUTY_CUTOVER:
+                files = self.cutover_files(DUTY_SQL, 'DUTY')
+                checks = DUTY_TARGET_CHECKS if len(history) == DUTY_TARGET else DUTY_SOURCE_CHECKS
+                self.verify_cutover_sql(files, checks, DUTY_SOURCE, 'DUTY')
+                return
             if transition == UNIFIED_CUTOVER:
                 files = self.cutover_files(UNIFIED_SQL, 'UNIFIED')
                 checks = UNIFIED_TARGET_CHECKS if len(history) == UNIFIED_TARGET else UNIFIED_SOURCE_CHECKS
@@ -1090,7 +1122,12 @@ class Staging(PdfWorkerAdmission):
 
     def sql_cutover_checks(self, st):
         target = st['target']
-        if st['strict_transition'] == UNIFIED_CUTOVER:
+        if st['strict_transition'] == DUTY_CUTOVER:
+            duty_cutover_manifests(st['previous']['manifest'], target['manifest'])
+            source, label, pins = DUTY_SOURCE, 'DUTY', DUTY_SQL
+            inventory_name = 'personal-duty-inventory.sql'
+            checks = DUTY_TARGET_CHECKS
+        elif st['strict_transition'] == UNIFIED_CUTOVER:
             unified_cutover_manifests(st['previous']['manifest'], target['manifest'])
             source, label, pins = UNIFIED_SOURCE, 'UNIFIED', UNIFIED_SQL
             inventory_name = 'unified-account-inventory.sql'
@@ -1245,6 +1282,10 @@ class Staging(PdfWorkerAdmission):
         elif strict == OPERATIONAL_VISIT_CUTOVER:
             require(len(old['manifest']) == 153 and digest(old['manifest']) == OPERATIONAL_VISIT_MANIFESTS[0],
                     'CUTOVER_SOURCE_MISMATCH')
+        elif strict == DUTY_CUTOVER:
+            require(len(old['manifest']) == DUTY_SOURCE and digest(old['manifest']) == DUTY_MANIFESTS[0],
+                    'CUTOVER_SOURCE_MISMATCH')
+            files = self.cutover_files(DUTY_SQL, 'DUTY')
         elif strict == UNIFIED_CUTOVER:
             require(len(old['manifest']) == UNIFIED_SOURCE and digest(old['manifest']) == UNIFIED_MANIFESTS[0],
                     'CUTOVER_SOURCE_MISMATCH')
@@ -1286,6 +1327,9 @@ class Staging(PdfWorkerAdmission):
             reservation_cutover_manifests(old['manifest'], new['manifest'])
         elif strict == OPERATIONAL_VISIT_CUTOVER:
             operational_visit_cutover_manifests(old['manifest'], new['manifest'])
+        elif strict == DUTY_CUTOVER:
+            duty_cutover_manifests(old['manifest'], new['manifest'])
+            self.verify_cutover_sql(files, DUTY_SOURCE_CHECKS, DUTY_SOURCE, 'DUTY')
         elif strict == UNIFIED_CUTOVER:
             unified_cutover_manifests(old['manifest'], new['manifest'])
             self.verify_cutover_sql(files, UNIFIED_SOURCE_CHECKS, UNIFIED_SOURCE, 'UNIFIED')
@@ -1323,7 +1367,8 @@ class Staging(PdfWorkerAdmission):
         elif strict == BROWSER_CUTOVER:
             # Verify the live V158 writer against its original private runtime, then pin both new settings.
             expected = {k: v for k, v in expected.items() if k not in WEB_KEYS}
-        require(PROVIDER_KEYS.isdisjoint(expected) or (st and st.get('strict_transition') == UNIFIED_CUTOVER),
+        require(PROVIDER_KEYS.isdisjoint(expected) or strict == DUTY_CUTOVER
+                or (st and st.get('strict_transition') in (UNIFIED_CUTOVER, DUTY_CUTOVER)),
                 'PROVIDER_SCHEMA_REQUIRED')
         require(st and st['config_binding'] == self.config_binding() and
                 st['runtime_hash'] == digest(expected), 'CUTOVER_CONFIG_CHANGED')

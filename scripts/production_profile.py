@@ -157,11 +157,15 @@ BROWSER_ACCESS_SCHEMA = 160
 UNIFIED_ACCOUNT_SCHEMA = 161  # Interrupted migration or isolated archive only.
 TABLE_BROWSER_VISITS_SCHEMA = 162
 UNIFIED_ACCOUNT_TRANSITION = (BROWSER_ACCESS_SCHEMA, TABLE_BROWSER_VISITS_SCHEMA)
-BROWSER_SCHEMAS = (BROWSER_ACCESS_SCHEMA, TABLE_BROWSER_VISITS_SCHEMA)
+DUTY_SCHEMA = 163
+DUTY_TRANSITION = (TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA)
+INVENTORY_TRANSITIONS = (UNIFIED_ACCOUNT_TRANSITION, DUTY_TRANSITION)
+BROWSER_SCHEMAS = (BROWSER_ACCESS_SCHEMA, TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA)
 BROWSER_ACCESS_TRANSITION = (STAFF_SESSIONS_SCHEMA, BROWSER_ACCESS_SCHEMA)
 STAFF_SESSIONS_TRANSITION = (OPERATIONAL_ORDERS_SCHEMA, STAFF_SESSIONS_SCHEMA)
 BRANDING_TRANSITION = (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA)
 RESTORE_MANIFESTS = {
+    DUTY_SCHEMA: "88edf98127c3385d21071046321708cb9c55c26be8a600ec08e3dbfb9edf704d",
     TABLE_BROWSER_VISITS_SCHEMA: "f7bab30023fe203dbf2f12dc5da9381c408311b18503c02b9d17ddda64d9ab73",
     UNIFIED_ACCOUNT_SCHEMA: "49391b44d58064ce1e1821849cd1c19e15a244a957471b25de6b8ea0fa1a562c",
     BROWSER_ACCESS_SCHEMA: "722d1be30b6fed33cb181c09eb910f866f4bd04601baa764f501ada175ca9b00",
@@ -192,6 +196,9 @@ class StrictTransition:
 
 
 STRICT_TRANSITIONS = {
+    DUTY_TRANSITION: StrictTransition(
+        "personal-duty-inventory.sql", "personal-duty-pristine.sql", opening_clearance=True,
+        source_sql="personal-duty-source.sql"),
     UNIFIED_ACCOUNT_TRANSITION: StrictTransition(
         "unified-account-inventory.sql", "unified-account-pristine.sql", opening_clearance=True,
         source_sql="unified-account-source.sql"),
@@ -227,6 +234,7 @@ RECOVERY_PRISTINE = {
     UNIFIED_ACCOUNT_SCHEMA: (),
     # As with tab membership, an archive cannot grant access to a table on a replacement.
     TABLE_BROWSER_VISITS_SCHEMA: ("table_browser_visits",),
+    DUTY_SCHEMA: (),  # Preserve schedules, access stops and append-only correction history.
 }
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",
@@ -689,7 +697,7 @@ def plan_schema(document):
         check_web_auth(env, PRODUCTION_WEB_ORIGIN)
     else:
         require(WEB_KEYS.isdisjoint(env), "browser settings require V160")
-    if version == TABLE_BROWSER_VISITS_SCHEMA:
+    if version in (TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA):
         check_providers(env)
     else:
         require(PROVIDER_KEYS.isdisjoint(env), "optional providers require V162")
@@ -725,6 +733,8 @@ def cluster_identity(plan):
 
 def schema_contracts(schema):
     # Each admitted prefix retains all earlier physical contracts, including on restore.
+    if schema == DUTY_SCHEMA:
+        return schema_contracts(TABLE_BROWSER_VISITS_SCHEMA) + ("personal-duty-schema.sql",)
     if schema == TABLE_BROWSER_VISITS_SCHEMA:
         return schema_contracts(UNIFIED_ACCOUNT_SCHEMA) + ("table-browser-visits-schema.sql",)
     if schema == UNIFIED_ACCOUNT_SCHEMA:
@@ -760,13 +770,13 @@ def database_identity(plan, transition_from=None, *, before_start=False):
     for contract in schema_contracts(actual):
         require(pg_query(identity["container"], "hookah_app", (PROFILE / contract).read_text()) == "t",
                 f"production schema differs from {contract}")
-    if transition_from is not None and pair == UNIFIED_ACCOUNT_TRANSITION:
+    if transition_from is not None and pair in INVENTORY_TRANSITIONS:
         contract = strict_transition(*pair)
         if actual in (predecessor, UNIFIED_ACCOUNT_SCHEMA) or before_start:
             check = contract.source_sql if actual == predecessor else contract.pristine_sql
             prefix = "\\set unified_partial_161 1\n" if actual == UNIFIED_ACCOUNT_SCHEMA else ""
             require(pg_query(identity["container"], "postgres", prefix + (PROFILE / check).read_text()) == "t",
-                    "unified account migration has unexpected objects or early writes")
+                    f"V{pair[1]} migration has unexpected objects or early writes")
     # A two-plan observation also runs after public activation. Only a first migration
     # start needs pristine V160. V159 has no serving writer under any circumstances.
     if transition_from is not None and pair == BROWSER_ACCESS_TRANSITION and (

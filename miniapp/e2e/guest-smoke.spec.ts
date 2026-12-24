@@ -6001,6 +6001,10 @@ async function mockVenueStaffScheduleApi(
         options.adminShifts?.[access.venueId] ??
         [
           defaultAdminShift(access.venueId),
+          ...(access.role === 'MANAGER' ? [{
+            ...defaultAdminShift(access.venueId), id: access.venueId * 1000 + 3,
+            staffProfileId: access.venueId * 100 + 3, displayName: 'Максим'
+          }] : []),
           {
             id: access.venueId * 1000 + 2,
             staffProfileId: access.venueId * 100 + 4,
@@ -17124,7 +17128,7 @@ test('venue owner manages a weekly staff schedule with local overnight copy', as
   await expect(schedule).toContainText('На этой неделе смен нет.')
 })
 
-test('venue manager has the same staff schedule editor controls', async ({ page }) => {
+test('venue manager retains staff schedule editor controls for colleagues only', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   await mockVenueStaffScheduleApi(page, {
     accesses: [
@@ -17143,12 +17147,16 @@ test('venue manager has the same staff schedule editor controls', async ({ page 
   await openVenueSection(page, 'График смен')
   const schedule = page.locator('.venue-staff-schedule')
   await expect(schedule.getByRole('button', { name: 'Добавить смену', exact: true })).toBeVisible()
-  const row = schedule.locator('.venue-schedule-shift').filter({ hasText: 'Алексей' })
+  const self = schedule.locator('.venue-schedule-shift').filter({ hasText: 'Алексей' })
+  await expect(self).toBeVisible()
+  await expect(self.getByRole('button')).toHaveCount(0)
+  const row = schedule.locator('.venue-schedule-shift').filter({ hasText: 'Максим' })
   await expect(row.getByRole('button', { name: 'Редактировать' })).toBeVisible()
   await expect(row.getByRole('button', { name: 'Отменить' })).toBeVisible()
   const canceledRow = schedule.locator('.venue-schedule-shift').filter({ hasText: 'Анна' })
   await expect(canceledRow.getByRole('button', { name: 'Восстановить' })).toBeVisible()
   await schedule.getByRole('button', { name: 'Добавить смену', exact: true }).click()
+  await expect(schedule.getByLabel('Выбрать Алексей')).toHaveCount(0)
   await expect(schedule.getByLabel('Выбрать Светлана')).toBeVisible()
   await expect(schedule.getByRole('button', { name: 'Проверить смены' })).toBeVisible()
 })
@@ -27875,6 +27883,34 @@ test('UX05 member role and removal mutations are mutually exclusive and explain 
   })
   await member.getByRole('button', { name: 'Удалить доступ', exact: true }).click()
   expect(calls).toBe(1)
+})
+
+test('a scheduled employee card cannot be reassigned and only the safe explanation is rendered', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockVenueStaffChatApi(page, { role: 'OWNER' })
+  const rejection = 'У карточки есть назначения. Для другого сотрудника создайте отдельную карточку.'
+  let calls = 0
+  await page.route('**/api/venue/1/staff/profiles/502', async route => {
+    if (route.request().method() !== 'PATCH') return route.fallback()
+    expect(route.request().postDataJSON()).toMatchObject({ unlinkUser: true })
+    const message = ++calls === 1 ? rejection : 'UNEXPECTED_SERVER_MESSAGE'
+    await route.fulfill(jsonResponse({ error: { code: 'INVALID_INPUT', message } }, 400))
+  })
+  await page.goto('?mode=venue#/staff')
+  await openStaffCards(page, [502])
+  const row = page.locator('[data-staff-profile-id="502"]')
+  await row.getByRole('button', { name: 'Редактировать' }).click()
+  await row.getByLabel('Привязать к сотруднику').selectOption('')
+  const save = row.getByRole('button', { name: 'Сохранить', exact: true })
+  const error = page.locator('.venue-staff .error-card')
+  await save.click()
+  await expect(error).toContainText(rejection)
+  await expect(row.getByLabel('Привязать к сотруднику')).toHaveValue('')
+  expect(calls).toBe(1)
+  await save.click()
+  await expect(error).toContainText('Не удалось изменить привязку')
+  await expect(page.locator('body')).not.toContainText('UNEXPECTED_SERVER_MESSAGE')
+  expect(calls).toBe(2)
 })
 
 test('UX05 failed card save deduplicates requests and preserves only its own draft', async ({ page }) => {

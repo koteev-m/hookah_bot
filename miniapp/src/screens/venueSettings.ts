@@ -6,6 +6,7 @@ import { createVenueInfoMediaEditor } from './venueInfoMedia'
 import type { VenueSettingsSection } from './venueSettingsCatalog'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
+import { isShiftManager } from '../shared/api/venueDuty'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import {
   venueDeleteScheduleOverrideRange,
@@ -175,7 +176,7 @@ function buildApiDeps(isDebug: boolean) {
   return { isDebug, getAccessToken, clearSession }
 }
 
-function buildDom(root: HTMLDivElement, compact = false): VenueSettingsRefs {
+function buildDom(root: HTMLDivElement, compact: boolean, bySchedule: boolean): VenueSettingsRefs {
   const wrapper = el('div', { className: 'venue-settings' })
   const header = el('section', { className: 'card' })
   const title = el('h2', { text: 'Настройки' })
@@ -188,8 +189,9 @@ function buildDom(root: HTMLDivElement, compact = false): VenueSettingsRefs {
   staffModuleCard.dataset.testid = 'staff-module-settings'
   const staffModuleTitle = el('h3', { text: 'Команда и график смен' })
   const staffModuleDescription = el('p', {
-    text:
-      'Используйте этот раздел, если хотите вести карточки сотрудников и график смен в Mini App. ' +
+    text: bySchedule
+      ? 'Доступ по графику действует, только пока включён модуль. Показ команды гостям на доступ не влияет.'
+      : 'Используйте этот раздел, если хотите вести карточки сотрудников и график смен в Mini App. ' +
       'При отключении сохранённые данные не удаляются. Доступ сотрудников к заказам и кабинету ' +
       'продолжает работать.'
   })
@@ -277,8 +279,9 @@ function buildDom(root: HTMLDivElement, compact = false): VenueSettingsRefs {
   staffModuleConfirmation.dataset.testid = 'staff-module-disable-confirmation'
   const staffModuleConfirmationTitle = el('h4', { text: 'Подтвердите отключение' })
   const staffModuleConfirmationSummary = el('p', {
-    text:
-      'Карточки команды и график смен станут недоступны, а команда исчезнет из гостевого блока. ' +
+    text: bySchedule
+      ? 'Карточки и график будут скрыты. Доступ по назначениям сразу прекратится на всех устройствах. Касса, заказы и график сохранятся. Для работы без графика включите свободный режим.'
+      : 'Карточки команды и график смен станут недоступны, а команда исчезнет из гостевого блока. ' +
       'Профили, смены, приглашения, роли и доступ сотрудников к рабочим разделам сохранятся.'
   })
   const staffModuleConfirmationActions = el('div', { className: 'venue-inline-actions' })
@@ -1132,7 +1135,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
   const { root, backendUrl, isDebug, venueId, access } = options
   if (!root) return () => undefined
 
-  const refs = buildDom(root, true)
+  const refs = buildDom(root, true, access.duty?.mode === 'SHIFT')
   refs.publicCardPreviewButton.hidden = !options.onOpenPreview
   refs.publicCardPreviewButton.disabled = true
   const deps = buildApiDeps(isDebug)
@@ -1329,6 +1332,11 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
   }
   if (!canManageStaffModuleSettings) {
     refs.staffModuleCard.remove()
+  } else if (isShiftManager(access)) {
+    refs.staffModuleForm.prepend(el('p', {
+      className: 'venue-order-sub',
+      text: 'В посменном режиме только владелец может включить или отключить модуль. Для изменения своего графика обратитесь к владельцу или другому управляющему.'
+    }))
   }
   if (
     !canManagePublicCard &&
@@ -1369,7 +1377,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     const loaded = currentStaffModuleSettings != null && staffModuleSnapshot != null
     const confirmationOpen = pendingStaffModuleDraft != null
     const busy = staffModuleSaving || staffModuleRefreshing
-    refs.staffModuleMasterInput.disabled = !loaded || busy || confirmationOpen
+    refs.staffModuleMasterInput.disabled = isShiftManager(access) || !loaded || busy || confirmationOpen
     const nestedDisabled = !loaded || busy || confirmationOpen || !refs.staffModuleMasterInput.checked
     refs.staffModuleNested.dataset.disabled = String(nestedDisabled)
     refs.staffModuleNested.setAttribute('aria-disabled', String(nestedDisabled))

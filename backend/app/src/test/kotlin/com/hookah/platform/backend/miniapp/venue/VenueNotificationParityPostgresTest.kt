@@ -28,6 +28,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.net.URI
 import java.net.http.HttpRequest
@@ -62,7 +63,9 @@ class VenueNotificationParityPostgresTest {
                     .map { it.resolve("miniapp") }.first { Files.exists(it.resolve("package.json")) }
             check(Files.exists(miniapp.resolve("dist/index.html"))) { "Build the Mini App first" }
             val db = database()
-            PostgresTestEnv.createDataSource(db).use { dataSource ->
+            PostgresTestEnv.createDataSource(db, migrate = false).use { dataSource ->
+                fun flyway() = Flyway.configure().dataSource(dataSource).locations("classpath:db/migration/postgresql")
+                flyway().target("148").load().migrate()
                 val config =
                     PostgresTestEnv.buildConfig(db).apply {
                         put("miniapp.staticDir", miniapp.resolve("dist").toString())
@@ -80,6 +83,14 @@ class VenueNotificationParityPostgresTest {
                     "148",
                     dataSource.scalar(
                         "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank DESC LIMIT 1",
+                    ),
+                )
+                // Keep the historical checkpoint, then install current identity and duty contracts.
+                flyway().load().migrate()
+                assertEquals(
+                    "163",
+                    dataSource.scalar(
+                        "SELECT version FROM flyway_schema_history WHERE success AND script='V163__personal_duty.sql'",
                     ),
                 )
                 seed(dataSource)
@@ -113,6 +124,19 @@ class VenueNotificationParityPostgresTest {
                     val port = server.engine.resolvedConnectors().single().port
                     val http = Loopback(port, SessionTokenService(SessionTokenConfig.from(config, "test")))
                     http.expectStatus(200, "/health")
+                    val duty = "/api/venue/101/duty"
+                    val before = Json.parseToJsonElement(http.expectStatus(200, duty)).jsonObject
+                    val revision = before.getValue("telegramVersion").jsonPrimitive.content
+                    assertEquals("false", before.getValue("telegramEnabled").jsonPrimitive.content)
+                    val enable = """{"action":"NOTIFY","version":"$revision","enabled":true}"""
+                    val after = Json.parseToJsonElement(http.expectStatus(200, duty, OWNER, "POST", enable)).jsonObject
+                    assertEquals("true", after.getValue("telegramEnabled").jsonPrimitive.content)
+                    assertEquals(before.getValue("version"), after.getValue("version"))
+                    http.expectStatus(409, duty, OWNER, "POST", enable)
+                    val next = after.getValue("telegramVersion").jsonPrimitive.content
+                    val disable = """{"action":"NOTIFY","version":"$next","enabled":false}"""
+                    val off = Json.parseToJsonElement(http.expectStatus(200, duty, OWNER, "POST", disable)).jsonObject
+                    assertEquals("false", off.getValue("telegramEnabled").jsonPrimitive.content)
                     runBrowser(miniapp, port, "save")
                     assertEquals("false,true,false", dataSource.settings())
                     assertEquals("0", dataSource.scalar("SELECT COUNT(*) FROM venue_settings WHERE venue_id=102"))

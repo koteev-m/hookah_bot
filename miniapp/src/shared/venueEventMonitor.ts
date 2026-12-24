@@ -1,4 +1,5 @@
 import { clearSession, getAccessToken } from './api/auth'
+import { dutyKey } from './api/venueDuty'
 import { venueGetDashboard, type AttentionEvent, type DashboardSnapshot } from './api/venueDashboardApi'
 import type { VenueAccessDto } from './api/venueDtos'
 import { captureTelegramAccount, getTelegramContext } from './telegram'
@@ -37,7 +38,11 @@ export function mountVenueEventMonitor(options: {
 }): VenueMonitor {
   activeDispose?.()
   const { root, backendUrl, isDebug, access, userId } = options
-  const ledger = new VenueEventLedger(JSON.stringify([backendUrl, userId, access.venueId]))
+  const duty = access.duty
+  const alerts = duty?.mode !== 'SHIFT' || (duty.alerts && duty.active && !!duty.since)
+  // A new shift starts with a silent baseline, including work that arrived on the day off.
+  const scope = duty?.mode === 'SHIFT' ? [backendUrl, userId, access.venueId, duty.since] : [backendUrl, userId, access.venueId]
+  const ledger = new VenueEventLedger(JSON.stringify(scope))
   const pendingLeases = new Set<DeliveryLease>()
   const cancelTones = new Set<() => void>()
   let monitoringProblem = ''
@@ -167,9 +172,17 @@ export function mountVenueEventMonitor(options: {
   }
   const foreground = () => active && !document.hidden && navigator.onLine
   const currentIdentity = () => sameAccount() && getTelegramContext().telegramUserId === telegram.telegramUserId
-  const audioAllowed = () => !disposed && !denied && foreground() && currentIdentity()
+  const pollingAllowed = () => !disposed && !denied && foreground() && currentIdentity()
+  const audioAllowed = () => pollingAllowed() && alerts &&
+    (duty?.mode !== 'SHIFT' || Boolean(duty.until && Date.parse(duty.until) > Date.now()))
   const canPlaySound = () => audioAllowed() && soundWanted && audioReady && volume > 0 && audio?.state === 'running' && hasLocks
   const paintAudio = () => {
+    if (!alerts) {
+      heading.hidden = settings.hidden = controls.hidden = true
+      soundState.hidden = true
+      dialogSound.textContent = 'Личные оповещения выключены вне смены.'
+      return
+    }
     soundButton.textContent = soundWanted ? 'Выключить звук' : 'Включить звук'
     soundButton.setAttribute('aria-pressed', String(soundWanted))
     const needsActivation = soundWanted && hasLocks && Boolean(Audio) && volume > 0 && !coordinationProblem && !canPlaySound()
@@ -352,7 +365,7 @@ export function mountVenueEventMonitor(options: {
           paintAudio(); paintList()
         })
       }
-      append(row, link, mute); list.append(row)
+      append(row, link, alerts ? mute : null); list.append(row)
     }
     if (uncertain) list.prepend(el('p', { text: 'Полнота списка не подтверждена. Откройте очередь заказов и вызовов.' }))
     else if (snapshot && !snapshot.attention.length) list.append(el('p', { text: 'Нет ожидающих событий.' }))
@@ -364,6 +377,7 @@ export function mountVenueEventMonitor(options: {
   const consume = async (next: DashboardSnapshot, isCurrentPoll: () => boolean) => {
     monitoringProblem = ''
     recent.textContent = ''
+    if (!alerts) return
     if (!next.attentionComplete) {
       monitoringProblem = `Список событий неполный: больше ${EVENT_CAPACITY} необработанных событий. Автоматические сигналы приостановлены. Откройте очередь заказов и вызовов.`
       return
@@ -382,7 +396,7 @@ export function mountVenueEventMonitor(options: {
       const deliverAudio = lease.audio.length > 0 && canPlaySound() && !playing && !audioAttempt && Date.now() < lease.expires
       const audioSucceeded = deliverAudio && await tone()
       let desktopSucceeded = false
-      if (lease.desktop.length && desktop && supportsNotifications && Notification.permission === 'granted' && isCurrentPoll() && Date.now() < lease.expires) {
+      if (lease.desktop.length && desktop && supportsNotifications && Notification.permission === 'granted' && isCurrentPoll() && audioAllowed() && Date.now() < lease.expires) {
         try {
           const notice = new Notification('Событие заведения', { body: 'Проверьте оперативный экран Mini App.', tag: 'hookah-venue-attention', silent: true })
           window.setTimeout(() => notice.close(), 5000)
@@ -416,7 +430,7 @@ export function mountVenueEventMonitor(options: {
     await (async () => {
       if (disposed || denied || controller || !foreground()) return
       const request = new AbortController(); controller = request
-      const isCurrentPoll = () => controller === request && audioAllowed()
+      const isCurrentPoll = () => controller === request && pollingAllowed()
       refresh.disabled = true
       let timeout: number | undefined
       try {
@@ -446,6 +460,11 @@ export function mountVenueEventMonitor(options: {
           !Number.isFinite(Date.parse(event.createdAt)))) throw new VenueLedgerCapacityError('Неподдерживаемые задачи. Полнота списка не подтверждена.')
         if (next.userId !== userId || next.venueId !== access.venueId || next.role !== access.role) {
           denied = true; interruptAudio(true); clearSnapshot(); status('Доступ изменился. Обновляем разрешения.'); options.onAccessChanged('denied'); return
+        }
+        if (dutyKey(next.duty) !== dutyKey(duty)) {
+          denied = true; interruptAudio(true); clearSnapshot()
+          options.onAccessChanged(next.duty ? 'changed' : 'denied')
+          return
         }
         if (refreshPending) return
         await consume(next, () => isCurrentPoll() && !refreshPending)

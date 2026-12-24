@@ -39,7 +39,7 @@ import java.sql.Connection
 import java.time.Duration
 import java.time.Instant
 
-private fun accountName(parts: List<String>): String? =
+internal fun accountName(parts: List<String>): String? =
     parts.map { it.replace(Regex("[\\p{Cc}\\p{Cf}]"), " ").trim() }
         .filter { part -> part.any(Char::isLetter) && '@' !in part && !Regex("\\d{7,}").containsMatchIn(part) }
         .joinToString(" ")

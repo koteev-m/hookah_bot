@@ -5,6 +5,7 @@ import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
@@ -1147,6 +1148,7 @@ class AccountingRepository(
                                 VenueRoleMapping.fromDb(it.getString(1))?.name
                             }.singleOrNull()
                         if (role !in setOf("OWNER", "MANAGER", "STAFF")) throw ForbiddenException()
+                        DutyAccess.read(c, actor, venueId).requireOperational()
                         block(c, checkNotNull(role)).also { c.commit() }
                     } catch (e: Throwable) {
                         c.rollback()

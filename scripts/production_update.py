@@ -116,6 +116,7 @@ BROWSER_INPUTS = {
 BROWSER_TRANSITIONS = {
     profile.BROWSER_ACCESS_TRANSITION: BROWSER_INPUTS,
     profile.UNIFIED_ACCOUNT_TRANSITION: BROWSER_INPUTS | {"miniapp/table.html"},
+    profile.DUTY_TRANSITION: BROWSER_INPUTS | {"miniapp/table.html"},
 }
 BROWSER_CONTROLLER_PATHS = {
     "deploy/production/media_backup.py", "scripts/simple_staging.py", "scripts/test_simple_staging.py",
@@ -729,7 +730,7 @@ class ParticipationCutover(Update):
                         postgres=json.loads(plan.read_bytes())["services"]["postgres"]["image"],
                         tools=media_backup.recovery_tools(ROOT), result="PASS")
         request = "target-restore" if online else "cold-restore"
-        if (self.source_schema, self.target_schema) == profile.UNIFIED_ACCOUNT_TRANSITION:
+        if (self.source_schema, self.target_schema) in profile.INVENTORY_TRANSITIONS:
             expected["inventory_sha256"] = self.record["target_inventory" if online else "inventory"]
         require(ask(request, point=point.name, pin=pin) == expected, "off-site maintenance restore did not match")
         return expected
@@ -813,7 +814,7 @@ class ParticipationCutover(Update):
         self.scheduled()
 
     def check_qualified_inventories(self):
-        if (self.source_schema, self.target_schema) != profile.UNIFIED_ACCOUNT_TRANSITION:
+        if (self.source_schema, self.target_schema) not in profile.INVENTORY_TRANSITIONS:
             return
         for receipt, field in (("restore", "inventory"), ("target_restore", "target_inventory")):
             if receipt in self.record:
@@ -1131,7 +1132,7 @@ def handle_request(message, config, args, port, release):
             points.pull_point(points.SOURCE + "participation/", directory, state, name)
             proof = points.external_point(directory, state, name)
             require(proof["pin"] == pin and proof["schema"] == schema, "cold copy differs from source")
-            inventory = strict and tuple(map(int, strict.split(":"))) == profile.UNIFIED_ACCOUNT_TRANSITION
+            inventory = strict and tuple(map(int, strict.split(":"))) in profile.INVENTORY_TRANSITIONS
             options = ["--account-inventory"] if inventory else []
             result = json.loads(subprocess.check_output([sys.executable, profile.PROFILE / "restore-scheduled.py",
                                 directory / name, pin, proof["postgres"], *options], timeout=7000))

@@ -2,6 +2,7 @@ package com.hookah.platform.backend.telegram.db
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
 import com.hookah.platform.backend.miniapp.venue.accounting.AccountingSale
@@ -796,6 +797,7 @@ class LoyaltyRepository(
         ) {
             throw com.hookah.platform.backend.api.ForbiddenException()
         }
+        DutyAccess.read(connection, actor, venueId).requireOperational()
     }
 
     fun reconcilePaidSale(

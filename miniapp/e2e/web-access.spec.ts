@@ -1080,3 +1080,102 @@ test('late key preparation denial cannot cancel a password confirmation in progr
   expect(api.proofs).toHaveLength(1)
   expect(api.issues).toEqual([])
 })
+
+test('staff can switch from an unconfirmed key to the same account password on a narrow shared computer', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await clickBoundKey(page)
+  const api = await staff(page, { recent: false, staff: true })
+  await expect(page.getByText(/через 24 часа.*4 часов/)).toBeVisible()
+  await button(page, 'Открыть рабочий кабинет').click()
+  await button(page, 'Подтвердить ключом доступа').click()
+  await expect(page.getByRole('alert')).toContainText('не сработал QR')
+  await expect(page.getByRole('checkbox')).toHaveCount(0)
+  await page.locator('.access-alternative summary').click()
+  await expect(page.getByLabel('Логин', { exact: true })).toHaveValue('test.user')
+  await page.setViewportSize({ width: 320, height: 330 })
+  await page.getByLabel('Пароль', { exact: true }).fill('synthetic input')
+  await page.getByLabel('Код из приложения').fill('010222')
+  await expect(page.locator('body')).toHaveAttribute('data-calls', 'D')
+  await button(page, 'Подтвердить вход').click()
+  await expect(page.locator('.work-account')).toBeVisible()
+  expect(api.confirmations()).toBe(1)
+  expect(api.proofs).toHaveLength(1)
+  expect(api.issues).toEqual([])
+})
+
+test('first visit without a key distinguishes an existing Telegram profile, invitation and recovery', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.addInitScript(() => { Object.defineProperty(window, 'PublicKeyCredential', { value: undefined }) })
+  const actions: string[] = []
+  await page.route('**/api/auth/web/**', route => {
+    const path = new URL(route.request().url()).pathname
+    actions.push(path)
+    return path.endsWith('/identity/options') ? route.fulfill({ json: { methods: [] } }) : route.fulfill({ status: 401, json: {} })
+  })
+  await page.goto('web.html#/login')
+  await expect(button(page, 'Войти с ключом доступа')).toHaveCount(0)
+  await expect(page.getByLabel('Пароль', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Код из приложения')).toHaveAttribute('inputmode', 'numeric')
+  await page.getByText('Уже пользуетесь Telegram Mini App?').click()
+  await expect(page.getByText(/Настроить вход на сайте.*10 минут/)).toBeVisible()
+  await expect(page.getByText(/Новый аккаунт и приглашение не нужны/)).toBeVisible()
+  await button(page, 'У меня есть приглашение').click()
+  await expect(page.getByText(/Для обычного входа оно не нужно/)).toBeVisible()
+  await expect(page.getByLabel('Код приглашения')).toBeVisible()
+  await button(page, 'Войти в свой аккаунт').click()
+  await expect(page.getByLabel('Код приглашения')).toHaveCount(0)
+  await button(page, 'Восстановить доступ').click()
+  await expect(page.getByText(/к этому профилю уже привязан Telegram.*сохраните ключи/)).toBeVisible()
+  await expect(page.getByText(/заменит все ключи.*Во всех браузерах завершатся вход и работа/)).toBeVisible()
+  await expect(page.getByLabel('Резервный код')).toBeVisible()
+  await expect(page.getByRole('checkbox', { name: /Запомнить/ })).not.toBeChecked()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  expect(actions.filter(path => !path.endsWith('/identity/options'))).toEqual([])
+})
+
+test('key owner adds a password in the same account only after a verified second factor', async ({ page }) => {
+  const api = await staff(page)
+  let enrolled = false
+  const attempts: string[] = []
+  await page.route('**/api/auth/web/devices', route => route.fulfill({ json: {
+    passkeyIds: ['existing-fixture'], devices: [], login: enrolled ? 'staff.demo' : undefined
+  } }))
+  await page.route('**/api/auth/web/setup/*', route => {
+    const request = route.request()
+    const payload = request.postDataJSON()
+    expect(request.headers()['x-ht-device']).toBe(deviceId)
+    if (request.url().endsWith('/start')) {
+      attempts.push(payload.via)
+      expect(payload.method).toBe('PASSWORD')
+      expect(payload.login).toBe('staff.demo')
+      return route.fulfill({ json: { challenge: 'fixture', otpauth: 'otpauth://totp/test?secret=test' } })
+    }
+    attempts.push('finish')
+    expect(payload).toEqual({ challenge: 'fixture', totp: '010222', trusted: false })
+    enrolled = true
+    return route.fulfill({ json: {
+      userId, deviceId, trusted: false, token: 'synthetic', expiresAt: now() + 3600, tokenExpiresAt: now() + 600, confirmedUntil: now() + 300
+    } })
+  })
+  await button(page, 'Способы входа и устройства').click()
+  await expect(page.locator('.access-success')).toHaveCount(0)
+  await expect(page.getByText(/Ключ останется в этом аккаунте/)).toBeVisible()
+  await button(page, 'Настроить пароль и приложение').click()
+  await expect(page.getByText(/Ключи доступа сохранятся.*Другие браузеры выйдут/)).toBeVisible()
+  await page.getByLabel('Логин', { exact: true }).fill('staff.demo')
+  await page.getByLabel('Новый пароль').fill('synthetic input')
+  await button(page, 'Настроить приложение для кодов').click()
+  await expect(page.getByText(/в других браузерах завершатся вход и работа/)).toBeVisible()
+  await page.getByText('Ввести ключ вручную').click()
+  await expect(page.locator('details code')).toBeVisible()
+  expect(attempts).toEqual(['SESSION'])
+  await page.getByLabel('Код из приложения').fill('010222')
+  await button(page, 'Сохранить способ входа').click()
+  await expect(page.locator('.access-success')).toContainText('Пароль и коды настроены')
+  await expect(page.getByText('Логин — staff.demo')).toBeVisible()
+  await expect(page.getByText('Ключ 1 · …ixture', { exact: true })).toBeVisible()
+  await expect(page.locator('canvas, details code')).toHaveCount(0)
+  expect(attempts).toEqual(['SESSION', 'finish'])
+  expect(api.proofs).toEqual([])
+  expect(api.issues).toEqual([])
+})

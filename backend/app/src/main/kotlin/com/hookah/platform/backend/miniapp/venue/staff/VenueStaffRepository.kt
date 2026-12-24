@@ -2,6 +2,7 @@ package com.hookah.platform.backend.miniapp.venue.staff
 
 import com.hookah.platform.backend.miniapp.session.revokeStaffSessions
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.RESET_MEMBER_DUTY
 import com.hookah.platform.backend.miniapp.venue.TransactionalTargetedAuditLogWriter
 import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
@@ -93,13 +94,14 @@ class VenueStaffRepository(
                     connection.prepareStatement(
                         """
                         UPDATE venue_members
-                        SET role = ?
+                        SET role = ?, $RESET_MEMBER_DUTY
                         WHERE venue_id = ? AND user_id = ?
                         """.trimIndent(),
                     ).use { statement ->
                         statement.setString(1, newRole.name)
-                        statement.setLong(2, venueId)
-                        statement.setLong(3, targetUserId)
+                        statement.setString(2, java.util.UUID.randomUUID().toString())
+                        statement.setLong(3, venueId)
+                        statement.setLong(4, targetUserId)
                         if (statement.executeUpdate() == 0) {
                             return@use rollbackAndReturn(connection) { VenueStaffUpdateResult.NotFound }
                         }
@@ -170,6 +172,7 @@ class VenueStaffRepository(
                     if (isOwnerLikeRole(oldRole) && ownerLikeCount <= 1) {
                         return@use rollbackAndReturn(connection) { VenueStaffRemoveResult.LastOwner }
                     }
+                    com.hookah.platform.backend.miniapp.venue.retireAssignments(connection, venueId, targetUserId)
                     connection.prepareStatement(
                         """
                         DELETE FROM venue_members

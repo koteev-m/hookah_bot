@@ -7,6 +7,12 @@ import com.hookah.platform.backend.identity.UserId
 import com.hookah.platform.backend.miniapp.auth.buildDataCheckString
 import com.hookah.platform.backend.miniapp.auth.calculateTelegramInitDataHash
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
+import com.hookah.platform.backend.miniapp.venue.DutyCommand
+import com.hookah.platform.backend.miniapp.venue.PersonalDuties
+import com.hookah.platform.backend.miniapp.venue.dashboard.dashboardCall
+import com.hookah.platform.backend.miniapp.venue.dashboard.dashboardOrder
+import com.hookah.platform.backend.miniapp.venue.dutyFixture
 import com.hookah.platform.backend.miniapp.venue.seating.insert
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.write
@@ -850,6 +856,238 @@ class BrowserAccessPostgresTest {
             repeat(45) { assertEquals(401, post("web/logout").status.value) }
             assertEquals(429, post("web/logout").status.value)
             assertEquals(200, post("web/session", device = confirmed).status.value)
+        }
+
+    @Test
+    fun `adding password via either channel preserves the registered key and profile`() =
+        browserFixture {
+            val link = Link(this)
+            link.pair()
+            val (issued, key) = link.registration()
+            link.send("finish", payload = link.body(issued, key)).read()
+
+            suspend fun byKey(): Device {
+                val start = post("web/passkey/start").read()
+                val assertion = key.assertion(start.getValue("publicKey").jsonObject.value("challenge"), count = 0)
+                val fields = json("challenge" to start.value("challenge"))
+                val body = JsonObject(fields + ("credential" to Json.parseToJsonElement(assertion)))
+                return post("web/passkey/finish", body).device()
+            }
+            val first = byKey()
+            val original = post("web/devices", device = first).read().getValue("passkeyIds")
+            assertEquals(1, original.jsonArray.size)
+            for (inTelegram in listOf(true, false)) {
+                val editor = if (inTelegram) telegram() else byKey()
+                val other = byKey()
+                val start = begin("SESSION", d = editor)
+                assertEquals(first.user, finish(start, d = editor).read().value("userId").toLong())
+                assertEquals(401, post("web/session", device = other).status.value)
+                assertEquals(original, post("web/devices", device = editor).read().getValue("passkeyIds"))
+                clock.second += 31
+                assertEquals(first.user, login(start).device().user)
+                assertEquals(first.user, byKey().user)
+            }
+        }
+
+    @Test
+    fun `personal duty crosses the web and Telegram boundary and cannot close the cash shift`() =
+        browserFixture {
+            db.connection.use { c ->
+                c.write("UPDATE venue_members SET role='STAFF' WHERE venue_id=? AND user_id=8", venue)
+                c.write("INSERT INTO venue_members(venue_id,user_id,role) VALUES (?,8,'STAFF')", other)
+                val table = c.insert("INSERT INTO venue_tables(venue_id,table_number) VALUES (?,5)", venue)
+                c.dashboardOrder(venue, table)
+                c.dashboardCall(venue, table)
+                c.write(
+                    "INSERT INTO venue_accounting_shifts (venue_id,status,open_slot,timezone,opened_at) " +
+                        "VALUES (?,'OPEN',1,'UTC',CURRENT_TIMESTAMP)",
+                    venue,
+                )
+            }
+            val owner = telegram()
+            val boss = open(owner).value("token")
+            val worker = telegram(8)
+            val web = open(worker).value("token")
+            val launch =
+                post(
+                    "telegram",
+                    JsonObject(
+                        json("initData" to signed(8), "staffInitialProof" to opaque()) +
+                            ("staffSession" to JsonPrimitive(true)),
+                    ),
+                ).read()
+            val mini = launch.getValue("staffSession").jsonObject.value("token")
+            val duty = "venue/$venue/duty"
+            val dash = "venue/$venue/dashboard"
+            val queue = "venue/orders/queue?venueId=$venue"
+
+            suspend fun state(jwt: String) =
+                if (jwt == mini) {
+                    client.get("/api/$duty") { bearerAuth(jwt) }.read()
+                } else {
+                    get(duty, if (jwt == boss) owner else worker, jwt).read()
+                }
+
+            suspend fun change(
+                jwt: String,
+                action: String,
+                version: String,
+            ) = client.post("/api/$duty") {
+                if (jwt != mini) {
+                    val d = if (jwt == boss) owner else worker
+                    header("X-HT-Web", "1")
+                    header(HttpHeaders.Origin, ORIGIN)
+                    header(HttpHeaders.Cookie, d.cookie)
+                    header("X-HT-Device", d.id)
+                }
+                bearerAuth(jwt)
+                contentType(ContentType.Application.Json)
+                setBody(json("action" to action, "mode" to "SHIFT", "version" to version).toString())
+            }
+
+            assertEquals("FREE", state(mini).value("mode"))
+            assertEquals(200, get(queue, worker, web).status.value)
+            assertEquals(403, change(mini, "MODE", state(mini).value("version")).status.value)
+            assertEquals("SHIFT", change(boss, "MODE", state(boss).value("version")).read().value("mode"))
+            assertEquals(403, get(duty, worker).status.value)
+            assertEquals(403, get(dash, worker, web).status.value)
+            assertEquals(403, get(queue, worker, web).status.value)
+            assertEquals(403, get("venue/$venue/accounting", worker, web).status.value)
+            assertEquals(403, get("venue/$venue/staff-calls", worker, web).status.value)
+            assertEquals(200, get("venue/$other/dashboard", worker, web).status.value)
+            val today = LocalDate.now(clock)
+            assertEquals(200, get("venue/$venue/staff/shifts/me?from=$today&to=$today", worker).status.value)
+            val off = state(web)
+            assertEquals("OFF", off.value("start"))
+            assertFalse("orders" in off)
+            assertEquals(0, off.getValue("team").jsonArray.size)
+            val v = off.value("version")
+            assertEquals(v, state(mini).value("version"))
+            assertEquals(403, change(mini, "START", v).status.value)
+            val slot = db.connection.use { it.dutyFixture(venue, 8, clock.instant()) }
+            val on = state(mini)
+            assertEquals("true", on.value("alerts"))
+            assertEquals(on.value("version"), state(web).value("version"))
+            assertEquals(200, get(queue, worker, web).status.value)
+            assertEquals(403, get("venue/$venue/stats", worker, web).status.value)
+            val record = state(boss).getValue("records").jsonArray.single().jsonObject
+
+            suspend fun stop() =
+                client.post("/api/$duty") {
+                    header("X-HT-Web", "1")
+                    header(HttpHeaders.Origin, ORIGIN)
+                    header(HttpHeaders.Cookie, owner.cookie)
+                    header("X-HT-Device", owner.id)
+                    bearerAuth(boss)
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """{"action":"STOP","shiftId":$slot,"version":"${record.value(
+                            "version",
+                        )}","reason":"Ушёл раньше"}""",
+                    )
+                }
+            val concurrent = coroutineScope { List(2) { async { stop().status.value } }.awaitAll() }
+            assertEquals(listOf(200, 409), concurrent.sorted())
+            assertEquals("false", state(mini).value("canWork"))
+            assertEquals(403, get(dash, worker, web).status.value)
+            assertEquals(403, change(web, "EXTEND", on.value("version")).status.value)
+            val blocked =
+                client.post("/api/venue/$venue/accounting/commands") {
+                    bearerAuth(mini)
+                    contentType(ContentType.Application.Json)
+                    setBody("{}")
+                }
+            assertEquals(403, blocked.status.value)
+            assertEquals(403, client.get("/api/$dash") { bearerAuth(mini) }.status.value)
+            val again = state(web)
+            assertEquals("false", state(mini).value("active"))
+            assertEquals(200, post("web/logout", device = worker).status.value)
+            assertEquals(401, get(dash, worker, web).status.value)
+            assertEquals(again.value("version"), state(mini).value("version"))
+            db.connection.use { c ->
+                for ((table, status) in listOf(
+                    "orders" to "ACTIVE",
+                    "staff_calls" to "NEW",
+                    "venue_accounting_shifts" to "OPEN",
+                )) {
+                    assertEquals(
+                        1,
+                        c.rows("SELECT count(*) FROM $table WHERE venue_id=? AND status=?", venue, status) {
+                            it.getInt(1)
+                        }.single(),
+                    )
+                }
+                c.write("DELETE FROM venue_members WHERE venue_id=? AND user_id=8", venue)
+            }
+            assertTrue(client.get("/api/$dash") { bearerAuth(mini) }.status.value in 401..403)
+            db.connection.use { c ->
+                c.write("INSERT INTO venue_members(venue_id,user_id,role) VALUES (?,8,'STAFF')", venue)
+            }
+            assertFalse(db.connection.use { DutyAccess.read(it, 8, venue, clock.instant()).canRead })
+        }
+
+    @Test
+    fun `manager personal stats and work reads follow the owner policy across active devices`() =
+        browserFixture {
+            val manager = telegram(8)
+            val token = open(manager).value("token")
+            val duty = PersonalDuties(db, AuditLogRepository(db), clock)
+
+            suspend fun policy(value: String) {
+                val v = duty.details(8, venue).value("version")
+                duty.details(7, venue, DutyCommand("POLICY", v, userId = 8, policy = value))
+            }
+            val owner = duty.details(7, venue)
+            duty.details(7, venue, DutyCommand("MODE", owner.value("version"), mode = "SHIFT"))
+            val stats = "venue/$venue/stats"
+            val dash = "venue/$venue/dashboard"
+            assertEquals(403, get(stats, manager).status.value)
+            assertEquals(403, get(dash, manager, token).status.value)
+            policy("VIEW")
+            assertEquals(200, get(stats, manager).status.value)
+            val view = get(dash, manager, token).read()
+            assertEquals("false", view.getValue("duty").jsonObject.value("alerts"))
+            assertEquals("false", view.getValue("duty").jsonObject.value("canWork"))
+            assertEquals(200, get("venue/orders/queue?venueId=$venue", manager, token).status.value)
+            assertEquals(403, get("venue/tables/qr-package?venueId=$venue", manager, token).status.value)
+            for (route in listOf(
+                "orders/1/status?venueId=$venue",
+                "$venue/staff/shifts",
+                "$venue/staff-calls/1/ack",
+                "$venue/hall/commands",
+            )) {
+                val result =
+                    client.post("/api/venue/$route") {
+                        header(HttpHeaders.Cookie, manager.cookie)
+                        header("X-HT-Device", manager.id)
+                        header("X-HT-Web", "1")
+                        header(HttpHeaders.Origin, ORIGIN)
+                        bearerAuth(token)
+                        contentType(ContentType.Application.Json)
+                        setBody("{}")
+                    }
+                assertEquals(403, result.status.value, route)
+            }
+            policy("ALWAYS")
+            val access = get("venue/$venue/duty", manager, token).read()
+            assertEquals("true", access.value("canWork"))
+            assertEquals("false", access.value("active"))
+            assertEquals("false", access.value("alerts"))
+            policy("SHIFT")
+            assertEquals(403, get(dash, manager, token).status.value)
+            val stale =
+                client.post("/api/venue/$venue/duty") {
+                    header(HttpHeaders.Cookie, manager.cookie)
+                    header("X-HT-Device", manager.id)
+                    header("X-HT-Web", "1")
+                    header(HttpHeaders.Origin, ORIGIN)
+                    bearerAuth(token)
+                    contentType(ContentType.Application.Json)
+                    setBody("""{"action":"APPROVE","userId":9,"version":"old"}""")
+                }
+            assertEquals(403, stale.status.value)
+            assertTrue(stale.bodyAsText().contains("DUTY_REQUIRED"))
+            assertEquals(200, get("venue/$venue/duty", manager, token).status.value)
         }
 
     @Test

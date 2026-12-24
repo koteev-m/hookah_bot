@@ -38,6 +38,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.sql.Timestamp
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -225,8 +226,8 @@ class ProductionBillingPostgresTest {
             upgraded.validate()
             assertEquals(0, upgraded.migrate().migrationsExecuted)
             val current = flyway().load()
-            assertEquals(19, current.migrate().migrationsExecuted)
-            assertEquals("162", current.info().current().version.version)
+            assertEquals(20, current.migrate().migrationsExecuted)
+            assertEquals("163", current.info().current().version.version)
             current.validate()
             assertEquals(0, current.migrate().migrationsExecuted)
             assertEquals(3L, ds.number("SELECT sum(days) FROM billing_adjustments WHERE operation_key IS NULL"))
@@ -643,8 +644,23 @@ class ProductionBillingPostgresTest {
             )
             val overdue = ds.invoice(venue, "2020-11-01", "2020-11-30", "PAST_DUE")
             val open = ds.invoice(venue, "2020-12-01", "2020-12-31", "OPEN")
-            ds.exec("UPDATE billing_invoices SET amount_minor=5000 WHERE id=$overdue")
-            ds.exec("UPDATE billing_invoices SET amount_minor=1000, due_at='2099-01-15' WHERE id=$open")
+            // The API returns instants. Bind them as in BillingInvoiceRepository, not as session-local midnight.
+            ds.connection.use { connection ->
+                connection.prepareStatement("UPDATE billing_invoices SET amount_minor=?,due_at=? WHERE id=?").use { s ->
+                    fun due(
+                        id: Long,
+                        amount: Long,
+                        instant: String,
+                    ) {
+                        s.setLong(1, amount)
+                        s.setTimestamp(2, Timestamp.from(Instant.parse(instant)))
+                        s.setLong(3, id)
+                        assertEquals(1, s.executeUpdate())
+                    }
+                    due(overdue, 5000, "2020-11-01T00:00:00Z")
+                    due(open, 1000, "2099-01-15T00:00:00Z")
+                }
+            }
             ds.invoice(foreign, "2020-11-01", "2020-11-30", "PAST_DUE")
 
             fun seed(

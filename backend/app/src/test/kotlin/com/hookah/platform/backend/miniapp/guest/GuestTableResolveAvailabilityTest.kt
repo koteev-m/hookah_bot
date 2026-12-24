@@ -3186,6 +3186,7 @@ open class GuestTableResolveAvailabilityTest {
         platformOwner: Boolean,
         enableCheckoutOutbox: Boolean = false,
         accountLink: Boolean = false,
+        beforeGuestExtensionWindow: suspend () -> Unit = {},
         test: suspend ApplicationTestBuilder.(Connection, String, MapApplicationConfig) -> Unit,
     ) = testApplication {
         val (url, user, password) = database()
@@ -3212,7 +3213,11 @@ open class GuestTableResolveAvailabilityTest {
         environment { this.config = config }
         application {
             moduleWithOverrides(
-                ModuleOverrides(tableSessionCleanupEnabled = false, enableCheckoutOutboxInTests = enableCheckoutOutbox),
+                ModuleOverrides(
+                    tableSessionCleanupEnabled = false,
+                    enableCheckoutOutboxInTests = enableCheckoutOutbox,
+                    beforeGuestExtensionWindow = beforeGuestExtensionWindow,
+                ),
             )
         }
         client.get("/health")
@@ -3394,8 +3399,17 @@ open class GuestTableResolveAvailabilityTest {
 
 class GuestTableResolveAvailabilityPostgresTest : GuestTableResolveAvailabilityTest() {
     @Test
-    fun `extension options overlapping a staff release cannot offer the retired seating deadline`() =
-        withFixture("ACTIVE", platformOwner = false) { connection, token, config ->
+    fun `extension options overlapping a staff release cannot offer the retired seating deadline`() {
+        val guestReady = CompletableDeferred<Unit>()
+        val released = CompletableDeferred<Unit>()
+        withFixture(
+            "ACTIVE",
+            platformOwner = false,
+            beforeGuestExtensionWindow = {
+                guestReady.complete(Unit)
+                released.await()
+            },
+        ) { connection, token, config ->
             seedManagedSeatingScenario(connection)
             fixtureDataSource(config).use { ds ->
                 val floor = SeatingRepository(ds)
@@ -3417,15 +3431,6 @@ class GuestTableResolveAvailabilityPostgresTest : GuestTableResolveAvailabilityT
                 }
                 val staff = SessionTokenService(SessionTokenConfig.from(config, "test")).issueToken(502).token
                 coroutineScope {
-                    connection.autoCommit = false
-                    val blocker =
-                        connection.createStatement().use { sql ->
-                            sql.execute("LOCK TABLE venue_settings IN ACCESS EXCLUSIVE MODE")
-                            sql.executeQuery("SELECT pg_backend_pid()").use {
-                                it.next()
-                                it.getInt(1)
-                            }
-                        }
                     val reading =
                         async(Dispatchers.IO) {
                             client.get(
@@ -3436,24 +3441,9 @@ class GuestTableResolveAvailabilityPostgresTest : GuestTableResolveAvailabilityT
                             }
                         }
                     try {
-                        // The settings read is the barrier between the original session lookup and its seating check.
-                        ds.connection.use { monitor ->
-                            monitor.createStatement().use { sql ->
-                                val waitSql =
-                                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity " +
-                                        "WHERE $blocker = ANY(pg_blocking_pids(pid)) " +
-                                        "AND query LIKE '%FROM venue_settings%')"
-                                kotlinx.coroutines.withTimeout(10000) {
-                                    while (!sql.executeQuery(waitSql).use {
-                                            it.next()
-                                            it.getBoolean(1)
-                                        }
-                                    ) {
-                                        kotlinx.coroutines.delay(10)
-                                    }
-                                }
-                            }
-                        }
+                        // Pause only this guest read. Staff duty checks also need venue_settings.
+                        kotlinx.coroutines.withTimeout(10000) { guestReady.await() }
+                        assertFalse(reading.isCompleted)
                         val closed =
                             client.post("/api/venue/orders/601/close?venueId=101") {
                                 headers { append(HttpHeaders.Authorization, "Bearer $staff") }
@@ -3470,8 +3460,7 @@ class GuestTableResolveAvailabilityPostgresTest : GuestTableResolveAvailabilityT
                             ),
                         )
                     } finally {
-                        connection.rollback()
-                        connection.autoCommit = true
+                        released.complete(Unit)
                     }
                     val response = reading.await()
                     assertEquals(HttpStatusCode.NotFound, response.status, response.bodyAsText())
@@ -3485,6 +3474,7 @@ class GuestTableResolveAvailabilityPostgresTest : GuestTableResolveAvailabilityT
                 }
             }
         }
+    }
 
     override fun database(): Triple<String, String, String> {
         val database = PostgresTestEnv.createDatabase()

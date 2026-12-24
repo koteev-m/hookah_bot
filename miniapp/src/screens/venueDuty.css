@@ -1,0 +1,121 @@
+.venue-duty {
+  flex: 0 0 auto;
+  width: min(100%, 45rem);
+  margin: 0 auto .7rem;
+  padding: 0 var(--home-gutter);
+  overflow-wrap: anywhere;
+}
+.venue-duty :is(h2, h3, p) { margin: 0; }
+.venue-duty h2 { font-size: 1.13rem; line-height: 1.3; }
+.venue-duty h3 { font-size: 1rem; margin-top: .6rem; }
+.venue-duty p { color: var(--app-muted); font-size: .925rem; line-height: 1.45; }
+.venue-duty .duty-notice:not(:empty) { padding: .65rem 0; font-weight: 600; }
+.venue-duty .duty-notice:empty { display: none; }
+.venue-duty[data-mode="SHIFT"] .duty-card {
+  padding: .9rem 1rem;
+  border-radius: var(--app-radius);
+  background: var(--app-soft);
+  display: grid;
+  gap: .35rem 1rem;
+}
+.duty-copy { display: grid; gap: .28rem; min-width: 0; }
+.duty-copy strong { font-size: .94rem; font-weight: 500; }
+.duty-copy h2 { color: var(--app-accent); }
+.venue-duty :is(button, a, select) { min-height: 44px; font-size: .94rem; line-height: 1.3; }
+.venue-duty :is(.duty-actions, .duty-links, .duty-row, .duty-heading) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.duty-actions button { flex: auto; font-weight: 600; }
+.duty-actions .button-secondary { color: var(--app-accent); background: var(--home-surface); }
+.venue-duty .duty-links { gap: .6rem 1.2rem; grid-column: 1 / -1; }
+.venue-duty :is(.duty-links a, .duty-links button),
+.venue-duty[data-mode="FREE"] .duty-card button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+  background: none;
+  color: var(--app-accent);
+  padding: .3rem 0;
+  font-weight: 550;
+}
+.venue-duty .duty-update { grid-column: 1 / -1; font-weight: 500; }
+.venue-duty .duty-warning {
+  grid-column: 1 / -1;
+  border-inline-start: 3px solid;
+  padding-left: .7rem;
+  color: var(--app-warning);
+  font-weight: 550;
+}
+.venue-duty .duty-dialog {
+  width: min(40rem, calc(100% - 1.5rem));
+  max-height: calc(100dvh - var(--app-safe-top) - var(--app-safe-bottom) - 2rem);
+  --duty-pad: clamp(.8rem, 3vw, 1.25rem);
+  padding: var(--duty-pad);
+  color: var(--app-text);
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  overscroll-behavior: contain;
+}
+.duty-dialog::backdrop { background: rgb(0 0 0 / .45); }
+.duty-dialog[open] { display: grid; gap: .85rem; }
+.duty-dialog .duty-heading { justify-content: space-between; }
+.duty-dialog .duty-row { padding-top: .85rem; border-top: 1px solid var(--app-border); }
+.duty-row > :first-child { flex: 1 1 10rem; }
+
+.duty-row select { max-width: 100%; }
+@media (min-width: 760px) {
+  .venue-duty[data-mode="SHIFT"] .duty-card { grid-template-columns: 1fr auto; align-items: center; }
+  .venue-duty[data-mode="SHIFT"] .duty-links { grid-column: 2; grid-row: 1; justify-content: flex-end; max-width: 22rem; }
+  .duty-actions { max-width: 21rem; }
+}
+@media (max-width: 1099px) {
+  .venue-duty:not([hidden]) ~ .venue-owner-nav:has([data-nav-route="orders"][hidden]):has([data-nav-route="bookings"][hidden]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* Keep operational screens clear. Time actions are available on Home, More and Schedule. */
+.venue-owner-shell:not([data-route="dashboard"], [data-route="more"], [data-route="shifts"], [data-route="settings"]) .venue-duty:not(:has(dialog[open])) { display: none; }
+.duty-dialog, .duty-dialog * { min-width: 0; }
+.duty-dialog > .duty-heading { position: sticky; top: calc(-1 * var(--duty-pad)); padding-block: .35rem; background: var(--app-surface); z-index: 1; }
+.duty-dialog .duty-heading button { padding-inline: .75rem; }
+.duty-dialog :is(input:not([type=checkbox]), textarea, select) {
+  width: 100%;
+  border: 1px solid var(--app-control-border);
+  padding: .5rem;
+  font-size: 1rem;
+}
+.duty-dialog label:not(.duty-check), .duty-dialog .duty-form, .duty-entry-body, .duty-metrics { display: grid; gap: .6rem; }
+.duty-dialog .duty-check { display: flex; align-items: center; gap: .5rem; min-height: 44px; }
+.duty-dialog .duty-form { padding-block: .6rem; }
+.duty-dialog input:disabled { opacity: .65; }
+.duty-dialog [role=alert] { color: var(--app-danger); }
+.duty-dialog [role=alert]:empty, .duty-entry-body > :empty { display: none; }
+.duty-dialog .duty-row select { flex: 1 1 12rem; }
+.duty-dialog :is(.duty-controls, .duty-fields) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .625rem; }
+.duty-totals { font-variant-numeric: tabular-nums; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .5rem; margin: .4rem 0; }
+.duty-totals div { display: grid; gap: .125rem; background: var(--app-soft); padding: .55rem .7rem; border-radius: var(--app-control-radius); }
+.duty-totals small { color: var(--app-muted); font-size: .87rem; }
+.duty-totals strong { font-size: 1.05rem; }
+.duty-sheets { display: grid; gap: .6rem; }
+.duty-dialog summary { min-height: 44px; padding-block: .55rem; cursor: pointer; font-weight: 600; }
+.duty-entry { padding: .3rem .8rem; border-radius: var(--app-control-radius); border: 1px solid var(--app-border); }
+.duty-entry[data-status="DISPUTED"] { border-inline-start: 4px solid var(--app-warning); }
+.duty-window, .duty-confirmed { display: block; margin-top: .2rem; font-variant-numeric: tabular-nums; }
+.duty-entry .duty-confirmed { color: var(--app-accent); font-size: 1.1rem; line-height: 1.35; }
+.duty-facts > p + :is(p, button) { margin-top: .45rem; }
+.duty-entry summary p { font-weight: 400; font-variant-numeric: tabular-nums; }
+.duty-entry-body { border-top: 1px solid var(--app-border); padding-block: .6rem; }
+.duty-facts summary { color: var(--app-accent); }
+.duty-facts > div { margin-bottom: .65rem; }
+.duty-history { list-style: none; padding: 0; margin: .5rem 0 0; }
+.duty-history li { font-size: .94rem; border-inline-start: 2px solid var(--app-border); padding: 0 .75rem .85rem; }
+.duty-history li:last-child { border-color: var(--app-accent); padding-bottom: 0; }
+@media (max-width: 390px) {
+  .duty-totals > div { grid-template-columns: 1fr auto; align-items: center; gap: .25rem; }
+  .duty-totals { grid-template-columns: 1fr; }
+}

@@ -1,11 +1,32 @@
 package com.hookah.platform.backend.telegram.db
 
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
 import javax.sql.DataSource
 
 class VenueAccessRepository(private val dataSource: DataSource?) {
+    suspend fun duty(
+        userId: Long,
+        venueId: Long,
+    ): DutyAccess =
+        withContext(Dispatchers.IO) {
+            val ds = dataSource ?: throw com.hookah.platform.backend.api.DatabaseUnavailableException()
+            ds.connection.use { duty(it, userId, venueId) }
+        }
+
+    fun duty(
+        connection: Connection,
+        userId: Long,
+        venueId: Long,
+    ): DutyAccess =
+        DutyAccess.read(
+            connection,
+            userId,
+            venueId,
+        )
+
     data class VenueMembership(
         val venueId: Long,
         val role: String,

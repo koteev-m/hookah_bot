@@ -4,6 +4,7 @@ import com.hookah.platform.backend.analytics.AnalyticsChannel
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
 import com.hookah.platform.backend.miniapp.venue.VenuePermissions
 import com.hookah.platform.backend.miniapp.venue.VenueRole
@@ -1114,7 +1115,9 @@ class StaffCallRepository(
                 statement.setLong(3, chatId)
                 statement.executeQuery().use { rs -> if (rs.next()) VenueRoleMapping.fromDb(rs.getString(1)) else null }
             }
-        if (role == null || VenuePermission.ORDER_STATUS_UPDATE !in VenuePermissions.forRole(role)) {
+        if (role == null || VenuePermission.ORDER_STATUS_UPDATE !in VenuePermissions.forRole(role) ||
+            !DutyAccess.read(this, actorUserId, venueId).canWork
+        ) {
             throw ForbiddenException()
         }
     }
@@ -1139,6 +1142,8 @@ class StaffCallRepository(
                         checkpoint("LOCKED", connection)
                         if (staffChatId != null) {
                             connection.requireStaffCallChatAuthority(venueId, actorUserId, staffChatId)
+                        } else if (channel == AnalyticsChannel.MINIAPP) {
+                            DutyAccess.read(connection, actorUserId, venueId).requireOperational()
                         }
                         val forUpdateClause =
                             if (connection.metaData.databaseProductName.contains("H2", ignoreCase = true)) {

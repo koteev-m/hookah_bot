@@ -449,6 +449,7 @@ abstract class AnalyticsFoundationContract(private val postgres: Boolean) {
     @Test
     fun `ACK DONE replay auto DONE and cancel preserve timing provenance`() =
         fixture { f ->
+            f.addManagerForHistory()
             val call = f.call()
             val bill = f.call("BILL")
             val other = f.call()
@@ -562,7 +563,7 @@ abstract class AnalyticsFoundationContract(private val postgres: Boolean) {
                 }
             // Nonempty previous schema: migrated rows must remain unknown.
             f.flyway().migrate()
-            assertEquals(if (postgres) "162" else "163", f.flyway().info().current().version.version)
+            assertEquals(if (postgres) "163" else "164", f.flyway().info().current().version.version)
             if (legacyRows) {
                 assertNull(f.instant("SELECT closed_at FROM orders WHERE id=$oldClosed"))
                 assertNull(f.instant("SELECT first_delivered_at FROM order_batches WHERE id = $oldBatch"))

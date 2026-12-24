@@ -6,8 +6,9 @@ import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.miniapp.subscription.GuestAvailabilityDisplay
 import com.hookah.platform.backend.miniapp.subscription.db.loadVenueGuestAvailabilityState
 import com.hookah.platform.backend.miniapp.subscription.resolveGuestAvailabilityDisplay
+import com.hookah.platform.backend.miniapp.venue.DutyAccess
+import com.hookah.platform.backend.miniapp.venue.DutySummary
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
-import com.hookah.platform.backend.miniapp.venue.VenuePermissions
 import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
 import com.hookah.platform.backend.miniapp.venue.requireUserId
@@ -24,6 +25,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.encodeToJsonElement
 import java.sql.Connection
 import java.sql.ResultSet
+import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -104,6 +106,7 @@ data class VenueDashboardSnapshot(
     val subscriptionStatus: String? = null,
     val guestAvailability: GuestAvailabilityDisplay? = null,
     val refreshedAt: String,
+    val duty: DutySummary? = null,
 )
 
 /** Each complete snapshot contains all current unhandled events, without a history cursor.
@@ -113,6 +116,7 @@ data class VenueDashboardSnapshot(
 class VenueDashboardRepository(
     private val dataSource: DataSource?,
     private val maintenanceActive: Boolean = false,
+    private val clock: Clock = Clock.systemUTC(),
 ) {
     suspend fun snapshot(
         venueId: Long,
@@ -136,7 +140,9 @@ class VenueDashboardRepository(
                         ) { Triple(VenueRoleMapping.fromDb(it.getString(1)), it.getString(2), it.getObject(3) != null) }
                             .singleOrNull() ?: throw ForbiddenException()
                     val role = scope.first ?: throw ForbiddenException()
-                    val permissions = VenuePermissions.forRole(role)
+                    val now = clock.instant()
+                    val duty = DutyAccess.read(c, userId, venueId, now)
+                    val permissions = duty.permissions()
                     if (VenuePermission.ORDER_QUEUE_VIEW !in permissions) throw ForbiddenException()
                     val includeTableIdentity = monitoringVersion == 3 && VenuePermission.TABLE_VIEW in permissions
                     val attention = mutableListOf<VenueAttentionEvent>()
@@ -259,6 +265,7 @@ class VenueDashboardRepository(
                         }
                     val snapshot =
                         VenueDashboardSnapshot(
+                            duty = duty.summary(c, now),
                             venueId = venueId,
                             monitoringVersion = monitoringVersion,
                             userId = userId,

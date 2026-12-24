@@ -13,3 +13,20 @@ export async function recoverVenueViews(): Promise<boolean> {
   }
   return true
 }
+
+// A shift can finish in the other client while an operational read or write is in flight.
+// Only the mounted surface for this venue may handle that denial. Never replay the operation.
+const dutyReaders = new Set<(venueId: number) => void>()
+
+export function onDutyRequired(reader: (venueId: number) => void) {
+  dutyReaders.add(reader)
+  return () => { dutyReaders.delete(reader) }
+}
+
+export function reportDutyRequired(path: string) {
+  const url = new URL(path, location.origin)
+  const venueId = Number(url.pathname.match(/^\/api\/venue\/(\d+)\//)?.[1] ?? url.searchParams.get('venueId'))
+  if (Number.isSafeInteger(venueId) && venueId > 0) {
+    for (const reader of [...dutyReaders]) reader(venueId)
+  }
+}

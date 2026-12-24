@@ -1,6 +1,7 @@
 package com.hookah.platform.backend.telegram
 
 import com.hookah.platform.backend.metrics.AppMetrics
+import com.hookah.platform.backend.telegram.db.DUTY_NOTICE
 import com.hookah.platform.backend.telegram.db.TelegramOutboxMessage
 import com.hookah.platform.backend.telegram.db.TelegramOutboxRepository
 import com.hookah.platform.backend.telegram.db.TelegramOutboxStatus
@@ -42,7 +43,9 @@ class TelegramOutboxWorker(
     private val guestMenuPhotoDispatch: (
         suspend (TelegramOutboxMessage, JsonElement, TelegramApiClient) -> TelegramCallResult
     )? = null,
+    private val dutyNotifications: Boolean = false,
 ) {
+    private var nextDutyScan = Instant.MIN
     private val logger = LoggerFactory.getLogger(TelegramOutboxWorker::class.java)
 
     fun start(): Job =
@@ -69,6 +72,16 @@ class TelegramOutboxWorker(
             logWorkerException("recover guest checkouts", e)
         }
         val now = nowProvider()
+        if (dutyNotifications && now >= nextDutyScan && canDispatch()) {
+            nextDutyScan = now.plusSeconds(30)
+            try {
+                repository.dutyDelivery.prepare(now)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logWorkerException("personal notices", e)
+            }
+        }
         val batch =
             try {
                 repository.claimBatch(
@@ -92,7 +105,10 @@ class TelegramOutboxWorker(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (message.bookingReminderId != null) {
+                if (message.method == DUTY_NOTICE) {
+                    // Leave the claim to expire. A committed start marker prevents another send.
+                    continue
+                } else if (message.bookingReminderId != null) {
                     markFailed(message, "BOOKING_REMINDER_DELIVERY_UNKNOWN")
                 } else {
                     scheduleRetry(message, "Telegram outbox processing exception", null)
@@ -113,6 +129,10 @@ class TelegramOutboxWorker(
     }
 
     private suspend fun processMessage(message: TelegramOutboxMessage) {
+        if (message.method == DUTY_NOTICE && message.reminderDispatchStarted) {
+            markFailed(message, "PERSONAL_NOTICE_DELIVERY_UNCONFIRMED")
+            return
+        }
         if (message.bookingReminderId != null && message.reminderDispatchStarted) {
             markFailed(message, "BOOKING_REMINDER_DELIVERY_UNKNOWN")
             return
@@ -133,12 +153,23 @@ class TelegramOutboxWorker(
             }
             return
         }
+        val staffReply =
+            if (message.method == STAFF_PRIVATE_REPLY) {
+                runCatching { json.decodeFromJsonElement(StaffPrivateReply.serializer(), payload) }
+                    .getOrNull()
+                    ?.takeIf { it.method in staffReplyMethods && message.chatId > 0 }
+                    ?: return rejectLocalValidation(message, LocalValidationFailure.INVALID_ENVELOPE)
+            } else {
+                null
+            }
         val apiClient = apiClientProvider()
         if (apiClient == null) {
             scheduleRetry(message, "Telegram API client unavailable", null)
             return
         }
-        if (message.method in setOf("sendMessage", "venueInfo", GUEST_TEARDOWN_MENU_METHOD, GUEST_MENU_PHOTO_METHOD)) {
+        if (staffReply?.method == "sendMessage" || message.method == DUTY_NOTICE ||
+            message.method in setOf("sendMessage", "venueInfo", GUEST_TEARDOWN_MENU_METHOD, GUEST_MENU_PHOTO_METHOD)
+        ) {
             rateLimiter.awaitPermit(message.chatId)
         }
         if ((message.staffOrderRadar && message.staffLiveOrderId == null) ||
@@ -149,6 +180,27 @@ class TelegramOutboxWorker(
         }
 
         if (!canDispatch()) return releaseUnsent(message)
+        if (message.method == DUTY_NOTICE) {
+            val result =
+                repository.dutyDelivery.dispatch(message, nowProvider) { body ->
+                    if (!canDispatch()) {
+                        TelegramCallResult.TrafficDenied
+                    } else {
+                        apiClient.dispatchOutbox(message.chatId, "sendMessage", body)
+                    }
+                } ?: return
+            when (result) {
+                is TelegramCallResult.Success -> markSent(message, result)
+                is TelegramCallResult.Failure ->
+                    if (result.errorCode == 429) {
+                        handleFailure(message, result)
+                    } else {
+                        markFailed(message, "PERSONAL_NOTICE_DELIVERY_UNCONFIRMED")
+                    }
+                TelegramCallResult.TrafficDenied -> markFailed(message, "PERSONAL_NOTICE_OBSOLETE", false)
+            }
+            return
+        }
         if (message.method == GUEST_TEARDOWN_MENU_METHOD && hasGuestBinding(message.chatId)) {
             markSent(message, TelegramCallResult.Success(responseJson = null))
             return
@@ -156,7 +208,14 @@ class TelegramOutboxWorker(
         var dispatchedMessage = message
         val result =
             try {
-                if (message.method == "venueInfo") {
+                if (staffReply != null) {
+                    if (!repository.permitsStaffReply(message.chatId, staffReply.grant)) {
+                        return rejectLocalValidation(message, LocalValidationFailure.RECIPIENT_NOT_AUTHORIZED)
+                    }
+                    if (!canDispatch()) return releaseUnsent(message)
+                    dispatchedMessage = message.copy(method = staffReply.method)
+                    apiClient.dispatchOutbox(message.chatId, staffReply.method, staffReply.payload)
+                } else if (message.method == "venueInfo") {
                     venueInfoDispatch?.invoke(message, payload, apiClient) ?: TelegramCallResult.TrafficDenied
                 } else if (message.method == GUEST_MENU_PHOTO_METHOD) {
                     guestMenuPhotoDispatch?.invoke(message, payload, apiClient) ?: TelegramCallResult.TrafficDenied
@@ -379,7 +438,10 @@ class TelegramOutboxWorker(
                 lastError = safeReason,
                 processedAt = nowProvider(),
                 nextAttemptAt = null,
-                expectedAttempts = message.attempts.takeIf { message.bookingReminderId != null },
+                expectedAttempts =
+                    message.attempts.takeIf {
+                        message.bookingReminderId != null || message.method == DUTY_NOTICE
+                    },
             )
         } catch (e: CancellationException) {
             throw e
@@ -421,7 +483,10 @@ class TelegramOutboxWorker(
                 lastError = safeReason,
                 processedAt = null,
                 nextAttemptAt = nextAttemptAt,
-                expectedAttempts = message.attempts.takeIf { message.bookingReminderId != null },
+                expectedAttempts =
+                    message.attempts.takeIf {
+                        message.bookingReminderId != null || message.method == DUTY_NOTICE
+                    },
             )
         } catch (e: CancellationException) {
             throw e

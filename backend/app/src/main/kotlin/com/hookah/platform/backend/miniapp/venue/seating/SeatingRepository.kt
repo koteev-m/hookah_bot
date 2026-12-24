@@ -61,7 +61,7 @@ class SeatingRepository(
         actor: Long,
     ): HallState =
         transaction { c ->
-            authorizeSeating(c, venue, actor)
+            authorizeSeating(c, venue, actor, readOnly = true)
             state(c, venue)
         }
 

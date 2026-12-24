@@ -452,15 +452,21 @@ class ProductionProfileTest(unittest.TestCase):
         previous = subprocess.check_output(["git", "--no-optional-locks", "show",
                                             "98fd8b42c5edcfcb6f73a6685cb91db2e0490009:" + path], cwd=p.ROOT)
         current = (p.ROOT / path).read_bytes()
-        for schema, raw, foreign in ((160, previous, current), (162, current, previous)):
-            for config, implementation, providers, visits, expected in (
-                (raw, True, True, True, True), (raw, False, True, True, False),
-                (raw, True, False, True, schema == 160), (raw, True, True, False, schema == 160),
-                (raw + b"\n", True, True, True, False), (None, True, True, True, False),
-                (foreign, True, True, True, False),
+        for schema, raw, foreign in ((160, previous, current), (162, current, previous), (163, current, previous)):
+            for config, implementation, providers, visits, delivery, expected in (
+                (raw, True, True, True, True, True), (raw, False, True, True, True, False),
+                (raw, True, False, True, True, schema == 160), (raw, True, True, False, True, schema == 160),
+                (raw, True, True, True, False, schema != 163),
+                (raw + b"\n", True, True, True, True, False), (None, True, True, True, True, False),
+                (foreign, True, True, True, True, False),
             ):
                 data = io.BytesIO()
                 with zipfile.ZipFile(data, "w") as jar:
+                    if schema == 163:
+                        jar.writestr("com/hookah/platform/backend/miniapp/venue/DutyAccess.class", b"fixture")
+                        jar.writestr("com/hookah/platform/backend/miniapp/venue/PersonalDuties.class", b"fixture")
+                        if delivery:
+                            jar.writestr("com/hookah/platform/backend/telegram/db/DutyDelivery.class", b"fixture")
                     if config is not None:
                         jar.writestr("application.conf", config)
                     if implementation:
@@ -471,6 +477,8 @@ class ProductionProfileTest(unittest.TestCase):
                         jar.writestr("com/hookah/platform/backend/miniapp/guest/BrowserTableVisits.class", b"fixture")
                 with zipfile.ZipFile(data) as jar:
                     self.assertFalse(p.browser_image(jar, 161))
+                    if schema == 162:
+                        self.assertFalse(p.browser_image(jar, 163))
                     self.assertEqual(p.browser_image(jar, schema), expected)
                     self.assertEqual(p.browser_image(jar), config == previous and implementation)
 
@@ -691,6 +699,62 @@ class ProductionProfileTest(unittest.TestCase):
             self.assertIn("NOT EXISTS (SELECT FROM " + table + ")", sql)
         for table in ("browser_accounts", "browser_passkeys", "browser_identities"):
             self.assertNotIn(table, sql)
+
+    def test_duty_transition_pins_exact_history_physical_schema_and_browser_configuration(self):
+        import simple_staging as staging
+        old = self.unified_pair(WEB_SMS_RU_API_ID="fixture")
+        next_doc = json.loads(old.read_bytes())
+        previous = p.release_identity(next_doc)
+        service = next_doc["services"]["backend"]
+        service["image"] = previous["image"].replace("4"*64, "5"*64)
+        service["environment"]["APP_VERSION"] = "5"*40
+        next_doc.update({"x-hookah-schema": 163, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[163],
+                         "x-hookah-transition": {"from": previous, "to": p.release_identity(next_doc)}})
+        new = self.folder / "duty"
+        new.write_text(json.dumps(next_doc))
+        p.confirm_transition(old, new.read_bytes(), offline=True)
+        with self.assertRaisesRegex(p.Refused, "offline cutover"):
+            p.confirm_transition(old, new.read_bytes())
+        for field in ("WEB_AUTH_SECRET", "WEB_SMS_RU_API_ID"):
+            changed = copy.deepcopy(next_doc)
+            del changed["services"]["backend"]["environment"][field]
+            with self.assertRaises(p.Refused):
+                p.confirm_transition(old, json.dumps(changed), offline=True)
+        for pair in ((160, 163), (161, 163), (163, 162), (163, 163)):
+            with self.assertRaises(p.Refused):
+                p.strict_transition(*pair)
+        self.assertEqual(p.DUTY_TRANSITION, (staging.DUTY_SOURCE, staging.DUTY_TARGET))
+        self.assertEqual(tuple(p.RESTORE_MANIFESTS[n] for n in p.DUTY_TRANSITION), staging.DUTY_MANIFESTS)
+        self.assertEqual(p.schema_contracts(163), p.schema_contracts(162) + ("personal-duty-schema.sql",))
+        self.assertEqual(p.recovery_admission_sql(163), p.recovery_admission_sql(162))
+        rows = p.source_manifest(restore_schema=163)
+        self.assertEqual(rows[:-1], p.source_manifest(restore_schema=162))
+        history = [dict(row, success=True) for row in p.history_for(rows)]
+        contract = p.strict_transition(162, 163)
+        for n, extra in ((162, contract.source_sql), (163, contract.pristine_sql)):
+            with self.subTest(prefix=n), patch.object(p, "cluster_identity", return_value={"container": "pg"}), \
+                    patch.object(p, "pg_query") as query:
+                proof = [json.dumps(history[:n])] + ["t"] * len(p.schema_contracts(n))
+                query.side_effect = proof + ["t"]
+                p.database_identity(new, old, before_start=True)
+                self.assertEqual(query.call_args.args[-1], (p.PROFILE / extra).read_text())
+                query.side_effect = proof + ["f"]
+                with self.assertRaisesRegex(p.Refused, "objects or early writes"):
+                    p.database_identity(new, old, before_start=True)
+                query.side_effect = proof[:-1] + ["f"]
+                with self.assertRaisesRegex(p.Refused, "schema differs"):
+                    p.database_identity(new, old, before_start=True)
+                query.side_effect = [json.dumps(history[:n-1] + [dict(history[n-1], checksum=0)])]
+                with self.assertRaisesRegex(p.Refused, "Flyway"):
+                    p.database_identity(new, old, before_start=True)
+                query.side_effect = proof
+                with self.assertRaisesRegex(p.Refused, "Flyway"):
+                    p.database_identity(old if n == 163 else new)
+                query.side_effect = proof
+                p.database_identity(new if n == 163 else old)
+                if n == 163:
+                    query.side_effect = proof
+                    p.database_identity(new, old)  # existing staff time records are valid after opening
 
     def test_cumulative_staff_sessions_exact_pair_interrupted_history_and_restore(self):
         source = json.loads(p.render(self.values, self.release))

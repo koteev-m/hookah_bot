@@ -699,6 +699,10 @@ SHOULD:
 
 ### Sales accounting and close — in main, live acceptance open
 
+[Автоматический доступ по графику и табель](VENUE_OPERATIONS.md#personal-duty)
+разделяют полномочия, план и подтверждённое время. Существующие заведения сохраняют
+свободный режим. [Правила доступа](SECURITY_RBAC_MATRIX.md#personal-duty).
+
 `Учёт смены` is a separate venue accounting period, not a staff schedule or paid service extension.
 STAFF/MANAGER/OWNER record table sales and external receipts; MANAGER/OWNER inspect history and
 confirm the frozen shift report. The first saved manual sale or authorized Guest Mini App/Bot order
