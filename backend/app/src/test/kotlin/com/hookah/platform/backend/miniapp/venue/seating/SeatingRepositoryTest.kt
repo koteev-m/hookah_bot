@@ -77,6 +77,26 @@ internal suspend fun seedSeating(
             )
             id
         }
+    if (legacyUserSchema) {
+        // These upgrades start before duty columns exist. Recreate the configured floor at that schema version.
+        return ds.connection.use { c ->
+            val tables =
+                listOf(1, 3, 5).map { number ->
+                    c.insert(
+                        "INSERT INTO venue_tables(venue_id,table_number,capacity,is_active,seating_revision) " +
+                            "VALUES (?,?,4,TRUE,1)",
+                        venue,
+                        number,
+                    )
+                }
+            c.write(
+                "INSERT INTO venue_seating_rules(venue_id,limit_duration,duration_minutes,revision) " +
+                    "VALUES (?,TRUE,120,1)",
+                venue,
+            )
+            venue to tables
+        }
+    }
     val tables = VenueTableRepository(ds).batchCreateTables(venue, listOf(1, 3, 5)).map { it.tableId }
     val repo = SeatingRepository(ds, clock = seatingClock)
     tables.forEachIndexed {

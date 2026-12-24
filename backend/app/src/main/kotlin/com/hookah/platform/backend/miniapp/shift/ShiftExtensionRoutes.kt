@@ -65,6 +65,7 @@ fun Route.guestShiftExtensionRoutes(
     venueOrdersRepository: VenueOrdersRepository? = null,
     platformOwnerUserId: Long? = null,
     guestTableContextLifecycleRepository: GuestTableContextLifecycleRepository? = null,
+    beforeGuestExtensionWindow: suspend () -> Unit = {},
 ) {
     get("/table/extension-options") {
         val userId = call.requireUserId()
@@ -82,6 +83,7 @@ fun Route.guestShiftExtensionRoutes(
             sessionId,
             tableSessionConfig.ttl,
         )
+        beforeGuestExtensionWindow()
         val zoneId = resolveVenueZoneId(venueSettingsRepository, table.venueId)
         val window =
             shiftExtensionRepository.guestExtensionWindow(

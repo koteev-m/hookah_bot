@@ -367,6 +367,21 @@ class VenuePublicLinksRoutesTest {
                         client.get(path) { header(HttpHeaders.Authorization, "Bearer $token") }.status,
                     )
                 }
+                // The manager has free access elsewhere, but cannot substitute it for duty at the path venue.
+                ds.connection.use { c ->
+                    c.createStatement().use { s ->
+                        s.executeUpdate(
+                            "INSERT INTO venue_members (venue_id, user_id, role) VALUES ($other,303,'MANAGER')",
+                        )
+                        s.executeUpdate("UPDATE venues SET duty_epoch='shift' WHERE id=$id")
+                    }
+                }
+                val offDuty =
+                    client.get("/api/venue/$id/public-link?venueId=$other") {
+                        header(HttpHeaders.Authorization, "Bearer $manager")
+                    }
+                assertEquals(HttpStatusCode.Forbidden, offDuty.status)
+                assertTrue(offDuty.bodyAsText().contains("DUTY_REQUIRED"))
                 val unknown = client.get("/v/unknown") { header(HttpHeaders.Host, expectedHost) }
                 assertEquals(HttpStatusCode.NotFound, unknown.status)
                 assertEquals("no-store", unknown.headers[HttpHeaders.CacheControl])

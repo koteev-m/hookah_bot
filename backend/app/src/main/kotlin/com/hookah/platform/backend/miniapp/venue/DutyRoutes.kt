@@ -4,6 +4,7 @@ import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.DutyRequiredException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.api.StaffShiftConfirmationStaleException
 import com.hookah.platform.backend.miniapp.venue.seating.instant
 import com.hookah.platform.backend.miniapp.venue.seating.longOrNull
@@ -96,10 +97,11 @@ internal class PersonalDuties(
         if (route == "ownership" || route.startsWith("ownership/")) return
         val scope = route.substringBefore('/').toLongOrNull()
         val resource = if (scope == null) route else route.substringAfter('/', "")
-        // Notification settings bind both venue and switch exclusively from the path.
+        // Notification settings and public links bind the venue exclusively from the path.
         // Check the same venue as the handler, even when a query parameter has the same name.
+        val pathOnly = resource == "public-link" || resource.substringBefore('/') == "notification-settings"
         val venue =
-            if (scope != null && resource.substringBefore('/') == "notification-settings") {
+            if (scope != null && pathOnly) {
                 scope
             } else {
                 call.requireVenueId()
@@ -112,7 +114,25 @@ internal class PersonalDuties(
         if (access.canWork) return
         if (read && access.canRead && viewReads.matches(resource)) return
         call.response.header(HttpHeaders.CacheControl, "private, no-store")
-        if (access.actorRole == null) throw ForbiddenException()
+        if (access.actorRole == null) {
+            // Deleted venues never grant duty. Preserve only the former member's terminal responses.
+            val publish = resource == "publication" && call.request.httpMethod == HttpMethod.Post
+            if (scope != null && (publish || read && staffPhotoRead.matches(resource))) {
+                val role =
+                    database { c ->
+                        c.rows(
+                            "SELECT m.role FROM venues v JOIN venue_members m ON m.venue_id=v.id " +
+                                "WHERE v.id=? AND m.user_id=? AND v.status='DELETED'",
+                            venue,
+                            user,
+                        ) { it.getString(1) }.singleOrNull()
+                    }
+                if (read && role != null) throw NotFoundException()
+                // Publication rechecks OWNER under lock and can only publish a DRAFT.
+                if (publish && role == "OWNER") return
+            }
+            throw ForbiddenException()
+        }
         throw DutyRequiredException()
     }
 
@@ -335,6 +355,7 @@ internal class PersonalDuties(
 }
 
 private val repeatedSlash = Regex("/{2,}")
+private val staffPhotoRead = Regex("staff/profiles/[0-9]+/photos(/[^/]+/content)?")
 private val viewReads =
     Regex(
         "(dashboard|staff/shifts|stats(/v1)?|hall|tables|menu(/items/[0-9]+/photo/[a-fA-F0-9-]+)?|" +

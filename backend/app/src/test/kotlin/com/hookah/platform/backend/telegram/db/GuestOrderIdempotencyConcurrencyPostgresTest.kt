@@ -268,8 +268,25 @@ class GuestOrderIdempotencyConcurrencyPostgresTest {
             val before = readSnapshot(dataSource)
             val submitDataSource = BeforeMenuSelectionLockDataSource(dataSource)
             val writerDataSource = RecordingDataSource(dataSource)
-            val executor = Executors.newSingleThreadExecutor()
+            // Availability and checkout now serialize on the venue before either can lock the menu.
+            val heldWriter = AfterVenueLockDataSource(writerDataSource, "for share")
+            val executor = Executors.newFixedThreadPool(2)
             try {
+                val writer =
+                    executor.submit(
+                        Callable {
+                            runBlocking {
+                                VenueMenuRepository(heldWriter).setItemAvailability(
+                                    venueId = fixture.venueId,
+                                    itemId = fixture.itemId,
+                                    isAvailable = false,
+                                    actorUserId = AVAILABILITY_ACTOR_ID,
+                                    source = MenuItemAvailabilitySource.VENUE_MINI_APP,
+                                )
+                            }
+                        },
+                    )
+                await(heldWriter.held, "availability venue lock")
                 val future =
                     executor.submit(
                         Callable {
@@ -283,20 +300,16 @@ class GuestOrderIdempotencyConcurrencyPostgresTest {
                             }
                         },
                     )
-                await(submitDataSource.menuLockReached, "submit menu lock")
-                val unavailable =
-                    assertNotNull(
-                        runBlocking {
-                            VenueMenuRepository(writerDataSource).setItemAvailability(
-                                venueId = fixture.venueId,
-                                itemId = fixture.itemId,
-                                isAvailable = false,
-                                actorUserId = AVAILABILITY_ACTOR_ID,
-                                source = MenuItemAvailabilitySource.VENUE_MINI_APP,
-                            )
-                        },
-                    )
+                assertBlockedBy(
+                    dataSource,
+                    submitDataSource.backendPid,
+                    writerDataSource.backendPid,
+                    "Checkout must wait for the availability writer on the venue",
+                )
+                heldWriter.release.countDown()
+                val unavailable = assertNotNull(writer.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS))
                 assertFalse(unavailable.isAvailable)
+                await(submitDataSource.menuLockReached, "submit menu lock")
                 submitDataSource.allowMenuLock.countDown()
 
                 assertItemIssue(
@@ -308,6 +321,7 @@ class GuestOrderIdempotencyConcurrencyPostgresTest {
                 assertFalse(loadMenuItemAvailability(dataSource, fixture.itemId))
                 assertEquals(1, countMenuItemAvailabilityAudits(dataSource, fixture.itemId))
             } finally {
+                heldWriter.release.countDown()
                 submitDataSource.allowMenuLock.countDown()
                 shutdown(executor)
             }
@@ -407,26 +421,12 @@ class GuestOrderIdempotencyConcurrencyPostgresTest {
                             }
                         },
                     )
-                var blocked = false
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_TIMEOUT_SECONDS)
-                dataSource.connection.use { connection ->
-                    while (!blocked && System.nanoTime() < deadline) {
-                        val writerPid = writerDataSource.backendPid.get()
-                        if (writerPid > 0) {
-                            connection.createStatement().use { it.execute("SELECT pg_stat_clear_snapshot()") }
-                            connection.prepareStatement("SELECT ? = ANY(pg_blocking_pids(?))").use { statement ->
-                                statement.setInt(1, submitDataSource.backendPid.get())
-                                statement.setInt(2, writerPid)
-                                statement.executeQuery().use { rs ->
-                                    assertTrue(rs.next())
-                                    blocked = rs.getBoolean(1)
-                                }
-                            }
-                        }
-                        Thread.yield()
-                    }
-                }
-                assertTrue(blocked, "Pinned deletion must wait for the venue version before taking menu row locks")
+                assertBlockedBy(
+                    dataSource,
+                    writerDataSource.backendPid,
+                    submitDataSource.backendPid,
+                    "Pinned deletion must wait for the venue version before taking menu row locks",
+                )
                 submitDataSource.allowMenuLock.countDown()
                 assertFalse(submit.get(WAIT_TIMEOUT_SECONDS, TimeUnit.SECONDS).idempotencyReplay)
                 assertIs<DatabaseUnavailableException>(
@@ -632,7 +632,38 @@ class GuestOrderIdempotencyConcurrencyPostgresTest {
         }
     }
 
-    private class AfterVenueLockDataSource(private val delegate: DataSource) : DataSource by delegate {
+    private fun assertBlockedBy(
+        dataSource: DataSource,
+        waiting: AtomicInteger,
+        holder: AtomicInteger,
+        message: String,
+    ) {
+        var blocked = false
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_TIMEOUT_SECONDS)
+        dataSource.connection.use { connection ->
+            while (!blocked && System.nanoTime() < deadline) {
+                val waitingPid = waiting.get()
+                if (waitingPid > 0) {
+                    connection.createStatement().use { it.execute("SELECT pg_stat_clear_snapshot()") }
+                    connection.prepareStatement("SELECT ? = ANY(pg_blocking_pids(?))").use { statement ->
+                        statement.setInt(1, holder.get())
+                        statement.setInt(2, waitingPid)
+                        statement.executeQuery().use { rs ->
+                            assertTrue(rs.next())
+                            blocked = rs.getBoolean(1)
+                        }
+                    }
+                }
+                Thread.yield()
+            }
+        }
+        assertTrue(blocked, message)
+    }
+
+    private class AfterVenueLockDataSource(
+        private val delegate: DataSource,
+        private val lock: String = "for no key update",
+    ) : DataSource by delegate {
         val held = CountDownLatch(1)
         val release = CountDownLatch(1)
         private val paused = AtomicBoolean()
@@ -642,7 +673,7 @@ class GuestOrderIdempotencyConcurrencyPostgresTest {
             return object : Connection by connection {
                 override fun prepareStatement(sql: String): PreparedStatement {
                     val statement = connection.prepareStatement(sql)
-                    if (sql.lowercase().contains("from venues") && sql.lowercase().contains("for no key update")) {
+                    if (sql.lowercase().contains("from venues") && sql.lowercase().contains(lock)) {
                         return object : PreparedStatement by statement {
                             override fun executeQuery(): ResultSet {
                                 val result = statement.executeQuery()
@@ -795,6 +826,13 @@ class GuestOrderIdempotencyConcurrencyPostgresTest {
             insertUser(connection, DELETE_ACTOR_ID)
             insertUser(connection, AVAILABILITY_ACTOR_ID)
             val venueId = insertVenue(connection)
+            connection.prepareStatement(
+                "INSERT INTO venue_members (venue_id, user_id, role) VALUES (?, ?, 'STAFF')",
+            ).use {
+                it.setLong(1, venueId)
+                it.setLong(2, AVAILABILITY_ACTOR_ID)
+                it.executeUpdate()
+            }
             val primaryTableId = insertTable(connection, venueId, tableNumber = 1)
             val primarySessionId = insertSession(connection, venueId, primaryTableId)
             val primaryPersonalTabId =

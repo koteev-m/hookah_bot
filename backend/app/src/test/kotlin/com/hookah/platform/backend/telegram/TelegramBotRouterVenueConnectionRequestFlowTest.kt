@@ -1238,6 +1238,9 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             }
             coVerify(exactly = 0) { venueContextRepository.setSelectedVenue(any(), any(), any()) }
 
+            coEvery { venueAccessRepository.findVenueMembership(7011L, 9001L) } returns
+                VenueAccessRepository.VenueMembership(venueId = 9001L, role = "OWNER")
+            venueAccessRepository.stubFreeBotDuty()
             coEvery { venueAccessRepository.listVenueMemberships(7011L) } returns
                 listOf(
                     VenueAccessRepository.VenueMembership(venueId = 8001L, role = "OWNER"),
@@ -1301,6 +1304,9 @@ class TelegramBotRouterVenueConnectionRequestFlowTest {
             coEvery { dialogStateRepository.get(any()) } returns DialogState(DialogStateType.NONE)
             coEvery { dialogStateRepository.clear(any()) } returns Unit
             coEvery { dialogStateRepository.set(any(), any()) } returns Unit
+            coEvery { venueAccessRepository.findVenueMembership(8001L, 9101L) } returns
+                VenueAccessRepository.VenueMembership(venueId = 9101L, role = "OWNER")
+            venueAccessRepository.stubFreeBotDuty()
             coEvery { publication.inspect(9101L, 8001L, true) } returnsMany listOf(draft, published)
             coEvery { publication.publish(9101L, 8001L, VenuePublicationSource.OWNER_BOT) } returns
                 VenuePublicationResult(VenuePublicationOutcome.PUBLISHED, published)

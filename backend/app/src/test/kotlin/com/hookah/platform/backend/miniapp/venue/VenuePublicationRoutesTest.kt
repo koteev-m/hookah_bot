@@ -125,6 +125,8 @@ class VenuePublicationRoutesTest {
                         val stopped = body(publish(101).bodyAsText())
                         assertEquals("INVALID_STATUS", stopped.text("outcome"))
                         assertEquals(status, stopped.text("status"))
+                        assertEquals(HttpStatusCode.Forbidden, publish(202).status)
+                        assertEquals(HttpStatusCode.Forbidden, publish(505).status)
                     }
                     assertEquals(1, connection.auditCount(1001))
                 }

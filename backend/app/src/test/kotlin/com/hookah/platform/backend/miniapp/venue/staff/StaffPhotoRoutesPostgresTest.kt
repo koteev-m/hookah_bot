@@ -280,6 +280,7 @@ class StaffPhotoRoutesPostgresTest {
                 assertEquals(HttpStatusCode.NotFound, client.get(preview) { bearerAuth(token(101)) }.status)
                 assertEquals(HttpStatusCode.NotFound, client.get(guest) { bearerAuth(token(104)) }.status)
                 f.sql("UPDATE venues SET status='DELETED' WHERE id=${f.venue}")
+                assertEquals(HttpStatusCode.Forbidden, client.get(path) { bearerAuth(token(104)) }.status)
                 assertEquals(HttpStatusCode.NotFound, client.get(path) { bearerAuth(token(101)) }.status)
                 assertEquals(HttpStatusCode.NotFound, client.get(preview) { bearerAuth(token(101)) }.status)
             }

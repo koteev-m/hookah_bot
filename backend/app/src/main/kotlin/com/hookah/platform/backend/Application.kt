@@ -367,6 +367,7 @@ internal data class ModuleOverrides(
         suspend (com.hookah.platform.backend.miniapp.guest.db.GuestTableTeardownResult.Cleared) -> Unit
     )? = null,
     val guestOrderContextCheckpoint: (GuestOrderContextCheckpoint) -> Unit = {},
+    val beforeGuestExtensionWindow: suspend () -> Unit = {},
     val guestOrderWriteCheckpoint: (GuestOrderWriteCheckpoint) -> Unit = {},
     val telegramHttpClientFactory: ((Json) -> HttpClient)? = null,
     val telegramWebhookProductAbuseLimiter: TelegramProductAbuseLimiter? = null,
@@ -1824,6 +1825,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                         guestTableContextLifecycleRepository = guestTableContextLifecycleRepository,
                     )
                     guestShiftExtensionRoutes(
+                        beforeGuestExtensionWindow = overrides.beforeGuestExtensionWindow,
                         tableTokenResolver = tableTokenResolver,
                         guestVenueRepository = guestVenueRepository,
                         subscriptionRepository = subscriptionRepository,
