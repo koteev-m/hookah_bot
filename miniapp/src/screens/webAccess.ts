@@ -43,7 +43,7 @@ function trust() {
   const check = el('input')
   check.type = 'checkbox'
   const row = append(el('label', { className: 'access-trust' }), check,
-    append(el('span', { text: 'Запомнить на этом устройстве' }), el('small', { text: 'До 90 дней. На общем компьютере оставьте выключенным и выйдите из аккаунта перед уходом.' })))
+    append(el('span', { text: 'Запомнить на этом устройстве' }), el('small', { text: 'Личный кабинет сохранится до 90 дней с последнего использования, даже после перезапуска браузера. На общем компьютере оставьте выключенным и выйдите из аккаунта перед уходом.' })))
   return { check, row }
 }
 function form(parent: HTMLElement, label: string, run: Action, ...fields: HTMLElement[]) {
@@ -62,7 +62,7 @@ const messages: Record<string, string> = {
   CONFIRM_REQUIRED: 'Подтвердите вход ещё раз и повторите действие.',
   CHALLENGE_EXPIRED: 'Время подтверждения истекло. Начните настройку заново.',
   SETUP_CONFLICT: 'Данные изменились или логин занят. Проверьте способы входа и начните заново.',
-  WORK_UNAVAILABLE: 'Рабочая сессия недоступна. Проверьте доступ к заведению и подтвердите вход заново.',
+  WORK_UNAVAILABLE: 'Рабочий кабинет не открылся. Проверьте доступ к заведению и другие открытые вкладки.',
   KEY_UNAVAILABLE: 'Откройте страницу в обычном браузере с поддержкой ключей доступа или используйте пароль.',
   KEY_INCOMPLETE: 'Ключ не подтверждён. Этот браузер может не поддерживать ключи для сайта. Повторите попытку или выберите пароль и код.',
   KEY_TIMEOUT: 'Время подтверждения ключа истекло. Повторите или выберите пароль и код.',
@@ -224,7 +224,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       if (error instanceof WebFailure) {
         if (error.status === 429 && !revoke) throttledUntil = Date.now() + 1000 * (error.wait || 1)
         if (error.status === 401 && error.code !== 'INVALID_CREDENTIALS' && device()) { exit(messages.UNAUTHORIZED); return }
-        if (error.code === 'CONFIRM_REQUIRED' || error.code === 'WORK_UNAVAILABLE') {
+        if (error.code === 'CONFIRM_REQUIRED') {
           proof = undefined
           confirmLogin(home, explanation(error))
           return
@@ -291,8 +291,9 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       const success = el('p', { className: 'access-success', text: message })
       success.setAttribute('role', 'status')
       box.append(success)
-    } else status.textContent = message
-    if (confirm) box.append(note('Используйте ключ или пароль этого же аккаунта. Для нового кода дождитесь его смены в приложении.'))
+    } else if (confirm && message) box.append(note(message))
+    else status.textContent = message
+    if (confirm) box.append(note('Вы уже в личном кабинете. Используйте ключ этого аккаунта или пароль и новый код из приложения.'))
     const remember = trust()
     const loginFailed = (error: unknown) => {
       if (error instanceof WebFailure && (error.code === 'NETWORK' || error.status >= 500)) {
@@ -300,19 +301,75 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
           button('Проверить вход', () => discover()))
       } else status.textContent = explanation(error)
     }
-    const key = button('Войти с ключом доступа', () => run(async signal => {
-      const options = await post<PasskeyLogin>('passkey/start', { confirm })
-      const credential = await usePasskey(options, signal)
-      if (!active(signal)) return
-      const identity = await post<Personal>('passkey/finish', { challenge: options.challenge, credential, confirm, trusted: remember.check.checked })
-      accept(identity, next ?? home)
-    }, loginFailed), 'button-primary')
+    let passwordAttempt = 0
     if (!confirm) box.append(remember.row)
     if (supportsKey()) {
+      // WebKit can limit subsequent modal requests outside the click handler.
+      // Prepare only public options. Never open a prompt or replay a finish on a timer.
+      const signal = page.signal
+      const keyHint = 'По лицу, отпечатку, коду разблокировки или с аппаратным ключом.'
+      const help = note(keyHint)
+      help.setAttribute('aria-live', 'polite')
+      let prepared: { options: PasskeyLogin; started: number } | undefined
+      const keyLabel = confirm ? 'Подтвердить ключом доступа' : 'Войти с ключом доступа'
+      const key = button(keyLabel, () => run(async () => {
+        const attempt = prepared
+        prepared = undefined
+        // Leave at least a minute of the server's five minutes for the phone.
+        const age = attempt ? Date.now() - attempt.started : 0
+        if (!attempt || age >= 240_000 || age < 0) {
+          await prepare(true)
+          return
+        }
+        help.textContent = keyHint
+        const credential = await usePasskey(attempt.options, signal)
+        if (!active(signal)) return
+        const identity = await post<Personal>('passkey/finish', {
+          challenge: attempt.options.challenge, credential, confirm, trusted: remember.check.checked
+        })
+        accept(identity, next ?? home)
+      }, error => {
+        if (error instanceof WebFailure && error.code === 'KEY_INCOMPLETE') {
+          status.textContent = 'Ключ не подтверждён. Повторите попытку в этой вкладке. Если ключ на телефоне, выберите его в окне браузера и подтвердите вход на телефоне.'
+        } else if (error instanceof WebFailure && error.code === 'INVALID_CREDENTIALS') {
+          status.textContent = confirm
+            ? 'Не удалось подтвердить этот аккаунт. Выберите его ключ или введите пароль и новый код.'
+            : 'Сайт не принял ключ. Выберите ключ этого сайта или войдите с паролем и кодом.'
+        } else if (error instanceof WebFailure && error.code === 'CHALLENGE_EXPIRED') {
+          status.textContent = 'Запрос устарел. Нажмите «' + keyLabel + '» ещё раз.'
+        } else loginFailed(error)
+        if (active(signal) && !(error instanceof WebFailure && error.status === 429)) void prepare()
+      }), 'button-primary')
+      async function prepare(explicit = false) {
+        if (!active(signal) || key.disabled || Date.now() < throttledUntil) return
+        const attempt = passwordAttempt
+        key.disabled = true
+        const started = Date.now()
+        try {
+          const options = await post<PasskeyLogin>('passkey/start', { confirm })
+          if (attempt !== passwordAttempt) return
+          if (!options?.challenge || !options.publicKey?.challenge) throw new WebFailure(0, 'NETWORK')
+          prepared = { options, started }
+          if (explicit) help.textContent = 'Готово. Нажмите «' + keyLabel + '», чтобы открыть окно браузера.'
+        } catch (error) {
+          if (!active(signal)) return
+          if (error instanceof WebFailure && error.status === 429) {
+            throttledUntil = Math.max(throttledUntil, Date.now() + 1000 * (error.wait || 1))
+            help.textContent = explanation(error)
+            return
+          }
+          // Password confirmation can rotate the cookie before its reply arrives.
+          // A background check of the previous cookie must not cancel that request.
+          if (attempt !== passwordAttempt) return
+          if (error instanceof WebFailure && error.status === 401 && confirm) return exit(messages.UNAUTHORIZED)
+          help.textContent = 'Не удалось подготовить вход с ключом. Проверьте связь и нажмите кнопку ещё раз.'
+        } finally { key.disabled = false }
+      }
+      void prepare()
       const phone = el('details', { className: 'access-phone' })
       phone.append(el('summary', { text: 'Как войти с ключом на телефоне?' }),
         note('В диалоге браузера выберите другое устройство, если такой вариант есть. Включите Bluetooth, отсканируйте QR-код телефоном и подтвердите вход. Если вариант недоступен, используйте пароль и код из приложения.'))
-      box.append(key, note('По лицу, отпечатку, коду разблокировки или с аппаратным ключом.'), phone)
+      box.append(key, help, phone)
     } else box.append(note(messages.KEY_UNAVAILABLE))
     const account = field('Логин', 'text', 'username')
     if (next && methods?.login) account.input.value = methods.login
@@ -322,6 +379,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     alternative.open = !supportsKey()
     alternative.append(el('summary', { text: 'Войти с паролем и кодом' }))
     form(alternative, confirm ? 'Подтвердить вход' : 'Войти', () => run(async () => {
+      passwordAttempt++
       const payload = { login: account.input.value.trim(), password: password.input.value, totp: code.input.value, confirm, trusted: remember.check.checked }
       code.input.value = password.input.value = ''
       accept(await post<Personal>('password', payload), next ?? home)
@@ -654,7 +712,11 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     }
     const actions: AccountActions = {
       change: id => { venueId = id; home() },
-      start: id => { venueId = id; return recent(openWork) },
+      start: id => {
+        venueId = id
+        if (confirmed()) openWork()
+        else confirmWork()
+      },
       security, join: () => recent(join), logout: () => logout(false)
     }
     void run(async signal => {
@@ -668,13 +730,29 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       box.replaceChildren(button('Обновить кабинет', () => home()), exitControl())
     })
   }
-  function openWork() {
+  function confirmWork() {
+    proof = undefined
+    confirmLogin(() => openWork(true), 'Подтверждение нужно для начала работы в этом браузере. Кассовая смена не изменится.')
+  }
+  function openWork(afterConfirmation = false) {
     screen('Открываем рабочий кабинет…')
     void run(async signal => {
       const { mountVenueApp } = await import('./venueApp')
       if (!active(signal)) return
       proof ??= encode(crypto.getRandomValues(new Uint8Array(32)).buffer)
-      const work = await post<StaffCredential>('work', { initialProof: proof })
+      let work: StaffCredential
+      try {
+        work = await post<StaffCredential>('work', { initialProof: proof })
+      } catch (error) {
+        if (!(error instanceof WebFailure) || !['WORK_UNAVAILABLE', 'CONFIRM_REQUIRED'].includes(error.code)) throw error
+        // An approval may already belong to a different work tab. Never reuse its
+        // proof or loop through confirmation if access has disappeared.
+        proof = undefined
+        const current = await resumeDevice()
+        if (!active(signal)) return
+        if (afterConfirmation || current.hasVenue === false || current.guestOnly) return home(messages.WORK_UNAVAILABLE)
+        return confirmWork()
+      }
       installBrowserWork(work, proof)
       proof = undefined
       resetPage()
@@ -701,7 +779,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     }, error => {
       const retry = screen('Открытие рабочего кабинета', home)
       status.textContent = explanation(error)
-      retry.append(button('Открыть рабочий кабинет', openWork, 'button-primary'), exitControl())
+      retry.append(button('Открыть рабочий кабинет', () => openWork(afterConfirmation), 'button-primary'), exitControl())
     })
   }
 

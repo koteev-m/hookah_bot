@@ -17,9 +17,19 @@ for (const [width, height] of [[320, 640], [390, 844], [820, 1024], [1366, 820]]
           headers.authorization || Object.keys(req.postDataJSON()).length) unexpected.push('provider options request')
       await route.fulfill({ json: { methods: [] } })
     })
+    await page.route('**/api/auth/web/passkey/start', async route => {
+      const req = route.request()
+      expect(req.method()).toBe('POST')
+      expect(req.headers()['x-ht-web']).toBe('1')
+      expect(req.headers()['x-ht-device']).toBeUndefined()
+      expect(req.headers().authorization).toBeUndefined()
+      expect(req.postDataJSON()).toEqual({ confirm: false })
+      await route.fulfill({ json: { challenge: 'fixture', publicKey: { challenge: 'AQID', userVerification: 'required' } } })
+    })
+    const allowed = ['/api/auth/web/session', '/api/auth/web/identity/options', '/api/auth/web/passkey/start']
     page.on('request', request => {
       const url = new URL(request.url())
-      if (url.hostname !== '127.0.0.1' || (url.pathname.startsWith('/api/') && !['/api/auth/web/session', '/api/auth/web/identity/options'].includes(url.pathname))) unexpected.push(url.pathname)
+      if (url.hostname !== '127.0.0.1' || (url.pathname.startsWith('/api/') && !allowed.includes(url.pathname))) unexpected.push(url.pathname)
     })
     await page.addInitScript(() => {
       Object.defineProperty(window, 'Telegram', { get() { throw new Error('Telegram accessed') } })

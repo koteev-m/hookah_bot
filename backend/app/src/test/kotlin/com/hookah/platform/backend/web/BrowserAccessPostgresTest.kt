@@ -1292,6 +1292,66 @@ class BrowserAccessPostgresTest {
         }
 
     @Test
+    fun `synced passkey survives repeated sign in and trusted discovery without granting a new work session`() =
+        browserFixture {
+            val link = Link(this)
+            link.pair()
+            val (issued, key) = link.registration()
+            link.send("finish", payload = link.body(issued, key)).read()
+
+            suspend fun signIn(
+                trusted: Boolean,
+                confirm: Device? = null,
+            ): Device {
+                val mode = JsonObject(mapOf("confirm" to JsonPrimitive(confirm != null)))
+                val start = post("web/passkey/start", mode, confirm).read()
+                val assertion = key.assertion(start.getValue("publicKey").jsonObject.value("challenge"), count = 0)
+                val body =
+                    JsonObject(
+                        mode + json("challenge" to start.value("challenge")) +
+                            ("trusted" to JsonPrimitive(trusted)) +
+                            ("credential" to Json.parseToJsonElement(assertion)),
+                    )
+                val result = post("web/passkey/finish", body, confirm)
+                val device = result.device()
+                assertEquals(7L, device.user)
+                val expectedTrust = confirm?.data?.value("trusted")?.toBoolean() ?: trusted
+                val cookie = assertNotNull(result.headers[HttpHeaders.SetCookie])
+                assertEquals(expectedTrust, cookie.contains("Max-Age=7776000"))
+                if (!expectedTrust) assertFalse(cookie.contains("Max-Age"))
+                assertEquals(expectedTrust.toString(), device.data.value("trusted"))
+                assertEquals(409, post("web/passkey/finish", body, confirm).status.value)
+                return device
+            }
+
+            val shared = signIn(false)
+            assertEquals(clock.second + 86400, shared.data.value("expiresAt").toLong())
+            val personal = signIn(true)
+            val first = open(personal)
+            assertEquals(409, post("web/work", json("initialProof" to opaque()), personal).status.value)
+            clock.second += 301
+            assertEquals(200, get("venue/$venue/dashboard", personal, first.value("token")).status.value)
+            clock.second += 86400
+            assertEquals(401, post("web/session", device = shared, headerId = null).status.value)
+            val resumed = post("web/session", device = personal, headerId = null).device()
+            assertEquals(personal.id, resumed.id)
+            assertEquals(clock.second + TRUST_SECONDS, resumed.data.value("expiresAt").toLong())
+            assertEquals(403, post("web/work", json("initialProof" to opaque()), resumed).status.value)
+            assertEquals(401, rotate(first, resumed).status.value)
+            val fresh = signIn(false, resumed)
+            assertEquals(personal.id, fresh.id)
+            assertEquals(401, post("web/session", device = resumed).status.value)
+            val second = open(fresh)
+            val phone = signIn(false)
+            assertEquals(200, post("web/devices/revoke", json("deviceId" to fresh.id), phone).status.value)
+            assertEquals(401, post("web/session", device = fresh, headerId = null).status.value)
+            assertEquals(401, rotate(second, fresh).status.value)
+            assertEquals(200, post("web/logout", device = phone).status.value)
+            assertEquals(401, post("web/session", device = phone).status.value)
+            assertEquals(7L, signIn(true).user)
+        }
+
+    @Test
     fun `signed launch cannot authorize another browser or be reused for work or another attempt`() =
         browserFixture {
             val link = Link(this)

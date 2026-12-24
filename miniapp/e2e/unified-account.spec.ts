@@ -22,6 +22,10 @@ async function profile(page: Page, methods: string[], authenticated = false, dis
     const reply = (json: object, status = 200) => route.fulfill({ json, status })
     if (req.method() !== 'POST' || req.headers()['x-ht-web'] !== '1') errors.push('source')
     if (path === 'session') return loggedIn ? reply(session) : reply({}, 401)
+    if (path === 'passkey/start') {
+      if (loggedIn || req.headers()['x-ht-device'] || data.confirm !== false) errors.push('unexpected key confirmation')
+      return reply({ challenge: 'fixture', publicKey: { challenge: 'AQID', userVerification: 'required' } })
+    }
     if (path === 'identity/options') return reply({ methods })
     if (path === 'identity/start') {
       if (data.destination !== '+12025550125' || data.via !== 'LOGIN' || data.method !== 'PHONE') errors.push('target')
