@@ -1,0 +1,65 @@
+# Inactive design. Two deliberately disconnected edges. Never install as-is.
+name: HT70 ordinary
+run-name: HT70 · main CI ${{ inputs.ci_run }} · ${{ github.sha }}
+'on':
+  workflow_dispatch:
+    inputs:
+      ci_run:
+        description: ID успешного CI для текущего main
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: ht70-ordinary
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'koteev-m/hookah_bot' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      plan: ${{ steps.preview.outputs.plan }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Select immutable artifact
+        env:
+          CI_RUN: ${{ inputs.ci_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -B scripts/ht70_candidate.py > "$RUNNER_TEMP/selection.json"
+          cat "$RUNNER_TEMP/selection.json" >> "$GITHUB_STEP_SUMMARY"
+      - id: preview
+        name: Bind current HT70 revision and compatibility evidence
+        run: |
+          # Future verifier independently reconstructs selection and proposal.
+          # Display the source, target, review and plan hash BEFORE the owner approves.
+          # Only the 64-hex plan hash becomes a job output.
+          echo "::error::HT70 read-only preflight adapter not connected"
+          exit 1
+  release:
+    needs: prepare
+    if: needs.prepare.result == 'success' && needs.prepare.outputs.plan != '' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: {}
+    environment:
+      name: HT70
+    steps:
+      - name: Submit the approved plan once
+        env:
+          PLAN: ${{ needs.prepare.outputs.plan }}
+        run: |
+          set -euo pipefail
+          [[ "$PLAN" =~ ^[a-f0-9]{64}$ ]]
+          # Future message ONLY {"dispatch": int(GITHUB_RUN_ID), "plan": PLAN}.
+          # No checkout, deployment credentials, shell arguments or automatic retry.
+          echo "::error::HT70 receiver not connected"
+          exit 1
