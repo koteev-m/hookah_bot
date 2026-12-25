@@ -36,7 +36,8 @@ class GitHub:
         code = path.read_bytes()
         self.policy = review.Policy(17, 103 if rehearsal else 102, fixture.owner, hashlib.sha256(code).hexdigest())
         self.repository = dict(id=17, full_name=s.REPO)
-        self.run = dict(id=RUN, run_attempt=1, event='workflow_dispatch', status='in_progress',
+        self.actor = dict(type='User', id=fixture.owner, login='fixture-owner')
+        self.run = dict(id=RUN, actor=self.actor.copy(), run_attempt=1, event='workflow_dispatch', status='in_progress',
                         conclusion=None, path=self.file, head_branch='main', head_sha=SHA,
                         repository=self.repository, head_repository=self.repository.copy(),
                         display_title=f'{self.site} · main CI {CI} · {SHA}')
@@ -50,17 +51,22 @@ class GitHub:
         self.reviews = [dict(user=dict(id=fixture.owner), state='approved',
                              environments=[dict(id=self.policy.environment, name=self.site)])]
         self.url = f'{s.SOURCE}/actions/runs/{RUN}/job/405'
+        api = f'https://api.github.com/repos/{s.REPO}'
         self.job = dict(id=405, html_url=self.url, run_id=RUN, run_attempt=1, head_sha=SHA,
-                        status='in_progress', conclusion=None)
+                        check_run_url=f'{api}/check-runs/405', status='in_progress', conclusion=None)
         self.jobs = dict(total_count=2, jobs=[dict(status='completed'), self.job])
+        app = dict(id=15368, slug='github-actions')
+        deployment = dict(id=121, environment=self.site, url=f'{api}/deployments/121')
+        self.check = dict(id=405, app=app.copy(), deployment=deployment.copy(), html_url=self.url,
+                          head_sha=SHA, status='in_progress', conclusion=None)
         self.bind(fixture.request['plan'])
-        self.deployments = [dict(id=121, sha=SHA, environment=self.site)]
+        self.deployments = [dict(deployment, sha=SHA, creator=self.actor.copy(), performed_via_github_app=app)]
         self.status = dict(state='in_progress', environment=self.site, log_url=self.url,
-                           creator=dict(login='github-actions[bot]', type='Bot'))
+                           deployment_url=deployment['url'], creator=dict(login='github-actions[bot]', type='Bot'))
         self.paths = []
 
     def bind(self, fingerprint):
-        self.job['name'] = f'{self.site} · plan {fingerprint}'
+        self.check['name'] = self.job['name'] = f'{self.site} · plan {fingerprint}'
 
     def api(self, path):
         self.paths.append(path)
@@ -71,7 +77,7 @@ class GitHub:
             f'environments/{self.site}/deployment-branch-policies?per_page=100': self.branches,
             prefix + '/approvals': self.reviews, prefix + '/attempts/1/jobs?per_page=100': self.jobs,
             f'deployments?sha={SHA}&environment={self.site}&per_page=100': self.deployments,
-            'deployments/121/statuses?per_page=1': [self.status]}
+            'check-runs/405': self.check, 'deployments/121/statuses?per_page=1': [self.status]}
         if path in routes:
             return prior.encoded(routes[path])
         return prior.Rehearsal.api(self.fixture, path)
@@ -159,6 +165,50 @@ class Transport(unittest.TestCase):
                 with self.subTest(key=key), patch.dict(row, {key: value}):
                     self.refused()
 
+    def test_trial_status_attributed_to_dispatch_user(self):
+        # GitHub records the user on the status and the Actions app on the deployment and check.
+        g = self.trial_context()
+        g.status['creator'] = g.actor.copy()
+        plan, fingerprint = trial.trial('prepare', g.api)
+        g.bind(fingerprint)
+        os.environ['PREVIEW_PLAN'] = fingerprint
+        self.assertEqual(trial.trial('verify', g.api), (plan, fingerprint))
+        self.assertIn('check-runs/405', g.paths)
+        self.assertEqual(self.host.calls, [])
+
+    def test_deployment_status_requires_matching_actor_and_independent_owner_review(self):
+        g = self.gh
+        actor = dict(g.actor, id=376, login='dispatcher')
+        self.assertNotEqual(actor['id'], g.policy.owner)
+        g.run['actor'] = actor.copy()
+        g.deployments[0]['creator'] = actor.copy()
+        g.status['creator'] = actor.copy()
+        for row in (g.run['actor'], g.deployments[0]['creator'], g.status['creator']):
+            for changes in (dict(id=g.policy.owner), dict(type='Bot'), dict(id=True)):
+                with self.subTest(changes=changes), patch.dict(row, changes):
+                    self.refused()
+        with patch.dict(g.reviews[0]['user'], id=actor['id']):
+            self.refused()
+        self.assertEqual(self.update()[0], 0)
+
+    def test_check_run_binds_only_the_approved_job_and_active_actions_deployment(self):
+        g = self.gh
+        row = g.deployments[0]
+        for creator in (g.status['creator'], g.actor):
+            with patch.dict(g.status, creator=creator):
+                for target, changes in (
+                        (g.job, dict(check_run_url=g.job['check_run_url'] + '0')),
+                        (g.check, dict(id=406, html_url=g.url + '0', name='another plan', head_sha='a' * 40,
+                                       status='completed', conclusion='failure', deployment=None, app=None)),
+                        (g.check['app'], dict(id=123, slug='different')),
+                        (g.check['deployment'], dict(id=122, environment=review.TRIAL, url=row['url'] + '0')),
+                        (row['performed_via_github_app'], dict(id=123, slug='different')),
+                        (row, dict(performed_via_github_app=None)),
+                        (g.status, dict(deployment_url=row['url'] + '0', log_url=g.url.split('/job/')[0]))):
+                    for key, value in changes.items():
+                        with self.subTest(key=key, value=value), patch.dict(target, {key: value}):
+                            self.refused()
+
     def test_missing_ambiguous_or_bypassed_evidence(self):
         g = self.gh
         for row, changes in ((g.environment, dict(name='else', id=1000, can_admins_bypass=True, protection_rules=[])),
@@ -203,14 +253,19 @@ class Transport(unittest.TestCase):
 
     def test_deployment_identity_must_not_change_after_approval(self):
         def change(path):
-            if path.startswith('deployments?') and path in self.gh.paths:
-                self.gh.deployments[0]['id'] = 122
+            if path == 'check-runs/405' and path in self.gh.paths:
+                url = f'https://api.github.com/repos/{s.REPO}/deployments/122'
+                self.gh.deployments[0].update(id=122, url=url)
+                self.gh.check['deployment'].update(id=122, url=url)
+                self.gh.status['deployment_url'] = url
             if path == 'deployments/122/statuses?per_page=1':
+                self.gh.paths.append(path)
                 return prior.encoded([self.gh.status])
             return self.gh.api(path)
         self.fx.api = change
         self.refused()
         self.assertEqual(self.gh.deployments[0]['id'], 122)
+        self.assertIn('deployments/122/statuses?per_page=1', self.gh.paths)
 
     def test_withdrawal_after_inspection_no_intent(self):
         def revoke(path):
@@ -396,6 +451,9 @@ class Transport(unittest.TestCase):
         self.assertEqual(source.count("github.ref == 'refs/heads/main'"), 2)
         self.assertEqual(source.count("github.run_attempt == '1'"), 2)
         self.assertEqual(source.count('persist-credentials: false'), 2)
+        prepare, verify = source.split('\n  verify:\n')
+        self.assertNotIn('checks:', prepare)
+        self.assertEqual(verify.count('      checks: read\n'), 1)
         self.assertEqual([l.strip() for l in source.splitlines() if l.strip().startswith('environment:')],
                          ['environment: HT70-trial'])
         run_steps = re.compile(r'^[ \t]*(?:-[ \t]+)?run[ \t]*:[ \t]*(.*)$', re.MULTILINE)
