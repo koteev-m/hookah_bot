@@ -10,6 +10,19 @@ from simple_staging import REPO, SOURCE, require
 TRIAL = 'HT70-trial'
 TRIAL_WORKFLOW = '.github/workflows/ht70-trial.yml'
 HEX = r'[a-f0-9]{64}'
+API = f'https://api.github.com/repos/{REPO}'
+
+
+def actions_app(app):
+    return isinstance(app, dict) and app.get('slug') == 'github-actions' and identifier(app.get('id')) == 15368
+
+
+def status_creator(creator, deployment, actor):
+    if creator['type'] == 'Bot':
+        return creator['login'] == 'github-actions[bot]'
+    # GitHub can attribute an Actions status to the dispatching user. Approval is checked separately.
+    return (creator['type'] == deployment['creator']['type'] == actor['type'] == 'User'
+            and identifier(creator['id']) == identifier(deployment['creator']['id']) == identifier(actor['id']))
 
 
 def identifier(value):
@@ -43,6 +56,9 @@ class Review:
         return h.decode(raw)
 
     def dispatch(self, run):
+        return self._dispatch(run)[0]
+
+    def _dispatch(self, run):
         data = self.get(f'actions/runs/{identifier(run)}')
         sha = self.get('git/ref/heads/main')['object']['sha']
         require(re.fullmatch('[0-9a-f]{40}', sha)
@@ -58,7 +74,7 @@ class Review:
         require(source['type'] == 'file' and source['path'] == self.workflow and source['encoding'] == 'base64'
                 and hashlib.sha256(base64.b64decode(source['content'].replace('\n', ''), validate=True)
                                    ).hexdigest() == self.policy.workflow_hash, 'WORKFLOW_PIN_CHANGED')
-        return dict(main=sha, ci_run=int(match[1]))
+        return dict(main=sha, ci_run=int(match[1])), data['actor']
 
     def environment(self):
         path = 'environments/' + self.site
@@ -79,7 +95,7 @@ class Review:
 
     def decision(self, run, fingerprint, expected):
         require(re.fullmatch(HEX, fingerprint), 'INVALID_PLAN')
-        context = self.dispatch(run)
+        context, actor = self._dispatch(run)
         require(context == expected, 'DISPATCH_CHANGED')
         sha = context['main']
         self.environment()
@@ -100,7 +116,18 @@ class Review:
         require(job['name'] == f'{self.site} · plan {fingerprint}' and job['html_url'] == job_url
                 and identifier(job['run_id']) == run and identifier(job['run_attempt']) == 1
                 and job['head_sha'] == sha and job['conclusion'] is None, 'PLAN_JOB_MISMATCH')
-        # Read statuses from the fixed API, never follow a log_url or select by timestamp alone.
+        # The job's Actions check links to the deployment directly. Never follow response URLs.
+        check_path = f"check-runs/{job['id']}"
+        require(job['check_run_url'] == f'{API}/{check_path}', 'CHECK_RUN_URL_MISMATCH')
+        check = self.get(check_path)
+        linked = check.get('deployment')
+        require(identifier(check['id']) == job['id'] and check['head_sha'] == sha
+                and check['name'] == job['name'] and check['html_url'] == job_url
+                and check['status'] == 'in_progress' and check['conclusion'] is None
+                and actions_app(check['app']) and isinstance(linked, dict)
+                and linked['environment'] == self.site, 'JOB_CHECK_UNPROVEN')
+        linked_id = identifier(linked['id'])
+        deployment_url = f'{API}/deployments/{linked_id}'
         deployments = self.get(f'deployments?sha={sha}&environment={self.site}&per_page=100')
         require(isinstance(deployments, list) and 0 < len(deployments) < 100, 'DEPLOYMENTS_UNPROVEN')
         active_ids = []
@@ -112,9 +139,11 @@ class Review:
             status = states[0]
             if status['state'] in ('success', 'failure', 'error', 'inactive'):
                 continue
-            require(status['state'] == 'in_progress' and status['environment'] == self.site
-                    and status['log_url'] == job_url and status['creator']['login'] == 'github-actions[bot]'
-                    and status['creator']['type'] == 'Bot', 'DEPLOYMENT_JOB_UNPROVEN')
+            require(dep == linked_id and actions_app(row.get('performed_via_github_app'))
+                    and linked['url'] == row['url'] == status['deployment_url'] == deployment_url
+                    and status['state'] == 'in_progress' and status['environment'] == self.site
+                    and status['log_url'] == job_url and status_creator(status['creator'], row, actor),
+                    'DEPLOYMENT_JOB_UNPROVEN')
             active_ids.append(dep)
         require(len(active_ids) == 1, 'AMBIGUOUS_ACTIVE_DEPLOYMENT')
         return dict(deployment=active_ids[0], plan=fingerprint, repository=REPO, workflow=self.workflow,
