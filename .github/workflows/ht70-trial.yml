@@ -1,0 +1,78 @@
+# Approval rehearsal only. HT70-trial must contain NO server secrets or credentials.
+name: HT70 approval rehearsal
+run-name: HT70-trial · main CI ${{ inputs.ci_run }} · ${{ github.sha }}
+'on':
+  workflow_dispatch:
+    inputs:
+      ci_run:
+        type: string
+        description: ID успешного Main CI для проверки без выпуска
+        required: true
+permissions: {}
+concurrency:
+  group: ht70-approval-rehearsal
+  cancel-in-progress: false
+env:
+  CI_RUN: ${{ inputs.ci_run }}
+  TRIAL_OWNER_ID: ${{ vars.HT70_TRIAL_OWNER_ID }}
+  TRIAL_ENVIRONMENT_ID: ${{ vars.HT70_TRIAL_ENVIRONMENT_ID }}
+jobs:
+  prepare:
+    if: github.repository == 'koteev-m/hookah_bot' && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      plan: ${{ steps.preview.outputs.plan }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/ht70-trial.yml
+            /scripts/ht70_trial.py
+            /scripts/ht70_review.py
+            /scripts/ht70_candidate.py
+            /scripts/simple_staging.py
+      - id: preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ht70_trial.py prepare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ht70-trial-${{ github.run_id }}-${{ steps.preview.outputs.plan }}
+          path: ${{ runner.temp }}/ht70-trial.json
+          if-no-files-found: error
+          retention-days: 7
+  verify:
+    name: HT70-trial · plan ${{ needs.prepare.outputs.plan }}
+    needs: prepare
+    if: github.repository == 'koteev-m/hookah_bot' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && needs.prepare.result == 'success' && needs.prepare.outputs.plan != ''
+    environment: HT70-trial
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/ht70-trial.yml
+            /scripts/ht70_trial.py
+            /scripts/ht70_review.py
+            /scripts/ht70_candidate.py
+            /scripts/simple_staging.py
+      - name: Verify owner decision without server access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_PLAN: ${{ needs.prepare.outputs.plan }}
+        run: python3 -B scripts/ht70_trial.py verify
