@@ -67,6 +67,8 @@ export type DutyDetails = Duty & {
   beforeMinutes: number
   afterMinutes: number
   canApprove: boolean
+  scheduleEnabled?: boolean
+  hasAssignments?: boolean
   telegramAvailable?: boolean
   telegramEnabled?: boolean
   telegramVersion?: string
@@ -79,6 +81,9 @@ export type DutyDetails = Duty & {
     name: string
     role: 'OWNER' | 'MANAGER' | 'STAFF'
     policy: Policy
+    since?: string | null
+    nextStart?: string | null
+    nextEnd?: string | null
     until?: string | null
     version: string
   }[]
@@ -131,6 +136,14 @@ export function dutyTime(value: string, zone: string) {
 export function dutyPlan(duty: Duty) {
   if (!duty.nextStart || !duty.nextEnd || !duty.zone) return ''
   return [dutyTime(duty.nextStart, duty.zone), dutyTime(duty.nextEnd, duty.zone)].join(' — ')
+}
+
+export function dutyWindow(d: Duty) {
+  if (d.mode !== 'SHIFT' || d.permanent || !d.zone || !d.nextStart || !d.nextEnd ||
+    d.beforeMinutes == null || d.afterMinutes == null) return ''
+  const from = d.since ?? new Date(Date.parse(d.nextStart) - d.beforeMinutes * 60000).toISOString()
+  const to = d.until ?? new Date(Date.parse(d.nextEnd) + d.afterMinutes * 60000).toISOString()
+  return dutyTime(from, d.zone) + ' — ' + dutyTime(to, d.zone)
 }
 
 export function venueDuty(backendUrl: string, venueId: number, deps: RequestDependencies, signal: AbortSignal, change?: DutyChange) {

@@ -1,0 +1,58 @@
+.venue-public-staff :is(.venue-profile-row, .venue-profile-form, .venue-profile-details, .venue-profile-actions, .venue-profile-field) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.venue-public-staff :is(.venue-profile-row, .venue-profile-form, button, input, textarea, select) {
+  scroll-margin-top: calc(var(--app-safe-top) + .75rem);
+  scroll-margin-bottom: calc(var(--venue-bottom-nav-height, 0px) + var(--app-safe-bottom) + 5rem);
+}
+.venue-profile-details:not([hidden]) {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.venue-profile-work, .venue-profile-guest, .venue-profile-work-state {
+  display: grid;
+  align-content: start;
+  gap: .5rem;
+  min-width: 0;
+  font-size: .9375rem;
+}
+.venue-profile-work-state { gap: .25rem; font-variant-numeric: tabular-nums; }
+.venue-profile-work-state p:first-child { font-weight: 600; }
+.venue-profile-work h4, .venue-profile-guest h4 { font-size: 1rem; }
+.venue-profile-details :is(.venue-profile-work, .venue-profile-guest) :is(h4, p) { margin: 0; }
+.venue-profile-details .venue-profile-guest { padding-top: .875rem; border-top: 1px solid var(--app-border); }
+.venue-profile-guest .venue-profile-visibility { font-size: .9375rem; }
+.venue-profile-guest-next:empty, .venue-profile-actions:empty { display: none; }
+.venue-profile-guest-next button { width: 100%; }
+.venue-profile-details .venue-profile-actions { justify-items: stretch; }
+.venue-profile-form:not([hidden]) .venue-profile-form-actions,
+.venue-profile-details .venue-profile-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  padding-block: .375rem;
+  position: sticky;
+  bottom: max(var(--profile-keyboard, 0px), calc(var(--venue-bottom-nav-height, 0px) + var(--app-safe-bottom)));
+  background: var(--app-surface);
+  z-index: 1;
+}
+.venue-public-staff .venue-profile-form-actions button { flex: 1 1 auto; }
+.venue-public-staff .venue-profile-form-actions button:first-child { flex-basis: 100%; }
+.venue-public-staff :is(.venue-profile-form, .venue-profile-actions) :is(input, select, textarea) {
+  font-size: 1rem;
+  width: 100%;
+  scroll-margin-bottom: calc(var(--venue-bottom-nav-height, 0px) + var(--app-safe-bottom) + 8rem);
+}
+@media (min-width: 720px) {
+  .venue-profile-details:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .venue-profile-details .venue-profile-guest { padding: 0 0 0 1rem; border: 0; border-left: 1px solid var(--app-border); }
+  .venue-public-staff .venue-profile-form-actions button:first-child { flex-basis: auto; }
+}
+@media (max-width: 420px) {
+  .venue-staff .venue-public-staff { padding: .75rem; }
+  .venue-public-staff .venue-profile-row { padding: .625rem; }
+}
+html[data-keyboard-open] .venue-public-staff .venue-profile-form-actions button:first-child { flex-basis: auto; }
+html[data-keyboard-open] .venue-public-staff .venue-profile-form-actions { gap: .25rem; }
+html[data-keyboard-open] .venue-public-staff .venue-profile-form-actions button { padding-inline: .375rem; }

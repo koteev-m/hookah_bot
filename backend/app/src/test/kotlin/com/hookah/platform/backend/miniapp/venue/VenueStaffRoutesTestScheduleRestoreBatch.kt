@@ -48,6 +48,59 @@ class VenueStaffRoutesTestScheduleRestoreBatch {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
+    fun `batch create allows a live shift only in schedule mode while restore stays future only`() =
+        testApplication {
+            val now = Instant.parse("2026-12-25T04:10:00Z")
+            val jdbcUrl = buildJdbcUrl("staff-schedule-current-interval")
+            val config = buildConfig(jdbcUrl)
+            environment { this.config = config }
+            application {
+                moduleWithOverrides(ModuleOverrides(staffScheduleClock = Clock.fixed(now, ZoneOffset.UTC)))
+            }
+            client.get("/health")
+            val owner = 9051L
+            val venue = seedVenue(jdbcUrl, owner, "Europe/Moscow")
+            val token = issueToken(config, owner)
+            val date = "2026-12-25"
+
+            suspend fun create(
+                start: String,
+                end: String,
+                day: String = date,
+            ): HttpStatusCode {
+                val profile = seedProfile(jdbcUrl, venue, owner, "Смена $start")
+                return client.batchShifts(venue, token, listOf(createAssignment(profile, day, start, end))).status
+            }
+
+            assertEquals(HttpStatusCode.BadRequest, create("07:10", "07:25"))
+            assertEquals(HttpStatusCode.OK, create("07:11", "07:25"))
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
+                connection.createStatement().use {
+                    it.executeUpdate("UPDATE venues SET duty_epoch='test' WHERE id=$venue")
+                }
+            }
+            assertEquals(HttpStatusCode.OK, create("07:11", "07:25"))
+            assertEquals(HttpStatusCode.OK, create("07:10", "07:25"))
+            assertEquals(HttpStatusCode.OK, create("07:09", "07:25"))
+            assertEquals(HttpStatusCode.OK, create("22:00", "07:25", "2026-12-24"))
+            assertEquals(HttpStatusCode.BadRequest, create("07:00", "07:10"))
+            assertEquals(HttpStatusCode.BadRequest, create("07:00", "07:09"))
+            val first = seedProfile(jdbcUrl, venue, owner, "Первая")
+            val changed = seedProfile(jdbcUrl, venue, owner, "Изменена")
+            val batch =
+                listOf(
+                    createAssignment(first, date, "07:10", "07:25"),
+                    createAssignment(changed, date, "07:10", "07:25")
+                        .copy(expectedProfileUpdatedAt = "2020-01-01T00:00:00Z"),
+                )
+            assertEquals(HttpStatusCode.Conflict, client.batchShifts(venue, token, batch).status)
+            assertEquals(HttpStatusCode.OK, client.batchShifts(venue, token, batch.take(1)).status)
+            val canceled = seedCanceledShift(jdbcUrl, venue, owner, "Отменена", date)
+            val restore = restoreAssignment(canceled.staffProfileId, date, "07:10", "07:25", canceled.updatedAt)
+            assertEquals(HttpStatusCode.BadRequest, client.batchShifts(venue, token, listOf(restore)).status)
+        }
+
+    @Test
     fun `restore keeps row identity supports old and new time and never publishes Guest Today`() =
         testApplication {
             val now = Instant.parse("2026-08-01T10:00:00Z")

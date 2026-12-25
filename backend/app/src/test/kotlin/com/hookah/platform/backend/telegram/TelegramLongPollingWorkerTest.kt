@@ -8,6 +8,7 @@ import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import io.ktor.server.config.MapApplicationConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -19,8 +20,37 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.nanoseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 
 class TelegramLongPollingWorkerTest {
+    @Test
+    fun `staging signal expires on monotonic time and does not survive worker or application restart`() =
+        runBlocking {
+            val clock = TestTimeSource()
+            val signal = StagingPollingSignal(5, clock)
+            val job = Job()
+            val request =
+                signal.observe { offset, timeout ->
+                    assertEquals(17L, offset)
+                    assertEquals(5, timeout)
+                    emptyList()
+                }
+            assertEquals("degraded", signal.state(job))
+            assertTrue(request(17L, 5).isEmpty())
+            clock += 20.seconds
+            assertEquals("running", signal.state(job))
+            clock += 1.nanoseconds
+            assertEquals("degraded", signal.state(job))
+            request(17L, 5)
+            assertEquals("running", signal.state(job))
+            assertEquals("degraded", StagingPollingSignal(5, clock).state(job))
+            assertEquals("degraded", signal.state(null))
+            job.cancel()
+            assertEquals("degraded", signal.state(job))
+        }
+
     @Test
     fun `maintenance denial advances offset before router`() =
         runBlocking {

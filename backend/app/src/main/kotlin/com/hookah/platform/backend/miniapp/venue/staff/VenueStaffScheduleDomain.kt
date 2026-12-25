@@ -1,5 +1,7 @@
 package com.hookah.platform.backend.miniapp.venue.staff
 
+import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.api.StaffShiftInvalidIntervalException
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -52,6 +54,7 @@ data class StaffScheduleIntervalResolution(
 data class VenueStaffScheduledShift(
     val profile: VenueStaffProfile,
     val shift: VenueStaffShift,
+    val opensWindow: Boolean? = null,
 )
 
 data class StaffScheduleBatchAssignment(
@@ -61,6 +64,7 @@ data class StaffScheduleBatchAssignment(
     val endsAt: LocalTime,
     val operation: StaffScheduleBatchOperation,
     val expectedUpdatedAt: Instant? = null,
+    val expectedProfileUpdatedAt: Instant? = null,
 )
 
 fun resolveStaffScheduleInterval(
@@ -176,4 +180,33 @@ const val STAFF_SHIFT_SCHEDULED_STATUS = "scheduled"
 const val STAFF_SHIFT_CANCELED_STATUS = "canceled"
 
 private val MAX_STAFF_SHIFT_DURATION: Duration = Duration.ofHours(24)
+
+internal fun validateNewScheduleInterval(
+    shiftDate: LocalDate,
+    startsAt: LocalTime,
+    endsAt: LocalTime,
+    now: Instant,
+    venueToday: LocalDate,
+    zoneId: ZoneId,
+    allowOngoing: Boolean = false,
+): StaffScheduleResolvedInterval {
+    if (shiftDate.isAfter(venueToday.plusDays(STAFF_SCHEDULE_FUTURE_DAYS))) {
+        throw InvalidInputException("Смену можно запланировать не более чем на 90 дней вперёд.")
+    }
+    val interval =
+        resolveStaffScheduleInterval(shiftDate, startsAt, endsAt, zoneId).interval
+            ?: throw StaffShiftInvalidIntervalException()
+    val ongoing = allowOngoing && interval.endsAt > now && shiftDate >= venueToday.minusDays(1)
+    if (interval.startsAt <= now && !ongoing) {
+        throw InvalidInputException(
+            if (allowOngoing) {
+                "Смена уже закончилась. Проверьте дату и время."
+            } else {
+                "Начало смены должно быть в будущем."
+            },
+        )
+    }
+    return interval
+}
+
 private const val STAFF_SCHEDULE_FUTURE_DAYS = 90L

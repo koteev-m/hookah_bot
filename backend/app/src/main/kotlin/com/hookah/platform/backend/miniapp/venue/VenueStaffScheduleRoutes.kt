@@ -4,7 +4,6 @@ import com.hookah.platform.backend.api.ApiErrorCodes
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
-import com.hookah.platform.backend.api.StaffShiftInvalidIntervalException
 import com.hookah.platform.backend.miniapp.venue.staff.StaffScheduleAllowedAction
 import com.hookah.platform.backend.miniapp.venue.staff.StaffScheduleBatchAssignment
 import com.hookah.platform.backend.miniapp.venue.staff.StaffScheduleBatchOperation
@@ -21,6 +20,7 @@ import com.hookah.platform.backend.miniapp.venue.staff.invalidStaffScheduleAllow
 import com.hookah.platform.backend.miniapp.venue.staff.isRestorableCanceledShift
 import com.hookah.platform.backend.miniapp.venue.staff.resolveStaffScheduleInterval
 import com.hookah.platform.backend.miniapp.venue.staff.staffScheduleConfirmationState
+import com.hookah.platform.backend.miniapp.venue.staff.validateNewScheduleInterval
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.db.VenueBookingHours
 import com.hookah.platform.backend.telegram.db.VenueBookingHoursRepository
@@ -74,6 +74,7 @@ data class VenueStaffScheduleEffectiveHoursDto(
 
 @Serializable
 data class VenueStaffOwnScheduleResponse(
+    val viewerUserId: Long,
     val venueId: Long,
     val venueName: String? = null,
     val timezone: String,
@@ -93,6 +94,9 @@ data class VenueStaffScheduleShiftDto(
     val shiftDate: String,
     val startsAt: String,
     val endsAt: String,
+    val opensWindow: Boolean?,
+    val startsAtInstant: String?,
+    val endsAtInstant: String?,
     val endsNextDay: Boolean,
     val computedStatus: String? = null,
     val cancelConfirmationState: String? = null,
@@ -114,11 +118,15 @@ data class VenueStaffScheduleWarningDto(
 
 @Serializable
 data class VenueStaffOwnScheduleShiftDto(
+    val displayName: String,
     val id: Long,
     val staffProfileId: Long,
     val shiftDate: String,
     val startsAt: String,
     val endsAt: String,
+    val opensWindow: Boolean?,
+    val startsAtInstant: String?,
+    val endsAtInstant: String?,
     val endsNextDay: Boolean,
     val computedStatus: String,
     val colleagues: List<VenueStaffScheduleColleagueDto>,
@@ -143,6 +151,7 @@ data class VenueStaffScheduleCreateRequest(
     val shiftDate: String,
     val startsAt: String,
     val endsAt: String,
+    val expectedProfileUpdatedAt: String? = null,
 )
 
 @Serializable
@@ -180,6 +189,7 @@ data class VenueStaffScheduleBatchAssignmentRequest(
     val endsAt: String,
     val operation: VenueStaffScheduleBatchOperation,
     val expectedUpdatedAt: String? = null,
+    val expectedProfileUpdatedAt: String? = null,
 )
 
 @Serializable
@@ -277,6 +287,7 @@ fun Route.venueStaffScheduleRoutes(
                     .map { own -> own.toOwnDto(resolvedCandidates, membership.userId) }
             call.respond(
                 VenueStaffOwnScheduleResponse(
+                    viewerUserId = membership.userId,
                     venueId = membership.venueId,
                     venueName = membership.venueName,
                     timezone = context.zoneId.id,
@@ -308,6 +319,7 @@ fun Route.venueStaffScheduleRoutes(
                 venueStaffProfileRepository.createScheduledShift(
                     venueId = membership.venueId,
                     staffProfileId = request.staffProfileId,
+                    expectedProfileUpdatedAt = request.expectedProfileUpdatedAt?.let(::parseExpectedUpdatedAt),
                     shiftDate = input.shiftDate,
                     startsAt = input.startsAt,
                     endsAt = input.endsAt,
@@ -353,6 +365,7 @@ fun Route.venueStaffScheduleRoutes(
                             shiftDateRaw = assignment.shiftDate,
                             startsAtRaw = assignment.startsAt,
                             endsAtRaw = assignment.endsAt,
+                            create = assignment.operation == VenueStaffScheduleBatchOperation.CREATE,
                             context = context,
                         )
                     val expectedUpdatedAt =
@@ -379,6 +392,7 @@ fun Route.venueStaffScheduleRoutes(
                                 VenueStaffScheduleBatchOperation.RESTORE -> StaffScheduleBatchOperation.RESTORE
                             },
                         expectedUpdatedAt = expectedUpdatedAt,
+                        expectedProfileUpdatedAt = assignment.expectedProfileUpdatedAt?.let(::parseExpectedUpdatedAt),
                     )
                 }
             val mutated =
@@ -626,7 +640,7 @@ private fun ApplicationCall.requireStaffScheduleRange(venueToday: LocalDate): St
 private fun VenueStaffScheduleCreateRequest.toIntervalInput(
     context: StaffScheduleRequestContext,
 ): StaffScheduleIntervalInput {
-    return normalizeNewStaffScheduleInterval(shiftDate, startsAt, endsAt, context)
+    return normalizeNewStaffScheduleInterval(shiftDate, startsAt, endsAt, context, create = true)
 }
 
 private fun VenueStaffScheduleUpdateRequest.toIntervalInput(): StaffScheduleIntervalInput =
@@ -637,27 +651,18 @@ private fun normalizeNewStaffScheduleInterval(
     startsAtRaw: String,
     endsAtRaw: String,
     context: StaffScheduleRequestContext,
+    create: Boolean,
 ): StaffScheduleIntervalInput {
     val input = parseStaffScheduleInterval(shiftDateRaw, startsAtRaw, endsAtRaw)
-    val shiftDate = input.shiftDate
-    val startsAt = input.startsAt
-    val endsAt = input.endsAt
-    if (shiftDate.isAfter(context.venueToday.plusDays(STAFF_SCHEDULE_FUTURE_DAYS))) {
-        throw InvalidInputException("Смену можно запланировать не более чем на 90 дней вперёд.")
-    }
-    val resolution = resolveStaffScheduleInterval(shiftDate, startsAt, endsAt, context.zoneId)
-    val interval =
-        resolution.interval
-            ?.takeIf { resolution.state == StaffScheduleIntervalState.VALID }
-            ?: throw StaffShiftInvalidIntervalException()
-    if (!interval.startsAt.isAfter(context.now) &&
-        !(
-            context.access.shifted && interval.endsAt>context.now &&
-                shiftDate>=context.venueToday.minusDays(1)
-        )
-    ) {
-        throw InvalidInputException("Начало смены должно быть в будущем.")
-    }
+    validateNewScheduleInterval(
+        input.shiftDate,
+        input.startsAt,
+        input.endsAt,
+        context.now,
+        context.venueToday,
+        context.zoneId,
+        allowOngoing = create && context.access.shifted,
+    )
     return input
 }
 
@@ -707,6 +712,9 @@ private fun VenueStaffScheduledShift.toAdminDto(context: StaffScheduleRequestCon
         shiftDate = shift.shiftDate.toString(),
         startsAt = startsAt.toString(),
         endsAt = endsAt.toString(),
+        opensWindow = opensWindow,
+        startsAtInstant = interval?.startsAt?.toString(),
+        endsAtInstant = interval?.endsAt?.toString(),
         endsNextDay = interval?.endsNextDay ?: !endsAt.isAfter(startsAt),
         computedStatus = lifecycle?.toWireValue(),
         cancelConfirmationState =
@@ -786,6 +794,10 @@ private fun ResolvedStaffScheduleRow.toOwnDto(
                 .toList()
         }
     return VenueStaffOwnScheduleShiftDto(
+        displayName = row.profile.displayName,
+        opensWindow = row.opensWindow,
+        startsAtInstant = interval.startsAt.toString(),
+        endsAtInstant = interval.endsAt.toString(),
         id = row.shift.id,
         staffProfileId = row.shift.staffProfileId,
         shiftDate = row.shift.shiftDate.toString(),

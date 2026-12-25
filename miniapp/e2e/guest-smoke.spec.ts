@@ -15417,7 +15417,7 @@ test('venue owner links tests and unlinks staff chat from mini app', async ({ pa
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
+  await page.getByRole('link', { name: 'Сотрудники и график', exact: true }).click()
   await expect(page.getByRole('link', { name: 'Чат персонала', exact: true })).toBeVisible()
   await openVenueSection(page, 'Чат персонала')
   await expect(page.getByRole('heading', { name: 'Чат персонала' })).toBeVisible()
@@ -16629,7 +16629,7 @@ test('venue owner staff cards use human profile labels and hide raw technical fi
   expect(createRequest).not.toHaveProperty('photoRef')
 
   const profileRow = staffCards.locator('.venue-profile-row').filter({ hasText: 'Максим' })
-  await profileRow.locator('.venue-profile-summary').click()
+  await expect(profileRow.locator('.venue-profile-summary')).toHaveAttribute('aria-expanded', 'true')
   await expect(profileRow).not.toContainText('Другое')
   await expect(profileRow.getByPlaceholder('User ID')).toHaveCount(0)
   await expect(profileRow.getByPlaceholder('Фото ref')).toHaveCount(0)
@@ -16825,12 +16825,13 @@ test('staff bulk draft refreshes AUTO hours and does not leak canceled saved tim
     closesAt: '01:00',
     endsNextDay: true
   })
-  await form.getByRole('button', { name: 'Проверить смены' }).click()
+  await form.getByRole('button', { name: 'Проверить смену' }).click()
 
   const confirmation = schedule.locator('.venue-schedule-confirmation')
-  await expect(confirmation).toContainText('Будет создано: 1')
+  await expect(confirmation).toContainText('Проверьте назначение смены')
+  await expect(confirmation.locator('strong')).toContainText('Светлана')
   await expect(confirmation).toContainText(
-    'Светлана · создание · 17:00–01:00, следующий день'
+    'Время работы · 17:00–01:00, следующий день'
   )
   expect(api.getBatchRequests()).toHaveLength(0)
 })
@@ -16901,6 +16902,7 @@ test('venue owner assigns multiple staff with common and individual hours and ex
     assignments: [
       {
         staffProfileId: 102,
+        expectedProfileUpdatedAt: '2030-01-01T10:00:00Z',
         shiftDate: '2030-01-07',
         startsAt: '18:00',
         endsAt: '02:00',
@@ -16908,6 +16910,7 @@ test('venue owner assigns multiple staff with common and individual hours and ex
       },
       {
         staffProfileId: 103,
+        expectedProfileUpdatedAt: '2030-01-01T10:00:00Z',
         shiftDate: '2030-01-07',
         startsAt: '20:00',
         endsAt: '00:00',
@@ -16915,6 +16918,7 @@ test('venue owner assigns multiple staff with common and individual hours and ex
       },
       {
         staffProfileId: 104,
+        expectedProfileUpdatedAt: '2030-01-01T10:00:00Z',
         shiftDate: '2030-01-07',
         startsAt: '18:00',
         endsAt: '02:00',
@@ -17062,15 +17066,15 @@ test('venue owner manages a weekly staff schedule with local overnight copy', as
   await form.getByLabel('Окончание').fill('04:00')
   await form.getByLabel('Выбрать Светлана').check()
   await expect(form).toContainText('20:00–04:00, следующий день')
-  await form.getByRole('button', { name: 'Проверить смены' }).click()
+  await form.getByRole('button', { name: 'Проверить смену' }).click()
 
   const confirmation = schedule.locator('.venue-schedule-confirmation')
-  await expect(confirmation).toContainText('Будет создано: 1')
-  await expect(confirmation).toContainText('Будет восстановлено: 0')
-  await expect(confirmation).toContainText('Светлана · создание')
+  await expect(confirmation).toContainText('Проверьте назначение смены')
+  await expect(confirmation).toContainText('Изменения ещё не сохранены')
+  await expect(confirmation).toContainText('Светлана')
   await expect(confirmation).toContainText('20:00–04:00, следующий день')
   await expect(confirmation).toContainText('Часовой пояс: Europe/Moscow')
-  await confirmation.getByRole('button', { name: 'Создать смены' }).click()
+  await confirmation.getByRole('button', { name: 'Сохранить смену' }).click()
   await expect.poll(() => api.getMutations()).toHaveLength(1)
   expect(api.getMutations()[0]).toMatchObject({
     venueId: 1,
@@ -18059,13 +18063,13 @@ test('venue owner disables and re-enables staff module without resetting nested 
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
+  await page.getByRole('link', { name: 'Сотрудники и график', exact: true }).click()
 
   const card = page.getByTestId('staff-module-settings')
   const master = card.getByTestId('staff-module-master')
   const guestVisible = card.getByTestId('staff-module-guest-visible')
   const scheduleSource = card.getByTestId('staff-module-source-schedule')
-  await expect(card.getByRole('heading', { name: 'Команда и график смен' })).toBeVisible()
+  await expect(card.getByRole('heading', { name: 'Карточки и график' })).toBeVisible()
   await expect(master).toBeChecked()
   await expect(guestVisible).not.toBeChecked()
   await expect(scheduleSource).toBeChecked()
@@ -18111,9 +18115,9 @@ test('venue manager sees staff module settings through the narrow permission', a
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
+  await page.getByRole('link', { name: 'Сотрудники и график', exact: true }).click()
   await expect(page.getByTestId('staff-module-settings')).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Команда и график смен' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Карточки и график' })).toBeVisible()
 })
 
 test('staff module settings venue switch ignores a late response from the previous venue', async ({ page }) => {
@@ -18177,7 +18181,7 @@ test('staff module settings venue switch ignores a late response from the previo
 
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
   await openVenueSection(page, 'Настройки')
-  await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
+  await page.getByRole('link', { name: 'Сотрудники и график', exact: true }).click()
   await expect.poll(() => venueOneRequestStarted).toBe(true)
 
   const venueSelect = page.locator('.venue-controls select.venue-select')
@@ -18334,7 +18338,7 @@ test('venue staff does not see public card or staff module settings', async ({ p
   })
   await expect(page.getByRole('heading', { name: 'Недостаточно прав' })).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Публичная карточка' })).toHaveCount(0)
-  await expect(page.getByRole('heading', { name: 'Команда и график смен' })).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Карточки и график' })).toHaveCount(0)
 })
 
 test('venue public card failed save preserves manual location draft', async ({ page }) => {
@@ -26127,7 +26131,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     })))
     await page.goto('?mode=venue#/settings')
     const catalog = page.locator('.venue-settings-catalog')
-    await expect(catalog.getByRole('link')).toHaveText(['Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки', 'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Лояльность', 'Команда и доступы', 'Уведомления'])
+    await expect(catalog.locator('h3')).toHaveText(['Команда и доступ', 'Заведение', 'Зал и бронирования', 'Меню и предложения', 'Уведомления'])
+    await expect(catalog.locator('a')).toHaveCount(12)
+    await expect(catalog.locator('a > span')).toHaveText(['Сотрудники и график', 'Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки', 'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Лояльность', 'Настроить доставку'])
     await expect(page.locator('.venue-settings')).toHaveCount(0)
     await expectNoHorizontalOverflow(page)
     await page.screenshot({ path: testInfo.outputPath(`owner-catalog-${viewport.width}.png`), fullPage: true, animations: 'disabled' })
@@ -26136,8 +26142,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       ['Часы работы', 'settings/hours', 'Часы работы'],
       ['Меню', 'menu', 'Меню'],
       ['Столы и QR', 'tables', 'Столы'],
-      ['Команда и доступы', 'settings/team', 'Команда и доступ'],
-      ['Уведомления', 'settings/notifications', 'Уведомления'],
+      ['Сотрудники и график', 'settings/team', 'Команда и доступ'],
+      ['Настроить доставку', 'settings/notifications', 'Уведомления'],
       ['Настройки бронирования', 'settings/booking', 'Бронирование'],
       ['Продление времени', 'settings/extension', 'Продление времени'],
       ['Акции', 'promotions', 'Акции'],
@@ -28029,7 +28035,7 @@ for (const origin of ['more', 'team'] as const) {
     if (origin === 'more') await openVenueSection(page, 'Чат персонала')
     else {
       await openVenueSection(page, 'Настройки')
-      await page.getByRole('link', { name: 'Команда и доступы', exact: true }).click()
+      await page.getByRole('link', { name: 'Сотрудники и график', exact: true }).click()
       await page.getByRole('link', { name: 'Чат персонала', exact: true }).click()
     }
     await page.getByRole('button', { name: 'Сгенерировать код привязки' }).click()
@@ -28521,7 +28527,7 @@ for (const mutation of ['publish', 'hide'] as const) {
     await page.getByRole('button', { name: 'Обновить доступы и карточки', exact: true }).click()
     await expect.poll(() => oldPreviewStarted).toBe(true)
     const target = page.locator('[data-staff-profile-id="501"]')
-    await target.getByRole('button', { name: mutation === 'publish' ? 'Опубликовать' : 'Скрыть карточку', exact: true }).click()
+    await target.getByRole('button', { name: mutation === 'publish' ? 'Опубликовать для гостей' : 'Скрыть карточку', exact: true }).click()
     await expect.poll(() => profileReadStarted && settingsReadStarted).toBe(true)
     releaseOldPreview()
     await expect.poll(() => oldPreviewSettled).toBe(true)
@@ -28923,9 +28929,10 @@ test('UX07 schedule common individual drafts and two to one retain the intended 
   await expect(form.locator('input[type=time]:visible')).toHaveCount(2)
   await expect(form.getByLabel('Начало', { exact: true })).toHaveValue('16:00')
   await expect(form.getByLabel('Окончание', { exact: true })).toHaveValue('22:00')
-  await form.getByRole('button', { name: 'Проверить смены' }).click()
-  await expect(schedule.locator('.venue-schedule-confirmation')).toContainText('Светлана · создание · 16:00–22:00')
-  await schedule.getByRole('button', { name: 'Создать смены', exact: true }).click()
+  await form.getByRole('button', { name: 'Проверить смену' }).click()
+  await expect(schedule.locator('.venue-schedule-confirmation strong')).toContainText('Светлана')
+  await expect(schedule.locator('.venue-schedule-confirmation')).toContainText('Время работы · 16:00–22:00')
+  await schedule.getByRole('button', { name: 'Сохранить смену', exact: true }).click()
   await expect.poll(() => api.getBatchRequests()).toHaveLength(1)
   expect(api.getBatchRequests()[0].body.assignments[0]).toMatchObject({ startsAt: '16:00', endsAt: '22:00', operation: 'CREATE' })
 })
@@ -28940,15 +28947,15 @@ test('UX07 stale schedule preview cannot reopen after date roundtrip or editor c
   const form = schedule.locator('.venue-schedule-form')
   await form.getByLabel('Выбрать Светлана').check()
   const release = api.deferNextList(1)
-  await form.getByRole('button', { name: 'Проверить смены' }).click()
-  await expect(form.getByRole('button', { name: 'Проверить смены' })).toBeDisabled()
+  await form.getByRole('button', { name: 'Проверить смену' }).click()
+  await expect(form.getByRole('button', { name: 'Проверить смену' })).toBeDisabled()
   await form.getByLabel('Дата начала').fill('2030-01-08')
   await form.getByLabel('Дата начала').fill('2030-01-07')
   release()
-  await expect(form.getByRole('button', { name: 'Проверить смены' })).toBeEnabled()
+  await expect(form.getByRole('button', { name: 'Проверить смену' })).toBeEnabled()
   await expect(schedule.locator('.venue-schedule-confirmation')).toBeHidden()
   const releaseClosed = api.deferNextList(1)
-  await form.getByRole('button', { name: 'Проверить смены' }).click()
+  await form.getByRole('button', { name: 'Проверить смену' }).click()
   page.once('dialog', (dialog) => dialog.accept())
   await form.getByRole('button', { name: 'Закрыть', exact: true }).click()
   releaseClosed()
@@ -28975,7 +28982,7 @@ test('UX07 mobile short and desktop schedule compact layout and explicit cancele
   await form.getByLabel('Выбрать Анна').check()
   await expect(form).toContainText('Ранее отменена. Прежнее время: 19:00–01:00')
   await expect(form.locator('input[type=time]:visible')).toHaveCount(2)
-  await form.getByRole('button', { name: 'Проверить смены' }).click()
+  await form.getByRole('button', { name: 'Проверить смену' }).click()
   await expect(schedule.locator('.venue-schedule-confirmation')).toBeHidden()
   await form.getByLabel('Восстановить Анна').click()
   await form.getByRole('button', { name: 'Использовать общее время' }).click()
@@ -28990,9 +28997,10 @@ test('UX07 mobile short and desktop schedule compact layout and explicit cancele
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   await page.setViewportSize({ width: 1280, height: 900 })
   await page.screenshot({ path: '../.tmp-checks/ht-ux07/screenshots/form-desktop.png' })
-  await form.getByRole('button', { name: 'Проверить смены' }).click()
-  await expect(schedule.locator('.venue-schedule-confirmation')).toContainText('Анна · восстановление · 14:00–00:00, следующий день')
-  await expect(schedule.locator('.venue-schedule-confirmation')).toContainText('Будет восстановлено: 1')
+  await form.getByRole('button', { name: 'Проверить смену' }).click()
+  await expect(schedule.locator('.venue-schedule-confirmation strong')).toContainText('Анна')
+  await expect(schedule.locator('.venue-schedule-confirmation')).toContainText('Время работы · 14:00–00:00, следующий день')
+  await expect(schedule.locator('.venue-schedule-confirmation')).toContainText('Проверьте восстановление смены')
 })
 
 
@@ -29058,8 +29066,8 @@ test('UX07 same common hours commit as one batch and a lost response recovers by
   await expect(schedule.locator('.venue-schedule-error')).not.toContainText('Смены не созданы')
   expect(api.getBatchRequests()).toHaveLength(1)
   expect(api.getBatchRequests()[0].body.assignments).toEqual([
-    { staffProfileId: 102, shiftDate: '2030-01-07', startsAt: '14:00', endsAt: '00:00', operation: 'CREATE' },
-    { staffProfileId: 103, shiftDate: '2030-01-07', startsAt: '14:00', endsAt: '00:00', operation: 'CREATE' }
+    { staffProfileId: 102, expectedProfileUpdatedAt: '2030-01-01T10:00:00Z', shiftDate: '2030-01-07', startsAt: '14:00', endsAt: '00:00', operation: 'CREATE' },
+    { staffProfileId: 103, expectedProfileUpdatedAt: '2030-01-01T10:00:00Z', shiftDate: '2030-01-07', startsAt: '14:00', endsAt: '00:00', operation: 'CREATE' }
   ])
   await schedule.getByRole('button', { name: 'Обновить график' }).click()
   await expect(schedule.locator('.venue-schedule-shift').filter({ hasText: 'Светлана' })).toContainText('14:00–00:00, следующий день')
@@ -29104,7 +29112,11 @@ test('UX08 compact dates show 0 1 2 6 10 shifts with distinct computed status an
   await expect(schedule.locator('.venue-schedule-status')).toHaveText('График обновлён.')
   await expect(schedule.locator('.venue-schedule-shift:visible')).toHaveCount(0)
   await expect(schedule.locator('.venue-schedule-day[data-date="2030-01-07"]')).toContainText('Смен нет.')
-  for (const [date, count] of [['08', 1], ['09', 2], ['10', 6], ['11', 10]] as const) {
+  const singleShift = schedule.locator('[data-date="2030-01-08"] .venue-schedule-day-summary')
+  await expect(singleShift.locator('strong')).not.toHaveText('')
+  await expect(singleShift.locator('.venue-schedule-interval')).toBeVisible()
+  await expect(singleShift.locator('.venue-schedule-lifecycle')).toContainText('Запланирована')
+  for (const [date, count] of [['09', 2], ['10', 6], ['11', 10]] as const) {
     await expect(schedule.locator(`[data-date="2030-01-${date}"] .venue-schedule-day-summary`)).toHaveText(`Смены — Запланировано: ${count}`)
   }
   const mixed = schedule.locator('[data-date="2030-01-12"]')
@@ -29279,12 +29291,12 @@ test('UX08 cancel confirmation Back leaves no bogus draft and rejection keeps na
   await schedule.getByRole('button', { name: 'Добавить смену', exact: true }).click()
   const form = schedule.locator('.venue-schedule-form')
   await form.getByLabel('Выбрать Светлана').check()
-  await form.getByRole('button', { name: 'Проверить смены' }).click()
+  await form.getByRole('button', { name: 'Проверить смену' }).click()
   api.queueMutationError({ status: 409, code: 'STAFF_SHIFT_DATE_CONFLICT', message: 'График изменился.' })
-  await schedule.getByRole('button', { name: 'Создать смены', exact: true }).click()
+  await schedule.getByRole('button', { name: 'Сохранить смену', exact: true }).click()
   await expect(schedule.locator('.venue-schedule-error')).toContainText('График изменился.')
   await expect(schedule.locator('.venue-schedule-confirmation')).toBeVisible()
-  await expect(schedule.getByRole('button', { name: 'Создать смены', exact: true })).toBeDisabled()
+  await expect(schedule.getByRole('button', { name: 'Сохранить смену', exact: true })).toBeDisabled()
   await clickTelegramBackButton(page)
   await expect(form).toBeVisible()
   await expect(form.getByLabel('Выбрать Светлана')).toBeChecked()
@@ -29313,9 +29325,9 @@ test('UX08 unavoidable browser exit retains raw schedule draft and completed off
   let release = () => {}
   const pending = new Promise<void>((resolve) => { release = resolve })
   await page.route('**/api/venue/1/staff/shifts/batch', async (route) => { await pending; await route.fallback() })
-  await form.getByRole('button', { name: 'Проверить смены' }).click()
-  await schedule.getByRole('button', { name: 'Создать смены', exact: true }).click()
-  await expect(schedule.getByRole('button', { name: 'Создать смены', exact: true })).toBeDisabled()
+  await form.getByRole('button', { name: 'Проверить смену' }).click()
+  await schedule.getByRole('button', { name: 'Сохранить смену', exact: true }).click()
+  await expect(schedule.getByRole('button', { name: 'Сохранить смену', exact: true })).toBeDisabled()
   await page.evaluate(() => { window.location.hash = '#/more' })
   await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
   release()
@@ -29346,8 +29358,8 @@ for (const action of ['close', 'save'] as const) {
       await form.getByRole('button', { name: 'Указать время вручную' }).click()
       await form.getByLabel('Начало', { exact: true }).fill('18:00')
       await form.getByLabel('Окончание', { exact: true }).fill('02:00')
-      await form.getByRole('button', { name: 'Проверить смены' }).click()
-      await schedule.getByRole('button', { name: 'Создать смены', exact: true }).click()
+      await form.getByRole('button', { name: 'Проверить смену' }).click()
+      await schedule.getByRole('button', { name: 'Сохранить смену', exact: true }).click()
       await expect.poll(() => api.getMutations()).toHaveLength(1)
     } else {
       await form.getByRole('button', { name: 'Закрыть', exact: true }).click()
@@ -29655,15 +29667,15 @@ test('R2 photos noncancelable Back retains file and releases completed offscreen
   await expect(panel.getByAltText('Предпросмотр выбранного фото')).toBeVisible()
   await page.goBack()
   await expect(page).toHaveURL(/venueId=1#\/more$/)
-  await expect(page.getByRole('link', { name: 'Вернуться к фотографии сотрудника' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Вернуться к карточке сотрудника' })).toBeVisible()
   await page.goForward()
   await expect(panel.getByAltText('Предпросмотр выбранного фото')).toBeVisible()
   await page.goBack()
   await expect(page).toHaveURL(/venueId=1#\/more$/)
-  await expect(page.getByRole('link', { name: 'Вернуться к фотографии сотрудника' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Вернуться к карточке сотрудника' })).toBeVisible()
   release()
   await expect.poll(() => api.completed.size).toBe(1)
-  await expect(page.getByRole('link', { name: 'Вернуться к фотографии сотрудника' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Вернуться к карточке сотрудника' })).toHaveCount(0)
   await page.goForward()
   await openStaffCards(page, [503])
   await expect(panel.getByAltText('Фото сотрудника')).toBeVisible()
@@ -29814,7 +29826,7 @@ test('R2 photos retained selection is scoped to venue and rechecked when returni
   })
   await expect(page.locator('.venue-select').first()).toHaveValue('2')
   await expect(page.getByAltText('Предпросмотр выбранного фото')).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Вернуться к фотографии сотрудника' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Вернуться к карточке сотрудника' })).toHaveCount(0)
   api.state(503).revision++
   await page.goBack()
   await expect(page.locator('.venue-select').first()).toHaveValue('1')
@@ -38981,7 +38993,7 @@ test('venue notification settings save one flag and reload the selected venue', 
   })
 
   await page.goto('?mode=venue&venueId=1#/settings')
-  await page.getByRole('link', { name: 'Уведомления', exact: true }).click()
+  await page.getByRole('link', { name: 'Настроить доставку', exact: true }).click()
   const orders = page.getByRole('checkbox', { name: 'Заказы и дозаказы' })
   const calls = page.getByRole('checkbox', { name: 'Вызовы персонала и запросы счёта' })
   const cancellations = page.getByRole('checkbox', { name: 'Отмены бронирований' })
@@ -39030,7 +39042,7 @@ test('venue notification settings are hidden for a manager and direct navigation
   })
   await page.goto('?mode=venue#/settings')
   await expect(page.getByRole('heading', { name: 'Настройки заведения', exact: true })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Уведомления', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Настроить доставку', exact: true })).toHaveCount(0)
   await page.evaluate(() => { location.hash = '#/settings/notifications' })
   await expect(page.getByText('Уведомления заведения может менять только владелец.')).toBeVisible()
   expect(requests).toBe(0)

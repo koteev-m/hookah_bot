@@ -2,7 +2,7 @@ import { el, append } from '../shared/ui/dom'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { isVenueAccessForUser, venueGetMe, venueGetStats } from '../shared/api/venueApi'
 import { onDutyRequired } from '../shared/venueRecovery'
-import { dutyPlan, dutyStatus } from '../shared/api/venueDuty'
+import { dutyPlan, dutyStatus, dutyWindow } from '../shared/api/venueDuty'
 import type { VenueAccessDto, VenueStatsPeriod } from '../shared/api/venueDtos'
 import { WebFailure, type Personal } from '../shared/api/webDevice'
 import { exactMoney } from '../shared/ui/venueStatsFormat'
@@ -68,6 +68,11 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
     rail.append(el('strong', { text: dutyStatus(duty) }))
     const plan = dutyPlan(duty)
     if (plan) rail.append(el('p', { className: 'access-note', text: 'По графику · ' + plan + ' · Время заведения' }))
+    const window = dutyWindow(duty)
+    if (window) rail.append(el('p', { className: 'access-note', text: 'Доступ · ' + window }))
+    if (!plan && !duty.canWork) rail.append(el('p', { className: 'access-note', text: access.teamScheduleModuleEnabled === false
+      ? 'График отключён. Обратитесь к владельцу заведения.'
+      : 'Нет ближайшей смены. Попросите руководителя проверить назначение.' }))
   }
   rail.append(action('Открыть рабочий кабинет', () => actions.start(access.venueId), 'button-primary'),
     el('p', { className: 'access-note', text: 'Для работы может понадобиться подтверждение. Работа в браузере завершится через 24 часа или после 4 часов без связи. Кассовая смена не откроется.' }))
@@ -94,7 +99,7 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
   if (access.role === 'MANAGER') rail.append(el('p', { className: 'access-note', text: 'Статистика доступна на смене.' }))
   if (access.permissions.includes('STAFF_SCHEDULE_VIEW_OWN') && access.teamScheduleModuleEnabled !== false) {
     return renderVenueStaffScheduleScreen({
-      root: details, venueId: access.venueId, backendUrl: location.origin, isDebug: false,
+      viewerUserId: account.userId, root: details, venueId: access.venueId, backendUrl: location.origin, isDebug: false,
       access: { ...access, permissions: ['STAFF_SCHEDULE_VIEW_OWN'] }
     })
   }

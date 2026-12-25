@@ -77,6 +77,7 @@ class DutyAccess private constructor(
     private val slots: List<DutySlot>,
     now: Instant,
 ) {
+    internal val nextPlan get() = slots.firstOrNull()?.plan
     internal val activeSlots = slots.filter { it.plan.startsAt.minusSeconds(before * 60L) <= now }
     internal val active = activeSlots.isNotEmpty()
     val since = activeSlots.minOfOrNull { it.plan.startsAt }?.minusSeconds(before * 60L)
@@ -105,7 +106,7 @@ class DutyAccess private constructor(
         c: Connection,
         now: Instant,
     ): DutySummary {
-        val plan = slots.firstOrNull()?.plan
+        val plan = nextPlan
         val last =
             c.rows(
                 "SELECT id,kind,occurred_at FROM staff_time_events WHERE venue_id=? AND subject_id=? " +

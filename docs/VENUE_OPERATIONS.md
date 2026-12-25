@@ -44,10 +44,29 @@
 Чтобы ограничить доступ, владелец включает режим **По графику** и проверяет привязки
 сотрудников. В Mini App и на сайте действует один график.
 
+Владелец открывает «Доступ к работе» с главной или из «Настройки → Команда и доступ →
+Сотрудники и график». В обеих точках указан сохранённый режим. Выбор показывает последствия.
+Закрытие без применения ничего не меняет. Отключённый график и отсутствие назначений
+показываются отдельно по данным сервера. Проверьте график до включения ограничений.
+При смене режима прежнее подтверждение отключения графика теряет силу. Личный вход,
+касса и гостевая публикация при выборе режима не меняются.
+
+Остальные группы настроек — «Заведение», «Зал и бронирования», «Меню и предложения»,
+«Уведомления». Ссылки открывают существующие редакторы в пределах прав. Способы
+входа и устройства остаются в личных настройках.
+
+### Как проверить назначение
+
 1. В графике руководитель выбирает день и сотрудника, указывает начало и конец.
    Выход в выходной оформляется обычным назначением. Для задержки измените конец.
    Управляющему его время назначает другой руководитель. Новому сотруднику заведите
    отдельную карточку, если в прежней уже есть назначения.
+   Из карточки человека «Назначить смену» открывает тот же график с выбранным сотрудником.
+   «Карточка для гостей» управляет показом отдельно. Скрытие сохраняет назначение и привязку.
+   В режиме по графику можно назначить уже идущую смену до её окончания. В свободном
+   режиме и при восстановлении отменённой смены начало должно быть в будущем.
+   «Проверить смену» открывает сводку. Только «Сохранить смену» отправляет назначение.
+   При потере ответа сверьте нужный день в графике, прежде чем назначать повторно.
 2. При плане 18:00–04:00 работа доступна с 17:30 до 05:00 по часам заведения.
    Владелец может отдельно изменить запас в начале и конце. Сотруднику достаточно открыть
    кабинет с действующим входом. До начала видны ближайшая смена и личные разделы.
@@ -1403,8 +1422,8 @@ Staff Profiles + Today Shift Phase 1 implementation
 Staff Schedule Phase 1 completed runtime
 (`STAFF SCHEDULE PHASE 1 / DONE / MVP / STAGING-SMOKE-PASSED`; `CANCELED SHIFT RESTORE + BULK
 ASSIGNMENT / DONE / MVP / STAGING-SMOKE-PASSED`):
-- `График смен` is an optional section under `Работа смены`; an empty graph blocks no existing flow;
-- Owner/Manager manage one future interval per staff profile and venue-local start date in a bounded
+- `График смен` is an optional section under `Работа смены`; an empty schedule preserves operations in FREE and grants no shift-based access in SHIFT;
+- Owner/Manager manage one interval per staff profile and venue-local start date in a bounded
   week list; Staff sees `Мои смены` and safe colleagues only where intervals overlap;
 - local date/time, overnight, DST, 90-day horizon, computed lifecycle, optimistic concurrency,
   atomic audit and privacy follow `docs/STAFF_PROFILES_SHIFTS_TIPS.md`;
@@ -1532,7 +1551,7 @@ It does not bypass lifecycle/subscription and does not authorize a guest who kno
 
 Target settings groups:
 - Venue profile: name, description, address, city, contacts, hours.
-- Modules: locally implemented `Команда и график смен`, plus orders, staff calls, bookings,
+- Modules: locally implemented `Карточки и график`, plus orders, staff calls, bookings,
   promotions/future and menu visibility policy.
 - Operations: timezone, order numbering, notification toggles, staff-chat settings.
 - Owner-only: billing/subscription, dangerous lifecycle request, owner access.

@@ -1130,7 +1130,15 @@ class VenueStaffProfileRepository(
                     connection.prepareStatement(
                         """
                         SELECT
-                            $scheduleShiftSelectColumns
+                            $scheduleShiftSelectColumns,
+                            CASE WHEN ss.duty_subject_id = sp.linked_user_id
+                                AND ss.status IN ('scheduled', 'active')
+                                AND ss.duty_stopped_at IS NULL AND NOT ss.manually_marked_active
+                                AND EXISTS (
+                                    SELECT 1 FROM venue_members m
+                                    WHERE m.venue_id = ss.venue_id AND m.user_id = ss.duty_subject_id
+                                    AND (m.role = 'STAFF' OR (m.role IN ('MANAGER', 'ADMIN') AND m.duty_policy <> 'ALWAYS'))
+                                ) THEN TRUE ELSE FALSE END AS opens_window
                         FROM staff_shifts ss
                         JOIN staff_profiles sp
                           ON sp.id = ss.staff_profile_id
@@ -1146,7 +1154,7 @@ class VenueStaffProfileRepository(
                         statement.executeQuery().use { rs ->
                             buildList {
                                 while (rs.next()) {
-                                    add(rs.toScheduledShift())
+                                    add(rs.toScheduledShift().copy(opensWindow = rs.getBoolean("opens_window")))
                                 }
                             }
                         }
@@ -1168,6 +1176,7 @@ class VenueStaffProfileRepository(
         now: Instant,
         zoneId: ZoneId,
         auditLogRepository: AuditLogRepository,
+        expectedProfileUpdatedAt: Instant? = null,
     ): VenueStaffScheduledShift? =
         inTransaction { connection ->
             lockVenueForStaffModuleGuard(connection, venueId)
@@ -1177,6 +1186,9 @@ class VenueStaffProfileRepository(
                 findProfileInConnection(connection, venueId, staffProfileId, forUpdate = true)
                     ?: return@inTransaction null
             access.requireScheduleTarget(profile)
+            if (expectedProfileUpdatedAt != null && profile.updatedAt != expectedProfileUpdatedAt) {
+                throw StaffShiftStaleException()
+            }
             findShiftForUpdateInConnection(connection, venueId, staffProfileId, shiftDate)?.let { existing ->
                 throwScheduleCreateConflict(
                     current = VenueStaffScheduledShift(profile, existing),
@@ -1185,6 +1197,16 @@ class VenueStaffProfileRepository(
                     zoneId = zoneId,
                 )
             }
+            val interval =
+                validateNewScheduleInterval(
+                    shiftDate,
+                    startsAt,
+                    endsAt,
+                    now,
+                    LocalDate.ofInstant(now, zoneId),
+                    zoneId,
+                    allowOngoing = access.shifted,
+                )
             val created =
                 insertScheduledShiftInConnection(
                     connection = connection,
@@ -1196,9 +1218,6 @@ class VenueStaffProfileRepository(
                     actorUserId = actorUserId,
                     updatedAt = now,
                 )
-            val interval =
-                resolveStaffScheduleInterval(shiftDate, startsAt, endsAt, zoneId).interval
-                    ?: throw StaffShiftInvalidIntervalException()
             val lifecycle = computeStaffScheduleLifecycle(created.shift.status, interval, now)
             appendStaffScheduleAudit(
                 connection = connection,
@@ -1246,7 +1265,7 @@ class VenueStaffProfileRepository(
             )
             val restoredStartsAt = startsAt ?: current.shift.startsAt ?: throw StaffShiftInvalidIntervalException()
             val restoredEndsAt = endsAt ?: current.shift.endsAt ?: throw StaffShiftInvalidIntervalException()
-            validateRestoredInterval(
+            validateNewScheduleInterval(
                 shiftDate = current.shift.shiftDate,
                 startsAt = restoredStartsAt,
                 endsAt = restoredEndsAt,
@@ -1306,6 +1325,12 @@ class VenueStaffProfileRepository(
                     }
 
             profilesById.values.forEach { access.requireScheduleTarget(it) }
+            for (assignment in orderedAssignments) {
+                val expected = assignment.expectedProfileUpdatedAt ?: continue
+                if (profilesById.getValue(assignment.staffProfileId).updatedAt != expected) {
+                    throw StaffShiftStaleException()
+                }
+            }
             val currentBySlot =
                 orderedAssignments.associate { assignment ->
                     assignment.slot to
@@ -1336,12 +1361,13 @@ class VenueStaffProfileRepository(
                         )
                     }
                 }
-                validateRestoredInterval(
+                validateNewScheduleInterval(
                     shiftDate = assignment.shiftDate,
                     startsAt = assignment.startsAt,
                     endsAt = assignment.endsAt,
                     now = now,
                     venueToday = venueToday,
+                    allowOngoing = access.shifted && assignment.operation == StaffScheduleBatchOperation.CREATE,
                     zoneId = zoneId,
                 )
             }
@@ -2023,25 +2049,6 @@ class VenueStaffProfileRepository(
         }
         if (!current.shift.isRestorableCanceledShift(now, venueToday, zoneId)) {
             throw StaffShiftImmutableException(details)
-        }
-    }
-
-    private fun validateRestoredInterval(
-        shiftDate: LocalDate,
-        startsAt: LocalTime,
-        endsAt: LocalTime,
-        now: Instant,
-        venueToday: LocalDate,
-        zoneId: ZoneId,
-    ) {
-        if (shiftDate.isAfter(venueToday.plusDays(STAFF_SCHEDULE_FUTURE_DAYS))) {
-            throw InvalidInputException("Смену можно запланировать не более чем на 90 дней вперёд.")
-        }
-        val interval =
-            resolveStaffScheduleInterval(shiftDate, startsAt, endsAt, zoneId).interval
-                ?: throw StaffShiftInvalidIntervalException()
-        if (!interval.startsAt.isAfter(now)) {
-            throw InvalidInputException("Начало смены должно быть в будущем.")
         }
     }
 

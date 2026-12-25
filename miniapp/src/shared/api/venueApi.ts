@@ -1575,7 +1575,7 @@ export async function venueGetStaffProfiles(
   return requestApi<VenueStaffProfilesResponse>(
     backendUrl,
     `/api/venue/${venueId}/staff/profiles`,
-    { signal },
+    { signal, cache: 'no-store' },
     deps
   )
 }
@@ -1694,7 +1694,7 @@ export async function venueGetStaffSchedule(
   return requestApi<VenueStaffScheduleListResponse>(
     backendUrl,
     `/api/venue/${params.venueId}/staff/shifts?${search.toString()}`,
-    { signal },
+    { signal, cache: 'no-store' },
     deps
   )
 }
@@ -1709,7 +1709,7 @@ export async function venueGetMyStaffSchedule(
   return requestApi<VenueStaffScheduleOwnListResponse>(
     backendUrl,
     `/api/venue/${params.venueId}/staff/shifts/me?${search.toString()}`,
-    { signal },
+    { signal, cache: 'no-store' },
     deps
   )
 }

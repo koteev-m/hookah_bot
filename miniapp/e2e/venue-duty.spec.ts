@@ -46,7 +46,7 @@ function scenario(role: Member['role'] = 'STAFF', state: Duty['start'] = 'OFF') 
   return {
     person, manager, mode: (state === 'FREE' ? 'FREE' : 'SHIFT') as Duty['mode'],
     live: state === 'ACTIVE', version: 1, plan: state !== 'FREE', before: 30, after: 60, unattended: false,
-    revoked: false, unavailable: false, extraVenue: false, loseResponse: false, rejectOnce: false, extended: false,
+    stopped: false, revoked: false, unavailable: false, extraVenue: false, loseResponse: false, rejectOnce: false, extended: false,
     clock: now, telegramAvailable: undefined as boolean | undefined, telegramEnabled: false, telegramVersion: 'opt-1' as string | undefined,
     denyNotify: false, ignoreNotify: false, disableDelivery: false,
     records: [record(true)], notices: [] as DutyDetails['notices'],
@@ -210,20 +210,22 @@ async function fixture(page: Page, data: ReturnType<typeof scenario>, channel: '
       ] })
     }
     if (path.startsWith('/api/venue/1/staff/shifts')) {
+      const params = new URL(request.url()).searchParams
+      const range = { venueId: 1, from: params.get('from'), to: params.get('to') }
       const colleague = { staffProfileId: 8, displayName: 'Олег', roleLabel: 'Бармен', shiftDate: '2030-03-17',
         startsAt: '22:30', endsAt: '03:30', endsNextDay: true, computedStatus: 'active' }
       if (path.endsWith('/me')) {
         const shiftDate = data.live ? '2030-03-17' : '2030-03-16'
         const computedStatus = data.live ? 'active' : 'completed'
-        return json({ venueName: 'Север', venueToday: '2030-03-17', timezone: zone,
-          shifts: [{ shiftDate, startsAt: '18:00', endsAt: data.live ? data.extended ? '06:00' : '04:00' : '04:30',
+        return json({ ...range, viewerUserId: actor, venueName: 'Север', venueToday: '2030-03-17', timezone: zone,
+          shifts: [{ id: 7, staffProfileId: 7, displayName: 'Алина', shiftDate, startsAt: '18:00', endsAt: data.live ? data.extended ? '06:00' : '04:00' : '04:30',
             endsNextDay: true, computedStatus, colleagues: [{ ...colleague, shiftDate, computedStatus }] }] })
       }
       const self = { ...colleague, staffProfileId: 7, displayName: 'Алина', id: 2, computedStatus: 'scheduled',
         storedStatus: 'scheduled', startsAt: '23:45', roleLabel: 'Управляющий', cancelConfirmationState: 'SCHEDULED' }
       const own = data.person.role === 'MANAGER' && data.summary().canWork ? [self] : []
-      return json({ venueName: 'Север', venueToday: '2030-03-17', timezone: zone,
-        shifts: [{ ...colleague, storedStatus: 'scheduled', id: 1, canChangeEnd: data.live, cancelConfirmationState: 'ACTIVE', updatedAt: at(-3), colleagues: [colleague] }, ...own], effectiveHours: [] })
+      return json({ ...range, venueName: 'Север', venueToday: '2030-03-17', timezone: zone,
+        shifts: [{ ...colleague, opensWindow: !data.stopped, storedStatus: 'scheduled', id: 1, canChangeEnd: data.live, cancelConfirmationState: 'ACTIVE', updatedAt: at(-3), colleagues: [colleague] }, ...own], effectiveHours: [] })
     }
     return json({ items: [], unreadCount: 0 })
   })
@@ -271,7 +273,7 @@ test('Mini App and Web automatically pick up a scheduled night, a change and can
     data.plan = false
     await grant(web, data, false)
     await page.clock.fastForward(16000)
-    await expect(dutyPanel(page)).toContainText('Ближайшая смена не назначена')
+    await expect(dutyPanel(page)).toContainText('График отключён. Обратитесь к владельцу заведения.')
     for (const p of [page, web]) await expect(p.locator('.venue-home-overview,.venue-alerts')).toHaveCount(0)
     expect(data.commands).toHaveLength(0)
     expect(data.traffic.filter(p => p.endsWith('/duty'))).toHaveLength(0)
@@ -301,15 +303,27 @@ test('free venue without a schedule works and the owner can choose automatic acc
   await expect(page.locator('.venue-home-overview')).toContainText('Ожидают действия')
   await expect(page.locator('.venue-alert-launcher')).toBeVisible()
   await expect(btn(page, start)).toHaveCount(0)
-  await btn(page, 'Режим работы · Свободный').click()
+  await btn(page, 'Доступ к работе · Свободный').click()
   data.unattended = true
+  const choice = page.getByRole('radio', { name: 'По графику', exact: true })
+  const apply = btn(page, 'Применить режим «По графику»')
+  await expect(page.getByRole('radio', { name: 'Свободный' })).toBeChecked()
+  await expect(apply).toHaveCount(0)
+  await choice.check()
   await expect(page.getByRole('dialog')).toContainText('График отключён')
-  await btn(page, 'Включить доступ по графику').click()
+  await expect(apply).toBeVisible()
+  await page.getByRole('dialog').getByRole('button', { name: 'Закрыть' }).click()
+  expect(data.commands).toHaveLength(0)
+  await btn(page, 'Доступ к работе · Свободный').click()
+  await expect(choice).not.toBeChecked()
+  await choice.check()
+  await apply.click()
   await expect(dutyPanel(page)).toContainText('нет сотрудников')
   await expect(page.locator('.venue-alert-launcher')).toBeHidden()
   await expect(page.locator('.venue-home-overview')).toContainText('Ожидают действия')
   await shot(page, 'web-owner')
-  await btn(page, 'Режим работы').click()
+  await btn(page, 'Доступ к работе · По графику').click()
+  await page.getByText('Изменить запас доступа', { exact: true }).click()
   await expect(page.getByLabel('До начала, мин')).toHaveValue('30')
   await expect(page.getByLabel('После окончания, мин')).toHaveValue('60')
   await page.getByLabel('До начала, мин').fill('181')
@@ -318,7 +332,8 @@ test('free venue without a schedule works and the owner can choose automatic acc
   await page.getByLabel('До начала, мин').fill('15')
   await btn(page, 'Сохранить запас времени').click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await btn(page, 'Режим работы').click()
+  await btn(page, 'Доступ к работе · По графику').click()
+  await page.getByText('Доступ управляющих', { exact: true }).click()
   await page.getByLabel('Доступ · Артём').selectOption('VIEW')
   await shot(page, 'web-settings')
   await btn(page, 'Сохранить').click()
@@ -343,7 +358,7 @@ for (const policy of ['SHIFT', 'VIEW', 'ALWAYS'] as const) {
     await btn(page, 'Открыть рабочий кабинет').click()
     await expect(btn(page, start)).toHaveCount(0)
     await expect(page.locator('.venue-alert-launcher')).toBeHidden()
-    await expect(btn(page, 'Режим работы')).toHaveCount(0)
+    await expect(btn(page, 'Доступ к работе · По графику')).toHaveCount(0)
     if (policy === 'SHIFT') await expect(page.locator('.venue-home-overview')).toHaveCount(0)
     else await expect(page.locator('.venue-home-overview')).toBeVisible()
     await btn(page, 'Ещё').click()
@@ -488,6 +503,7 @@ test('a fresh browser account after reload never inherits the previous shift', a
   await page.reload()
   await expect(page.getByText('Ирина')).toBeVisible()
   await expect(page.getByText('Второй зал')).toBeVisible()
+  await expect(page.locator('.venue-schedule-error')).toContainText('Данные графика устарели')
   await expect(page.locator('body')).not.toContainText('Алина')
   await expect(btn(page, finish)).toHaveCount(0)
   await expect(page.getByText('Вне смены')).toBeVisible()
@@ -1235,4 +1251,79 @@ test('consent uses its own revision across devices and does not refresh work acc
   } finally {
     await web.close()
   }
+})
+
+test('retained disable confirmation becomes invalid when the owner switches to scheduled access', async ({ page }) => {
+  const data = scenario('OWNER', 'FREE')
+  data.plan = true
+  await fixture(page, data, 'mini')
+  await expect(dutyPanel(page)).toBeVisible()
+  await page.evaluate(() => { location.hash = '#/settings/team' })
+  const master = page.getByTestId('staff-module-master')
+  const confirmation = page.getByTestId('staff-module-disable-confirmation')
+  await master.uncheck()
+  await page.getByTestId('staff-module-save').click()
+  await expect(confirmation).toContainText('доступ сотрудников к рабочим разделам сохранятся')
+  await page.locator('[data-work-mode]').click()
+  await page.getByRole('radio', { name: 'По графику', exact: true }).check()
+  await btn(page, 'Применить режим «По графику»').click()
+  await expect(page.locator('[data-work-mode]')).toContainText('По графику')
+  await expect(confirmation).toBeHidden()
+  await expect(master).toBeEnabled()
+  await expect(master).not.toBeChecked()
+  await page.getByTestId('staff-module-save').click()
+  await expect(confirmation).toContainText('Доступ по назначениям сразу прекратится')
+  expect(data.traffic.filter(p => p.endsWith('staff-module-settings') && !p.startsWith('GET'))).toEqual([])
+})
+
+test('returning off-duty employee sees a newly scheduled day without a change of permissions', async ({ page }) => {
+  const data = scenario('STAFF', 'OFF')
+  let reads = 0
+  let assigned = false
+  let release!: () => void
+  const oldRead = new Promise<void>(resolve => { release = resolve })
+  await fixture(page, data, 'mini')
+  await page.route('**/api/venue/1/staff/shifts/me?*', async route => {
+    const params = new URL(route.request().url()).searchParams
+    const visible = assigned
+    reads++
+    if (!visible) await oldRead
+    return route.fulfill({ json: {
+      venueId: 1, from: params.get('from'), to: params.get('to'), viewerUserId: actor, venueName: 'Север',
+      venueToday: '2030-03-17', timezone: zone, shifts: visible ? [{
+        id: 8, staffProfileId: 7, displayName: 'Алина', shiftDate: '2030-03-17', startsAt: '18:00',
+        endsAt: '06:00', endsNextDay: true, computedStatus: 'scheduled', colleagues: []
+      }] : []
+    } })
+  })
+  await expect(dutyPanel(page)).toContainText('Вне смены')
+  await page.evaluate(() => { location.hash = '#/shifts' })
+  await expect.poll(() => reads).toBeGreaterThan(0)
+  const row = page.locator('[data-date="2030-03-17"] .venue-schedule-day-summary')
+  await expect(row).toHaveCount(0)
+  data.extended = true
+  assigned = true
+  await page.clock.fastForward(16000)
+  await expect(dutyPanel(page)).toContainText('06:00')
+  await expect.poll(() => reads).toBeGreaterThan(1)
+  await expect(row).toContainText('18:00–06:00')
+  release()
+  await page.clock.fastForward(16000)
+  await expect(row).toContainText('18:00–06:00')
+  await expect(btn(page, 'Добавить смену')).toHaveCount(0)
+  expect(data.commands).toHaveLength(0)
+})
+
+test('a changed end time cannot promise access after it was withdrawn', async ({ page }) => {
+  const data = scenario('MANAGER', 'ACTIVE')
+  data.stopped = true
+  await fixture(page, data, 'mini')
+  await page.getByRole('link', { name: 'График смен' }).click()
+  await btn(page, 'Развернуть').click()
+  await btn(page, 'Изменить окончание').click()
+  await page.getByLabel('Окончание', { exact: true }).fill('05:00')
+  await btn(page, 'Проверить изменения').click()
+  const confirm = page.locator('.venue-schedule-confirmation')
+  await expect(confirm).toContainText('Эта смена не даёт отдельного окна доступа')
+  await expect(confirm).not.toContainText('Доступ по плану')
 })

@@ -1,3 +1,5 @@
+import './venueStaffCard.css'
+import { dutyTime, venueDuty, type DutyDetails } from '../shared/api/venueDuty'
 import { browserInvitation } from './browserInvitation'
 import { createStaffPhotoPanel, type StaffPhotoPanel, type StaffPhotoNavigation } from './staffPhoto'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
@@ -12,6 +14,7 @@ import {
   venueGetStaff,
   venueGetStaffModuleSettings,
   venueGetStaffProfiles,
+  venueGetStaffSchedule,
   venueHideStaffProfile,
   venuePublishStaffProfile,
   venueRemoveStaff,
@@ -26,6 +29,7 @@ import type {
   VenueStaffMemberDto,
   VenueStaffInviteResponse,
   VenueStaffProfileDto,
+  VenueStaffScheduleListResponse,
   VenueStaffPendingInviteDto,
   VenueStaffProfileSubtype,
   VenueStaffProfileUpdateRequest,
@@ -47,6 +51,8 @@ export type VenueStaffOptions = {
   access: VenueAccessDto
   currentUserId: number
   onOpenStaffModuleSettings?: () => void
+  onAssignShift?: (profileId: number, updatedAt: string) => void
+  onOpenVenuePublication?: () => void
   onPhotoChange?: () => void
   setPhotoNavigation?: (navigation: StaffPhotoNavigation) => void
 }
@@ -238,7 +244,7 @@ function buildStaffDom(root: HTMLDivElement, access: VenueAccessDto): StaffRefs 
   const profileLinkedUserField = renderProfileField(
     'Привязать к сотруднику',
     profileLinkedUser,
-    'Привязка нужна, чтобы сотрудник мог позже редактировать своё описание. Гостям эта связь не показывается.'
+    'Для личного графика привяжите аккаунт до назначения смены. Гостям привязка не видна.'
   )
   const profileBio = document.createElement('textarea')
   profileBio.className = 'venue-textarea'
@@ -276,7 +282,7 @@ function buildStaffDom(root: HTMLDivElement, access: VenueAccessDto): StaffRefs 
     profileFormActions
   )
   const profileStatus = el('p', { className: 'status', text: '' })
-  const visibilityFreshness = el('p', { className: 'field-help', text: 'Видимость для гостей — на момент обновления.' })
+  const visibilityFreshness = el('p', { className: 'field-help', text: 'График, доступ и показ гостям — на момент обновления.' })
   const profileList = el('div', { className: 'venue-staff-list venue-profile-list' })
   append(
     profileEnabledContent,
@@ -492,21 +498,6 @@ function updateRoleLabelField(
   input.required = visible
 }
 
-function formatShiftStatus(status: VenueStaffShiftStatus | undefined | null): string {
-  switch (status) {
-    case 'scheduled':
-      return 'Запланирован на сегодня'
-    case 'active':
-      return 'Сегодня на смене'
-    case 'completed':
-      return 'Не на смене сегодня'
-    case 'canceled':
-      return 'Не на смене сегодня'
-    default:
-      return 'Не на смене сегодня'
-  }
-}
-
 function splitTags(value: string): string[] {
   return value
     .split(',')
@@ -632,10 +623,65 @@ function normalizeOptionalText(value: string): string | null {
   return trimmed ? trimmed : null
 }
 
-function formatScheduledShiftLine(profile: VenueStaffProfileDto): string {
-  const shift = profile.todayShift
-  if (!shift?.startsAt || !shift.endsAt) return 'не запланирован сегодня'
-  return `запланирован сегодня · ${shift.startsAt}-${shift.endsAt} · ${formatShiftStatus(shift.status)}`
+function linkedMember(profile: VenueStaffProfileDto, members: VenueStaffMemberDto[]) {
+  return members.find((candidate) => candidate.userId === profile.linkedUserId &&
+    candidate.active && (
+      (candidate.profileLinkState === 'LINKED' && candidate.linkedStaffProfileId === profile.id) ||
+      (profile.disabledAt && profile.linkageClass === 'STAFF_LINKED' && candidate.profileLinkState === 'NOT_LINKED')
+    ))
+}
+
+type WorkSnapshot = {
+  schedule: VenueStaffScheduleListResponse | null
+  duty: DutyDetails | null
+}
+
+function profileWorkLines(
+  profile: VenueStaffProfileDto, member: VenueStaffMemberDto | undefined, snapshot: WorkSnapshot
+): string[] {
+  const { schedule, duty } = snapshot
+  const person = member && duty?.canApprove ? duty.team.find((row) => row.userId === member.userId) : undefined
+  const shifts = schedule?.shifts.filter((row) => row.staffProfileId === profile.id && !row.manuallyMarkedActive &&
+    row.startsAt && row.endsAt).sort((a, b) => (a.shiftDate + a.startsAt).localeCompare(b.shiftDate + b.startsAt)) ?? []
+  const today = schedule?.venueToday
+  const current = shifts.find((row) => row.computedStatus === 'active')
+  const next = shifts.find((row) => row.computedStatus === 'scheduled')
+  const onDay = shifts.find((row) => row.shiftDate === today)
+  const shift = current ?? onDay ?? next
+  const lines: string[] = []
+  if (!schedule) {
+    lines.push('Не удалось проверить график. Обновите данные.')
+  } else if (shift) {
+    const state = shift.computedStatus === 'active' ? 'Идёт сейчас'
+      : shift.computedStatus === 'scheduled' ? 'Запланирована'
+      : shift.computedStatus === 'completed' ? 'Завершена'
+      : shift.computedStatus === 'canceled' ? 'Отменена' : 'Проверьте смену в графике'
+    lines.push(state + ' · ' + shift.shiftDate.split('-').reverse().join('.') + ' · ' +
+      shift.startsAt + '–' + shift.endsAt + (shift.endsNextDay ? ' (+1 день)' : '') + ' · ' + schedule.timezone)
+  } else {
+    lines.push('Сегодня смена не назначена · ' + schedule.timezone)
+  }
+  if (!member) return lines
+  if (!duty || !person) return [...lines, 'Доступ к работе не проверен. Обновите данные.']
+  if (duty.mode === 'FREE') return [...lines, 'Доступ к работе · Свободный']
+  if (person.role === 'OWNER' || (person.role === 'MANAGER' && person.policy === 'ALWAYS')) {
+    return [...lines, 'Доступ к работе · Постоянный по роли']
+  }
+  const stopped = shift && duty.records.some((row) => row.shiftId === shift.id && row.stopped)
+  if (stopped) lines.push('Доступ по этой смене прекращён досрочно.')
+  if (person.until) {
+    const from = person.since ? dutyTime(person.since, duty.zone) + ' — ' : 'до '
+    lines.push('Доступ открыт · ' + from + dutyTime(person.until, duty.zone))
+  } else {
+    const viewOnly = person.role === 'MANAGER' && person.policy === 'VIEW'
+    lines.push(viewOnly ? 'Вне смены · Только просмотр' : 'Доступ к работе закрыт · Сейчас вне смены')
+    if (person.nextStart && person.nextEnd) {
+      const from = new Date(Date.parse(person.nextStart) - duty.beforeMinutes * 60000)
+      const to = new Date(Date.parse(person.nextEnd) + duty.afterMinutes * 60000)
+      lines.push('Следующее окно · ' + dutyTime(from.toISOString(), duty.zone) + ' — ' + dutyTime(to.toISOString(), duty.zone))
+    }
+  }
+  return lines
 }
 
 type GuestVisibilitySnapshot = {
@@ -670,6 +716,8 @@ function formatProfileVisibility(
   return visibility
 }
 
+const savedCardHint = 'Для смены и публикации используются сохранённые данные карточки.'
+
 type ProfileEditorDraft = {
   name: string
   subtype: string
@@ -690,6 +738,7 @@ function renderProfileRow(
   todayMutationPending: boolean,
   draft: ProfileEditorDraft | undefined,
   handlers: {
+    onAssignShift?: (profileId: number, updatedAt: string) => void
     onDraftChange: (draft: ProfileEditorDraft) => void
     onCollapse: () => void
     onSave: (profile: VenueStaffProfileDto, draft: {
@@ -717,9 +766,7 @@ function renderProfileRow(
     profile.isSelf === true &&
     access.permissions.includes('STAFF_PROFILE_EDIT_OWN')
   const canEdit = canManageProfile || canEditOwn
-  const canManageShift =
-    canManageProfile &&
-    access.permissions.includes('STAFF_SCHEDULE_MANAGE')
+  const canManageShift = canManageProfile && access.permissions.includes('STAFF_SCHEDULE_MANAGE')
 
   const row = el('div', { className: 'venue-staff-row venue-profile-row' })
   row.dataset.staffProfileId = String(profile.id)
@@ -727,15 +774,41 @@ function renderProfileRow(
   const manualGuestVisible =
     profile.todayShift?.isGuestVisible === true &&
     (profile.todayShift.status === 'active' || profile.todayShift.status === 'scheduled')
-  if (moduleSettings?.todayStaffSource === 'SCHEDULE') {
-    const scheduleDetails = document.createElement('details')
-    scheduleDetails.className = 'venue-profile-schedule-details'
-    append(scheduleDetails,
-      el('summary', { text: 'Смена сегодня' }),
-      el('p', { className: 'venue-order-sub', text: `По графику: ${formatScheduledShiftLine(profile)}` })
-    )
-    info.appendChild(scheduleDetails)
+  const member = linkedMember(profile, staffMembers)
+  const duplicate = profile.linkageClass === 'DUPLICATE_LINK_DETECTED'
+  const work = el('section', { className: 'venue-profile-work' })
+  const link = !directoryReady ? 'Привязка не проверена. Обновите данные.'
+    : duplicate ? 'Несколько карточек на один аккаунт. Привязку проверяет владелец.'
+    : member && profile.disabledAt ? 'Аккаунт · ' + member.displayName + '. Скрытие карточки сохраняет назначения.'
+    : member ? 'Аккаунт привязан · ' + member.displayName
+    : profile.isSelf ? 'Привязан ваш аккаунт'
+    : profile.linkageClass === 'DISPLAY_ONLY' ? 'Без привязки. Для личного графика сначала привяжите аккаунт.'
+    : profile.linkageClass === 'PROTECTED' && access.role !== 'OWNER' ? 'Привязку проверяет владелец'
+    : 'Привязка не подтверждена. Проверьте «Аккаунты и доступ».'
+  const plan = el('div', { className: 'venue-profile-work-state' })
+  plan.setAttribute('aria-live', 'polite')
+  append(work, el('h4', { text: 'График и доступ' }), el('p', { text: link }), plan)
+  const ownManager = access.role === 'MANAGER' && profile.isSelf === true
+  if (ownManager) {
+    work.appendChild(el('p', { className: 'field-help', text: 'Вашу смену назначает другой управляющий или владелец.' }))
+  } else if (directoryReady && !duplicate && handlers.onAssignShift &&
+      (access.role === 'OWNER' || (access.role === 'MANAGER' && profile.isSelf === false)) &&
+      access.permissions.includes('STAFF_SCHEDULE_MANAGE') && access.permissions.includes('STAFF_SCHEDULE_VIEW')) {
+    const assign = el('button', { text: 'Назначить смену' })
+    assign.onclick = () => handlers.onAssignShift?.(profile.id, profile.updatedAt)
+    work.appendChild(assign)
   }
+  const published = !!(profile.isGuestVisible && profile.publishedAt && !profile.disabledAt)
+  const guest = el('section', { className: 'venue-profile-guest' })
+  append(guest,
+    el('h4', { text: 'Карточка для гостей' }),
+    el('strong', { text: published ? 'Опубликована' : 'Не опубликована' }),
+    el('span', { className: 'venue-profile-visibility', text: formatProfileVisibility(profile, moduleSettings, guestVisibility) }),
+    el('div', { className: 'venue-profile-guest-next' })
+  )
+  const draftNotice = el('p', { className: 'field-help', text: savedCardHint })
+  draftNotice.hidden = !draft
+  work.appendChild(draftNotice)
   if (profile.tags?.length) {
     info.appendChild(el('p', { className: 'venue-order-sub', text: profile.tags.join(', ') }))
   }
@@ -757,6 +830,7 @@ function renderProfileRow(
 
   const actions = el('div', { className: 'venue-staff-actions venue-profile-actions' })
 
+  append(row, work, guest, actions, info)
   if (canEdit && isEditing) {
     const nameInput = document.createElement('input')
     nameInput.className = 'venue-input'
@@ -799,10 +873,13 @@ function renderProfileRow(
     const tagsInput = document.createElement('input')
     tagsInput.className = 'venue-input'
     tagsInput.value = draft?.tags ?? profile.tags?.join(', ') ?? ''
-    const captureDraft = () => handlers.onDraftChange({
-      name: nameInput.value, subtype: subtypeSelect.value, roleLabel: roleLabelInput.value,
-      linkedUser: linkedSelect.value, bio: bioInput.value, tags: tagsInput.value
-    })
+    const captureDraft = () => {
+      draftNotice.hidden = false
+      handlers.onDraftChange({
+        name: nameInput.value, subtype: subtypeSelect.value, roleLabel: roleLabelInput.value,
+        linkedUser: linkedSelect.value, bio: bioInput.value, tags: tagsInput.value
+      })
+    }
     ;[nameInput, subtypeSelect, roleLabelInput, linkedSelect, bioInput, tagsInput].forEach((control) => {
       control.addEventListener('input', captureDraft)
       control.addEventListener('change', captureDraft)
@@ -846,7 +923,7 @@ function renderProfileRow(
         renderProfileField(
           'Привязать к сотруднику',
           linkedSelect,
-          'Привязка нужна, чтобы сотрудник мог позже редактировать своё описание. Гостям эта связь не показывается.'
+          'Для личного графика привяжите аккаунт до назначения смены. Гостям привязка не видна.'
         )
       )
     }
@@ -858,16 +935,10 @@ function renderProfileRow(
         tagsInput,
         'Можно указать через запятую. Это поможет гостям понять стиль сотрудника.'
       ),
-      saveButton,
-      collapseButton,
-      cancelButton
+      append(el('div', { className: 'venue-profile-form-actions' }), saveButton, collapseButton, cancelButton)
     )
     cancelButton.addEventListener('click', handlers.onCancelEdit)
-    append(row, info, actions)
-    return row
-  }
-
-  if (canEdit) {
+  } else if (canEdit) {
     const editButton = el('button', { className: 'button-small button-secondary', text: 'Редактировать' }) as HTMLButtonElement
     editButton.addEventListener('click', () => handlers.onEdit(profile))
     actions.appendChild(editButton)
@@ -875,8 +946,8 @@ function renderProfileRow(
 
   if (canPublishProfile) {
     const visibilityButton = el('button', {
-      className: 'button-small button-secondary',
-      text: profile.isGuestVisible && profile.publishedAt && !profile.disabledAt ? 'Скрыть карточку' : 'Опубликовать'
+      className: published ? 'button-secondary' : '',
+      text: published ? 'Скрыть карточку' : 'Опубликовать для гостей'
     }) as HTMLButtonElement
     visibilityButton.addEventListener('click', () => {
       if (profile.isGuestVisible && profile.publishedAt && !profile.disabledAt) {
@@ -885,11 +956,13 @@ function renderProfileRow(
         handlers.onPublish(profile)
       }
     })
-    actions.appendChild(visibilityButton)
+    append(guest, visibilityButton, el('p', {
+      className: 'field-help', text: 'Публикация и скрытие сохраняют график и рабочий доступ.'
+    }))
   }
 
   if (canManageShift && moduleSettings?.todayStaffSource === 'SCHEDULE') {
-    actions.appendChild(
+    guest.appendChild(
       el('p', {
         className: 'venue-order-sub',
         text: 'Состав для гостей определяется активными сменами в графике.'
@@ -898,6 +971,11 @@ function renderProfileRow(
   }
 
   if (canManageShift && moduleSettings?.todayStaffSource === 'MANUAL') {
+    const today = profile.todayShift
+    if (today?.startsAt && today.endsAt && !today.manuallyMarkedActive) {
+      guest.appendChild(el('p', { className: 'field-help', text: 'На сегодня есть запись в графике. Ручная отметка недоступна. Проверьте способ показа команды в настройках.' }))
+      return row
+    }
     const shiftHelp = el('p', {
       className: 'venue-order-sub',
       text: 'Показывать сотрудника гостям сегодня'
@@ -906,6 +984,8 @@ function renderProfileRow(
       className: manualGuestVisible ? 'button-small' : 'button-small button-secondary',
       text: manualGuestVisible ? 'Включено' : 'Выключено'
     }) as HTMLButtonElement
+    shiftHelp.id = 'guest-today-' + profile.id
+    publicationButton.setAttribute('aria-describedby', shiftHelp.id)
     publicationButton.setAttribute('role', 'switch')
     publicationButton.setAttribute('aria-checked', String(manualGuestVisible))
     publicationButton.disabled = todayMutationPending
@@ -916,10 +996,9 @@ function renderProfileRow(
         !manualGuestVisible
       )
     )
-    append(actions, shiftHelp, publicationButton)
+    append(guest, shiftHelp, publicationButton)
   }
 
-  append(row, info, actions)
   return row
 }
 
@@ -944,7 +1023,6 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
   let section: 'accounts' | 'profiles' = 'accounts'
   const expandedProfiles = new Set<number>()
   const photoPanels = new Map<number, { identity: string; panel: StaffPhotoPanel }>()
-  options.setPhotoNavigation?.({ guard: () => [...photoPanels.values()].every(({ panel }) => panel.canLeave()), hasPending: () => [...photoPanels.values()].some(({ panel }) => panel.hasPending()), refresh: () => { void reloadMemberProfiles() } })
   const showSection = (next: 'accounts' | 'profiles') => {
     if (next !== section && ![...photoPanels.values()].every(({ panel }) => panel.canLeave())) return false
     section = next
@@ -967,6 +1045,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
   let moduleSettingsLoadAbort: AbortController | null = null
   let guestVisibilityLoadAbort: AbortController | null = null
   let guestVisibility: GuestVisibilitySnapshot | null = null
+  let pendingTodayPreview: number | null = null
   let profilesReadReady = false
   let moduleSettingsReadReady = false
   let loadSeq = 0
@@ -1008,6 +1087,15 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
   let creatingProfile = false
 
   const moduleEnabled = access.teamScheduleModuleEnabled !== false
+  const canReadSchedule = moduleEnabled && access.role !== 'STAFF' && access.permissions.includes('STAFF_SCHEDULE_VIEW')
+  let workAbort: AbortController | null = null
+  let workSnapshot: WorkSnapshot | null = null
+  options.setPhotoNavigation?.({
+    guard: () => [...photoPanels.values()].every(({ panel }) => panel.canLeave()),
+    hasPending: () => profileDrafts.size > 0 || createDrafts.size > 0 ||
+      [...photoPanels.values()].some(({ panel }) => panel.hasPending()),
+    refresh: () => { void reloadMemberProfiles() }
+  })
 
   const canInviteStaff =
     access.role === 'OWNER' || access.permissions.includes('STAFF_INVITE_CREATE_STAFF')
@@ -1401,7 +1489,47 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
     pendingOpenProfileId = null
     profileRow.tabIndex = -1
     profileRow.focus({ preventScroll: true })
-    profileRow.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    profileRow.scrollIntoView({ block: 'start' })
+  }
+
+  const updateWorkLabels = () => {
+    for (const profile of currentProfiles) {
+      if (!expandedProfiles.has(profile.id)) continue
+      const node = refs.profileList.querySelector<HTMLElement>('[data-staff-profile-id="' + profile.id + '"] .venue-profile-work-state')
+      if (!node) continue
+      const member = linkedMember(profile, staffMembers)
+      const lines = !canReadSchedule ? ['График недоступен для вашей роли.']
+        : !workSnapshot ? ['Проверяем график…'] : profileWorkLines(profile, member, workSnapshot)
+      node.replaceChildren(...lines.map((text) => el('p', { text })))
+    }
+  }
+
+  const invalidateWork = () => {
+    workAbort?.abort()
+    workAbort = null
+    workSnapshot = null
+  }
+
+  // Share the same server snapshot across cards. A manual guest mark may have no working hours.
+  const loadWork = async () => {
+    if (!canReadSchedule || workAbort || workSnapshot || !expandedProfiles.size || section !== 'profiles') return
+    const controller = new AbortController()
+    workAbort = controller
+    const accessResult = await venueDuty(backendUrl, venueId, deps, controller.signal)
+    if (disposed || workAbort !== controller) return
+    const duty = accessResult.ok && accessResult.data?.canApprove ? accessResult.data : null
+    const anchor = duty?.day && /^\d{4}-\d{2}-\d{2}$/.test(duty.day) ? duty.day : new Date().toISOString().slice(0, 10)
+    const day = (delta: number) => new Date(Date.parse(anchor) + delta * 86400000).toISOString().slice(0, 10)
+    const range = { venueId, from: day(-2), to: day(14) }
+    const result = await venueGetStaffSchedule(backendUrl, range, deps, controller.signal)
+    if (disposed || workAbort !== controller) return
+    workAbort = null
+    const schedule = result.ok && result.data?.venueId === venueId && result.data.from === range.from &&
+      result.data.to === range.to && Array.isArray(result.data.shifts) && result.data.venueToday >= range.from &&
+      result.data.venueToday <= range.to ? result.data : null
+    const sameDay = !schedule || (schedule.venueToday === duty?.day && schedule.timezone === duty.zone)
+    workSnapshot = { schedule, duty: sameDay ? duty : null }
+    updateWorkLabels()
   }
 
   const renderProfiles = (profiles: VenueStaffProfileDto[]) => {
@@ -1426,6 +1554,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
           todayMutationProfileIds.has(profile.id),
           profileDrafts.get(profile.id),
           {
+          onAssignShift: options.onAssignShift,
           onDraftChange: (draft) => profileDrafts.set(profile.id, draft),
           onCollapse: () => { editingProfileId = null; renderProfiles(currentProfiles) },
           onSave: (target, draft) => void saveProfile(target, draft),
@@ -1467,8 +1596,11 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       const avatar = el('span', { className: 'venue-profile-avatar', text: profile.displayName.trim().slice(0, 1).toUpperCase() || '•' })
       avatar.setAttribute('aria-hidden', 'true')
       const label = el('span', { className: 'venue-profile-summary-label' })
-      append(label, el('strong', { text: profile.displayName }), el('span', { text: formatProfileRole(profile) }),
-        el('span', { className: 'venue-profile-visibility', text: formatProfileVisibility(profile, moduleSettings, guestVisibility) }))
+      append(label, el('strong', { text: profile.displayName }), el('span', { text: formatProfileRole(profile) }))
+      if (!expanded) {
+        const visibility = details.querySelector<HTMLElement>('.venue-profile-visibility')
+        if (visibility) label.appendChild(visibility)
+      }
       append(summary, avatar, label)
       summary.addEventListener('click', () => {
         if (expanded) {
@@ -1483,6 +1615,10 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       append(row, summary, details)
       refs.profileList.appendChild(row)
     })
+    updateWorkLabels()
+    if (section !== 'profiles' || !expandedProfiles.size) invalidateWork()
+    else if (!profileLoadAbort) void loadWork()
+    updateGuestVisibilityLabels()
     syncProfilePending()
     focusPendingProfile()
   }
@@ -1599,6 +1735,33 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
     currentProfiles.forEach((profile) => {
       const labels = refs.profileList.querySelectorAll<HTMLElement>(`[data-staff-profile-id="${profile.id}"] .venue-profile-visibility`)
       labels.forEach((label) => { label.textContent = formatProfileVisibility(profile, moduleSettings, guestVisibility) })
+      const next = refs.profileList.querySelector<HTMLElement>('[data-staff-profile-id="' + profile.id + '"] .venue-profile-guest-next')
+      if (!next) return
+      next.replaceChildren()
+      if (!profile.isGuestVisible || !profile.publishedAt || profile.disabledAt || !directoryReady) return
+      const hint = (text: string) => next.appendChild(el('p', { className: 'field-help', text }))
+      const action = (text: string, open: () => void) => {
+        const button = el('button', { className: 'button-secondary', text })
+        button.onclick = open
+        next.appendChild(button)
+      }
+      const canSettings = access.permissions.includes('STAFF_MODULE_SETTINGS_MANAGE') && onOpenStaffModuleSettings
+      if (moduleSettings?.guestTeamVisible === false) {
+        if (canSettings) action('Настроить показ команды', canSettings)
+        else hint('Обратитесь к владельцу, чтобы включить показ команды.')
+      } else if (guestVisibility && !guestVisibility.venuePublished) {
+        if (options.onOpenVenuePublication) action('Проверить публикацию заведения', options.onOpenVenuePublication)
+        else hint('Попросите владельца проверить публикацию заведения.')
+      } else if (guestVisibility && !guestVisibility.profileIds.has(profile.id)) {
+        if (moduleSettings?.todayStaffSource === 'SCHEDULE') {
+          hint('Проверьте время в разделе «График смен».')
+        } else if (moduleSettings?.todayStaffSource === 'MANUAL') {
+          const row = next.closest('.venue-profile-guest')
+          if (row?.querySelector('[role="switch"]')) hint('Включите показ на сегодня ниже.')
+          else if (canSettings) action('Настроить показ команды', canSettings)
+          else hint('Попросите владельца проверить показ команды на сегодня.')
+        }
+      }
     })
   }
 
@@ -1628,10 +1791,15 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       venuePublished: result.data.mode === 'PUBLISHED_PUBLIC',
       profileIds: new Set((result.data.venue.todayStaff ?? []).map((person) => person.id))
     }
+    if (pendingTodayPreview != null && guestVisibility.venuePublished && guestVisibility.profileIds.has(pendingTodayPreview)) {
+      showToast('Сотрудник отображается в блоке «Сегодня работают».')
+    }
+    pendingTodayPreview = null
     updateGuestVisibilityLabels()
   }
 
   const loadProfiles = async () => {
+    invalidateWork()
     profilesReadReady = false
     invalidateGuestVisibility()
     renderProfiles(currentProfiles)
@@ -1643,9 +1811,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
     }
     hideError()
     setProfileStatus('Загрузка...')
-    if (profileLoadAbort) {
-      profileLoadAbort.abort()
-    }
+    profileLoadAbort?.abort()
     const controller = new AbortController()
     profileLoadAbort = controller
     const seq = ++profileLoadSeq
@@ -2014,16 +2180,12 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       return
     }
     const createdProfileId = result.data.id
-    const shouldOpenDraft = mode.kind === 'FROM_MEMBER'
     resetCreateForm()
-    showToast(shouldOpenDraft ? 'Карточка создана' : 'Профиль создан')
-    if (!shouldOpenDraft) {
-      void reloadMemberProfiles()
-      return
-    }
+    showToast('Карточка создана')
     await reloadMemberProfiles()
-    if (disposed || !directoryReady) return
-    editingProfileId = createdProfileId
+    if (disposed || !directoryReady || isCreateFormOpen || section !== 'profiles') return
+    expandedProfiles.add(createdProfileId)
+    editingProfileId = mode.kind === 'FROM_MEMBER' ? createdProfileId : null
     pendingOpenProfileId = createdProfileId
     renderProfiles(currentProfiles)
   }
@@ -2086,11 +2248,15 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
     profileDrafts.delete(profile.id)
     if (editingProfileId === profile.id) editingProfileId = null
     currentProfiles = currentProfiles.map((current) => current.id === profile.id ? result.data : current)
-    renderProfiles(currentProfiles)
+    const shouldFocus = section === 'profiles' && !isCreateFormOpen && editingProfileId === null
     if (body.linkedUserId !== undefined || body.unlinkUser === true) {
-      void reloadMemberProfiles()
+      await reloadMemberProfiles()
     } else {
-      void loadProfiles()
+      await loadProfiles()
+    }
+    if (!disposed && shouldFocus && section === 'profiles' && !isCreateFormOpen && !editingProfileId) {
+      pendingOpenProfileId = profile.id
+      focusPendingProfile()
     }
   }
 
@@ -2121,7 +2287,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       showError(result.error)
       return
     }
-    showToast('Профиль опубликован')
+    showToast('Карточка опубликована')
     currentProfiles = currentProfiles.map((current) => current.id === profile.id ? result.data : current)
     renderProfiles(currentProfiles)
     void reloadMemberProfiles()
@@ -2142,7 +2308,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       showError(result.error)
       return
     }
-    showToast('Профиль скрыт')
+    showToast('Карточка скрыта от гостей')
     currentProfiles = currentProfiles.map((current) => current.id === profile.id ? result.data : current)
     renderProfiles(currentProfiles)
     void reloadMemberProfiles()
@@ -2183,10 +2349,11 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       profile.isGuestVisible &&
       Boolean(profile.publishedAt) &&
       !profile.disabledAt
+    pendingTodayPreview = profileCanBePublic && isGuestVisible ? profile.id : null
     const successMessage = !isGuestVisible
       ? 'Сотрудник скрыт из блока «Сегодня работают».'
       : profileCanBePublic
-        ? 'Сотрудник отображается в блоке «Сегодня работают».'
+        ? 'Ручная отметка сохранена. Проверяем показ гостям.'
         : moduleSettings?.guestTeamVisible === false
           ? 'Ручная отметка сохранена. Показ команды гостям отключён в настройках.'
           : 'Ручная отметка сохранена. Сначала опубликуйте карточку сотрудника.'
@@ -2195,6 +2362,21 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
   }
 
   const disposables: Array<() => void> = []
+  const viewport = window.visualViewport
+  if (viewport) {
+    const positionActions = () => {
+      const focused = document.activeElement
+      const editing = focused instanceof HTMLElement && refs.profileCard.contains(focused) && focused.matches('input, textarea')
+      const inset = editing && viewport.scale === 1 ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0
+      refs.profileCard.style.setProperty('--profile-keyboard', inset + 'px')
+    }
+    viewport.addEventListener('resize', positionActions)
+    viewport.addEventListener('scroll', positionActions)
+    disposables.push(on(refs.profileCard, 'focusin', positionActions), on(refs.profileCard, 'focusout', positionActions),
+      () => viewport.removeEventListener('resize', positionActions), () => viewport.removeEventListener('scroll', positionActions))
+  }
+  disposables.push(on(refs.profileForm, 'input', keepCreateDraft))
+  disposables.push(on(refs.profileForm, 'change', keepCreateDraft))
   disposables.push(on(refs.refreshButton, 'click', () => {
     if (creatingProfile || mutatingProfiles.size || mutatingMembers.size) return
     reloadAll()
@@ -2289,6 +2471,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
     pendingInviteLoadAbort?.abort()
     moduleSettingsLoadAbort?.abort()
     guestVisibilityLoadAbort?.abort()
+    workAbort?.abort()
     disposables.forEach((dispose) => dispose())
   }
 }

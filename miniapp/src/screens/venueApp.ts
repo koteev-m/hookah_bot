@@ -22,7 +22,7 @@ import { renderPlacementsScreen } from './placements'
 import { renderVenueChatLinkScreen } from './venueChatLink'
 import { renderVenueCallsScreen } from './venueCalls'
 import { renderVenueBookingsScreen } from './venueBookings'
-import { mountVenueDuty } from './venueDuty'
+import { modeTitle, mountVenueDuty } from './venueDuty'
 import { dutyKey, isShiftManager } from '../shared/api/venueDuty'
 import { renderVenueDashboardScreen } from './venueDashboard'
 import { renderVenueFeedbackScreen } from './venueFeedback'
@@ -614,7 +614,12 @@ export function mountVenueApp(options: VenueAppOptions) {
       })
       eventMonitor.setCompact(true)
       unsubscribeEvents = eventMonitor.subscribe((snapshot, stale) => {
-        if (snapshot?.duty && !stale) dutyPanel?.refresh(snapshot.duty)
+        if (snapshot?.duty && !stale && eventMonitorKey === key && access.venueId === selectedVenueId &&
+          dutyKey(snapshot.duty) === dutyKey(access.duty)) {
+          access.duty = snapshot.duty
+          currentSchedule?.controller.updateDuty(snapshot.duty)
+          dutyPanel?.refresh(snapshot.duty)
+        }
         if (hasStaffCredential() && stale) markRecovery()
         else if (hasStaffCredential() && snapshot && recoveryPending && isStaffForeground()) void recoverWork()
         if (access.duty?.alerts === false) {
@@ -664,6 +669,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   let currentPhotos: PhotoSession | null = null
   const photoKey = (access: VenueAccessDto, route: string) => JSON.stringify([currentUserId, access.venueId, access.role, [...access.permissions].sort(), access.teamScheduleModuleEnabled, route])
   let currentSchedule: ScheduleSession | null = null
+  let pendingAssignment: { key: string; id: number; version: string } | undefined
   const scheduleKey = (access: VenueAccessDto) => JSON.stringify([
     currentUserId, access.venueId, access.role, [...access.permissions].sort(), access.teamScheduleModuleEnabled, isShiftManager(access)
   ])
@@ -713,7 +719,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     draftNotice.replaceChildren()
     if (!visible) return
     for (const session of retainedPhotos) {
-      const link = el('a', { text: 'Вернуться к фотографии сотрудника' }); link.href = `#/${session.route}`
+      const link = el('a', { text: session.route === 'staff' ? 'Вернуться к карточке сотрудника' : 'Вернуться к фотографии сотрудника' }); link.href = `#/${session.route}`
       append(draftNotice, el('p', { text: 'Выбранное фото и незавершённая операция сохранены в памяти этого окна. После возврата проверьте состояние.' }), link)
     }
     append(draftNotice, el('p', { text: 'Есть несохранённый черновик. Он хранится только в памяти этого окна. При закрытии или перезагрузке данные могут потеряться. На сервер они попадут только после нажатия «Сохранить».' }))
@@ -857,6 +863,7 @@ export function mountVenueApp(options: VenueAppOptions) {
 
   const invalidateVenueContext = (warn = true, draftsPolicy: 'discard' | 'revalidate' = 'discard') => {
     contextEpoch++
+    pendingAssignment = undefined
     dutyPanel?.dispose()
     dutyPanel = undefined
     accessAbort?.abort(); accessAbort = null
@@ -1094,6 +1101,8 @@ export function mountVenueApp(options: VenueAppOptions) {
         revalidateVenueAccess()
         return
       }
+      access.duty = next.duty
+      currentSchedule?.controller.updateDuty(next.duty, recoveryPending)
       if (!recoveryPending && next.duty) dutyPanel?.refresh(next.duty)
       if (recoveryPending) {
         const synced = await recoverVenueViews()
@@ -1175,6 +1184,7 @@ export function mountVenueApp(options: VenueAppOptions) {
 
 
   function showMonitorOnly() {
+    pendingAssignment = undefined
     dutyPanel?.dispose()
     dutyPanel = undefined
     currentDispose?.()
@@ -1250,13 +1260,14 @@ export function mountVenueApp(options: VenueAppOptions) {
     updateAccessState()
     updateNavVisibility()
     syncEventMonitor()
+    pendingAssignment = undefined
     dutyPanel?.dispose()
     const actor = currentUserId
     const epoch = contextEpoch
     const current = () => !disposed && sameAccount() && actor === currentUserId && selectedVenueId === selection &&
       epoch === contextEpoch && !logoutInProgress
     dutyPanel = access && actor ? mountVenueDuty({
-      root: dutyRoot, backendUrl, isDebug, access, userId: actor, current,
+      root: dutyRoot, backendUrl, isDebug, access, userId: actor, current, navigate,
       message: dutyMessage,
       denied: error => {
         if (!current()) return
@@ -1807,19 +1818,33 @@ export function mountVenueApp(options: VenueAppOptions) {
           ? renderOwnStaffPhotoScreen(screenRoot, backendUrl, isDebug, venueId, setPhotoNavigation, updateDraftNotice)
           : renderVenueStaffScreen({ root: screenRoot, backendUrl, isDebug, venueId, access,
               currentUserId: currentUserId ?? 0, setPhotoNavigation, onPhotoChange: updateDraftNotice,
-              onOpenStaffModuleSettings: isShiftManager(access) ? undefined : () => navigate('#/settings/team') })
+              onAssignShift: (id, version) => {
+                if (currentPhotos?.root !== screenRoot || !sameAccount() || !canAccessRoute('shifts')) return
+                pendingAssignment = { key: scheduleKey(access), id, version }
+                navigate('#/shifts')
+                if (window.location.hash !== '#/shifts') pendingAssignment = undefined
+              },
+              onOpenVenuePublication: access.role === 'OWNER' ? () => navigate('#/settings/card') : undefined,
+              onOpenStaffModuleSettings: isShiftManager(access) && access.teamScheduleModuleEnabled === false ? undefined : () => navigate('#/settings/team') })
         currentPhotos = { key, venueId, route: route.name, root: screenRoot, controller, dispose }
         return dispose
       }
       case 'shifts': {
         const key = scheduleKey(access)
+        const assignment = pendingAssignment
+        pendingAssignment = undefined
+        const activate = (controller: ScheduleNavigation) => {
+          controller.updateDuty(access.duty)
+          controller.applyRoute()
+          if (assignment?.key === key) controller.openAssignment(assignment.id, assignment.version)
+        }
         const retained = scheduleSessions.get(key)
         if (retained) {
           scheduleSessions.delete(key)
           currentSchedule = retained
           refs.content.replaceChildren(retained.root)
           canLeaveScreen = retained.controller.guard
-          retained.controller.applyRoute()
+          activate(retained.controller)
           return retained.dispose
         }
         const panelSession = crypto.randomUUID()
@@ -1828,6 +1853,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         let exitingEntry: string | null = null
         let controller: ScheduleNavigation | null = null
         const dispose = renderVenueStaffScheduleScreen({
+          viewerUserId: currentUserId ?? undefined,
           root: screenRoot, backendUrl, isDebug, venueId, access,
           setNavigation: (value) => {
             controller = { ...value, applyRoute: () => {
@@ -1870,7 +1896,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         if (controller) {
           const activeController = controller as ScheduleNavigation
           currentSchedule = { key, venueId, root: screenRoot, controller: activeController, dispose }
-          activeController.applyRoute()
+          activate(activeController)
         }
         return dispose
       }
@@ -1912,6 +1938,12 @@ export function mountVenueApp(options: VenueAppOptions) {
         if (retained) {
           drafts.delete(key)
           currentSettings = retained
+          retained.state.refreshWorkMode(access.duty)
+          const workMode = retained.root.querySelector<HTMLElement>('[data-work-mode]')
+          if (workMode) {
+            workMode.hidden = !access.duty
+            if (access.duty) workMode.textContent = modeTitle(access.duty)
+          }
           canLeaveScreen = retained.guard
           refs.content.replaceChildren(retained.root)
           return retained.dispose
@@ -1925,6 +1957,8 @@ export function mountVenueApp(options: VenueAppOptions) {
           venueId,
           access,
           section: route.settingsSection,
+          onOpenAccess: () => dutyPanel?.openSettings(),
+          onOpenRecords: () => dutyPanel?.openRecords(),
           setLeaveGuard: (value) => { guard = value; canLeaveScreen = value },
           setDraftState: (value) => { state = value },
           onDraftChange: updateDraftNotice,
@@ -2186,6 +2220,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     syncDesktopNav()
     refs.backButton.hidden = true
     if (accessAbort && !owner) return
+    if (route.name !== 'shifts') pendingAssignment = undefined
     const scheduleAccess = selectedAccess()
     if (currentSchedule && scheduleAccess && currentSchedule.key === scheduleKey(scheduleAccess) && route.name === 'shifts') {
       currentSchedule.controller.applyRoute()
@@ -2339,6 +2374,7 @@ export function mountVenueApp(options: VenueAppOptions) {
 
   return () => {
     disposed = true
+    pendingAssignment = undefined
     dutyPanel?.dispose()
     window.clearInterval(workHeartbeat)
     window.clearTimeout(recoveryTimer)
