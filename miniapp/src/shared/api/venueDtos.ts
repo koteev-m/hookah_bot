@@ -421,6 +421,9 @@ export type VenueStaffScheduleWarningDto = {
 }
 
 export type VenueStaffScheduleAdminShiftDto = {
+  opensWindow?: boolean | null
+  startsAtInstant?: string | null
+  endsAtInstant?: string | null
   id: number
   staffProfileId: number
   displayName: string
@@ -463,6 +466,7 @@ export type VenueStaffScheduleListResponse = {
 }
 
 export type VenueStaffScheduleCreateRequest = {
+  expectedProfileUpdatedAt?: string
   staffProfileId: number
   shiftDate: string
   startsAt: string
@@ -472,6 +476,7 @@ export type VenueStaffScheduleCreateRequest = {
 export type VenueStaffScheduleBatchOperation = 'CREATE' | 'RESTORE'
 
 export type VenueStaffScheduleBatchAssignmentRequest = {
+  expectedProfileUpdatedAt?: string
   staffProfileId: number
   shiftDate: string
   startsAt: string
@@ -523,6 +528,10 @@ export type VenueStaffScheduleColleagueDto = {
 }
 
 export type VenueStaffScheduleOwnShiftDto = {
+  opensWindow?: boolean | null
+  startsAtInstant?: string | null
+  endsAtInstant?: string | null
+  displayName?: string
   id: number
   staffProfileId: number
   shiftDate: string
@@ -534,6 +543,7 @@ export type VenueStaffScheduleOwnShiftDto = {
 }
 
 export type VenueStaffScheduleOwnListResponse = {
+  viewerUserId?: number
   venueId: number
   venueName?: string | null
   timezone: string

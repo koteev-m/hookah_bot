@@ -119,3 +119,37 @@
   .duty-totals > div { grid-template-columns: 1fr auto; align-items: center; gap: .25rem; }
   .duty-totals { grid-template-columns: 1fr; }
 }
+
+.duty-dialog .duty-modes {
+  display: grid;
+  gap: .6rem;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.duty-modes legend { padding: 0 0 .6rem; font-weight: 600; }
+.duty-dialog .duty-modes label.duty-choice {
+  display: grid;
+  grid-template-columns: 1.3rem minmax(0, 1fr);
+  padding: .85rem;
+  align-items: start;
+  border-radius: var(--app-radius);
+  border: 1px solid var(--app-border);
+  cursor: pointer;
+}
+.duty-choice:has(input:checked) { background: var(--app-soft); border-color: var(--app-accent) !important; }
+.duty-dialog .duty-modes input[type=radio] {
+  appearance: auto;
+  width: 1.2rem;
+  height: 1.2rem;
+  min-height: 0;
+  padding: 0;
+  margin: .07rem 0;
+  accent-color: var(--app-accent);
+}
+.duty-choice small { display: block; margin-top: .25rem; font-size: .925rem; line-height: 1.4; color: var(--app-muted); }
+.duty-preview:not(:empty) { display: grid; gap: .6rem; }
+.duty-preview:empty, .duty-options:empty { display: none; }
+.duty-options details { border-top: 1px solid var(--app-border); }
+.duty-options summary { cursor: pointer; font-weight: 600; padding: .85rem 0; }
+.duty-options .duty-fields { margin-block: .65rem; }

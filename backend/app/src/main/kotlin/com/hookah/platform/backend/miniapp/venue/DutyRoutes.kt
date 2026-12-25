@@ -63,6 +63,9 @@ internal data class DutyMember(
     val policy: String,
     val version: String,
     val until: String?,
+    val since: String?,
+    val nextStart: String?,
+    val nextEnd: String?,
 )
 
 internal class PersonalDuties(
@@ -76,6 +79,29 @@ internal class PersonalDuties(
             val ds = dataSource ?: throw DatabaseUnavailableException()
             ds.connection.use(block)
         }
+
+    // Read-only forecast before switching modes. Never grants access or changes a duty version.
+    private fun hasAssignments(
+        c: Connection,
+        actor: DutyAccess,
+        now: Instant,
+    ): Boolean {
+        val today = now.atZone(actor.zone).toLocalDate()
+        return c.rows(
+            """
+            SELECT ss.shift_date,ss.starts_at,ss.ends_at FROM staff_shifts ss
+            JOIN staff_profiles p ON p.venue_id=ss.venue_id AND p.id=ss.staff_profile_id
+            JOIN venue_members m ON m.venue_id=ss.venue_id AND m.user_id=ss.duty_subject_id
+            WHERE ss.venue_id=? AND p.linked_user_id=ss.duty_subject_id
+            AND (m.role='STAFF' OR (m.role IN ('MANAGER','ADMIN') AND m.duty_policy<>'ALWAYS'))
+            AND ss.shift_date BETWEEN ? AND ? AND ss.status IN ('scheduled','active')
+            AND ss.duty_stopped_at IS NULL AND NOT ss.manually_marked_active
+            """.trimIndent(),
+            actor.venueId,
+            today.minusDays(2),
+            today.plusDays(91),
+        ) { it.interval(actor.zone)?.endsAt?.plusSeconds(actor.after * 60L) }.any { it != null && it > now }
+    }
 
     suspend fun discovery(user: Long): Map<Long, Pair<DutyAccess, DutySummary>> =
         database { c ->
@@ -113,11 +139,13 @@ internal class PersonalDuties(
         val access = database { DutyAccess.read(it, user, venue, clock.instant()) }
         if (access.canWork) return
         if (read && access.canRead && viewReads.matches(resource)) return
-        call.response.header(HttpHeaders.CacheControl, "private, no-store")
+        // Keep the preview's denial contract without letting the request reach the content handler.
+        val preview = scope != null && read && guestPreviewRead.matches(resource)
+        call.response.header(HttpHeaders.CacheControl, if (preview) "no-store" else "private, no-store")
         if (access.actorRole == null) {
             // Deleted venues never grant duty. Preserve only the former member's terminal responses.
             val publish = resource == "publication" && call.request.httpMethod == HttpMethod.Post
-            if (scope != null && (publish || read && staffPhotoRead.matches(resource))) {
+            if (scope != null && (publish || preview || read && staffPhotoRead.matches(resource))) {
                 val role =
                     database { c ->
                         c.rows(
@@ -127,6 +155,12 @@ internal class PersonalDuties(
                             user,
                         ) { it.getString(1) }.singleOrNull()
                     }
+                if (preview) {
+                    when (VenueRoleMapping.fromDb(role)) {
+                        VenueRole.OWNER, VenueRole.MANAGER -> throw NotFoundException(GUEST_PREVIEW_UNAVAILABLE_MESSAGE)
+                        else -> throw ForbiddenException()
+                    }
+                }
                 if (read && role != null) throw NotFoundException()
                 // Publication rechecks OWNER under lock and can only publish a DRAFT.
                 if (publish && role == "OWNER") return
@@ -319,6 +353,10 @@ internal class PersonalDuties(
         if (available) put("telegramVersion", delivery.version)
         put("telegramAvailable", available)
         put("telegramEnabled", delivery.enabled)
+        if (actor.actorRole == VenueRole.OWNER) {
+            put("scheduleEnabled", actor.scheduleEnabled)
+            if (actor.scheduleEnabled) put("hasAssignments", hasAssignments(c, actor, now))
+        }
         val team = actor.canApprove
         val people =
             c.rows(
@@ -342,6 +380,9 @@ internal class PersonalDuties(
                     access.policy,
                     access.version,
                     access.until?.toString(),
+                    access.since?.toString(),
+                    access.nextPlan?.startsAt?.toString(),
+                    access.nextPlan?.endsAt?.toString(),
                 )
             }
         put("name", people.single { it.userId == user }.name)
@@ -355,6 +396,7 @@ internal class PersonalDuties(
 }
 
 private val repeatedSlash = Regex("/{2,}")
+private val guestPreviewRead = Regex("guest-preview(/info-sections/[^/]+/media/[^/]+)?")
 private val staffPhotoRead = Regex("staff/profiles/[0-9]+/photos(/[^/]+/content)?")
 private val viewReads =
     Regex(

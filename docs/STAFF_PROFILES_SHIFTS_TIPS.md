@@ -355,6 +355,22 @@ Expansion makes no request, keeps toggle focus, survives same-week refresh, and 
 venue change. A completed mutation opens its affected day to show the result. Canceled rows retain
 explicit restore actions and existing CAS/shiftId/atomic batch/timezone/Guest-source contracts.
 
+The single-row summary includes the profile name, venue-local dates, work interval and status.
+The personal list is scoped to the authenticated actor. Its optional `viewerUserId` allows the
+client to reject a mismatched reply. Resolved instants support access margins across midnight.
+`opensWindow` on list rows describes eligibility for an assignment window. It is false after an
+early stop or when the recorded subject does not match the linked account. Current work authority
+still comes from the server on every request. Guest visibility is independent of work eligibility.
+An earlier pending read cannot replace a more recent personal schedule after a new assignment.
+
+The editor sends the selected profile's `updatedAt` as `expectedProfileUpdatedAt` on every batch
+item. The scalar CREATE also accepts it. The field is optional for existing clients. A mismatch
+under the profile lock rejects the entire request as stale. This is independent of the existing
+shift version required for RESTORE. The review screen sends no mutation. A successful reply
+is compared with the selected week's fresh list by assigned ID, interval, status and version.
+A lost reply triggers read-only reconciliation. The current rows may be shown without attributing
+them to an unconfirmed operation. A conflict requires a new review before any further write.
+
 Schedule form and confirmation use scoped in-memory editor identities in the existing hash router.
 The one shared Telegram handler and on-screen return traverse confirmation → form → week; browser
 Back/Forward uses the same entries and preserves date, selections and common/individual intervals.
@@ -623,8 +639,10 @@ The runtime reuses the existing foundation rather than introducing a second sche
 
 ### Planning And Read Horizon
 
-- A new shift's resolved start instant must be strictly later than server `now`; backdated creation
-  is rejected.
+- Both the route and the locked write validate CREATE against the venue clock and authorized mode.
+  FREE requires a future start. SHIFT also accepts the start instant and the rest of a live interval
+  (`start <= now < end`), including an overnight start on the previous local date. The access
+  margin never makes a finished plan eligible. These rules cover single and atomic batch creation.
 - `shift_date` may be no later than venue-local `today + 90 days`.
 - Restore keeps the existing `shift_date`. Its resolved replacement start, whether using the saved
   interval or an explicitly supplied new interval, must also be strictly in the future and inside
@@ -661,7 +679,7 @@ remain lowercase to match current conventions.
   and DST/duration rules fails closed for Staff schedule/overlap reads; Owner/Manager receives a safe
   `STAFF_SHIFT_INVALID_INTERVAL` warning with local fields and exact `allowedActions` instead of a
   crash, origin guess or silent reinterpretation.
-- Create: Owner/Manager creates a future row only when no profile/date row exists. It never silently
+- Create: Owner/Manager may assign an eligible interval only to a vacant profile/date slot. It never silently
   restores a canceled row.
 - Update: Owner/Manager may change only `shiftDate`, `startsAt` and `endsAt` while computed status is
   `SCHEDULED` and the shared row still has its schedule defaults: stored `scheduled`,
@@ -765,7 +783,7 @@ Schedule does not copy that behavior.
 | Method | Route | Access | Contract |
 | --- | --- | --- | --- |
 | `GET` | `/api/venue/{venueId}/staff/shifts?from=&to=` | Owner/Manager | Full bounded schedule plus batched effective venue hours for every requested date. |
-| `POST` | `/api/venue/{venueId}/staff/shifts` | Owner/Manager | Create one future shift. |
+| `POST` | `/api/venue/{venueId}/staff/shifts` | Owner/Manager | Create one shift under the venue mode and time rules above. |
 | `POST` | `/api/venue/{venueId}/staff/shifts/batch` | Owner/Manager | Atomically apply 1..50 normalized `CREATE`/`RESTORE` assignments. |
 | `PUT` | `/api/venue/{venueId}/staff/shifts/{shiftId}` | Owner/Manager | Replace mutable date/time fields with optimistic token. |
 | `POST` | `/api/venue/{venueId}/staff/shifts/{shiftId}/restore` | Owner/Manager | Explicitly restore one future canceled shift with optimistic token and optional replacement interval. |
@@ -777,6 +795,7 @@ Create request:
 ```json
 {
   "staffProfileId": 42,
+  "expectedProfileUpdatedAt": "2026-08-01T09:00:00Z",
   "shiftDate": "2026-08-10",
   "startsAt": "22:00",
   "endsAt": "06:00"

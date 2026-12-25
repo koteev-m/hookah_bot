@@ -1,0 +1,48 @@
+.venue-staff-schedule {
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+}
+.venue-staff-schedule :is(.venue-schedule-form, .venue-schedule-confirmation, .venue-schedule-day, .venue-schedule-week) {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.venue-staff-schedule .venue-schedule-day-summary:has(strong):not([hidden]) {
+  display: flex;
+  gap: .3rem .6rem;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--app-text);
+  font-size: .95rem;
+}
+.venue-schedule-day-summary strong, .venue-schedule-access { flex-basis: 100%; }
+.venue-schedule-access { margin: .25rem 0 0; }
+.venue-schedule-receipt {
+  margin: 0;
+  padding: .6rem;
+  color: var(--app-success);
+  background: var(--app-soft);
+  border-radius: .5rem;
+  font-weight: 600;
+  scroll-margin-top: 1rem;
+}
+.venue-staff-schedule .venue-schedule-actions > button:first-child { flex: 1 1 auto; }
+.venue-staff-schedule .venue-schedule-actions > button { min-height: 44px; }
+.venue-staff-schedule .venue-schedule-field input { min-width: 0; max-width: 100%; font-size: 1rem; }
+.venue-staff-schedule :is(.venue-schedule-field, .venue-schedule-field input) { min-width: 0; }
+.venue-staff-schedule .venue-schedule-status:empty { display: none; }
+
+@media (max-width: 720px) {
+  .venue-owner-shell:has(.venue-staff-schedule :is(.venue-schedule-form, .venue-schedule-confirmation):not([hidden])) > .venue-owner-nav {
+    position: static;
+  }
+  .venue-staff-schedule .venue-schedule-form > .venue-schedule-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding: .5rem 0 max(.5rem, var(--app-safe-bottom, 0px));
+    border-top: 1px solid var(--app-border);
+    background: var(--app-surface);
+  }
+  .venue-staff-schedule .venue-schedule-form :is(input, button) { scroll-margin-bottom: 6rem; }
+  html[data-keyboard-open] .venue-staff-schedule .venue-schedule-form > .venue-schedule-actions { position: static; }
+}

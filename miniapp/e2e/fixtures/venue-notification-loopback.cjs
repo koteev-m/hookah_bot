@@ -29,7 +29,7 @@ async function run() {
     }, { initData: signedLaunch(owner), owner, audioPreference })
     const page = await context.newPage()
     const path = venue => `${origin}/miniapp/?mode=venue&venueId=${venue}#/settings`
-    const link = page.getByRole('link', { name: 'Уведомления', exact: true })
+    const link = page.getByRole('link', { name: 'Настроить доставку', exact: true })
     const orders = page.getByRole('checkbox', { name: /Заказы и дозаказы/ })
     const staff = page.getByRole('checkbox', { name: /Вызовы персонала и запросы счёта/ })
     const cancels = page.getByRole('checkbox', { name: /Отмены бронирований/ })

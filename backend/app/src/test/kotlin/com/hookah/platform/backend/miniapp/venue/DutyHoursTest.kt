@@ -112,6 +112,75 @@ class DutyHoursTest {
 
     private fun JsonObject.value(key: String) = getValue(key).jsonPrimitive.content
 
+    @Test
+    fun shortAssignmentH2() = shortAssignment(h2Seating())
+
+    @Test
+    fun shortAssignmentPostgres() = shortAssignment(PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()))
+
+    private fun shortAssignment(source: HikariDataSource) =
+        source.use { ds ->
+            runBlocking {
+                val f = DutyDayFixture.setup(ds)
+                f.now = f.day.atTime(6, 0).atZone(f.zone).toInstant()
+                f.repo().details(OWNER, f.venue, DutyCommand("MODE", f.version(OWNER), mode = "FREE"))
+                assertEquals("false", f.state(OWNER).value("hasAssignments"))
+                val shift =
+                    checkNotNull(
+                        f.profiles.createScheduledShift(
+                            f.venue,
+                            f.profile,
+                            f.day,
+                            LocalTime.of(7, 10),
+                            LocalTime.of(7, 25),
+                            OWNER,
+                            f.now,
+                            f.zone,
+                            f.audit,
+                        ),
+                    ).shift
+
+                suspend fun window() = f.profiles.listScheduledShifts(f.venue, f.day, f.day).single().opensWindow
+
+                assertEquals(true, window())
+                ds.connection.use { it.write("UPDATE staff_shifts SET duty_subject_id=NULL WHERE id=?", shift.id) }
+                assertEquals(false, window())
+                ds.connection.use { it.write("UPDATE staff_shifts SET duty_subject_id=? WHERE id=?", STAFF, shift.id) }
+                assertEquals("true", f.state(OWNER).value("hasAssignments"))
+                assertEquals(false, "hasAssignments" in f.state(STAFF))
+                f.repo().details(OWNER, f.venue, DutyCommand("MODE", f.version(OWNER), mode = "SHIFT"))
+                val start = f.day.atTime(7, 10).atZone(f.zone).toInstant()
+                val end = start.plusSeconds(900)
+                for ((before, after) in listOf(0 to 0, 30 to 60)) {
+                    f.now = start.minusSeconds(7200)
+                    f.repo().details(
+                        OWNER,
+                        f.venue,
+                        DutyCommand("BUFFER", f.version(OWNER), beforeMinutes = before, afterMinutes = after),
+                    )
+                    val from = start.minusSeconds(before * 60L)
+                    val to = end.plusSeconds(after * 60L)
+                    f.now = from.minusSeconds(1)
+                    assertEquals("false", f.state(STAFF).value("canWork"))
+                    f.now = from
+                    assertEquals("true", f.state(STAFF).value("canWork"))
+                    assertEquals(from.toString(), f.state(STAFF).value("since"))
+                    assertEquals(to.toString(), f.state(STAFF).value("until"))
+                    f.now = to.minusSeconds(1)
+                    assertEquals("true", f.state(STAFF).value("canWork"))
+                    f.now = to
+                    assertEquals("false", f.state(STAFF).value("canWork"))
+                    val row = f.row(STAFF, shift.id)
+                    assertEquals("PRELIMINARY", row.value("status"))
+                    assertEquals(start.toString(), row.value("planStart"))
+                    assertEquals(end.toString(), row.value("planEnd"))
+                    assertEquals("null", row.value("actualStart"))
+                }
+                ds.connection.use { it.stopFixture(f.venue, STAFF) }
+                assertEquals(false, window())
+            }
+        }
+
     private fun day(source: HikariDataSource) =
         source.use { ds ->
             runBlocking<Unit> {

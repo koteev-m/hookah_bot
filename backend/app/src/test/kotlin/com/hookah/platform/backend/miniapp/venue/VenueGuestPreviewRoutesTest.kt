@@ -369,6 +369,39 @@ class VenueGuestPreviewRoutesTest {
         }
 
     @Test
+    fun `the preview denial contract neither grants a shift nor discloses a deleted venue to staff`() =
+        testApplication {
+            val jdbcUrl = buildJdbcUrl("venue-guest-preview-hours")
+            val config = buildConfig(jdbcUrl)
+            environment { this.config = config }
+            application { module() }
+            client.get("/health")
+
+            val manager =
+                seedVenueWithMembership(
+                    jdbcUrl = jdbcUrl,
+                    userId = ACTOR_USER_ID,
+                    role = "MANAGER",
+                    status = VenueStatus.PUBLISHED,
+                    marker = "private-off",
+                )
+            val staff = seedVenueWithMembership(jdbcUrl, ACTOR_USER_ID, "STAFF", VenueStatus.DELETED, "private-staff")
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { c ->
+                c.createStatement().use { it.executeUpdate("UPDATE venues SET duty_epoch='test' WHERE id=$manager") }
+            }
+            val token = issueToken(config, ACTOR_USER_ID)
+            for (venue in listOf(manager, staff)) {
+                for (path in previewPaths(venue)) {
+                    val denied = client.getAuthenticated(path, token)
+                    assertEquals(HttpStatusCode.Forbidden, denied.status)
+                    assertEquals("no-store", denied.headers[HttpHeaders.CacheControl])
+                    assertApiErrorEnvelope(denied, if (venue == manager) "DUTY_REQUIRED" else ApiErrorCodes.FORBIDDEN)
+                    assertFalse(denied.bodyAsText().contains("private-"))
+                }
+            }
+        }
+
+    @Test
     fun `archived and deleted venues return safe unavailable preview without private state`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("venue-guest-preview-deleted")

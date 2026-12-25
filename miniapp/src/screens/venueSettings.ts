@@ -45,6 +45,7 @@ import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
 
 export type VenueSettingsDraftState = {
+  refreshWorkMode: (duty: VenueAccessDto['duty']) => void
   hasFormDraft: () => boolean
   hasPendingMedia: () => boolean
   isSaving: () => boolean
@@ -60,6 +61,8 @@ export type VenueSettingsOptions = {
   setLeaveGuard?: (guard: () => boolean) => void
   setDraftState?: (state: VenueSettingsDraftState) => void
   onDraftChange?: () => void
+  onOpenAccess?: () => void
+  onOpenRecords?: () => void
   onBack?: () => void
   onOpenPreview?: () => void
   onCardSaved?: (card: VenuePublicCardSettingsResponse) => void
@@ -70,6 +73,7 @@ export type VenueSettingsOptions = {
 type VenueSettingsRefs = {
   status: HTMLParagraphElement
   staffModuleCard: HTMLElement
+  describeMode: (scheduled: boolean) => void
   staffModuleForm: HTMLDivElement
   staffModuleMasterInput: HTMLInputElement
   staffModuleNested: HTMLDivElement
@@ -187,14 +191,8 @@ function buildDom(root: HTMLDivElement, compact: boolean, bySchedule: boolean): 
 
   const staffModuleCard = el('section', { className: 'card venue-staff-module-settings' })
   staffModuleCard.dataset.testid = 'staff-module-settings'
-  const staffModuleTitle = el('h3', { text: 'Команда и график смен' })
-  const staffModuleDescription = el('p', {
-    text: bySchedule
-      ? 'Доступ по графику действует, только пока включён модуль. Показ команды гостям на доступ не влияет.'
-      : 'Используйте этот раздел, если хотите вести карточки сотрудников и график смен в Mini App. ' +
-      'При отключении сохранённые данные не удаляются. Доступ сотрудников к заказам и кабинету ' +
-      'продолжает работать.'
-  })
+  const staffModuleTitle = el('h3', { text: 'Карточки и график' })
+  const staffModuleDescription = el('p')
   const staffModuleForm = el('div', { className: 'venue-form-grid' }) as HTMLDivElement
   const staffModuleMasterLabel = document.createElement('label')
   staffModuleMasterLabel.className = 'venue-settings-toggle'
@@ -278,12 +276,17 @@ function buildDom(root: HTMLDivElement, compact: boolean, bySchedule: boolean): 
   staffModuleConfirmation.hidden = true
   staffModuleConfirmation.dataset.testid = 'staff-module-disable-confirmation'
   const staffModuleConfirmationTitle = el('h4', { text: 'Подтвердите отключение' })
-  const staffModuleConfirmationSummary = el('p', {
-    text: bySchedule
+  const staffModuleConfirmationSummary = el('p')
+  const describeMode = (scheduled: boolean) => {
+    staffModuleDescription.textContent = scheduled
+      ? 'Если отключить график, работать смогут только владелец и управляющие с постоянным доступом. Показ команды гостям на доступ не влияет.'
+      : 'Отключение графика сохранит карточки и смены. В свободном режиме доступ к работе не изменится.'
+    staffModuleConfirmationSummary.textContent = scheduled
       ? 'Карточки и график будут скрыты. Доступ по назначениям сразу прекратится на всех устройствах. Касса, заказы и график сохранятся. Для работы без графика включите свободный режим.'
       : 'Карточки команды и график смен станут недоступны, а команда исчезнет из гостевого блока. ' +
       'Профили, смены, приглашения, роли и доступ сотрудников к рабочим разделам сохранятся.'
-  })
+  }
+  describeMode(bySchedule)
   const staffModuleConfirmationActions = el('div', { className: 'venue-inline-actions' })
   const staffModuleConfirmButton = el('button', {
     className: 'button-danger',
@@ -651,6 +654,7 @@ function buildDom(root: HTMLDivElement, compact: boolean, bySchedule: boolean): 
   return {
     status,
     staffModuleCard,
+    describeMode,
     staffModuleForm,
     staffModuleMasterInput,
     staffModuleNested,
@@ -1135,7 +1139,8 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
   const { root, backendUrl, isDebug, venueId, access } = options
   if (!root) return () => undefined
 
-  const refs = buildDom(root, true, access.duty?.mode === 'SHIFT')
+  let scheduled = access.duty?.mode === 'SHIFT'
+  const refs = buildDom(root, true, scheduled)
   refs.publicCardPreviewButton.hidden = !options.onOpenPreview
   refs.publicCardPreviewButton.disabled = true
   const deps = buildApiDeps(isDebug)
@@ -1156,11 +1161,32 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     if (section !== 'card' && section !== 'team') cards[section].querySelector('h3')?.remove()
     if (section === 'hours') refs.scheduleCard.appendChild(refs.publicCardPreviewButton)
     if (section === 'team') {
-      const links = el('div', { className: 'venue-settings-links' })
+      const links = el('div', { className: 'venue-task-list' })
+      if (access.role === 'OWNER' && options.onOpenAccess && access.duty) {
+        const mode = el('button')
+        mode.type = 'button'
+        mode.dataset.workMode = ''
+        mode.textContent = access.duty.mode === 'SHIFT' ? 'Доступ к работе · По графику' : 'Доступ к работе · Свободный'
+        mode.onclick = options.onOpenAccess
+        links.append(mode)
+      }
       if (access.role === 'OWNER' || access.role === 'MANAGER') {
         const staff = el('a', { className: 'venue-owner-action', text: 'Персонал и приглашения' })
         staff.href = '#/staff'
         links.appendChild(staff)
+      }
+      if (access.permissions.includes('STAFF_SCHEDULE_VIEW')) {
+        const schedule = el('a', { text: 'График смен' })
+        schedule.href = '#/shifts'
+        schedule.hidden = access.teamScheduleModuleEnabled === false
+        schedule.dataset.staffSchedule = ''
+        links.append(schedule)
+      }
+      if (options.onOpenRecords && access.duty) {
+        const ledger = el('button', { text: 'Табель команды' })
+        ledger.type = 'button'
+        ledger.onclick = options.onOpenRecords
+        links.append(ledger)
       }
       if (access.permissions.includes('STAFF_CHAT_LINK')) {
         const chat = el('a', { className: 'venue-owner-action', text: 'Чат персонала' })
@@ -1400,6 +1426,8 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     draftToKeep: StaffModuleSettingsDraft | null = null
   ) => {
     currentStaffModuleSettings = settings
+    const link = root.querySelector<HTMLElement>('[data-staff-schedule]')
+    if (link) link.hidden = !settings.teamScheduleModuleEnabled
     staffModuleSnapshot = staffModuleSettingsToDraft(settings)
     applyStaffModuleDraft(draftToKeep ?? staffModuleSnapshot)
   }
@@ -2453,7 +2481,14 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     disposables.push(publication.dispose, publicLink.dispose)
   }
   options.setLeaveGuard?.(canLeave)
-  options.setDraftState?.({ hasFormDraft: hasUnsavedChanges, hasPendingMedia: () => Boolean(mediaEditor?.pending()), isSaving })
+  const refreshWorkMode = (duty: VenueAccessDto['duty']) => {
+    if (scheduled === (duty?.mode === 'SHIFT')) return
+    scheduled = duty?.mode === 'SHIFT'
+    refs.describeMode(scheduled)
+    closeStaffModuleConfirmation()
+    updateStaffModuleControls()
+  }
+  options.setDraftState?.({ refreshWorkMode, hasFormDraft: hasUnsavedChanges, hasPendingMedia: () => Boolean(mediaEditor?.pending()), isSaving })
   disposables.push(on(root, 'input', notifyDraftChange))
   disposables.push(on(root, 'change', notifyDraftChange))
   disposables.push(on(root, 'click', notifyDraftChange))

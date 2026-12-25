@@ -167,6 +167,7 @@ import com.hookah.platform.backend.telegram.GuestCheckoutNotifications
 import com.hookah.platform.backend.telegram.InMemoryTelegramRateLimiter
 import com.hookah.platform.backend.telegram.StaffBillUpdateNotifier
 import com.hookah.platform.backend.telegram.StaffChatNotifier
+import com.hookah.platform.backend.telegram.StagingPollingSignal
 import com.hookah.platform.backend.telegram.TableContext
 import com.hookah.platform.backend.telegram.TelegramApiClient
 import com.hookah.platform.backend.telegram.TelegramBotConfig
@@ -879,6 +880,12 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
     var telegramRouter: TelegramBotRouter? = null
     var telegramWebhookWorkerScope: CoroutineScope? = null
     var telegramWebhookWorkerJob: Job? = null
+    val stagingPolling =
+        if (appEnv == "staging" && productionGate == null) {
+            StagingPollingSignal(telegramConfig.longPollingTimeoutSeconds)
+        } else {
+            null
+        }
     var telegramLongPollingWorkerJob: Job? = null
     var telegramOutboxWorkerScope: CoroutineScope? = null
     var telegramOutboxWorkerJob: Job? = null
@@ -1115,9 +1122,10 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
         when (telegramConfig.mode) {
             TelegramBotConfig.Mode.LONG_POLLING -> {
                 val router = telegramRouter!!
+                val getUpdates = telegramApiClient::getUpdates
                 val worker =
                     TelegramLongPollingWorker(
-                        getUpdates = telegramApiClient::getUpdates,
+                        getUpdates = stagingPolling?.observe(getUpdates) ?: getUpdates,
                         canLongPoll = { productionGate?.admitsHttp(true) != false },
                         canDispatch = { productionGate?.telegramDispatchAllowed() != false },
                         onPollingSuccess = { productionGate?.pollingSucceeded() },
@@ -1587,6 +1595,9 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                 ) {
                     val api = checkNotNull(telegramApiClient)
                     api.recoveryPollingState()
+                } else if (stagingPolling != null) {
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    if (telegramConfig.enabled) stagingPolling.state(telegramLongPollingWorkerJob) else "disabled"
                 } else {
                     productionGate?.pollingState(telegramConfig.enabled)
                 }

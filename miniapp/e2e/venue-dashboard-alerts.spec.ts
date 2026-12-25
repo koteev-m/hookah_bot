@@ -3165,9 +3165,9 @@ for (const startsWithBooking of [false, true]) test(
   await expect(page.getByRole('link', { name: 'Учёт смены', exact: true })).toBeVisible()
   await snapshot('05-Ещё')
   await page.getByRole('link', { name: 'Настройки заведения', exact: true }).click()
-  await expect(page.locator('.venue-settings-catalog a')).toHaveText([
-    'Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки',
-    'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Лояльность', 'Команда и доступы', 'Уведомления'
+  await expect(page.locator('.venue-settings-catalog a > span')).toHaveText([
+    'Сотрудники и график', 'Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки',
+    'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Лояльность', 'Настроить доставку'
   ])
   await snapshot('06-Настройки')
   expect(commands.map(command => command.action)).toEqual(startsWithBooking ? ['ASSIGN_BOOKING_TABLE', 'SEAT', 'RELEASE'] : ['SEAT', 'RELEASE'])
@@ -3203,9 +3203,9 @@ for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
     await expect(more.getByRole('link', { name: 'Подписка', exact: true })).toHaveCount(role === 'OWNER' ? 1 : 0)
     if (manages) {
       await more.getByRole('link', { name: 'Настройки заведения', exact: true }).click()
-      await expect(page.locator('.venue-settings-catalog a')).toHaveText([
-        'Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки',
-        'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Лояльность', 'Команда и доступы', 'Уведомления'
+      await expect(page.locator('.venue-settings-catalog a > span')).toHaveText([
+        'Сотрудники и график', 'Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки',
+        'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Лояльность', 'Настроить доставку'
       ])
     } else {
       await more.getByText('Мои заведения', { exact: true }).click()
