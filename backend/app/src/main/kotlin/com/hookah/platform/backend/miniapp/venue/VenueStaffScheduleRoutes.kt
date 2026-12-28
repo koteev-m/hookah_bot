@@ -50,6 +50,7 @@ data class VenueStaffScheduleListResponse(
     val venueName: String? = null,
     val timezone: String,
     val venueToday: String,
+    val serverNow: String,
     val from: String,
     val to: String,
     val effectiveHours: List<VenueStaffScheduleEffectiveHoursDto>,
@@ -79,6 +80,7 @@ data class VenueStaffOwnScheduleResponse(
     val venueName: String? = null,
     val timezone: String,
     val venueToday: String,
+    val serverNow: String,
     val from: String,
     val to: String,
     val shifts: List<VenueStaffOwnScheduleShiftDto>,
@@ -95,6 +97,7 @@ data class VenueStaffScheduleShiftDto(
     val startsAt: String,
     val endsAt: String,
     val opensWindow: Boolean?,
+    val lateAssignmentAt: String? = null,
     val startsAtInstant: String?,
     val endsAtInstant: String?,
     val endsNextDay: Boolean,
@@ -125,6 +128,7 @@ data class VenueStaffOwnScheduleShiftDto(
     val startsAt: String,
     val endsAt: String,
     val opensWindow: Boolean?,
+    val lateAssignmentAt: String? = null,
     val startsAtInstant: String?,
     val endsAtInstant: String?,
     val endsNextDay: Boolean,
@@ -246,6 +250,7 @@ fun Route.venueStaffScheduleRoutes(
                     venueName = membership.venueName,
                     timezone = context.zoneId.id,
                     venueToday = context.venueToday.toString(),
+                    serverNow = context.now.toString(),
                     from = range.from.toString(),
                     to = range.to.toString(),
                     effectiveHours = serviceDates.map { date -> hoursByDate[date].toEffectiveHoursDto(date) },
@@ -292,6 +297,7 @@ fun Route.venueStaffScheduleRoutes(
                     venueName = membership.venueName,
                     timezone = context.zoneId.id,
                     venueToday = context.venueToday.toString(),
+                    serverNow = context.now.toString(),
                     from = range.from.toString(),
                     to = range.to.toString(),
                     shifts = ownShifts,
@@ -324,7 +330,7 @@ fun Route.venueStaffScheduleRoutes(
                     startsAt = input.startsAt,
                     endsAt = input.endsAt,
                     actorUserId = membership.userId,
-                    now = context.now,
+                    clock = clock,
                     zoneId = context.zoneId,
                     auditLogRepository = auditLogRepository,
                 ) ?: throw NotFoundException()
@@ -400,8 +406,7 @@ fun Route.venueStaffScheduleRoutes(
                     venueId = membership.venueId,
                     assignments = assignments,
                     actorUserId = membership.userId,
-                    now = context.now,
-                    venueToday = context.venueToday,
+                    clock = clock,
                     zoneId = context.zoneId,
                     auditLogRepository = auditLogRepository,
                 )
@@ -471,8 +476,7 @@ fun Route.venueStaffScheduleRoutes(
                     endsAt = request.endsAt?.let { parseLocalTime(it, "endsAt") },
                     expectedUpdatedAt = parseExpectedUpdatedAt(request.expectedUpdatedAt),
                     actorUserId = membership.userId,
-                    now = context.now,
-                    venueToday = context.venueToday,
+                    clock = clock,
                     zoneId = context.zoneId,
                     auditLogRepository = auditLogRepository,
                 ) ?: throw NotFoundException()
@@ -661,7 +665,7 @@ private fun normalizeNewStaffScheduleInterval(
         context.now,
         context.venueToday,
         context.zoneId,
-        allowOngoing = create && context.access.shifted,
+        allowOngoing = create,
     )
     return input
 }
@@ -678,6 +682,11 @@ private fun parseStaffScheduleInterval(
     )
 
 private fun VenueStaffScheduledShift.toAdminDto(context: StaffScheduleRequestContext): VenueStaffScheduleShiftDto? {
+    // CREATE and RESTORE can cross a shift boundary while waiting on the venue lock.
+    val now = decision?.at ?: context.now
+    val today = LocalDateTime.ofInstant(now, context.zoneId).toLocalDate()
+    val shifted = decision?.shifted ?: context.access.shifted
+    val after = decision?.after ?: context.access.after
     val startsAt = shift.startsAt ?: return null
     val endsAt = shift.endsAt ?: return null
     val resolution = resolveStaffScheduleInterval(shift.shiftDate, startsAt, endsAt, context.zoneId)
@@ -693,13 +702,13 @@ private fun VenueStaffScheduledShift.toAdminDto(context: StaffScheduleRequestCon
                 computeStaffScheduleLifecycle(
                     storedStatus = shift.status,
                     interval = it,
-                    now = context.now,
+                    now = now,
                 )
             }
         }
     val invalidActions =
         if (resolution.state == StaffScheduleIntervalState.INVALID) {
-            invalidStaffScheduleAllowedActions(shift, context.venueToday)
+            invalidStaffScheduleAllowedActions(shift, today)
         } else {
             emptySet()
         }
@@ -713,6 +722,7 @@ private fun VenueStaffScheduledShift.toAdminDto(context: StaffScheduleRequestCon
         startsAt = startsAt.toString(),
         endsAt = endsAt.toString(),
         opensWindow = opensWindow,
+        lateAssignmentAt = lateAssignment?.toString(),
         startsAtInstant = interval?.startsAt?.toString(),
         endsAtInstant = interval?.endsAt?.toString(),
         endsNextDay = interval?.endsNextDay ?: !endsAt.isAfter(startsAt),
@@ -730,10 +740,10 @@ private fun VenueStaffScheduledShift.toAdminDto(context: StaffScheduleRequestCon
         isGuestVisible = shift.isGuestVisible,
         manuallyMarkedActive = shift.manuallyMarkedActive,
         canChangeEnd =
-            context.access.shifted && shift.hasScheduleDefaults() && interval != null &&
-                context.now >= interval.startsAt &&
-                context.now < interval.endsAt.plusSeconds(context.access.after * 60L),
-        restoreAllowed = shift.isRestorableCanceledShift(context.now, context.venueToday, context.zoneId),
+            shifted && shift.hasScheduleDefaults() && interval != null &&
+                now >= interval.startsAt &&
+                now < interval.endsAt.plusSeconds(after * 60L),
+        restoreAllowed = shift.isRestorableCanceledShift(now, today, context.zoneId),
         warning =
             if (resolution.state == StaffScheduleIntervalState.INVALID) {
                 VenueStaffScheduleWarningDto(
@@ -796,6 +806,7 @@ private fun ResolvedStaffScheduleRow.toOwnDto(
     return VenueStaffOwnScheduleShiftDto(
         displayName = row.profile.displayName,
         opensWindow = row.opensWindow,
+        lateAssignmentAt = row.lateAssignment?.toString(),
         startsAtInstant = interval.startsAt.toString(),
         endsAtInstant = interval.endsAt.toString(),
         id = row.shift.id,

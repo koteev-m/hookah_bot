@@ -38,6 +38,20 @@ internal class DutyDayFixture(val ds: HikariDataSource, val venue: Long, val pro
 
     suspend fun version(user: Long) = state(user).getValue("version").jsonPrimitive.content
 
+    suspend fun mode(target: String): JsonObject {
+        val owner = state(OWNER)
+        return repo().details(
+            OWNER,
+            venue,
+            DutyCommand(
+                "MODE",
+                owner.getValue("version").jsonPrimitive.content,
+                mode = target,
+                previewVersion = owner.getValue("modePreview").jsonObject.getValue("version").jsonPrimitive.content,
+            ),
+        )
+    }
+
     suspend fun consentVersion(user: Long) = state(user).getValue("telegramVersion").jsonPrimitive.content
 
     suspend fun notify(
@@ -52,7 +66,7 @@ internal class DutyDayFixture(val ds: HikariDataSource, val venue: Long, val pro
     suspend fun plan(date: LocalDate = day) =
         checkNotNull(
             profiles.createScheduledShift(
-                venue, profile, date, LocalTime.NOON, LocalTime.MIDNIGHT, OWNER, now, zone, audit,
+                venue, profile, date, LocalTime.NOON, LocalTime.MIDNIGHT, OWNER, Clock.fixed(now, zone), zone, audit,
             ),
         ).shift
 
@@ -97,7 +111,7 @@ internal class DutyDayFixture(val ds: HikariDataSource, val venue: Long, val pro
                     )
                 }
             val f = DutyDayFixture(ds, venue, profile, tables.first())
-            f.repo().details(OWNER, venue, DutyCommand("MODE", f.version(OWNER), mode = "SHIFT"))
+            f.mode("SHIFT")
             return f
         }
     }
@@ -123,7 +137,7 @@ class DutyHoursTest {
             runBlocking {
                 val f = DutyDayFixture.setup(ds)
                 f.now = f.day.atTime(6, 0).atZone(f.zone).toInstant()
-                f.repo().details(OWNER, f.venue, DutyCommand("MODE", f.version(OWNER), mode = "FREE"))
+                f.mode("FREE")
                 assertEquals("false", f.state(OWNER).value("hasAssignments"))
                 val shift =
                     checkNotNull(
@@ -134,7 +148,7 @@ class DutyHoursTest {
                             LocalTime.of(7, 10),
                             LocalTime.of(7, 25),
                             OWNER,
-                            f.now,
+                            Clock.fixed(f.now, f.zone),
                             f.zone,
                             f.audit,
                         ),
@@ -148,7 +162,7 @@ class DutyHoursTest {
                 ds.connection.use { it.write("UPDATE staff_shifts SET duty_subject_id=? WHERE id=?", STAFF, shift.id) }
                 assertEquals("true", f.state(OWNER).value("hasAssignments"))
                 assertEquals(false, "hasAssignments" in f.state(STAFF))
-                f.repo().details(OWNER, f.venue, DutyCommand("MODE", f.version(OWNER), mode = "SHIFT"))
+                f.mode("SHIFT")
                 val start = f.day.atTime(7, 10).atZone(f.zone).toInstant()
                 val end = start.plusSeconds(900)
                 for ((before, after) in listOf(0 to 0, 30 to 60)) {

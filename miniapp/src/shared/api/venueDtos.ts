@@ -422,6 +422,7 @@ export type VenueStaffScheduleWarningDto = {
 
 export type VenueStaffScheduleAdminShiftDto = {
   opensWindow?: boolean | null
+  lateAssignmentAt?: string | null
   startsAtInstant?: string | null
   endsAtInstant?: string | null
   id: number
@@ -455,6 +456,7 @@ export type VenueStaffScheduleEffectiveHoursDto = {
 }
 
 export type VenueStaffScheduleListResponse = {
+  serverNow?: string
   venueId: number
   venueName?: string | null
   timezone: string
@@ -529,6 +531,7 @@ export type VenueStaffScheduleColleagueDto = {
 
 export type VenueStaffScheduleOwnShiftDto = {
   opensWindow?: boolean | null
+  lateAssignmentAt?: string | null
   startsAtInstant?: string | null
   endsAtInstant?: string | null
   displayName?: string
@@ -543,6 +546,7 @@ export type VenueStaffScheduleOwnShiftDto = {
 }
 
 export type VenueStaffScheduleOwnListResponse = {
+  serverNow?: string
   viewerUserId?: number
   venueId: number
   venueName?: string | null

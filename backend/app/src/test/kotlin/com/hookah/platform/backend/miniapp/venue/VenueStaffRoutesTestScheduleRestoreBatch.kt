@@ -48,7 +48,7 @@ class VenueStaffRoutesTestScheduleRestoreBatch {
     private val json = Json { ignoreUnknownKeys = true }
 
     @Test
-    fun `batch create allows a live shift only in schedule mode while restore stays future only`() =
+    fun `batch live create requires membership in free mode while restore stays future only`() =
         testApplication {
             val now = Instant.parse("2026-12-25T04:10:00Z")
             val jdbcUrl = buildJdbcUrl("staff-schedule-current-interval")
@@ -74,6 +74,20 @@ class VenueStaffRoutesTestScheduleRestoreBatch {
 
             assertEquals(HttpStatusCode.BadRequest, create("07:10", "07:25"))
             assertEquals(HttpStatusCode.OK, create("07:11", "07:25"))
+            val staff = 9052L
+            seedMembership(jdbcUrl, venue, staff, "STAFF")
+            val linked = seedProfile(jdbcUrl, venue, owner, "Сотрудник", linkedUserId = staff)
+
+            suspend fun live(
+                start: String,
+                end: String,
+            ) = client.batchShifts(venue, token, listOf(createAssignment(linked, date, start, end)))
+
+            assertEquals(HttpStatusCode.BadRequest, live("07:00", "07:10").status)
+            assertEquals(HttpStatusCode.BadRequest, live("07:00", "07:09").status)
+            assertEquals(HttpStatusCode.OK, live("07:10", "07:25").status)
+            assertEquals(HttpStatusCode.Conflict, live("07:10", "07:25").status)
+            assertEquals(1, countProfileDateRows(jdbcUrl, linked, LocalDate.parse(date)))
             DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
                 connection.createStatement().use {
                     it.executeUpdate("UPDATE venues SET duty_epoch='test' WHERE id=$venue")

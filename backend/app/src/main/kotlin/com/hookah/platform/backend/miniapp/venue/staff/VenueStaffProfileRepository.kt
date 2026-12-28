@@ -14,6 +14,7 @@ import com.hookah.platform.backend.api.StaffShiftStaleException
 import com.hookah.platform.backend.api.StaffShiftTodayOverrideException
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.DutyAccess
+import com.hookah.platform.backend.miniapp.venue.LATE_ASSIGNMENT_SQL
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
 import com.hookah.platform.backend.miniapp.venue.VenuePermissions
 import com.hookah.platform.backend.miniapp.venue.VenueRole
@@ -38,6 +39,7 @@ import java.sql.SQLException
 import java.sql.Statement
 import java.sql.Timestamp
 import java.sql.Types
+import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -684,12 +686,37 @@ class VenueStaffProfileRepository(
         connection: Connection,
         venueId: Long,
         actorUserId: Long,
+        now: Instant = Instant.now(),
     ): DutyAccess {
         val role = lockMembershipRole(connection, venueId, actorUserId)
         if (role == null || VenuePermission.STAFF_SCHEDULE_MANAGE !in VenuePermissions.forRole(role)) {
             throw ForbiddenException()
         }
-        return DutyAccess.read(connection, actorUserId, venueId).also { it.requireOperational() }
+        return DutyAccess.read(connection, actorUserId, venueId, now).also { it.requireOperational() }
+    }
+
+    private fun lockScheduleAndReadTime(
+        connection: Connection,
+        venueId: Long,
+        clock: Clock,
+    ): Instant {
+        lockVenueForStaffModuleGuard(connection, venueId)
+        connection.rows("SELECT venue_id FROM venue_settings WHERE venue_id=? FOR UPDATE", venueId) { it.getLong(1) }
+        return clock.instant()
+    }
+
+    private fun DutyAccess.requireLinkedForLateAssignment(
+        connection: Connection,
+        profile: VenueStaffProfile,
+        interval: StaffScheduleResolvedInterval,
+        now: Instant,
+    ) {
+        if (shifted || interval.startsAt > now) return
+        if (!scheduleEnabled) throw InvalidInputException("Проверьте часовой пояс заведения перед назначением.")
+        val member = profile.linkedUserId?.let { lockMembershipRole(connection, venueId, it) }
+        if (member == null) {
+            throw InvalidInputException("Для начавшейся смены нужна карточка, связанная с сотрудником этого заведения.")
+        }
     }
 
     private fun DutyAccess.requireScheduleTarget(profile: VenueStaffProfile) {
@@ -1131,6 +1158,7 @@ class VenueStaffProfileRepository(
                         """
                         SELECT
                             $scheduleShiftSelectColumns,
+                            $LATE_ASSIGNMENT_SQL AS late_assignment,
                             CASE WHEN ss.duty_subject_id = sp.linked_user_id
                                 AND ss.status IN ('scheduled', 'active')
                                 AND ss.duty_stopped_at IS NULL AND NOT ss.manually_marked_active
@@ -1154,7 +1182,12 @@ class VenueStaffProfileRepository(
                         statement.executeQuery().use { rs ->
                             buildList {
                                 while (rs.next()) {
-                                    add(rs.toScheduledShift().copy(opensWindow = rs.getBoolean("opens_window")))
+                                    add(
+                                        rs.toScheduledShift().copy(
+                                            opensWindow = rs.getBoolean("opens_window"),
+                                            lateAssignment = rs.getNullableInstant("late_assignment"),
+                                        ),
+                                    )
                                 }
                             }
                         }
@@ -1173,19 +1206,21 @@ class VenueStaffProfileRepository(
         startsAt: LocalTime,
         endsAt: LocalTime,
         actorUserId: Long,
-        now: Instant,
+        clock: Clock,
         zoneId: ZoneId,
         auditLogRepository: AuditLogRepository,
         expectedProfileUpdatedAt: Instant? = null,
     ): VenueStaffScheduledShift? =
         inTransaction { connection ->
-            lockVenueForStaffModuleGuard(connection, venueId)
-            val access = requireScheduleActorAuthorized(connection, venueId, actorUserId)
+            val now = lockScheduleAndReadTime(connection, venueId, clock)
+            val venueToday = LocalDate.ofInstant(now, zoneId)
+            val access = requireScheduleActorAuthorized(connection, venueId, actorUserId, now)
             requireStaffModuleEnabledAfterVenueLock(connection, venueId)
             val profile =
                 findProfileInConnection(connection, venueId, staffProfileId, forUpdate = true)
                     ?: return@inTransaction null
             access.requireScheduleTarget(profile)
+            if (access.zone != zoneId) throw StaffShiftConfirmationStaleException()
             if (expectedProfileUpdatedAt != null && profile.updatedAt != expectedProfileUpdatedAt) {
                 throw StaffShiftStaleException()
             }
@@ -1193,7 +1228,7 @@ class VenueStaffProfileRepository(
                 throwScheduleCreateConflict(
                     current = VenueStaffScheduledShift(profile, existing),
                     now = now,
-                    venueToday = LocalDate.ofInstant(now, zoneId),
+                    venueToday = venueToday,
                     zoneId = zoneId,
                 )
             }
@@ -1203,10 +1238,11 @@ class VenueStaffProfileRepository(
                     startsAt,
                     endsAt,
                     now,
-                    LocalDate.ofInstant(now, zoneId),
+                    venueToday,
                     zoneId,
-                    allowOngoing = access.shifted,
+                    allowOngoing = true,
                 )
+            access.requireLinkedForLateAssignment(connection, profile, interval, now)
             val created =
                 insertScheduledShiftInConnection(
                     connection = connection,
@@ -1230,7 +1266,7 @@ class VenueStaffProfileRepository(
                 newLifecycle = lifecycle,
                 zoneId = zoneId,
             )
-            created
+            created.copy(decision = ScheduleDecision(now, access.shifted, access.after))
         }
 
     suspend fun restoreScheduledShift(
@@ -1240,14 +1276,14 @@ class VenueStaffProfileRepository(
         endsAt: LocalTime?,
         expectedUpdatedAt: Instant,
         actorUserId: Long,
-        now: Instant,
-        venueToday: LocalDate,
+        clock: Clock,
         zoneId: ZoneId,
         auditLogRepository: AuditLogRepository,
     ): VenueStaffScheduledShift? =
         inTransaction { connection ->
-            lockVenueForStaffModuleGuard(connection, venueId)
-            val access = requireScheduleActorAuthorized(connection, venueId, actorUserId)
+            val now = lockScheduleAndReadTime(connection, venueId, clock)
+            val venueToday = LocalDate.ofInstant(now, zoneId)
+            val access = requireScheduleActorAuthorized(connection, venueId, actorUserId, now)
             requireStaffModuleEnabledAfterVenueLock(connection, venueId)
             if ((startsAt == null) != (endsAt == null)) {
                 throw InvalidInputException("startsAt и endsAt нужно передать вместе.")
@@ -1256,6 +1292,7 @@ class VenueStaffProfileRepository(
                 findScheduledShiftInConnection(connection, venueId, shiftId, forUpdate = true)
                     ?: return@inTransaction null
             access.requireScheduleTarget(current.profile)
+            if (access.zone != zoneId) throw StaffShiftConfirmationStaleException()
             validateRestorableShift(
                 current = current,
                 expectedUpdatedAt = expectedUpdatedAt,
@@ -1294,21 +1331,21 @@ class VenueStaffProfileRepository(
                 newLifecycle = StaffScheduleLifecycle.SCHEDULED,
                 zoneId = zoneId,
             )
-            restored
+            restored.copy(decision = ScheduleDecision(now, access.shifted, access.after))
         }
 
     suspend fun mutateScheduledShiftsBatch(
         venueId: Long,
         assignments: List<StaffScheduleBatchAssignment>,
         actorUserId: Long,
-        now: Instant,
-        venueToday: LocalDate,
+        clock: Clock,
         zoneId: ZoneId,
         auditLogRepository: AuditLogRepository,
     ): List<VenueStaffScheduledShift> =
         inTransaction { connection ->
-            lockVenueForStaffModuleGuard(connection, venueId)
-            val access = requireScheduleActorAuthorized(connection, venueId, actorUserId)
+            val now = lockScheduleAndReadTime(connection, venueId, clock)
+            val venueToday = LocalDate.ofInstant(now, zoneId)
+            val access = requireScheduleActorAuthorized(connection, venueId, actorUserId, now)
             requireStaffModuleEnabledAfterVenueLock(connection, venueId)
             val orderedAssignments = assignments.sortedWith(staffScheduleBatchAssignmentOrder)
             if (orderedAssignments.map { it.slot }.distinct().size != orderedAssignments.size) {
@@ -1325,6 +1362,7 @@ class VenueStaffProfileRepository(
                     }
 
             profilesById.values.forEach { access.requireScheduleTarget(it) }
+            if (access.zone != zoneId) throw StaffShiftConfirmationStaleException()
             for (assignment in orderedAssignments) {
                 val expected = assignment.expectedProfileUpdatedAt ?: continue
                 if (profilesById.getValue(assignment.staffProfileId).updatedAt != expected) {
@@ -1361,14 +1399,21 @@ class VenueStaffProfileRepository(
                         )
                     }
                 }
-                validateNewScheduleInterval(
-                    shiftDate = assignment.shiftDate,
-                    startsAt = assignment.startsAt,
-                    endsAt = assignment.endsAt,
-                    now = now,
-                    venueToday = venueToday,
-                    allowOngoing = access.shifted && assignment.operation == StaffScheduleBatchOperation.CREATE,
-                    zoneId = zoneId,
+                val interval =
+                    validateNewScheduleInterval(
+                        shiftDate = assignment.shiftDate,
+                        startsAt = assignment.startsAt,
+                        endsAt = assignment.endsAt,
+                        now = now,
+                        venueToday = venueToday,
+                        allowOngoing = assignment.operation == StaffScheduleBatchOperation.CREATE,
+                        zoneId = zoneId,
+                    )
+                access.requireLinkedForLateAssignment(
+                    connection,
+                    profilesById.getValue(assignment.staffProfileId),
+                    interval,
+                    now,
                 )
             }
 
@@ -1432,7 +1477,8 @@ class VenueStaffProfileRepository(
                 )
             }
             val shiftsBySlot = mutations.associate { it.new.shift.slot to it.new }
-            assignments.map { assignment -> checkNotNull(shiftsBySlot[assignment.slot]) }
+            val decision = ScheduleDecision(now, access.shifted, access.after)
+            assignments.map { assignment -> checkNotNull(shiftsBySlot[assignment.slot]).copy(decision = decision) }
         }
 
     suspend fun updateScheduledShift(

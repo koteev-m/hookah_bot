@@ -1,6 +1,16 @@
 import { dutyTime, type DutyDetails, type DutyChange, type TimeEntry, type TimeChange } from '../shared/api/venueDuty'
 import { append, el } from '../shared/ui/dom'
 
+// Shift IDs are unique within the venue. Never infer a person's records from their display name.
+export type ShiftTarget = { shiftId: number; day: string; userId?: number }
+export type LedgerFocus = ShiftTarget | 'disputed'
+const dayLabel = (day: string) => day.split('-').reverse().join('.')
+
+export function selectedRecord(d: DutyDetails, target: ShiftTarget) {
+  return d.records.find(r => r.shiftId === target.shiftId && !r.unscheduled &&
+    localTime(r.planStart, d.zone).slice(0, 10) === target.day)
+}
+
 const status = {
   PLANNED: 'В графике', PRELIMINARY: 'Предварительно', CONFIRMED: 'Подтверждено',
   DISPUTED: 'Есть расхождение', CANCELED: 'Отменена'
@@ -113,7 +123,7 @@ function history(entry: TimeEntry, zone: string) {
   return timeline
 }
 
-function editor(entry: TimeEntry, zone: string, kind: TimeChange['action'], submit: (change: TimeChange) => void, cancel: () => void) {
+function editor(entry: TimeEntry, zone: string, kind: TimeChange['action'], submit: (change: TimeChange) => void, cancel: () => void, deadline?: string) {
   const form = el('form', { className: 'duty-form' })
   const stop = kind === 'STOP'
   const report = kind === 'REPORT'
@@ -131,6 +141,7 @@ function editor(entry: TimeEntry, zone: string, kind: TimeChange['action'], subm
   save.type = 'submit'
   form.append(el('strong', { text: actions[kind] + ' · ' + entry.name }))
   if (stop) {
+    if (deadline) form.append(text(deadline))
     form.append(text('Доступ по всем текущим назначениям этого сотрудника в заведении прекратится на всех устройствах. Если ранний доступ к следующей смене уже открыт, он тоже прекратится. Остальные смены сохранятся. Изменения табеля его не вернут. Касса, открытые заказы и личный кабинет сохранятся.'))
   } else {
     start.type = end.type = 'datetime-local'
@@ -234,7 +245,55 @@ function telegramSetting(enabled: boolean, version: string, owner: boolean, subm
   return panel
 }
 
-export function timesheet(d: DutyDetails, userId: number, owner: boolean, submit: (change: DutyChange) => void, focusId?: number) {
+export function shiftAccess(d: DutyDetails, target: ShiftTarget, entry: TimeEntry, submit: (change: TimeChange) => void, openLedger: () => void) {
+  const details = el('div', { className: 'duty-shift-access' })
+  const member = d.team.find(m => m.userId === target.userId)
+  const deadline = new Date(Date.parse(entry.planEnd) + d.afterMinutes * 60000).toISOString()
+  const end = 'По этой смене доступ до ' + dutyTime(deadline, d.zone) + '.'
+  details.append(el('strong', { text: entry.name }), text('План · ' + span(entry.planStart, entry.planEnd, d.zone)),
+    text('Время заведения · ' + d.zone))
+  if (d.mode === 'FREE') {
+    details.append(text('Свободный режим. Смена не ограничивает время работы. Права определяются ролью.'))
+  } else if (entry.stopped || entry.status === 'CANCELED') {
+    details.append(text(entry.stopped ? 'Доступ к работе прекращён по этой смене. Часы и касса не изменились.' : 'Смена отменена. Она не даёт доступа к работе.'))
+  } else if (member && (member.role === 'OWNER' || member.role === 'MANAGER' && member.policy === 'ALWAYS')) {
+    details.append(text('Постоянный доступ по роли, независимо от графика.'))
+  } else if (entry.canStop || member?.until) {
+    details.append(text(member?.until ? 'Доступ открыт · ' +
+      (member.since ? dutyTime(member.since, d.zone) + ' — ' : 'до ') + dutyTime(member.until, d.zone) : end))
+  } else if (member) {
+    details.append(text(member.policy === 'VIEW' ? 'Сейчас доступен только просмотр.' : 'Рабочий доступ сейчас закрыт.'))
+  } else {
+    details.append(text('Доступ по роли не проверен. Откройте профиль сотрудника.'))
+  }
+  if (d.mode === 'SHIFT' && !entry.stopped && entry.lateAssignment) {
+    const assigned = entry.history.filter(h => h.kind === 'ASSIGN' && h.start && Date.parse(h.at) >= Date.parse(h.start)).at(-1)
+    if (assigned) details.append(text('Назначили ' + dutyTime(assigned.at, d.zone) + '. Смена не даёт доступ задним числом.'))
+  }
+  if (d.mode === 'SHIFT' && !entry.mine && entry.canStop && !entry.stopped && d.canApprove) {
+    const stop = action(actions.STOP, () => {
+      const previous = Array.from(details.children)
+      let deadlineNote = end
+      if (!member?.until) deadlineNote += ' Общий срок по другим сменам не проверен. Сверьте его в профиле сотрудника.'
+      else if (Date.parse(member.until) > Date.parse(deadline)) {
+        deadlineNote += ' С учётом других смен доступ до ' + dutyTime(member.until, d.zone) + '.'
+      }
+      const form = editor(entry, d.zone, 'STOP', submit, () => {
+        details.replaceChildren(...previous)
+        stop.focus()
+      }, deadlineNote)
+      details.replaceChildren(form)
+      form.scrollIntoView({ block: 'nearest' })
+    })
+    stop.classList.add('duty-stop')
+    details.append(stop)
+  }
+  details.append(action('Смена в табеле', openLedger))
+  return details
+}
+
+export function timesheet(d: DutyDetails, userId: number, owner: boolean, submit: (change: DutyChange) => void,
+  openAccess: (target: ShiftTarget) => void, focus?: LedgerFocus, focusId?: number) {
   const { records, zone, notices } = d
   const intro = text('Время заведения · ' + zone)
   const help = el('details', { className: 'duty-facts' })
@@ -242,8 +301,8 @@ export function timesheet(d: DutyDetails, userId: number, owner: boolean, submit
     text('После смены часы по графику учитываются предварительно. Вход в приложение, время в заведении и запас доступа сами по себе не подтверждают работу.'),
     text('Если работали до или после смены, укажите фактическое время. Можно учесть подготовку и завершение обслуживания.'),
     text('Здесь смены за последние 30 дней и на 14 дней вперёд. Более ранние смены видны, если спор открыт или за последние 30 дней было решение или корректировка.'))
-  if (d.mode === 'SHIFT' && d.active && !d.permanent && d.since && d.until) {
-    intro.append(el('span', { className: 'duty-window', text: 'Доступ к работе · ' + interval(d.since, d.until, zone) }))
+  if (typeof focus !== 'object' && d.mode === 'SHIFT' && d.active && !d.permanent && d.since && d.until) {
+    intro.append(el('span', { className: 'duty-window', text: 'Мой доступ к работе · ' + interval(d.since, d.until, zone) }))
   }
   const list = el('div', { className: 'duty-sheets' })
   const controls = el('div', { className: 'duty-controls' })
@@ -253,6 +312,7 @@ export function timesheet(d: DutyDetails, userId: number, owner: boolean, submit
   if (d.canApprove) filter.add(new Option('Мои смены', 'own'))
   filter.add(new Option('Без решения · ' + d.openDisputes, 'disputed'))
   filter.add(new Option('С корректировками', 'edited'))
+  if (focus === 'disputed') filter.value = 'disputed'
   const order = (r: TimeEntry) => r.status === 'DISPUTED' ? 0 : r.canStop ? 1 : r.status === 'PLANNED' ? 3 : 2
   const ordered = records.slice().sort((a, b) => order(a) - order(b) ||
     (order(a) === 3 ? 1 : -1) * (Date.parse(a.planStart) - Date.parse(b.planStart)))
@@ -285,11 +345,14 @@ export function timesheet(d: DutyDetails, userId: number, owner: boolean, submit
     } else if (plan) {
       head.append(text('По графику · ' + plan))
     }
+    if (r.lateAssignment) content.append(text('Смена добавлена после начала. Само назначение не подтверждает отработанные часы.'))
     if (r.status === 'PRELIMINARY') content.append(text('Часы взяты из графика без запаса доступа. Фактическое время пока не подтверждено.'))
     if (actual && r.status === 'DISPUTED') content.append(el('strong', { text: 'Руководитель · ' + actual }))
     if (r.status === 'DISPUTED' && report?.start && report.end) {
       content.append(el('strong', { text: 'Сотрудник · ' + span(report.start, report.end, zone) }), text(report.reason))
-      if (!r.canResolve) content.append(text('Решение принимает владелец или другой независимый руководитель.'))
+    }
+    if (r.status === 'DISPUTED' && !r.canResolve) {
+      content.append(text(r.resolveBlockedReason || 'Решение принимает владелец или другой независимый руководитель.'))
     }
     if (r.stopped) content.append(text('Доступ к работе прекращён отдельно от табеля.'))
     if (r.firstAction || r.lastAction) {
@@ -312,18 +375,32 @@ export function timesheet(d: DutyDetails, userId: number, owner: boolean, submit
     if (r.mine && r.canReport) add('REPORT')
     if (!r.mine && r.canCorrect) add('CORRECT')
     if (!r.mine && r.canResolve) add('RESOLVE')
-    if (!r.mine && r.canStop) add('STOP')
+    if (!r.mine && r.canStop) {
+      content.append(action('Рабочий доступ', () => openAccess(typeof focus === 'object' ? focus :
+        { shiftId: r.shiftId, day: localTime(r.planStart, zone).slice(0, 10) })))
+    }
     content.append(trail, tools, panel)
     item.append(head, content)
-    item.open = r.shiftId === focusId
+    item.open = r.shiftId === focusId || typeof focus === 'object' && r.shiftId === focus.shiftId
     return item
+  }
+  if (typeof focus === 'object') {
+    const selected = selectedRecord(d, focus)
+    if (!selected) return [text('Запись за ' + dayLabel(focus.day) + ' недоступна. Обновите график и сверьте дату.')]
+    intro.textContent = dayLabel(focus.day) + ' · ' + d.zone + ' · одна смена'
+    metrics.append(...summary([selected]))
+    list.append(row(selected))
+    return [intro, metrics, list]
   }
   const render = () => {
     const query = name.value.trim().toLowerCase()
     const selected = ordered.filter(r => r.name.toLowerCase().includes(query) &&
       (filter.value === 'all' || filter.value === 'own' && r.mine || filter.value === 'disputed' && r.status === 'DISPUTED' ||
         filter.value === 'edited' && r.history.some(h => h.kind === 'CORRECT')))
-    metrics.replaceChildren(...summary(selected))
+    const scope = !d.canApprove || filter.value === 'own' ? 'Мои часы' : query ? 'Всего по результатам поиска' : 'Итого по команде'
+    const days = selected.map(r => localTime(r.planStart, zone).slice(0, 10)).sort()
+    const period = days.length ? ' · ' + dayLabel(days[0]) + (days[0] !== days.at(-1) ? ' — ' + dayLabel(days.at(-1)!) : '') : ''
+    metrics.replaceChildren(el('strong', { text: scope + period }), ...summary(selected))
     list.replaceChildren(...selected.map(row))
     if (!selected.length) list.append(text('Нет смен по выбранным условиям.'))
   }

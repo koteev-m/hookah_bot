@@ -4,7 +4,7 @@ import type { ApiErrorInfo } from '../shared/api/types'
 import type { VenueAccessDto } from '../shared/api/venueDtos'
 import { dutyKey, dutyPlan, dutyStatus, dutyTime, dutyWindow, venueDuty, type Duty, type DutyChange, type DutyDetails } from '../shared/api/venueDuty'
 import { append, el } from '../shared/ui/dom'
-import { timesheet } from './venueTimesheet'
+import { timesheet, selectedRecord, shiftAccess, type ShiftTarget, type LedgerFocus } from './venueTimesheet'
 import './venueDuty.css'
 
 const paragraph = (text: string) => el('p', { text })
@@ -31,10 +31,34 @@ type Options = {
   userId: number
   access: VenueAccessDto
   navigate: (hash: string) => void
+  planBeforeSwitch: () => void
   current: () => boolean
-  reload: (message?: string) => void
+  reload: (message?: string, reconsider?: Duty['mode']) => void
   denied: (error: ApiErrorInfo) => void
   message?: string
+  onDetails: (d: DutyDetails) => void
+}
+
+const paths = {
+  team: 'M3 20v-2a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v2M13 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M16 4a3.5 3.5 0 0 1 0 6.5M18 14q3 1 3 5',
+  week: 'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M7 3v4m10-4v4M3 10h18M8 14h2m4 0h2m-8 3h2',
+  times: 'M8 5H5v16h14V5h-3M9 3h6v4H9zM9 12h6m-6 4h4',
+  key: 'M10 14a6 6 0 1 1 3 2l-2 2H8v3H3v-4zM16 8h.1'
+}
+
+function shortcut(control: HTMLElement, kind: keyof typeof paths, short?: string) {
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  icon.setAttribute('viewBox', '0 0 24 24')
+  icon.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(icon.namespaceURI, 'path')
+  path.setAttribute('d', paths[kind])
+  icon.appendChild(path)
+  if (short) {
+    control.setAttribute('aria-label', control.textContent!)
+    control.textContent = short
+  }
+  control.prepend(icon)
+  return control
 }
 
 function buffer(label: string, value: number) {
@@ -68,7 +92,7 @@ export function mountVenueDuty(options: Options) {
   let operation: AbortController | undefined
   let writing: DutyChange['action'] | undefined
   const verifyNotify = 'Изменение уведомлений не подтверждено. Откройте табель и проверьте настройку перед повтором.'
-  let page: 'settings' | 'records' = 'records'
+  let page: 'settings' | 'records' | 'access' = 'records'
   let expiry: number | undefined
   let last = ''
   const current = () => !disposed && options.current() && !isStaffMonitorOnly()
@@ -89,7 +113,7 @@ export function mountVenueDuty(options: Options) {
     dialog.scrollTop = 0
   }
 
-  function settings(d: DutyDetails) {
+  function settings(d: DutyDetails, reconsider?: Duty['mode'], planned = false) {
     if (!owner || !d.canApprove) return close()
     const shift = d.mode === 'SHIFT'
     const name = (mode: Duty['mode']) => mode === 'SHIFT' ? 'По графику' : 'Свободный'
@@ -107,7 +131,7 @@ export function mountVenueDuty(options: Options) {
             ? 'График отключён. Без него работать смогут только владелец и управляющие с постоянным доступом.'
             : 'Нет текущих или будущих назначений для работы по графику. До назначения рабочие действия будут недоступны.' }))
           const canFix = access.permissions.includes(off ? 'STAFF_MODULE_SETTINGS_MANAGE' : 'STAFF_SCHEDULE_MANAGE')
-          if (canFix) {
+          if (canFix && (off || mode === d.mode)) {
             const dest = off ? '#/settings/team' : '#/shifts'
             preview.append(button(off ? 'Настроить график' : 'Открыть график смен', () => {
               close()
@@ -120,18 +144,77 @@ export function mountVenueDuty(options: Options) {
         preview.append(paragraph('Запас доступа · ' + d.beforeMinutes + ' мин до и ' + d.afterMinutes + ' мин после смены. В табель эти минуты не входят.'))
       }
       if (mode === d.mode) return
-      preview.append(paragraph(mode === 'SHIFT'
-        ? 'После применения персонал без смены потеряет рабочий доступ. Исключения для управляющих сохранятся. Рабочие оповещения — только по графику.'
-        : 'После применения сотрудники смогут работать и получать оповещения без назначенной смены.'),
+      const forecast = d.modePreview
+      if (!forecast?.version || forecast.mode !== mode || !Array.isArray(forecast.people)) {
+        preview.append(paragraph('Не удалось проверить доступ команды. Режим не изменён.'),
+          button('Обновить прогноз', () => void request(undefined, mode, planned)))
+        return
+      }
+      const loses = (p: typeof forecast.people[number]) => p.before === 'WORK' && p.after !== 'WORK'
+      const loss = forecast.people.filter(loses)
+      const kept = forecast.people.filter(p => !loses(p))
+      const count = 'Потеряют доступ ' + forecast.losingAccess + ' из ' + forecast.people.length
+      const restrictions = loss.length > 0
+      const state = { WORK: 'Можно работать', VIEW: 'Только просмотр', OFF: 'Личный кабинет' }
+      preview.append(el('h3', { text: 'После перехода · ' + name(mode) }))
+      for (const group of [loss, kept]) {
+        if (!group.length) continue
+        const list = el('div', { className: 'duty-impact' })
+        list.append(el('strong', { text: group === loss ? count : (mode === 'SHIFT' ? 'Сохранят доступ · ' : 'Смогут работать · ') + kept.length }))
+        for (const person of group) {
+          const role = person.role === 'OWNER' ? 'Владелец' : person.role === 'MANAGER' ? 'Управляющий' : 'Сотрудник'
+          const reason = person.role === 'OWNER' ? 'Независимо от графика'
+            : mode === 'FREE' ? 'Без обязательной смены'
+            : person.role === 'MANAGER' && person.policy === 'ALWAYS' ? 'Постоянный доступ'
+            : d.scheduleEnabled === false ? 'График отключён'
+            : !person.linked ? 'Нет связанной карточки'
+            : person.until ? 'Доступ до ' + dutyTime(person.until, d.zone)
+            : person.nextStart ? 'Ближайшая смена · ' + dutyTime(person.nextStart, d.zone)
+            : 'Нет действующего или ближайшего окна доступа'
+          list.append(append(el('div'), el('strong', { text: person.name + ' · ' + role }),
+            paragraph((person.before === person.after ? '' : state[person.before] + ' → ') + state[person.after]),
+            paragraph(reason)))
+        }
+        preview.append(list)
+
+      }
+      if (loss.length !== forecast.losingAccess) {
+        preview.append(paragraph('Данные расходятся. Обновите прогноз.'), button('Обновить прогноз', () => void request(undefined, mode, planned)))
+        return
+      }
+      const changedAlerts = forecast.people.filter(p => p.alertsBefore !== p.alertsAfter)
+      if (changedAlerts.length) {
+        const alerts = append(el('details', { className: 'duty-facts' }),
+          el('summary', { text: 'Личные оповещения · ' + changedAlerts.length }))
+        for (const enabled of [false, true]) {
+          const names = changedAlerts.filter(p => p.alertsAfter === enabled).map(p => p.name)
+          if (names.length) alerts.append(paragraph((enabled ? 'Доступны по настройкам · ' : 'Пауза вне смены · ') + names.join(', ')))
+        }
+        alerts.append(paragraph((mode === 'SHIFT'
+          ? 'Вне окна смены нет личных сигналов о заказах, вызовах и бронях, даже при постоянном доступе.'
+          : 'В свободном режиме личные сигналы о заказах, вызовах и бронях не зависят от графика.') +
+          ' Изменения графика и табеля, важные сообщения владельцу и общие чаты действуют по прежним правилам.'))
+        alerts.toggleAttribute('open', mode === 'SHIFT' && kept.some(p => p.alertsBefore && !p.alertsAfter))
+        preview.append(alerts)
+      }
+      preview.append(paragraph('Правила изменятся сразу на всех устройствах в этом заведении.' +
+        (loss.length ? ' Передайте незавершённые дела.' : '')),
         paragraph('Личный вход, касса, табель и показ команды гостям не изменятся.'),
-        button('Применить режим «' + name(mode) + '»', () => void request({ action: 'MODE', mode, version: d.version }), true))
+        el('strong', { text: count, className: 'duty-impact-count' }))
+      if (restrictions && (d.scheduleEnabled ?? access.teamScheduleModuleEnabled ?? true) &&
+          access.permissions.includes('STAFF_SCHEDULE_MANAGE')) {
+        preview.append(button('Сначала назначить смены', () => { close(); options.planBeforeSwitch() }, true))
+      }
+      preview.append(button(restrictions ? 'Включить с ограничениями' : 'Применить режим «' + name(mode) + '»', () => void request({
+        action: 'MODE', mode, version: d.version, previewVersion: forecast.version
+      }), !restrictions))
     }
     modes.append(el('legend', { text: 'Сейчас действует · ' + name(d.mode) }))
     for (const mode of ['FREE', 'SHIFT'] as const) {
       const radio = el('input')
       radio.type = 'radio'
       radio.name = 'duty-mode'
-      radio.checked = mode === d.mode
+      radio.checked = mode === (reconsider ?? d.mode)
       radio.value = mode
       radio.setAttribute('aria-label', name(mode))
       radio.onchange = () => { if (radio.checked) pick(mode) }
@@ -140,7 +223,7 @@ export function mountVenueDuty(options: Options) {
           ? 'Можно работать без смены в пределах своей роли.'
           : 'Рабочие действия открываются автоматически на время смены с запасом.' }))))
     }
-    pick(d.mode)
+    pick(reconsider ?? d.mode)
     if (shift) {
       const before = buffer('До начала, мин', d.beforeMinutes)
       const after = buffer('После окончания, мин', d.afterMinutes)
@@ -172,14 +255,18 @@ export function mountVenueDuty(options: Options) {
         extra.append(list)
       }
     }
-    present('Доступ к работе', paragraph(venue), modes, preview, extra)
+    present('Доступ к работе', paragraph(venue), ...(planned ? [paragraph(d.mode === 'FREE' ? 'Назначение сохранено. Прогноз обновлён. Действует свободный режим.' : 'Назначение сохранено. Сверьте действующий режим.')] : reconsider ? [el('p', {
+      className: 'duty-warning', text: 'Состав или условия изменились. Режим не переключён. Проверьте новый прогноз и подтвердите ещё раз.'
+    })] : []), modes, preview, extra)
   }
 
-  function open(which: typeof page) {
+  let focus: LedgerFocus | undefined
+  function open(which: typeof page, target?: typeof focus, reconsider?: Duty['mode'], planned = false) {
     if (!current() || !isStaffForeground() || writing) return
+    focus = target
     page = which
-    present(which === 'settings' ? 'Доступ к работе' : 'Табель', paragraph('Загружаем данные…'))
-    void request()
+    present(which === 'settings' ? 'Доступ к работе' : which === 'access' ? 'Рабочий доступ' : 'Табель', paragraph('Загружаем данные…'))
+    void request(undefined, reconsider, planned)
   }
 
   function refresh(next?: Duty | null) {
@@ -190,10 +277,18 @@ export function mountVenueDuty(options: Options) {
     last = signature
     card.replaceChildren()
     const links = el('div', { className: 'duty-links' })
+    if (access.role !== 'STAFF' && d.canWork) {
+      const team = el('a', { text: 'Команда', className: 'duty-team' })
+      team.href = '#/staff'
+      links.append(shortcut(team, 'team'))
+    }
     if (d.mode === 'SHIFT') {
       const plan = dutyPlan(d)
       const copy = append(el('div', { className: 'duty-copy' }), el('h2', { text: dutyStatus(d) }))
       if (plan) copy.append(paragraph('По графику · ' + plan))
+      if (d.active && !d.permanent && d.since && d.nextStart && Date.parse(d.since) > Date.parse(d.nextStart)) {
+        copy.append(paragraph('Смену добавили после начала. Доступ открылся с момента назначения.'))
+      }
       const period = dutyWindow(d)
       if (period) copy.append(paragraph('Доступ · ' + period))
       if (d.permanent && d.active && d.until && d.zone) copy.append(paragraph('Личные оповещения до ' + dutyTime(d.until, d.zone)))
@@ -202,11 +297,11 @@ export function mountVenueDuty(options: Options) {
         : access.teamScheduleModuleEnabled === false ? 'График отключён. Обратитесь к владельцу заведения.'
           : 'Ближайшая смена не назначена. За уточнением обратитесь к руководителю.'))
       card.append(copy)
-      if (access.teamScheduleModuleEnabled !== false && access.permissions.some(p => ['STAFF_SCHEDULE_VIEW', 'STAFF_SCHEDULE_VIEW_OWN'].includes(p))) {
-        const schedule = el('a', { text: access.permissions.includes('STAFF_SCHEDULE_VIEW') ? 'График смен' : 'Мои смены' })
-        schedule.href = '#/shifts'
-        links.append(schedule)
-      }
+    }
+    if (access.teamScheduleModuleEnabled !== false && access.permissions.some(p => ['STAFF_SCHEDULE_VIEW', 'STAFF_SCHEDULE_VIEW_OWN'].includes(p))) {
+      const schedule = el('a', { text: access.permissions.includes('STAFF_SCHEDULE_VIEW') ? 'График смен' : 'Мои смены' })
+      schedule.href = '#/shifts'
+      links.append(shortcut(schedule, 'week', schedule.textContent === 'График смен' ? 'График' : undefined))
     }
     if (d.unattended && owner) card.append(el('p', { className: 'duty-warning',
       text: 'Ждут заказы или вызовы. По данным системы нет сотрудников с подходящим доступом. Проверьте график.' }))
@@ -218,12 +313,15 @@ export function mountVenueDuty(options: Options) {
     }
     const table = button(d.openDisputes ? 'Табель · Без решения ' + d.openDisputes
       : d.noticeVersion ? 'Табель и изменения' : 'Табель', () => open('records'))
-    links.append(table)
-    if (owner) links.append(button(modeTitle(d), () => open('settings')))
+    links.append(shortcut(table, 'times'))
+    if (owner) links.append(shortcut(button(modeTitle(d), () => open('settings')), 'key', 'Доступ'))
+    if (access.role !== 'STAFF' && d.canWork) card.append(el('h2', {
+      text: 'Команда и смены', className: 'team-home-title'
+    }))
     card.append(links)
   }
 
-  async function request(change?: DutyChange) {
+  async function request(change?: DutyChange, reconsider?: Duty['mode'], planned = false): Promise<void> {
     if (!current() || !isStaffForeground() || writing || !duty) return
     if (change) {
       writing = change.action
@@ -245,6 +343,11 @@ export function mountVenueDuty(options: Options) {
     if (!result.ok) {
       if (result.error.status === 401 || result.error.status === 403) return options.denied(result.error)
       if (notify) return options.reload(verifyNotify)
+      if (change?.action === 'MODE' && result.error.status === 409 && dialog.open) {
+        notice.textContent = ''
+        present('Доступ к работе', paragraph('Изменения не применены. Обновляем прогноз…'))
+        return request(undefined, change.mode)
+      }
       if (result.error.status === 409) return options.reload('Данные уже изменились. Проверьте запись перед повтором.')
       if (change?.action === 'MODE') return options.reload('Смена режима не подтверждена. Проверьте действующий доступ.')
       if (change && result.error.status === 400 && dialog.open) {
@@ -258,7 +361,7 @@ export function mountVenueDuty(options: Options) {
         return
       }
       if (change) return options.reload('Результат не подтверждён. Проверьте историю перед повтором.')
-      present('Не удалось загрузить данные', paragraph('Проверьте соединение и попробуйте снова.'), button('Обновить', () => void request()))
+      present('Не удалось загрузить данные', paragraph('Проверьте соединение и попробуйте снова.'), button('Обновить', () => void request(undefined, reconsider, planned)))
       return
     }
     const d = result.data
@@ -269,17 +372,37 @@ export function mountVenueDuty(options: Options) {
     const response = notify
       ? (d.telegramEnabled ? 'Личные уведомления в Telegram включены.' : 'Личные уведомления в Telegram выключены.')
       : change?.action === 'MODE' ? 'Сохранено. ' + modeTitle(d) : change ? 'Изменения сохранены.' : ''
-    if (dutyKey(d) !== dutyKey(duty)) return options.reload(response || undefined)
+    if (dutyKey(d) !== dutyKey(duty)) {
+      return options.reload(response || (reconsider ? 'Условия изменились. Проверьте действующий режим.' : undefined),
+        reconsider && dialog.open && d.mode !== reconsider ? reconsider : undefined)
+    }
     refresh(d)
+    options.onDetails(d)
     notice.textContent = response
     if (!dialog.open) return
     if (page === 'settings') {
       if (change) close()
-      else settings(d)
+      else settings(d, reconsider === d.mode ? undefined : reconsider, planned)
       return
     }
-    present(d.canApprove ? 'Табель команды' : 'Мой табель', ...(response ? [paragraph(response)] : []),
-      ...timesheet(d, options.userId, owner, command => void request(command), change && 'shiftId' in change ? change.shiftId : undefined))
+    const selected = typeof focus === 'object' ? selectedRecord(d, focus) : undefined
+    const submit = (command: DutyChange) => void request(command)
+    const openAccess = (target: ShiftTarget) => open('access', target)
+    if (typeof focus === 'object' && !selected) {
+      present(page === 'access' ? 'Рабочий доступ' : 'Табель смены',
+        paragraph('Запись за ' + focus.day.split('-').reverse().join('.') + ' недоступна. Сверьте график. В табеле видны назначения на 14 дней вперёд.'))
+      return
+    }
+    if (page === 'access' && selected && typeof focus === 'object') {
+      const target = focus
+      present('Рабочий доступ', ...(response ? [paragraph(response)] : []),
+        shiftAccess(d, target, selected, submit, () => open('records', target)))
+      return
+    }
+    present(selected ? 'Табель · ' + selected.name : d.canApprove ? 'Табель команды' : 'Мой табель',
+      ...(response ? [paragraph(response)] : []),
+      ...timesheet(d, options.userId, owner, submit, openAccess, focus, change && 'shiftId' in change ? change.shiftId : undefined))
+    if (!selected && change && 'shiftId' in change) dialog.querySelector('.duty-entry[open]')?.scrollIntoView({ block: 'nearest' })
   }
 
   refresh(duty)
@@ -288,8 +411,12 @@ export function mountVenueDuty(options: Options) {
     if (delay > 0 && delay < 2147483000) expiry = window.setTimeout(() => { if (current()) options.reload() }, delay + 10)
   }
   return {
-    openSettings: () => { if (owner) open('settings') },
-    openRecords: () => open('records'),
+    openSettings: (reconsider?: Duty['mode']) => {
+      if (owner) open('settings', undefined, duty.mode !== reconsider ? reconsider : undefined)
+    },
+    afterPlanning: () => { if (owner) open('settings', undefined, 'SHIFT', true) },
+    openShiftAccess: (target: ShiftTarget) => open('access', target),
+    openRecords: (target?: typeof focus) => open('records', target),
     refresh,
     pause: () => {
       if (writing) notice.textContent = writing === 'NOTIFY' ? verifyNotify : 'Результат не подтверждён. Проверьте историю перед повтором.'

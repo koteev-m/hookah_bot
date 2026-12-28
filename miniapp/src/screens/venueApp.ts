@@ -23,7 +23,7 @@ import { renderVenueChatLinkScreen } from './venueChatLink'
 import { renderVenueCallsScreen } from './venueCalls'
 import { renderVenueBookingsScreen } from './venueBookings'
 import { modeTitle, mountVenueDuty } from './venueDuty'
-import { dutyKey, isShiftManager } from '../shared/api/venueDuty'
+import { dutyKey, isShiftManager, type DutyDetails } from '../shared/api/venueDuty'
 import { renderVenueDashboardScreen } from './venueDashboard'
 import { renderVenueFeedbackScreen } from './venueFeedback'
 import { renderVenueGuestPreviewScreen } from './venueGuestPreview'
@@ -39,7 +39,7 @@ import { renderVenueSettingsCatalog, SETTINGS_SECTIONS, type VenueSettingsSectio
 import { renderVenueNotificationSettings } from './venueNotificationSettings'
 import { renderVenueSettingsScreen, type VenueSettingsDraftState } from './venueSettings'
 import { renderVenueShiftExtensionsScreen } from './venueShiftExtensions'
-import { renderVenueStaffScreen } from './venueStaff'
+import { renderVenueStaffScreen, type TeamPosition } from './venueStaff'
 import { renderVenueStaffScheduleScreen, type ScheduleNavigation } from './venueStaffSchedule'
 import { renderVenueAccountingScreen } from './venueAccounting'
 import { renderVenueAssistant } from './venueAssistant'
@@ -667,8 +667,16 @@ export function mountVenueApp(options: VenueAppOptions) {
   type PhotoSession = { key: string; venueId: number; route: 'staff' | 'my-profile'; root: HTMLElement; controller: StaffPhotoNavigation; dispose: () => void }
   const photoSessions = new Map<string, PhotoSession>()
   let currentPhotos: PhotoSession | null = null
+  const teamReads = new WeakMap<HTMLElement, (data: DutyDetails) => void>()
   const photoKey = (access: VenueAccessDto, route: string) => JSON.stringify([currentUserId, access.venueId, access.role, [...access.permissions].sort(), access.teamScheduleModuleEnabled, route])
   let currentSchedule: ScheduleSession | null = null
+  let teamPosition: TeamPosition | undefined
+  function positionFor(access: VenueAccessDto) {
+    const key = photoKey(access, 'staff')
+    if (teamPosition?.key !== key) teamPosition = { key, query: '', filter: 'all' }
+    return teamPosition
+  }
+  let planningKey: string | undefined
   let pendingAssignment: { key: string; id: number; version: string } | undefined
   const scheduleKey = (access: VenueAccessDto) => JSON.stringify([
     currentUserId, access.venueId, access.role, [...access.permissions].sort(), access.teamScheduleModuleEnabled, isShiftManager(access)
@@ -864,6 +872,8 @@ export function mountVenueApp(options: VenueAppOptions) {
   const invalidateVenueContext = (warn = true, draftsPolicy: 'discard' | 'revalidate' = 'discard') => {
     contextEpoch++
     pendingAssignment = undefined
+    teamPosition = undefined
+    planningKey = undefined
     dutyPanel?.dispose()
     dutyPanel = undefined
     accessAbort?.abort(); accessAbort = null
@@ -1185,6 +1195,8 @@ export function mountVenueApp(options: VenueAppOptions) {
 
   function showMonitorOnly() {
     pendingAssignment = undefined
+    teamPosition = undefined
+    planningKey = undefined
     dutyPanel?.dispose()
     dutyPanel = undefined
     currentDispose?.()
@@ -1261,6 +1273,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     updateNavVisibility()
     syncEventMonitor()
     pendingAssignment = undefined
+    teamPosition = undefined
+    planningKey = undefined
     dutyPanel?.dispose()
     const actor = currentUserId
     const epoch = contextEpoch
@@ -1269,15 +1283,34 @@ export function mountVenueApp(options: VenueAppOptions) {
     dutyPanel = access && actor ? mountVenueDuty({
       root: dutyRoot, backendUrl, isDebug, access, userId: actor, current, navigate,
       message: dutyMessage,
+      planBeforeSwitch: () => {
+        if (!current() || access.role !== 'OWNER' || !canAccessRoute('shifts')) return
+        planningKey = scheduleKey(access)
+        navigate('#/shifts')
+        if (window.location.hash !== '#/shifts') planningKey = undefined
+      },
+      onDetails: data => {
+        if (current() && currentPhotos?.route === 'staff' && currentPhotos.venueId === selection) {
+          teamReads.get(currentPhotos.root)?.(data)
+        }
+      },
       denied: error => {
         if (!current()) return
         invalidateVenueContext(false)
         showAccessError(error)
       },
-      reload: message => {
+      reload: (message, reconsider) => {
         if (!current()) return
         dutyMessage = message ?? ''
-        revalidateVenueAccess()
+        if (!reconsider) return revalidateVenueAccess()
+        invalidateVenueContext(false, 'revalidate')
+        const expected = contextEpoch
+        void loadAccess().then(() => {
+          if (contextEpoch === expected && !disposed && !logoutInProgress && sameAccount() &&
+              selectedVenueId === selection && actor === currentUserId && selectedAccess()?.role === 'OWNER') {
+            dutyPanel?.openSettings(reconsider)
+          }
+        })
       }
     }) : undefined
     dutyMessage = ''
@@ -1817,6 +1850,18 @@ export function mountVenueApp(options: VenueAppOptions) {
         const dispose = route.name === 'my-profile'
           ? renderOwnStaffPhotoScreen(screenRoot, backendUrl, isDebug, venueId, setPhotoNavigation, updateDraftNotice)
           : renderVenueStaffScreen({ root: screenRoot, backendUrl, isDebug, venueId, access,
+              position: positionFor(access),
+              onDetailsReady: update => teamReads.set(screenRoot, update),
+              onOpenRecords: dutyPanel ? target => {
+                if (sameAccount() && currentPhotos?.root === screenRoot) dutyPanel?.openRecords(target)
+              } : undefined,
+              onShiftAccess: dutyPanel ? target => {
+                if (sameAccount() && currentPhotos?.root === screenRoot) dutyPanel?.openShiftAccess(target)
+              } : undefined,
+              onOpenAccess: access.role === 'OWNER' && dutyPanel ? () => {
+                if (sameAccount() && currentPhotos?.root === screenRoot) dutyPanel?.openSettings()
+              } : undefined,
+              onPreview: canAccessRoute('guest-preview') ? () => navigate('#/guest-preview') : undefined,
               currentUserId: currentUserId ?? 0, setPhotoNavigation, onPhotoChange: updateDraftNotice,
               onAssignShift: (id, version) => {
                 if (currentPhotos?.root !== screenRoot || !sameAccount() || !canAccessRoute('shifts')) return
@@ -1853,6 +1898,23 @@ export function mountVenueApp(options: VenueAppOptions) {
         let exitingEntry: string | null = null
         let controller: ScheduleNavigation | null = null
         const dispose = renderVenueStaffScheduleScreen({
+          onShiftAction: dutyPanel ? (action, target) => {
+            if (!sameAccount() || currentSchedule?.root !== screenRoot || currentSchedule.key !== key) return
+            if (action === 'records') dutyPanel?.openRecords(target)
+            else dutyPanel?.openShiftAccess(target)
+          } : undefined,
+          onPlanSaved: () => {
+            if (planningKey !== key || !sameAccount() || currentSchedule?.root !== screenRoot ||
+                selectedAccess()?.role !== 'OWNER' || selectedVenueId !== venueId) return
+            planningKey = undefined
+            dutyPanel?.afterPlanning()
+          },
+          onOpenProfile: canAccessRoute('staff') ? (id, target) => {
+            if (!sameAccount() || currentSchedule?.root !== screenRoot || !canAccessRoute('staff')) return
+            positionFor(access).profileId = id
+            positionFor(access).target = target
+            navigate('#/staff')
+          } : undefined,
           viewerUserId: currentUserId ?? undefined,
           root: screenRoot, backendUrl, isDebug, venueId, access,
           setNavigation: (value) => {
@@ -2220,7 +2282,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     syncDesktopNav()
     refs.backButton.hidden = true
     if (accessAbort && !owner) return
-    if (route.name !== 'shifts') pendingAssignment = undefined
+    if (route.name !== 'shifts') { pendingAssignment = undefined; planningKey = undefined }
     const scheduleAccess = selectedAccess()
     if (currentSchedule && scheduleAccess && currentSchedule.key === scheduleKey(scheduleAccess) && route.name === 'shifts') {
       currentSchedule.controller.applyRoute()
@@ -2229,6 +2291,34 @@ export function mountVenueApp(options: VenueAppOptions) {
     }
     releaseScreen()
     currentDispose = renderRouteContent(route, previousRoute)
+    // Active service and its financial/seating warnings keep first place on the home screen.
+    if (route.name === 'dashboard' && selectedAccess()?.duty?.canWork && !selectedAccess()?.duty?.unattended) {
+      refs.content.after(dutyRoot)
+    } else if (dutyRoot.nextElementSibling !== eventRoot) eventRoot.before(dutyRoot)
+    const onTeam = route.name === 'staff' || route.name === 'shifts' ||
+      (route.name === 'settings' && route.settingsSection === 'team')
+    const teamAccess = selectedAccess()
+    if (onTeam && teamAccess && canAccessRoute(route.name) && canAccessRoute('staff')) {
+      const tabs = el('nav', { className: 'team-tabs' })
+      tabs.setAttribute('aria-label', 'Команда и смены')
+      const tab = (text: string, hash: string, active: boolean) => {
+        const link = el('a', { text })
+        link.href = hash
+        if (active) link.setAttribute('aria-current', 'page')
+        tabs.append(link)
+      }
+      tab('Люди', '#/staff', route.name === 'staff')
+      if (canAccessRoute('shifts')) tab('График', '#/shifts', route.name === 'shifts')
+      if (dutyPanel) {
+        const records = el('button', { text: 'Табель', className: 'button-secondary' })
+        records.onclick = () => dutyPanel?.openRecords()
+        tabs.append(records)
+      }
+      if (canAccessRoute('settings') && hasPermission('STAFF_MODULE_SETTINGS_MANAGE')) {
+        tab('Настройки', '#/settings/team', route.name === 'settings')
+      }
+      refs.content.prepend(tabs)
+    }
     // Keep draft feedback below the hours editor so its first appearance cannot move the time input.
     if (route.name === 'settings' && route.settingsSection === 'hours') {
       if (draftNotice.previousElementSibling !== refs.content) refs.content.after(draftNotice)
@@ -2375,6 +2465,8 @@ export function mountVenueApp(options: VenueAppOptions) {
   return () => {
     disposed = true
     pendingAssignment = undefined
+    teamPosition = undefined
+    planningKey = undefined
     dutyPanel?.dispose()
     window.clearInterval(workHeartbeat)
     window.clearTimeout(recoveryTimer)

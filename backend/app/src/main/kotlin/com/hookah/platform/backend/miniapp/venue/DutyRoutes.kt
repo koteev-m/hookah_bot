@@ -10,7 +10,6 @@ import com.hookah.platform.backend.miniapp.venue.seating.instant
 import com.hookah.platform.backend.miniapp.venue.seating.longOrNull
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.write
-import com.hookah.platform.backend.web.accountName
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.decodeURLPart
@@ -53,6 +52,7 @@ internal data class DutyCommand(
     val actualEnd: String? = null,
     val absent: Boolean = false,
     val enabled: Boolean? = null,
+    val previewVersion: String? = null,
 )
 
 @Serializable
@@ -79,29 +79,6 @@ internal class PersonalDuties(
             val ds = dataSource ?: throw DatabaseUnavailableException()
             ds.connection.use(block)
         }
-
-    // Read-only forecast before switching modes. Never grants access or changes a duty version.
-    private fun hasAssignments(
-        c: Connection,
-        actor: DutyAccess,
-        now: Instant,
-    ): Boolean {
-        val today = now.atZone(actor.zone).toLocalDate()
-        return c.rows(
-            """
-            SELECT ss.shift_date,ss.starts_at,ss.ends_at FROM staff_shifts ss
-            JOIN staff_profiles p ON p.venue_id=ss.venue_id AND p.id=ss.staff_profile_id
-            JOIN venue_members m ON m.venue_id=ss.venue_id AND m.user_id=ss.duty_subject_id
-            WHERE ss.venue_id=? AND p.linked_user_id=ss.duty_subject_id
-            AND (m.role='STAFF' OR (m.role IN ('MANAGER','ADMIN') AND m.duty_policy<>'ALWAYS'))
-            AND ss.shift_date BETWEEN ? AND ? AND ss.status IN ('scheduled','active')
-            AND ss.duty_stopped_at IS NULL AND NOT ss.manually_marked_active
-            """.trimIndent(),
-            actor.venueId,
-            today.minusDays(2),
-            today.plusDays(91),
-        ) { it.interval(actor.zone)?.endsAt?.plusSeconds(actor.after * 60L) }.any { it != null && it > now }
-    }
 
     suspend fun discovery(user: Long): Map<Long, Pair<DutyAccess, DutySummary>> =
         database { c ->
@@ -190,6 +167,12 @@ internal class PersonalDuties(
                     user,
                     command.userId ?: user,
                 ) { it.getLong(1) }
+                if (command.action == "MODE") {
+                    if (DutyAccess.read(c, user, venue, clock.instant()).actorRole != VenueRole.OWNER) {
+                        throw ForbiddenException()
+                    }
+                    lockModeInputs(c, venue)
+                }
                 execute(c, user, venue, command, clock.instant())
             }
             val view = view(c, user, venue, clock.instant())
@@ -269,7 +252,10 @@ internal class PersonalDuties(
                     val revision = UUID.randomUUID().toString()
                     if (command.action == "MODE") {
                         if (command.mode !in setOf("FREE", "SHIFT")) throw InvalidInputException()
-                        if (actor.shifted == (command.mode == "SHIFT")) throw StaffShiftConfirmationStaleException()
+                        val preview = dutyRoster(c, actor, now).preview ?: throw ForbiddenException()
+                        if (command.mode != preview.mode || command.previewVersion != preview.version) {
+                            throw StaffShiftConfirmationStaleException()
+                        }
                         c.write(
                             "UPDATE venues SET duty_epoch=? WHERE id=?",
                             if (actor.shifted) null else revision,
@@ -353,38 +339,21 @@ internal class PersonalDuties(
         if (available) put("telegramVersion", delivery.version)
         put("telegramAvailable", available)
         put("telegramEnabled", delivery.enabled)
-        if (actor.actorRole == VenueRole.OWNER) {
+        val roster = dutyRoster(c, actor, now)
+        roster.preview?.let { preview ->
+            put("modePreview", Json.encodeToJsonElement(preview))
             put("scheduleEnabled", actor.scheduleEnabled)
-            if (actor.scheduleEnabled) put("hasAssignments", hasAssignments(c, actor, now))
+            if (actor.scheduleEnabled) {
+                val assigned =
+                    preview.people.any {
+                        it.nextStart != null &&
+                            (it.role == VenueRole.STAFF || it.role == VenueRole.MANAGER && it.policy != "ALWAYS")
+                    }
+                put("hasAssignments", assigned)
+            }
         }
         val team = actor.canApprove
-        val people =
-            c.rows(
-                "SELECT $DUTY_COLUMNS,u.first_name,u.last_name,u.guest_display_name, " +
-                    "(SELECT MIN(display_name) FROM staff_profiles p WHERE p.venue_id=m.venue_id " +
-                    "AND p.linked_user_id=m.user_id AND p.disabled_at IS NULL HAVING COUNT(*)=1) " +
-                    "AS profile_name $DUTY_FROM " +
-                    "AND m.venue_id=? ${if (team) "" else "AND m.user_id=?"} ORDER BY m.user_id",
-                *if (team) arrayOf(venue) else arrayOf(venue, user),
-            ) { r ->
-                val access = DutyAccess.from(r, now)
-                val ownName = r.getString("guest_display_name").takeIf { user == access.userId }
-                val label =
-                    accountName(listOfNotNull(r.getString("profile_name")))
-                        ?: accountName(listOfNotNull(r.getString("first_name"), r.getString("last_name")))
-                        ?: accountName(listOfNotNull(ownName))
-                DutyMember(
-                    access.userId,
-                    label ?: "Сотрудник",
-                    access.actorRole ?: throw ForbiddenException(),
-                    access.policy,
-                    access.version,
-                    access.until?.toString(),
-                    access.since?.toString(),
-                    access.nextPlan?.startsAt?.toString(),
-                    access.nextPlan?.endsAt?.toString(),
-                )
-            }
+        val people = roster.members
         put("name", people.single { it.userId == user }.name)
         put("team", Json.encodeToJsonElement(if (team) people else emptyList()))
         put("canApprove", team)

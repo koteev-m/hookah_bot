@@ -103,6 +103,7 @@ class VenueStaffRoutesTestSchedule {
             val list = json.decodeFromString(VenueStaffScheduleListResponse.serializer(), listResponse.bodyAsText())
             assertEquals("UTC", list.timezone)
             assertEquals("2026-08-01", list.venueToday)
+            assertEquals(now.toString(), list.serverNow)
             assertEquals(listOf(created.id), list.shifts.map { it.id })
 
             val updateResponse =
@@ -286,6 +287,7 @@ class VenueStaffRoutesTestSchedule {
                 json.decodeFromString(VenueStaffScheduleListResponse.serializer(), listResponse.bodyAsText())
             assertEquals("Asia/Tomsk", payload.timezone)
             assertEquals("2026-08-02", payload.venueToday)
+            assertEquals(now.toString(), payload.serverNow)
             assertEquals(listOf(created.id), payload.shifts.map { it.id })
             assertEquals(
                 listOf("2026-08-02", "2026-08-03", "2026-08-04", "2026-08-05", "2026-08-06"),
@@ -372,6 +374,7 @@ class VenueStaffRoutesTestSchedule {
             assertFalse(responseBody.contains("isGuestVisible"))
             assertFalse(responseBody.contains("telegram", ignoreCase = true))
             val payload = json.decodeFromString(VenueStaffOwnScheduleResponse.serializer(), responseBody)
+            assertEquals(now.toString(), payload.serverNow)
             val own = payload.shifts.single { it.id == ownShift }
             assertEquals("scheduled", own.computedStatus)
             assertEquals(listOf(displayOnlyProfile), own.colleagues.map { it.staffProfileId })
@@ -1402,11 +1405,52 @@ class VenueStaffRoutesTestSchedule {
             }
         }
 
+    @Test
+    fun `assignment response uses the same time as the decision under the lock`() =
+        testApplication {
+            val before = Instant.parse("2026-08-01T11:59:59Z")
+            val after = Instant.parse("2026-08-01T12:00:01Z")
+            val clock = MutableClock(before)
+            val jdbcUrl = buildJdbcUrl("staff-schedule-decision")
+            val config = buildConfig(jdbcUrl)
+            environment { this.config = config }
+            application { moduleWithOverrides(ModuleOverrides(staffScheduleClock = clock)) }
+            client.get("/health")
+            val owner = 8821L
+            val staff = 8822L
+            val venue = seedVenue(jdbcUrl, owner, "UTC")
+            seedMembership(jdbcUrl, venue, staff, "STAFF")
+            val profile = seedProfile(jdbcUrl, venue, owner, "Алина", linkedUserId = staff)
+            val token = issueToken(config, owner)
+            clock.afterRead = after
+            val response =
+                client.post("/api/venue/$venue/staff/shifts") {
+                    bearer(token)
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """{"staffProfileId":$profile,"shiftDate":"2026-08-01","startsAt":"12:00","endsAt":"23:30"}""",
+                    )
+                }
+            assertEquals(HttpStatusCode.OK, response.status)
+            val saved = response.decodeMutation().shift
+            assertEquals("active", saved.computedStatus)
+            assertEquals("ACTIVE", saved.cancelConfirmationState)
+            assertEquals(after, Instant.parse(saved.updatedAt))
+            val read =
+                client.get("/api/venue/$venue/staff/shifts?from=2026-08-01&to=2026-08-02") {
+                    bearer(token)
+                }
+            val shifts = json.decodeFromString(VenueStaffScheduleListResponse.serializer(), read.bodyAsText()).shifts
+            assertEquals(after.toString(), shifts.single().lateAssignmentAt)
+        }
+
     private class MutableClock(var current: Instant) : Clock() {
         override fun getZone(): ZoneId = ZoneOffset.UTC
 
         override fun withZone(zone: ZoneId): Clock = this
 
-        override fun instant(): Instant = current
+        var afterRead: Instant? = null
+
+        override fun instant(): Instant = current.also { afterRead?.let { next -> current = next } }
     }
 }

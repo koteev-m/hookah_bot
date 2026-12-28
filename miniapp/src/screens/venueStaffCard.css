@@ -56,3 +56,71 @@
 html[data-keyboard-open] .venue-public-staff .venue-profile-form-actions button:first-child { flex-basis: auto; }
 html[data-keyboard-open] .venue-public-staff .venue-profile-form-actions { gap: .25rem; }
 html[data-keyboard-open] .venue-public-staff .venue-profile-form-actions button { padding-inline: .375rem; }
+
+.team-tabs, .team-filters, .team-search, .team-summary, .team-manual {
+  display: flex; gap: .4rem; align-items: center; justify-content: space-between; min-width: 0;
+}
+.team-tabs, .team-filters {
+  border-bottom: 1px solid var(--app-border);
+  flex-wrap: wrap;
+  gap: 0 .4rem;
+}
+.team-tabs :is(a, button), .venue-staff .team-filters button {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 44px; padding: .15rem; font-size: .88rem; font-weight: 600;
+  color: var(--app-muted); border: 0; border-bottom: 2px solid transparent;
+  background: transparent; text-decoration: none; border-radius: 0; box-shadow: none;
+}
+.team-tabs a[aria-current], .venue-staff .team-filters button[aria-pressed="true"] {
+  border-color: var(--app-accent); color: var(--app-accent);
+}
+.venue-staff .team-directory:not([hidden]) {
+  display: grid; gap: .75rem; grid-template-columns: minmax(0, 1fr); margin: .75rem 0 1.2rem;
+}
+.venue-staff .team-summary {
+  padding: .85rem; border-radius: var(--app-radius); color: white;
+  background: linear-gradient(105deg, #103f3a, #166b58); line-height: 1.45;
+}
+.venue-staff .team-summary :is(button, span) {
+  font-size: .8rem; padding: .4rem .6rem; background: #ffffff12;
+  border: 1px solid #ffffff55; color: white; border-radius: 12px;
+}
+.team-summary small { display: block; color: #dbf5e9; }
+.team-search input { min-width: 0; flex: 1; font-size: 1rem; min-height: 44px; }
+.team-search button { font-size: .85rem; padding: .55rem; }
+.team-people {
+  background: var(--app-surface); border: 1px solid var(--app-border);
+  border-radius: var(--app-radius); padding-inline: .8rem;
+}
+.venue-staff .team-person {
+  display: grid; width: 100%; padding: .85rem 0; border: none; border-radius: 0;
+  grid-template-columns: auto minmax(0, 1fr) auto; gap: .6rem;
+  background: transparent; align-items: center; text-align: left; box-shadow: none;
+  color: var(--app-text); overflow-wrap: anywhere;
+}
+.venue-staff .team-person + .team-person { border-top: 1px solid var(--app-border); }
+.team-person > span:nth-child(2) { display: grid; gap: .2rem; font-weight: 400; }
+.team-person small { color: var(--app-muted); font-size: .8rem; }
+.team-person .team-availability { padding: .35rem .45rem; font-size: .76rem; border-radius: .6rem; background: var(--app-soft); }
+.team-availability[data-granted="true"] { color: var(--app-accent); }
+.team-person:nth-child(odd) .venue-profile-avatar { background: var(--app-soft); color: var(--app-accent); }
+.venue-staff .team-focused > h3, .venue-staff .team-focused .venue-module-enabled > :is(p,details,button),
+.venue-staff .venue-staff-tabs[hidden], .venue-staff [hidden].team-directory, .team-directory [hidden] { display: none; }
+.team-return { margin-bottom: .7rem; }
+.team-focused .venue-profile-work-state, .duty-impact { background: var(--app-soft); border-radius: .8rem; padding: .75rem; }
+.team-focused .venue-profile-summary { margin-bottom: .5rem; }
+.team-manual { border-block: 1px solid var(--app-border); padding-block: .6rem; }
+.team-focused .venue-profile-visibility { font-weight: 650; font-size: 1.02rem; }
+@media(max-width: 360px) {
+  .team-tabs :is(a,button), .venue-staff .team-filters button { font-size: .78rem; padding-inline: 0; }
+  .venue-staff .team-person { grid-template-columns: minmax(0,1fr) auto; }
+  .team-person .venue-profile-avatar { display: none; }
+  .team-search button { padding-inline: .4rem; }
+}
+
+.team-manual button { min-width: 7rem; white-space: nowrap; }
+.team-focused .venue-profile-work-state > button { width: 100%; }
+.team-focused .venue-profile-row:focus:not(:focus-visible) { outline: 0; }
+.venue-staff:has(.team-focused) > h2 { display: none; }
+.venue-staff:has(.team-focused) > .status { font-size: .8rem; }
+.venue-staff:has(.team-focused) > button { font-size: .83rem; }

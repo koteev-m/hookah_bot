@@ -15565,7 +15565,7 @@ test('venue owner creates manager staff invite with copyable deep link', async (
   await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
 
   await openVenueSection(page, 'Персонал')
-  await expect(page.getByRole('heading', { name: 'Персонал' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Команда и смены' })).toBeVisible()
   await page.locator('.venue-staff select.venue-select').first().selectOption('MANAGER')
   await page.getByRole('button', { name: 'Создать приглашение' }).click()
 
@@ -16540,6 +16540,7 @@ test('manual Today success copy does not claim public visibility when guest team
   await openVenueSection(page, 'Персонал')
   await openStaffCards(page)
   const profileRow = page.locator('.venue-profile-row').filter({ hasText: 'Алексей' })
+  await profileRow.getByText('Ручная отметка на сегодня', { exact: true }).click()
   await profileRow.getByRole('switch', { name: 'Выключено' }).click()
 
   await expect.poll(() => api.getShiftRequests()).toEqual([{ status: 'active', isGuestVisible: true }])
@@ -28353,7 +28354,7 @@ test('UX06 two role invitations merge by their own handles and retain links thro
   await expect(page.locator('.toast[data-visible="true"]')).toHaveCount(0)
   await page.screenshot({ path: '../.tmp-checks/ht-ux06/screenshots/invites-mobile.png' })
   await second.getByRole('button', { name: 'Готово', exact: true }).click()
-  await page.locator('.venue-staff').getByRole('heading', { name: 'Персонал', exact: true }).scrollIntoViewIfNeeded()
+  await page.locator('.venue-staff').getByRole('heading', { name: 'Команда и смены', exact: true }).scrollIntoViewIfNeeded()
   await page.screenshot({ path: '../.tmp-checks/ht-ux06/screenshots/invites-collapsed-mobile.png' })
   const refreshed = page.waitForResponse((response) => response.request().method() === 'GET' && new URL(response.url()).pathname === '/api/venue/1/staff/invites')
   await page.getByRole('button', { name: 'Обновить доступы и карточки', exact: true }).click()

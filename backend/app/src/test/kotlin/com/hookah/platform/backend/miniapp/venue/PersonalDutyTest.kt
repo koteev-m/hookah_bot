@@ -103,7 +103,9 @@ class PersonalDutyTest {
                 val audit = AuditLogRepository(ds)
                 var now = Instant.parse("2030-01-07T18:00:00Z")
 
-                fun repo() = PersonalDuties(ds, audit, Clock.fixed(now, ZoneOffset.UTC))
+                fun clock() = Clock.fixed(now, ZoneOffset.UTC)
+
+                fun repo() = PersonalDuties(ds, audit, clock())
 
                 suspend fun state(user: Long = STAFF) = repo().details(user, venue)
 
@@ -114,8 +116,18 @@ class PersonalDutyTest {
                     policy: String? = null,
                     mode: String? = null,
                 ): JsonObject {
-                    val key = state(member ?: actor).field("version")
-                    return repo().details(actor, venue, DutyCommand(action, key, member, mode, policy))
+                    val current = state(member ?: actor)
+                    val preview = current["modePreview"]?.jsonObject?.field("version")
+                    val command =
+                        DutyCommand(
+                            action,
+                            current.field("version"),
+                            member,
+                            mode,
+                            policy,
+                            previewVersion = preview.takeIf { action == "MODE" },
+                        )
+                    return repo().details(actor, venue, command)
                 }
                 ds.connection.use { c ->
                     c.write("INSERT INTO venue_members(venue_id,user_id,role) VALUES (?,?,'MANAGER')", venue, manager)
@@ -184,7 +196,7 @@ class PersonalDutyTest {
                 val endTime = LocalTime.of(18, 0)
                 assertFailsWith<DutyManagerLimitException> {
                     profiles.createScheduledShift(
-                        venue, managerProfile, date, startTime, endTime, manager, now, ZoneOffset.UTC, audit,
+                        venue, managerProfile, date, startTime, endTime, manager, clock(), ZoneOffset.UTC, audit,
                     )
                 }
                 val batch =
@@ -200,8 +212,7 @@ class PersonalDutyTest {
                         venue,
                         listOf(batch),
                         manager,
-                        now,
-                        date.minusDays(2),
+                        clock(),
                         ZoneOffset.UTC,
                         audit,
                     )
@@ -237,7 +248,7 @@ class PersonalDutyTest {
                             18,
                             0,
                         ),
-                        LocalTime.of(4, 0), manager, now, zone, audit,
+                        LocalTime.of(4, 0), manager, clock(), zone, audit,
                     )!!.shift
                 assertEquals("2030-01-08T15:00:00Z", state().field("nextStart"))
                 assertEquals("Алина", state().field("name"))
@@ -378,7 +389,7 @@ class PersonalDutyTest {
                         day.plusDays(
                             1,
                         ),
-                        LocalTime.of(5, 55), LocalTime.NOON, manager, now, zone, audit,
+                        LocalTime.of(5, 55), LocalTime.NOON, manager, clock(), zone, audit,
                     )!!.shift
                 assertEquals("true", state().field("canWork"))
 
@@ -422,7 +433,8 @@ class PersonalDutyTest {
                 )
                 val third =
                     profiles.createScheduledShift(
-                        venue, staff, day.plusDays(2), LocalTime.NOON, LocalTime.of(20, 0), manager, now, zone, audit,
+                        venue, staff, day.plusDays(2), LocalTime.NOON, LocalTime.of(20, 0),
+                        manager, clock(), zone, audit,
                     )!!.shift
                 for (other in listOf(null, OWNER)) {
                     assertFailsWith<InvalidInputException> {

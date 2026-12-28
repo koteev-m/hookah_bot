@@ -52,7 +52,23 @@ internal const val DUTY_FROM = """
     WHERE COALESCE(v.status, 'DRAFT') <> 'DELETED'
 """
 
-internal data class DutySlot(val id: Long, val plan: StaffScheduleResolvedInterval, val updated: Instant)
+// Shared by authorization and schedule readback. A later edit must not move the original assignment floor.
+internal const val LATE_ASSIGNMENT_SQL =
+    "(SELECT MAX(e.occurred_at) FROM staff_time_events e " +
+        "WHERE e.venue_id=ss.venue_id AND e.shift_id=ss.id AND e.subject_id=ss.duty_subject_id " +
+        "AND e.kind='ASSIGN' AND e.occurred_at>=e.value_start)"
+
+internal data class DutySlot(
+    val id: Long,
+    val plan: StaffScheduleResolvedInterval,
+    val updated: Instant,
+    val lateAssignment: Instant?,
+) {
+    fun opensAt(before: Int): Instant {
+        val buffered = plan.startsAt.minusSeconds(before * 60L)
+        return maxOf(buffered, lateAssignment ?: buffered)
+    }
+}
 
 internal fun ResultSet.interval(zone: ZoneId) =
     resolveStaffScheduleInterval(
@@ -78,9 +94,9 @@ class DutyAccess private constructor(
     now: Instant,
 ) {
     internal val nextPlan get() = slots.firstOrNull()?.plan
-    internal val activeSlots = slots.filter { it.plan.startsAt.minusSeconds(before * 60L) <= now }
+    internal val activeSlots = slots.filter { it.opensAt(before) <= now }
     internal val active = activeSlots.isNotEmpty()
-    val since = activeSlots.minOfOrNull { it.plan.startsAt }?.minusSeconds(before * 60L)
+    val since = activeSlots.minOfOrNull { it.opensAt(before) }
     internal val until = activeSlots.maxOfOrNull { it.plan.endsAt }?.plusSeconds(after * 60L)
     internal val version = revision + activeSlots.joinToString("") { "/${it.id}/${it.updated}" }
     private val manager get() = actorRole == VenueRole.MANAGER
@@ -178,8 +194,10 @@ class DutyAccess private constructor(
         internal fun from(
             r: ResultSet,
             now: Instant,
+            previewShift: Boolean = false,
         ): DutyAccess {
             val epoch = r.getString("duty_epoch")
+            val shifted = epoch != null || previewShift
             val role = VenueRoleMapping.fromDb(r.getString("role"))
             val validZone =
                 try {
@@ -195,13 +213,15 @@ class DutyAccess private constructor(
             val after = r.getInt("duty_after_minutes")
             val enabled = validZone != null && r.getBoolean("team_schedule_module_enabled")
             val slots =
-                if (epoch == null || !enabled) {
+                if (!shifted || !enabled) {
                     emptyList()
                 } else {
                     val today = now.atZone(zone).toLocalDate()
                     r.statement.connection.rows(
                         """
-                        SELECT ss.id,ss.shift_date,ss.starts_at,ss.ends_at,ss.updated_at FROM staff_shifts ss
+                        SELECT ss.id,ss.shift_date,ss.starts_at,ss.ends_at,ss.updated_at,
+                            $LATE_ASSIGNMENT_SQL AS late_assignment
+                        FROM staff_shifts ss
                         JOIN staff_profiles p ON p.venue_id=ss.venue_id AND p.id=ss.staff_profile_id
                         WHERE ss.venue_id=? AND ss.duty_subject_id=? AND p.linked_user_id=ss.duty_subject_id
                         AND ss.shift_date BETWEEN ? AND ? AND ss.status IN ('scheduled','active')
@@ -214,11 +234,18 @@ class DutyAccess private constructor(
                         today.plusDays(91),
                     ) { row ->
                         row.interval(zone)?.takeIf { it.endsAt.plusSeconds(after * 60L) > now }
-                            ?.let { DutySlot(row.getLong("id"), it, checkNotNull(row.instant("updated_at"))) }
+                            ?.let {
+                                DutySlot(
+                                    row.getLong("id"),
+                                    it,
+                                    checkNotNull(row.instant("updated_at")),
+                                    row.instant("late_assignment"),
+                                )
+                            }
                     }.filterNotNull()
                 }
             return DutyAccess(
-                role, venue, user, epoch != null, r.getString("duty_policy"),
+                role, venue, user, shifted, r.getString("duty_policy"),
                 "$venue/$user/$role/$epoch/$revision/$zone/$enabled", zone, enabled, before, after, slots, now,
             )
         }
