@@ -45,6 +45,8 @@ export type TimeEntry = {
   canReport: boolean
   canCorrect: boolean
   canResolve: boolean
+  lateAssignment?: boolean
+  resolveBlockedReason?: string | null
   firstAction?: string | null
   lastAction?: string | null
   history: {
@@ -66,6 +68,24 @@ export type DutyDetails = Duty & {
   zone: string
   beforeMinutes: number
   afterMinutes: number
+  modePreview?: {
+    mode: Duty['mode']
+    version: string
+    losingAccess: number
+    people: {
+      userId: number
+      name: string
+      role: VenueAccessDto['role']
+      policy: Policy
+      linked: boolean
+      before: 'WORK' | 'VIEW' | 'OFF'
+      after: 'WORK' | 'VIEW' | 'OFF'
+      alertsBefore: boolean
+      alertsAfter: boolean
+      nextStart?: string | null
+      until?: string | null
+    }[]
+  } | null
   canApprove: boolean
   scheduleEnabled?: boolean
   hasAssignments?: boolean
@@ -102,7 +122,7 @@ export type TimeChange = {
 export type DutyChange = TimeChange
   | { action: 'NOTIFY'; version: string; enabled: boolean }
   | { action: 'OFF_PLAN'; version: string; userId: number; actualStart: string; actualEnd: string; reason: string }
-  | { action: 'MODE'; version: string; mode: Duty['mode'] }
+  | { action: 'MODE'; previewVersion: string; version: string; mode: Duty['mode'] }
   | { action: 'BUFFER'; version: string; beforeMinutes: number; afterMinutes: number }
   | { action: 'POLICY'; version: string; policy: Policy; userId: number }
 

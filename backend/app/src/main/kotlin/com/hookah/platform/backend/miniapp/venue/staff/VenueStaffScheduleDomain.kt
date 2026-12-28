@@ -51,10 +51,14 @@ data class StaffScheduleIntervalResolution(
     val interval: StaffScheduleResolvedInterval? = null,
 )
 
+data class ScheduleDecision(val at: Instant, val shifted: Boolean, val after: Int)
+
 data class VenueStaffScheduledShift(
     val profile: VenueStaffProfile,
     val shift: VenueStaffShift,
     val opensWindow: Boolean? = null,
+    val lateAssignment: Instant? = null,
+    val decision: ScheduleDecision? = null,
 )
 
 data class StaffScheduleBatchAssignment(

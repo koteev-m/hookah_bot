@@ -90,6 +90,8 @@ internal data class TimeRecord(
     val canReport: Boolean,
     val canCorrect: Boolean,
     val canResolve: Boolean,
+    val lateAssignment: Boolean,
+    val resolveBlockedReason: String?,
     val firstAction: String?,
     val lastAction: String?,
     val history: List<TimeChange>,
@@ -205,7 +207,12 @@ internal fun recordAssignment(
     val reason =
         when (kind) {
             "CANCEL" -> "Смена отменена"
-            "ASSIGN" -> if (old == null) "Назначена смена" else "Смена восстановлена"
+            "ASSIGN" ->
+                when {
+                    old != null -> "Смена восстановлена"
+                    slot.updatedAt >= checkNotNull(current.start) -> "Уже начавшаяся смена внесена в график"
+                    else -> "Назначена смена"
+                }
             else -> "Изменён график"
         }
     appendEvent(c, slot.venueId, slot.id, subject, actor, kind, reason, old?.let { times(it) }, current, slot.updatedAt)
@@ -231,6 +238,12 @@ internal class DutyLedger(private val c: Connection, private val actor: DutyAcce
     private val first = today.minusDays(30)
     private val last = today.plusDays(14)
     private val open = openCases(c, venue)
+    private val approvers by lazy {
+        c.rows(
+            "SELECT $DUTY_COLUMNS $DUTY_FROM AND m.venue_id=? AND m.role IN ('OWNER','MANAGER','ADMIN')",
+            venue,
+        ) { DutyAccess.from(it, now) }.filter { it.canApprove }.map { it.userId }
+    }
     private val filter = if (actor.canApprove) "" else " AND duty_subject_id=?"
     private val params = if (actor.canApprove) arrayOf<Any>(venue) else arrayOf<Any>(venue, user)
     private val events by lazy {
@@ -363,18 +376,35 @@ internal class DutyLedger(private val c: Connection, private val actor: DutyAcce
             subject != null && !subject.permanent && subject.activeSlots.any { it.id == slot.key } &&
                 (actor.actorRole == VenueRole.OWNER || subject.actorRole == VenueRole.STAFF)
         val revision = "${actor.version}/${slot.key}/${slot.updated}/${history.lastOrNull()?.id ?: 0}"
+        val lateAuthors =
+            history.filter { it.kind == "ASSIGN" && it.at >= checkNotNull(it.value.start) }.map { it.actor }
         val changedPlan =
-            history.any {
-                it.actor == user && it.kind in setOf("CHANGE", "CANCEL") && it.at >= checkNotNull(initial.start)
+            history.filter {
+                it.kind in setOf("CHANGE", "CANCEL") && it.at >= checkNotNull(initial.start)
+            }.map { it.actor }
+
+        fun independent(reviewer: Long) =
+            reviewer != slot.subject && reviewer != confirmed?.actor &&
+                reviewer !in changedPlan && reviewer !in lateAuthors
+
+        val canReview = actor.canApprove && disputed && independent(user)
+        val blockedReason =
+            when {
+                !disputed || canReview -> null
+                approvers.none(::independent) ->
+                    "Сейчас нет независимого руководителя с правом рассмотреть спор. " +
+                        "Спор останется открытым до независимой проверки."
+                user in lateAuthors ->
+                    "Вы внесли смену после начала. Передайте спор другому уполномоченному руководителю."
+                else -> "Спор должен рассмотреть другой уполномоченный руководитель."
             }
-        val canReview = other && disputed && confirmed?.actor != user && !changedPlan
         return TimeRecord(
             slot.key, revision + (subject?.version ?: ""), slot.name, mine, slot.key < 0,
             initial.start.toString(), initial.end.toString(), start.toString(), end.toString(), status,
             actual?.start?.toString(), actual?.end?.toString(), actual?.absent ?: false, slot.stopped,
             mayStop,
             mine && eligible && !disputed, other && eligible && !disputed,
-            canReview,
+            canReview, lateAuthors.isNotEmpty(), blockedReason,
             actions.firstOrNull()?.toString(), actions.lastOrNull()?.toString(),
             history.map { e ->
                 TimeChange(

@@ -49,6 +49,7 @@ function scenario(role: Member['role'] = 'STAFF', state: Duty['start'] = 'OFF') 
     stopped: false, revoked: false, unavailable: false, extraVenue: false, loseResponse: false, rejectOnce: false, extended: false,
     clock: now, telegramAvailable: undefined as boolean | undefined, telegramEnabled: false, telegramVersion: 'opt-1' as string | undefined,
     denyNotify: false, ignoreNotify: false, disableDelivery: false,
+    changedLoss: false,
     records: [record(true)], notices: [] as DutyDetails['notices'],
     commands: [] as DutyChange[], traffic: [] as string[], events: [{ ...dashboard.attention[0], tableId: 1, batchId: 1, createdAt: at(0) }],
     summary(): Duty {
@@ -70,7 +71,15 @@ function scenario(role: Member['role'] = 'STAFF', state: Duty['start'] = 'OFF') 
     details(): DutyDetails {
       const d = this.summary()
       const canApprove = d.canWork && role !== 'STAFF'
-      return { ...d, zone, name: person.name, canApprove, team: canApprove ? [{ ...person, until: d.until }, manager, colleague] : [],
+      const forecast = role === 'OWNER' ? [person, manager, colleague].map(m => {
+        const lost = this.changedLoss ? m === manager : m === colleague
+        return { ...m, linked: true, before: 'WORK' as const, after: lost ? 'OFF' as const : 'WORK' as const,
+          alertsBefore: true, alertsAfter: !lost }
+      }) : []
+      return { ...d, zone, name: person.name, canApprove,
+        modePreview: role === 'OWNER' ? { mode: this.mode === 'FREE' ? 'SHIFT' : 'FREE',
+          version: this.changedLoss ? 'forecast-2' : 'forecast-1', losingAccess: 1, people: forecast } : null,
+        team: canApprove ? [{ ...person, until: d.until }, manager, colleague] : [],
         beforeMinutes: this.before, afterMinutes: this.after, records: this.records, openDisputes: d.openDisputes!,
         ...(this.telegramAvailable == null ? {} : { telegramAvailable: this.telegramAvailable, telegramEnabled: this.telegramEnabled, telegramVersion: this.telegramVersion }),
         day: '2030-03-17', notices: this.notices }
@@ -306,7 +315,7 @@ test('free venue without a schedule works and the owner can choose automatic acc
   await btn(page, 'Доступ к работе · Свободный').click()
   data.unattended = true
   const choice = page.getByRole('radio', { name: 'По графику', exact: true })
-  const apply = btn(page, 'Применить режим «По графику»')
+  const apply = btn(page, 'Включить с ограничениями')
   await expect(page.getByRole('radio', { name: 'Свободный' })).toBeChecked()
   await expect(apply).toHaveCount(0)
   await choice.check()
@@ -338,7 +347,7 @@ test('free venue without a schedule works and the owner can choose automatic acc
   await shot(page, 'web-settings')
   await btn(page, 'Сохранить').click()
   await expect.poll(() => data.manager.policy).toBe('VIEW')
-  expect(data.commands).toEqual([{ action: 'MODE', mode: 'SHIFT', version: '1' },
+  expect(data.commands).toEqual([{ action: 'MODE', mode: 'SHIFT', version: '1', previewVersion: 'forecast-1' },
     { action: 'BUFFER', version: '2', beforeMinutes: 15, afterMinutes: 60 },
     { action: 'POLICY', userId: 1002, policy: 'VIEW', version: 'b' }])
 })
@@ -886,7 +895,13 @@ test('owner stops operational access separately from absence and the history rem
   await fixture(page, data, 'web')
   await btn(page, 'Открыть рабочий кабинет').click()
   await openRow(page)
+  await expect(btn(page, 'Прекратить доступ')).toHaveCount(0)
+  await btn(page, 'Рабочий доступ').click()
+  await expect(btn(page, 'Уточнить время')).toHaveCount(0)
   await btn(page, 'Прекратить доступ').click()
+  await expect(activeForm(page)).toContainText('Анна')
+  await expect(activeForm(page)).toContainText('По этой смене доступ до')
+  await expect(activeForm(page)).toContainText('Общий срок по другим сменам не проверен')
   await expect(activeForm(page)).toContainText('по всем текущим назначениям')
   await expect(activeForm(page)).toContainText('Если ранний доступ к следующей смене уже открыт, он тоже прекратится.')
   await expect(activeForm(page)).toContainText('Остальные смены сохранятся.')
@@ -895,6 +910,7 @@ test('owner stops operational access separately from absence and the history rem
   await btn(page, 'Прекратить доступ к работе').click()
   await expect(table(page)).toContainText('Доступ к работе прекращён')
   expect(data.commands).toEqual([{ action: 'STOP', shiftId: 72, version: 'entry1', reason: 'Не вышла на смену' }])
+  await btn(page, 'Смена в табеле').click()
   await btn(page, 'Уточнить время').click()
   await activeForm(page).getByLabel('Невыход').check()
   await expect(activeForm(page).getByLabel('Фактическое начало работы')).toBeDisabled()
@@ -1266,7 +1282,7 @@ test('retained disable confirmation becomes invalid when the owner switches to s
   await expect(confirmation).toContainText('доступ сотрудников к рабочим разделам сохранятся')
   await page.locator('[data-work-mode]').click()
   await page.getByRole('radio', { name: 'По графику', exact: true }).check()
-  await btn(page, 'Применить режим «По графику»').click()
+  await btn(page, 'Включить с ограничениями').click()
   await expect(page.locator('[data-work-mode]')).toContainText('По графику')
   await expect(confirmation).toBeHidden()
   await expect(master).toBeEnabled()
@@ -1326,4 +1342,168 @@ test('a changed end time cannot promise access after it was withdrawn', async ({
   const confirm = page.locator('.venue-schedule-confirmation')
   await expect(confirm).toContainText('Эта смена не даёт отдельного окна доступа')
   await expect(confirm).not.toContainText('Доступ по плану')
+})
+
+test('owner must confirm a fresh named impact even when losing access count is unchanged', async ({ page }) => {
+  const data = scenario('OWNER', 'FREE')
+  await fixture(page, data, 'mini')
+  await btn(page, 'Доступ к работе · Свободный').click()
+  await page.getByRole('radio', { name: 'По графику', exact: true }).check()
+  const loss = page.locator('.duty-impact').first()
+  await expect(loss).toContainText('Анна')
+  await expect(page.locator('.duty-impact-count')).toHaveText('Потеряют доступ 1 из 3')
+  data.rejectOnce = data.changedLoss = true
+  const apply = btn(page, 'Включить с ограничениями')
+  await apply.click()
+  await expect(page.getByRole('dialog')).toContainText('Проверьте новый прогноз')
+  await expect(loss).toContainText('Артём')
+  await expect(loss).not.toContainText('Анна')
+  await expect(page.locator('.duty-impact-count')).toHaveText('Потеряют доступ 1 из 3')
+  expect(data.mode).toBe('FREE')
+  expect(data.commands).toHaveLength(1)
+  await apply.click()
+  await expect(btn(page, 'Доступ к работе · По графику')).toBeVisible()
+  expect(data.commands).toEqual(['forecast-1', 'forecast-2'].map(previewVersion =>
+    ({ action: 'MODE', mode: 'SHIFT', version: '1', previewVersion })))
+})
+
+test('a newly versioned owner forecast requires a fresh choice after access reload', async ({ page }) => {
+  const data = scenario('OWNER', 'FREE')
+  await fixture(page, data, 'mini')
+  await btn(page, 'Доступ к работе · Свободный').click()
+  await page.getByRole('radio', { name: 'По графику', exact: true }).check()
+  data.rejectOnce = data.changedLoss = true
+  data.version++
+  await btn(page, 'Включить с ограничениями').click()
+  await expect(page.getByRole('dialog')).toContainText('Проверьте новый прогноз')
+  await expect(page.locator('.duty-impact').first()).toContainText('Артём')
+  expect(data.commands).toHaveLength(1)
+  expect(data.mode).toBe('FREE')
+})
+
+test('sole manager cannot settle a disputed late plan and sees the reason', async ({ page }) => {
+  const data = scenario('OWNER', 'FREE')
+  data.records = [{ ...record(false, true), canResolve: false, lateAssignment: true,
+    resolveBlockedReason: 'Сейчас нет независимого руководителя с правом рассмотреть спор.' }]
+  await fixture(page, data, 'mini')
+  await openRow(page)
+  await expect(table(page)).toContainText('Смена добавлена после начала')
+  await expect(table(page)).toContainText('нет независимого руководителя')
+  await expect(btn(page, 'Рассмотреть')).toHaveCount(0)
+  await expect(btn(page, 'Уточнить время')).toHaveCount(0)
+  expect(data.commands).toHaveLength(0)
+})
+
+test('owner can plan before restricting anyone, while permanent roles keep work but lose personal alerts', async ({ page }) => {
+  const data = scenario('OWNER', 'FREE')
+  data.plan = true
+  data.manager.policy = 'ALWAYS'
+  const original = data.details.bind(data)
+  data.details = () => {
+    const result = original()
+    for (const person of result.modePreview!.people) person.alertsAfter = false
+    return result
+  }
+  await fixture(page, data, 'mini')
+  await btn(page, 'Доступ к работе · Свободный').click()
+  await page.getByRole('radio', { name: 'По графику', exact: true }).check()
+  await expect(table(page)).toContainText('Потеряют доступ 1 из 3')
+  await expect(table(page)).toContainText('Пауза вне смены · Алина, Артём, Анна')
+  await expect(table(page)).toContainText('Постоянный доступ')
+  await expect(table(page)).toContainText('Независимо от графика')
+  await expect(btn(page, 'Включить с ограничениями')).not.toHaveClass(/duty-primary/)
+  const plan = btn(page, 'Сначала назначить смены')
+  await expect(plan).toHaveClass(/duty-primary/)
+  await plan.click()
+  await expect(page.locator('.venue-staff-schedule')).toBeVisible()
+  expect(data.commands).toEqual([])
+  expect(data.mode).toBe('FREE')
+})
+
+test('a late start uses the venue clock on the staff home screen, independently of device time', async ({ page }) => {
+  const data = scenario('STAFF', 'ACTIVE')
+  const summary = data.summary.bind(data)
+  data.summary = () => ({
+    ...summary(), nextStart: '2030-03-17T09:00:00Z', nextEnd: '2030-03-17T20:30:00Z',
+    since: '2030-03-17T14:21:00Z', until: '2030-03-17T21:30:00Z'
+  })
+  await fixture(page, data, 'mini')
+  const panel = dutyPanel(page)
+  for (const label of ['12:00', '23:30', '17:21', '00:30', 'с момента назначения']) await expect(panel).toContainText(label)
+  await expect(panel).not.toContainText('11:30')
+})
+
+test('return to free mode removes schedule mute and does not imply enabling sound', async ({ page }) => {
+  const data = scenario('OWNER')
+  const original = data.details.bind(data)
+  data.details = () => {
+    const result = original()
+    result.modePreview!.losingAccess = 0
+    for (const person of result.modePreview!.people) {
+      person.before = person.after
+      person.after = 'WORK'
+      person.alertsBefore = false
+      person.alertsAfter = true
+    }
+    return result
+  }
+  await fixture(page, data, 'mini')
+  await btn(page, 'Доступ к работе · По графику').click()
+  await page.getByRole('radio', { name: 'Свободный', exact: true }).check()
+  await table(page).getByText(/Личные оповещения · 3/).click()
+  await expect(table(page)).toContainText('не зависят от графика')
+  await expect(table(page)).not.toContainText('Вне окна смены нет')
+  await expect(btn(page, 'Включить с ограничениями')).toHaveCount(0)
+  await expect(btn(page, 'Применить режим «Свободный»')).toBeVisible()
+  expect(data.commands).toEqual([])
+})
+
+test('retry after planning rereads the forecast without repeating a write or switching the mode', async ({ page }) => {
+  const data = scenario('OWNER', 'FREE')
+  data.plan = true
+  await fixture(page, data, 'mini')
+  let written = 0
+  let interrupted = false
+  const date = '2030-03-17'
+  const plan = { staffProfileId: 51, id: 228, displayName: 'Анна', shiftDate: date,
+    startsAt: '18:00', endsAt: '04:00', endsNextDay: true, computedStatus: 'active', storedStatus: 'scheduled',
+    updatedAt: at(0), startsAtInstant: at(-5.5), endsAtInstant: at(4.5), lateAssignmentAt: at(0) }
+  await page.route('**/api/venue/1/staff/profiles', route => route.fulfill({ json: { profiles: [{
+    id: 51, displayName: 'Анна', linkedUserId: 1003, linkageClass: 'STAFF_LINKED', canManage: true, updatedAt: at(-1)
+  }] } }))
+  await page.route('**/api/venue/1/staff/shifts**', route => {
+    const url = new URL(route.request().url())
+    if (route.request().method() === 'POST') {
+      expect(url.pathname).toContain('/shifts/batch')
+      written++
+      data.changedLoss = true
+      return route.fulfill({ json: { shifts: [plan] } })
+    }
+    return route.fulfill({ json: { venueId: 1, venueToday: date, timezone: zone, serverNow: at(0),
+      from: url.searchParams.get('from'), to: url.searchParams.get('to'), shifts: written ? [plan] : [], effectiveHours: [] } })
+  })
+  await page.route('**/api/venue/1/duty', route => {
+    if (written && !interrupted && route.request().method() === 'GET') {
+      interrupted = true
+      return route.fulfill({ status: 503, json: { error: { code: 'UNAVAILABLE' } } })
+    }
+    return route.fallback()
+  })
+  await btn(page, 'Доступ к работе · Свободный').click()
+  await page.getByRole('radio', { name: 'По графику', exact: true }).check()
+  await expect(page.locator('.duty-impact').first()).toContainText('Анна')
+  await btn(page, 'Сначала назначить смены').click()
+  await btn(page, 'Добавить смену').click()
+  await page.getByLabel('Выбрать Анна', { exact: true }).check()
+  await btn(page, '18:00–04:00').click()
+  await btn(page, 'Проверить смену').click()
+  await btn(page, 'Сохранить смену').click()
+  await expect(table(page)).toContainText('Не удалось загрузить данные')
+  await table(page).getByRole('button', { name: 'Обновить' }).click()
+  await expect(table(page)).toContainText('Прогноз обновлён')
+  await expect(page.locator('.duty-impact').first()).toContainText('Артём')
+  await expect(btn(page, 'Включить с ограничениями')).toBeVisible()
+  expect(data.mode).toBe('FREE')
+  expect(data.commands).toHaveLength(0)
+  expect(written).toBe(1)
 })

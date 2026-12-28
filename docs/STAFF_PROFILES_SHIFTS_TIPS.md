@@ -640,9 +640,14 @@ The runtime reuses the existing foundation rather than introducing a second sche
 ### Planning And Read Horizon
 
 - Both the route and the locked write validate CREATE against the venue clock and authorized mode.
-  FREE requires a future start. SHIFT also accepts the start instant and the rest of a live interval
+  FREE and SHIFT allow future starts and the live interval
   (`start <= now < end`), including an overnight start on the previous local date. The access
   margin never makes a finished plan eligible. These rules cover single and atomic batch creation.
+  In FREE a live assignment requires a current linked member in the venue. Recheck the
+  venue clock and zone after locking. Record ASSIGN with actor, original interval and
+  decision time. Keep the access mode and the review of worked hours separate.
+  A late assignment bounds the displayed access start and excludes its author from
+  dispute resolution for that record. Reopening canceled rows still uses RESTORE.
 - `shift_date` may be no later than venue-local `today + 90 days`.
 - Restore keeps the existing `shift_date`. Its resolved replacement start, whether using the saved
   interval or an explicitly supplied new interval, must also be strictly in the future and inside
@@ -717,8 +722,10 @@ Manual Today Shift remains the sole source of Guest `Сегодня работа
   Guest API/read model.
 - The existing Today Shift route, current Today controls and Guest routes keep their current product
   contract. There is no schedule-to-Guest sync, worker or hidden conflict resolver.
-- Because the unique constraint intentionally makes schedule and Today share one profile/date row,
-  a manual Today action on a planned row is the explicit operational override for that date and may
+- Schedule and Today share a unique profile/date row. A row with a duty subject
+  (`duty_subject_id IS NOT NULL`) rejects a manual Today overwrite, even for a published card.
+  Its staff schedule, access and time records survive hiding the guest card.
+  Only for an unbound row, a manual Today action is the operational override for that date and may
   replace its stored Today status, including a prior `canceled` value. The schedule admin read model
   must surface the current manual guest-visibility/override state; it may not pretend schedule and
   Today are independent records or reconstruct the superseded state from audit.

@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test'
+import type { TimeEntry } from '../src/shared/api/venueDuty'
 import dashboard from './fixtures/venue-dashboard-http.json' with { type: 'json' }
 
 declare const process: { env: { DUTY_EVIDENCE?: string } }
 
-async function employee(page: Page, manager = false) {
+async function employee(page: Page, manager = false, plannedToday = false, records: TimeEntry[] = [], past?: 'relinked' | 'buffer') {
   const now = '2030-03-17T03:00:00Z'
   const day = '2030-03-17'
   const zone = 'Europe/Moscow'
@@ -14,7 +15,9 @@ async function employee(page: Page, manager = false) {
     beforeMinutes: 30, afterMinutes: 60, alerts: false, zone }
   const profile = { id: 21, updatedAt: now, disabledAt: null as string | null, displayName: 'Лев', subtype: 'hookah_master', linkedUserId: manager ? null : 1002,
     isSelf: manager, canManage: !manager, linkageClass: manager ? 'PROTECTED' : 'STAFF_LINKED',
-    isGuestVisible: false, publishedAt: null as string | null, bio: '', todayShift: null }
+    isGuestVisible: false, publishedAt: null as string | null, bio: '',
+    todayShift: plannedToday ? { status: 'scheduled', startsAt: '07:10', endsAt: '07:25',
+      manuallyMarkedActive: false, isGuestVisible: false } : null }
   const peer = { ...profile, id: 20, displayName: 'Лиза', isSelf: false, linkedUserId: null, linkageClass: 'DISPLAY_ONLY' }
   const venue = { role, duty, venueId: 1, venueStatus: 'PUBLISHED', venueName: 'Клуб', permissions: dashboard.permissions,
     teamScheduleModuleEnabled: true }
@@ -39,8 +42,8 @@ async function employee(page: Page, manager = false) {
     if (path === '/api/venue/me') return json({ userId: account, venues: [venue] })
     if (path === '/api/venue/1/dashboard') return json({ ...dashboard, ...venue, userId: account })
     if (path === '/api/venue/1/duty') return json({ ...duty, canApprove: true, name: 'Лев', day,
-      records: [], openDisputes: 0, notices: [], team: [
-        { userId: 1002, role: 'STAFF', name: 'Лев', policy: 'SHIFT', version: 'a', until: null,
+      records, openDisputes: 0, notices: [], team: [
+        { userId: 1002, role: 'STAFF', name: 'Лев', policy: 'SHIFT', version: 'a', until: past === 'buffer' ? '2030-03-17T03:30:00Z' : null,
           nextStart: '2030-03-17T04:10:00Z', nextEnd: '2030-03-17T04:25:00Z' }
       ] })
     if (path === '/api/venue/1/staff-module-settings') return json({ teamScheduleModuleEnabled: true, guestTeamVisible: true,
@@ -53,7 +56,10 @@ async function employee(page: Page, manager = false) {
     if (path === '/api/venue/1/staff/profiles/21/photos') return json({ enabled: true, canManage: true, revision: 1 })
     if (path === '/api/venue/1/staff/shifts') return json({ venueId: 1, timezone: zone, venueToday: day, effectiveHours: [],
       from: url.searchParams.get('from'), to: url.searchParams.get('to'),
-      shifts: [{ id: 212, staffProfileId: 21, displayName: profile.displayName, shiftDate: day,
+      shifts: past ? [{ id: 212, staffProfileId: 21, displayName: profile.displayName, shiftDate: past === 'buffer' ? '2030-03-16' : day,
+        startsAt: past === 'buffer' ? '18:00' : '01:00', endsAt: past === 'buffer' ? '05:30' : '04:00',
+        endsNextDay: past === 'buffer', opensWindow: past === 'buffer', storedStatus: 'scheduled', computedStatus: 'completed',
+        updatedAt: now, manuallyMarkedActive: false, isGuestVisible: false }] : [{ id: 212, staffProfileId: 21, displayName: profile.displayName, shiftDate: day,
         startsAt: '07:10', endsAt: '07:25', endsNextDay: false, storedStatus: 'scheduled', computedStatus: 'scheduled',
         updatedAt: now, manuallyMarkedActive: false, isGuestVisible: false }] })
     if (request.method() !== 'GET') {
@@ -134,5 +140,92 @@ test('hiding a published profile preserves its binding and the schedule editor',
   await day.getByRole('button', { name: 'Развернуть' }).click()
   await day.getByRole('button', { name: 'Редактировать' }).click()
   await expect(page.locator('.venue-schedule-form select')).toHaveValue('21')
+  const form = page.locator('.venue-schedule-form')
+  await form.getByLabel('Окончание', { exact: true }).fill('08:00')
+  await form.getByRole('button', { name: 'Проверить изменения', exact: true }).click()
+  await expect(page.locator('.venue-schedule-confirmation')).toContainText('08:00')
   expect(commands).toEqual(['/api/venue/1/staff/profiles/21/publish', '/api/venue/1/staff/profiles/21/hide'])
 })
+
+test('team search and failed publication retain the employee and a usable directory', async ({ page }) => {
+  const { card } = await employee(page)
+  await page.getByRole('button', { name: '← Все сотрудники' }).click()
+  const search = page.getByLabel('Имя или должность')
+  await search.fill('кальян')
+  await page.locator('.team-person').filter({ hasText: 'Лев' }).click()
+  await page.route('**/api/venue/1/staff/profiles/21/publish', route => route.fulfill({
+    status: 503, json: { error: { code: 'UNAVAILABLE' } }
+  }))
+  await card.getByRole('button', { name: 'Опубликовать для гостей' }).click()
+  await expect(card.getByRole('button', { name: 'Опубликовать для гостей' })).toBeEnabled()
+  await page.getByRole('button', { name: '← Все сотрудники' }).click()
+  await expect(search).toHaveValue('кальян')
+  await expect(page.locator('.team-person')).toContainText('Лев')
+  await expect(page.locator('.team-summary')).not.toContainText('Проверяем команду')
+})
+
+test('manual guest visibility cannot replace a scheduled assignment', async ({ page }) => {
+  const { card, commands } = await employee(page, false, true)
+  await card.getByRole('button', { name: 'Опубликовать для гостей' }).click()
+  await expect(card).toContainText('Не видна гостям · показ на сегодня выключен')
+  await expect(card).toContainText('Ручная отметка недоступна')
+  await expect(card.getByRole('button', { name: 'Показывать сегодня' })).toHaveCount(0)
+  await card.getByRole('button', { name: 'Скрыть карточку' }).click()
+  await expect(card).toContainText('Скрытие карточки сохраняет назначения')
+  await expect(card).toContainText('07:10–07:25')
+  expect(commands).toEqual(['/api/venue/1/staff/profiles/21/publish', '/api/venue/1/staff/profiles/21/hide'])
+})
+
+test('profile ledger uses the bound shift even for namesakes and never substitutes the team', async ({ page }) => {
+  const make = (shiftId: number, planEnd: string): TimeEntry => ({
+    shiftId, version: String(shiftId), name: 'Лев', mine: false,
+    originalStart: '2030-03-17T04:10:00Z', planStart: '2030-03-17T04:10:00Z',
+    originalEnd: planEnd, planEnd, status: 'PLANNED', stopped: false, canStop: false,
+    canReport: false, canCorrect: false, canResolve: false, history: []
+  })
+  const entries = [make(311, '2030-03-17T09:10:00Z'), make(212, '2030-03-17T04:25:00Z')]
+  const { card, commands } = await employee(page, false, true, entries)
+  const dialog = page.getByRole('dialog')
+  await card.getByRole('button', { name: 'Смена в табеле' }).click()
+  await expect(dialog.getByRole('heading')).toHaveText('Табель · Лев')
+  await expect(dialog).toContainText('17.03.2030')
+  await expect(dialog.locator('.duty-entry')).toHaveCount(1)
+  await expect(dialog.locator('.duty-totals').first()).toContainText('15 мин')
+  await expect(dialog.locator('.duty-totals').first()).not.toContainText('5 ч')
+  await dialog.getByRole('button', { name: 'Закрыть' }).click()
+  await page.locator('.team-tabs').getByText('Табель', { exact: true }).click()
+  await expect(dialog).toContainText('Итого по команде · 17.03.2030')
+  await expect(dialog.locator('.duty-totals').first()).toContainText('5 ч 15 мин')
+  await expect(dialog.locator('.duty-entry')).toHaveCount(2)
+  await dialog.getByRole('button', { name: 'Закрыть' }).click()
+  entries[1].planStart = '2030-03-18T04:10:00Z'
+  await card.getByRole('button', { name: 'Смена в табеле' }).click()
+  await expect(dialog).toContainText('недоступна')
+  await expect(dialog.locator('.duty-totals')).toHaveCount(0)
+  expect(commands).toEqual([])
+})
+
+for (const kind of ['relinked', 'buffer'] as const) {
+  test('completed shift binding and overnight access · ' + kind, async ({ page }) => {
+    const buffer = kind === 'buffer'
+    const planStart = buffer ? '2030-03-16T15:00:00Z' : '2030-03-16T22:00:00Z'
+    const planEnd = buffer ? '2030-03-17T02:30:00Z' : '2030-03-17T01:00:00Z'
+    const { card, commands } = await employee(page, false, false, [{
+      shiftId: 212, version: 'v1', name: 'Лев', mine: false, originalStart: planStart, originalEnd: planEnd,
+      planStart, planEnd, status: 'PRELIMINARY', stopped: false, canStop: buffer,
+      canReport: false, canCorrect: true, canResolve: false, history: []
+    }], kind)
+    if (buffer) {
+      await card.getByRole('button', { name: 'Рабочий доступ' }).click()
+      await page.getByRole('button', { name: 'Прекратить доступ', exact: true }).click()
+      await expect(page.getByRole('dialog')).toContainText('06:30')
+      await expect(page.getByRole('dialog')).toContainText('Лев')
+      await page.getByRole('button', { name: 'Отмена', exact: true }).click()
+    } else {
+      await expect(card).toContainText('Сегодня смена не назначена')
+      await expect(card.getByRole('button', { name: 'Смена в табеле' })).toHaveCount(0)
+      await expect(card).not.toContainText('01:00–04:00')
+    }
+    expect(commands).toEqual([])
+  })
+}

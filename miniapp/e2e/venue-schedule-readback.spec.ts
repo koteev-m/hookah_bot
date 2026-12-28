@@ -15,15 +15,30 @@ const shift = {
   restoreAllowed: false, isGuestVisible: false, manuallyMarkedActive: false
 }
 
-async function schedule(page: Page, variant: 'saved' | 'lost' | 'changed' | 'history' | 'stopped' | 'foreign') {
+type ScheduleVariant = 'saved' | 'lost' | 'changed' | 'history' | 'stopped' | 'foreign' | 'wrongClock' | 'far' |
+  'free' | 'rejected' | 'unlinked' | 'restore' | 'night' | 'dense' | 'late' | 'hidden'
+
+async function schedule(page: Page, variant: ScheduleVariant) {
   const own = variant === 'history' || variant === 'stopped'
+  const free = ['free', 'rejected', 'unlinked', 'restore', 'night'].includes(variant)
+  const planned = free || variant === 'late' || variant === 'hidden' ? {
+    ...shift, shiftDate: variant === 'night' ? '2030-01-06' : week,
+    startsAt: variant === 'night' ? '18:00' : '12:00', endsAt: variant === 'night' ? '04:00' : '23:30',
+    startsAtInstant: variant === 'night' ? '2030-01-06T15:00:00Z' : week + 'T09:00:00Z',
+    endsAtInstant: variant === 'night' ? week + 'T01:00:00Z' : week + 'T20:30:00Z',
+    lateAssignmentAt: week + 'T11:45:00Z', computedStatus: 'active', endsNextDay: variant === 'night'
+  } : variant === 'far' ? { ...shift, shiftDate: '2030-01-22', startsAtInstant: '2030-01-22T04:10:00Z',
+    endsAtInstant: '2030-01-22T04:25:00Z' } : shift
+  const today = own ? date : week
+  const serverNow = variant === 'wrongClock' ? '2030-01-07T22:30:00Z'
+    : variant === 'night' ? '2030-01-06T22:00:00Z' : today + 'T11:45:00Z'
   const actor = own ? 102 : 101
   const access = {
     venueId: 1, venueName: 'Тестовый зал', role: own ? 'STAFF' : 'OWNER', venueStatus: 'PUBLISHED',
     permissions: own ? ['STAFF_SCHEDULE_VIEW_OWN'] : ['STAFF_SCHEDULE_MANAGE', 'STAFF_SCHEDULE_VIEW'],
     teamScheduleModuleEnabled: true,
     duty: {
-      zone, mode: 'SHIFT', start: 'OFF', version: 'one', active: false, canRead: !own, canWork: !own,
+      zone, mode: free ? 'FREE' : 'SHIFT', start: 'OFF', version: 'one', active: false, canRead: !own, canWork: !own,
       beforeMinutes: own ? 0 : 30, afterMinutes: own ? 0 : 60, permanent: !own, alerts: false
     }
   }
@@ -56,32 +71,53 @@ async function schedule(page: Page, variant: 'saved' | 'lost' | 'changed' | 'his
         } } : {})
       })
     }
+    if (path === '/api/venue/1/duty') {
+      expect(request.method()).toBe('GET')
+      const member = { userId: 102, role: 'STAFF', name: 'Илья', version: 'm', policy: 'SHIFT' }
+      const record = { shiftId: planned.id, name: profile.displayName, version: 'r', status: 'PLANNED',
+        planStart: planned.startsAtInstant, planEnd: planned.endsAtInstant, history: [], mine: false }
+      return json({ ...access.duty, canApprove: true, name: 'Владелец', day: today, team: [member],
+        records: [record, { ...record, shiftId: 94, name: 'Анна' }], notices: [], openDisputes: 0 })
+    }
     if (path === '/api/venue/me') return json({ userId: actor, venues: [access] })
+    if (path.startsWith('/api/venue/')) expect(['GET', '/api/venue/1/staff/shifts/batch']).toContain(request.method() === 'GET' ? 'GET' : path)
     if (path === '/api/venue/1/staff/profiles') {
       expect(own).toBe(false)
-      return json({ profiles: [profile] })
+      return json({ profiles: [variant === 'hidden' ? { ...profile, disabledAt: week + 'T08:00:00Z' }
+        : variant === 'unlinked' ? { ...profile, linkedUserId: null, linkageClass: 'DISPLAY_ONLY' } : profile] })
     }
     if (path === '/api/venue/1/staff/shifts/batch') {
       writes++
       expect(request.postDataJSON().assignments).toEqual([{
-        staffProfileId: profile.id, expectedProfileUpdatedAt: profile.updatedAt, shiftDate: date, startsAt: '07:10', endsAt: '07:25', operation: 'CREATE'
+        staffProfileId: profile.id, expectedProfileUpdatedAt: profile.updatedAt, shiftDate: planned.shiftDate,
+        startsAt: planned.startsAt, endsAt: planned.endsAt, operation: 'CREATE'
       }])
       if (variant === 'lost') return route.abort()
-      return json({ shifts: [shift] })
+      if (variant === 'rejected') return route.fulfill({ status: 409, json: {
+        error: { code: 'STAFF_SHIFT_INVALID_INTERVAL', message: 'Смена уже закончилась.' }
+      } })
+      return json({ shifts: [planned] })
     }
     if (path.startsWith('/api/venue/1/staff/shifts')) {
       expect(path.endsWith('/me')).toBe(own)
       expect(request.method()).toBe('GET')
       const from = url.searchParams.get('from')!
       const to = url.searchParams.get('to')!
-      const visible = from <= date && date <= to
+      const visible = from <= planned.shiftDate && planned.shiftDate <= to
       if (visible && writes) readbacks++
       const row = own ? { ...shift, opensWindow: variant !== 'stopped', computedStatus: 'completed', colleagues: [] }
-        : variant === 'changed' ? { ...shift, endsAt: '07:30', endsAtInstant: date + 'T04:30:00Z' } : shift
+        : variant === 'changed' ? { ...shift, endsAt: '07:30', endsAtInstant: date + 'T04:30:00Z' } : planned
+      const shifts = variant === 'restore' && visible
+        ? [{ ...row, computedStatus: 'canceled', storedStatus: 'canceled', restoreAllowed: true }]
+        : variant === 'dense' && from <= week && week <= to
+          ? Array.from({ length: 9 }, (_, i) => ({
+              ...row, shiftDate: week, id: 100 + i, staffProfileId: 100 + i,
+              displayName: i === 1 ? 'Александра Константинопольская-Северская' : 'Антон ' + i
+            }))
+          : variant === 'foreign' || (visible && (own || (writes && variant !== 'rejected'))) ? [row] : []
       return json({
         venueId: variant === 'foreign' ? 2 : 1, venueName: 'Тестовый зал',
-        venueToday: own ? date : week, timezone: zone, from, to,
-        shifts: variant === 'foreign' || (visible && (own || writes)) ? [row] : [],
+        venueToday: today, serverNow, timezone: zone, from, to, shifts,
         effectiveHours: []
       })
     }
@@ -150,4 +186,131 @@ test('a stopped shift does not promise an access window', async ({ page }) => {
   const summary = page.locator('[data-date="2030-01-15"] .venue-schedule-day-summary')
   await expect(summary).toContainText('Эта смена не даёт отдельного окна доступа')
   await expect(summary).not.toContainText('Доступ по плану')
+})
+
+async function newDraft(page: Page, variant: ScheduleVariant) {
+  const api = await schedule(page, variant)
+  const screen = page.locator('.venue-staff-schedule')
+  await screen.getByRole('button', { name: 'Добавить смену', exact: true }).click()
+  const form = screen.locator('.venue-schedule-form')
+  await form.getByLabel('Выбрать Илья').check()
+  const review = screen.locator('.venue-schedule-confirmation')
+  const check = form.getByRole('button', { name: 'Проверить смену', exact: true })
+  const save = review.getByRole('button', { name: 'Сохранить смену', exact: true })
+  return { api, screen, form, review, check, save }
+}
+
+for (const outcome of ['free', 'rejected', 'night'] as const) {
+  test('FREE linked ongoing plan · ' + outcome, async ({ page }) => {
+    const { api, form, screen, check, save, review } = await newDraft(page, outcome)
+    const night = outcome === 'night'
+    if (night) await form.getByLabel('Дата начала').fill('2030-01-06')
+    await form.getByRole('button', { name: night ? '18:00–04:00' : '12:00–23:30', exact: true }).click()
+    await expect(form).toContainText('Время начала уже наступило')
+    await expect(form).toContainText(night ? '10 ч' : '11 ч 30 мин')
+    await check.click()
+    await expect(review).toContainText('Свободный доступ')
+    await expect(review).toContainText('План не подтверждает отработанные часы')
+    await expect(review).not.toContainText('Доступ по плану')
+    if (night) await expect(review).toContainText('следующий день')
+    expect(api.writes()).toBe(0)
+    await save.click()
+    if (outcome === 'rejected') {
+      await expect(screen.locator('.venue-schedule-error')).toContainText('Смена не сохранена')
+      await expect(save).toBeDisabled()
+      await review.getByRole('button', { name: 'Вернуться' }).click()
+      await expect(form.getByLabel('Выбрать Илья')).toBeChecked()
+      await expect(form.getByLabel('Начало', { exact: true })).toHaveValue('12:00')
+      await expect(screen.locator('.venue-schedule-receipt')).toHaveCount(0)
+    } else {
+      const receipt = screen.locator('.venue-schedule-receipt')
+      await expect(receipt).toContainText('Смена сохранена')
+      await expect(receipt).toContainText('По плану сейчас')
+      await expect(receipt).toContainText('Свободный доступ')
+      await expect(receipt.getByRole('button', { name: 'Показать в графике' })).toHaveCount(0)
+      await expect(receipt.getByRole('button', { name: 'Смена в табеле' })).toBeVisible()
+      await expect(receipt.getByRole('button', { name: 'Рабочий доступ' })).toBeVisible()
+      await expect(screen.locator('.venue-schedule-selected-day .venue-schedule-shift')).toContainText('Илья')
+      expect(api.readbacks()).toBeGreaterThan(0)
+      const dialog = page.getByRole('dialog')
+      await receipt.getByRole('button', { name: 'Рабочий доступ' }).click()
+      await expect(dialog).toContainText('Свободный режим')
+      await expect(dialog.getByRole('button', { name: 'Прекратить доступ' })).toHaveCount(0)
+      await dialog.getByRole('button', { name: 'Закрыть' }).click()
+      await receipt.getByRole('button', { name: 'Смена в табеле' }).click()
+      await expect(dialog).toContainText('Табель · Илья')
+      await expect(dialog).toContainText(night ? '06.01.2030' : '07.01.2030')
+      await expect(dialog.locator('.duty-entry')).toHaveCount(1)
+      await expect(dialog).not.toContainText('Анна')
+      await expect(dialog.locator('.duty-totals').first()).toContainText(night ? '10 ч' : '11 ч 30 мин')
+    }
+    expect(api.writes()).toBe(1)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+  })
+}
+
+for (const outcome of ['free', 'unlinked', 'restore'] as const) {
+  test('FREE blocks completed plans, unlinked late entry and past restore · ' + outcome, async ({ page }) => {
+    const { api, form, check, review } = await newDraft(page, outcome)
+    if (outcome === 'restore') await form.getByLabel('Восстановить Илья').click()
+    else await form.getByRole('button', { name: '12:00–23:30', exact: true }).click()
+    if (outcome === 'free') await form.getByLabel('Окончание', { exact: true }).fill('14:45')
+    await check.click()
+    await expect(form.getByRole('alert')).toContainText(outcome === 'restore' ? 'будущее время' :
+      outcome === 'unlinked' ? 'привязанным аккаунтом' : 'Смена уже закончилась')
+    await expect(review).toBeHidden()
+    expect(api.writes()).toBe(0)
+  })
+}
+
+test('week picker scopes quick assignment and handles dense names without another write', async ({ page }) => {
+  const api = await schedule(page, 'dense')
+  const screen = page.locator('.venue-staff-schedule')
+  const filter = screen.getByRole('searchbox', { name: 'Найти в графике по имени' })
+  await expect(screen.locator('.venue-schedule-person')).toHaveCount(9)
+  await filter.fill('северская')
+  await expect(screen.locator('.venue-schedule-selected-day .venue-schedule-day-summary')).toContainText('Александра')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+  await filter.fill('')
+  const day = screen.getByRole('button', { name: /Вт · 08.01.2030/ })
+  await day.click()
+  await expect(day).toHaveAttribute('aria-pressed', 'true')
+  await screen.getByRole('button', { name: 'Добавить смену', exact: true }).click()
+  await expect(screen.getByLabel('Дата начала')).toHaveValue('2030-01-08')
+  expect(api.writes()).toBe(0)
+})
+
+test('an inconsistent server date and venue clock cannot start an assignment', async ({ page }) => {
+  const api = await schedule(page, 'wrongClock')
+  await expect(page.locator('.venue-schedule-error')).toContainText('Проверьте выбранное заведение')
+  await expect(page.getByRole('button', { name: 'Добавить смену', exact: true })).toBeDisabled()
+  expect(api.writes()).toBe(0)
+})
+
+for (const outcome of ['late', 'hidden'] as const) {
+  test('late shift never promises retroactive access · ' + outcome, async ({ page }) => {
+    const { api, form, screen, check, save, review } = await newDraft(page, outcome)
+    await form.getByRole('button', { name: '12:00–23:30', exact: true }).click()
+    await check.click()
+    await expect(review).toContainText('только после сохранения')
+    await expect(review).not.toContainText('11:30')
+    await save.click()
+    const receipt = screen.locator('.venue-schedule-receipt')
+    await expect(receipt).toContainText('14:45')
+    await expect(receipt.locator('.venue-schedule-access')).toContainText('14:45')
+    await expect(receipt).not.toContainText('11:30')
+    expect(api.writes()).toBe(1)
+  })
+}
+
+test('a saved plan outside the ledger horizon explains when the personal entry becomes visible', async ({ page }) => {
+  const { form, check, save, screen } = await newDraft(page, 'far')
+  await form.getByLabel('Дата начала').fill('2030-01-22')
+  await form.getByLabel('Начало', { exact: true }).fill('07:10')
+  await form.getByLabel('Окончание', { exact: true }).fill('07:25')
+  await check.click()
+  await save.click()
+  const receipt = screen.locator('.venue-schedule-receipt')
+  await expect(receipt).toContainText('Запись появится в табеле 08.01.2030')
+  await expect(receipt.getByRole('button', { name: 'Смена в табеле' })).toHaveCount(0)
 })

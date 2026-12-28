@@ -932,6 +932,7 @@ class BrowserAccessPostgresTest {
                 jwt: String,
                 action: String,
                 version: String,
+                preview: String = "",
             ) = client.post("/api/$duty") {
                 if (jwt != mini) {
                     val d = if (jwt == boss) owner else worker
@@ -942,13 +943,23 @@ class BrowserAccessPostgresTest {
                 }
                 bearerAuth(jwt)
                 contentType(ContentType.Application.Json)
-                setBody(json("action" to action, "mode" to "SHIFT", "version" to version).toString())
+                setBody(
+                    json(
+                        "action" to action,
+                        "mode" to "SHIFT",
+                        "version" to version,
+                        "previewVersion" to preview,
+                    ).toString(),
+                )
             }
 
             assertEquals("FREE", state(mini).value("mode"))
             assertEquals(200, get(queue, worker, web).status.value)
             assertEquals(403, change(mini, "MODE", state(mini).value("version")).status.value)
-            assertEquals("SHIFT", change(boss, "MODE", state(boss).value("version")).read().value("mode"))
+            val free = state(boss)
+            assertEquals(409, change(boss, "MODE", free.value("version")).status.value)
+            val preview = free.getValue("modePreview").jsonObject.value("version")
+            assertEquals("SHIFT", change(boss, "MODE", free.value("version"), preview).read().value("mode"))
             assertEquals(403, get(duty, worker).status.value)
             assertEquals(403, get(dash, worker, web).status.value)
             assertEquals(403, get(queue, worker, web).status.value)
@@ -1038,7 +1049,12 @@ class BrowserAccessPostgresTest {
                 duty.details(7, venue, DutyCommand("POLICY", v, userId = 8, policy = value))
             }
             val owner = duty.details(7, venue)
-            duty.details(7, venue, DutyCommand("MODE", owner.value("version"), mode = "SHIFT"))
+            val preview = owner.getValue("modePreview").jsonObject.value("version")
+            duty.details(
+                7,
+                venue,
+                DutyCommand("MODE", owner.value("version"), mode = "SHIFT", previewVersion = preview),
+            )
             val stats = "venue/$venue/stats"
             val dash = "venue/$venue/dashboard"
             assertEquals(403, get(stats, manager).status.value)

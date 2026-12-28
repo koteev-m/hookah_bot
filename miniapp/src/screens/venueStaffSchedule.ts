@@ -1,7 +1,8 @@
 import './venueStaffSchedule.css'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
-import { isShiftManager } from '../shared/api/venueDuty'
+import type { ShiftTarget } from './venueTimesheet'
+import { dutyTime, isShiftManager } from '../shared/api/venueDuty'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import {
   venueBatchStaffScheduleShifts,
@@ -49,6 +50,9 @@ export type VenueStaffScheduleOptions = {
   access: VenueAccessDto
   viewerUserId?: number
   onOpenStaffModuleSettings?: () => void
+  onOpenProfile?: (staffProfileId: number, target: ShiftTarget) => void
+  onShiftAction?: (action: 'records' | 'access', target: ShiftTarget) => void
+  onPlanSaved?: () => void
   setNavigation?: (controller: ScheduleNavigation) => void
   navigatePanel?: (hash: string, replace?: boolean) => void
   onDraftChange?: () => void
@@ -61,6 +65,7 @@ type AdminFormRefs = {
   profileField: HTMLElement
   profileSelect: HTMLSelectElement
   bulkControls: HTMLElement
+  profileSearch: HTMLInputElement
   profileOptions: HTMLDivElement
   selectedAssignments: HTMLDivElement
   individualTimeButton: HTMLButtonElement
@@ -72,6 +77,9 @@ type AdminFormRefs = {
   manualTimeButton: HTMLButtonElement
   applyHoursButton: HTMLButtonElement
   overnightHint: HTMLParagraphElement
+  presets: HTMLDivElement
+  timing: HTMLDivElement
+  draftError: HTMLParagraphElement
   previewButton: HTMLButtonElement
   closeFormButton: HTMLButtonElement
   confirmationCard: HTMLElement
@@ -82,6 +90,9 @@ type AdminFormRefs = {
 }
 
 type ScheduleRefs = {
+  header: HTMLElement
+  dates: HTMLDivElement
+  search: HTMLInputElement
   title: HTMLHeadingElement
   weekLabel: HTMLSpanElement
   previousButton: HTMLButtonElement
@@ -128,6 +139,7 @@ type PendingConfirmation =
 type ScheduleReadback = {
   date: string
   reply: VenueStaffScheduleAdminShiftDto[] | null
+  expected: ShiftDraft[]
   action: string
 }
 
@@ -198,6 +210,11 @@ function formatWeekRange(from: string): string {
   return `${formatDate(from).slice(0, 5)} — ${formatDate(addIsoDays(from, 6))}`
 }
 
+function shortDate(value: string): string {
+  const date = parseIsoDate(value)
+  return date ? date.toLocaleDateString('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'short' }).replace(/\.$/, '') : value
+}
+
 function formatProfileSubtype(subtype: VenueStaffProfileSubtype): string {
   switch (subtype) {
     case 'hookah_master':
@@ -232,7 +249,7 @@ function statusLabel(status: VenueStaffScheduleComputedStatus | null | undefined
     case 'scheduled':
       return 'Запланирована'
     case 'active':
-      return 'Идёт сейчас'
+      return 'По плану сейчас'
     case 'completed':
       return 'Завершена'
     case 'canceled':
@@ -267,12 +284,13 @@ function endsNextDay(startsAt: string, endsAt: string): boolean {
 
 type ScheduleInterval = Pick<ShiftDraft, 'shiftDate' | 'startsAt' | 'endsAt'> & {
   opensWindow?: boolean | null
+  lateAssignmentAt?: string | null
   startsAtInstant?: string | null
   endsAtInstant?: string | null
 }
 
-// A draft contains venue-local wall times. Only a unique instant may be used for a preview.
-function accessWindow(plan: ScheduleInterval, zone: string, before: number, after: number): string {
+// Only an unambiguous venue-local interval can be previewed. The server resolves offsets on save.
+function intervalPreview(plan: ScheduleInterval, zone: string) {
   const clock = new Intl.DateTimeFormat('en-GB', {
     timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
     hourCycle: 'h23', hour: '2-digit', minute: '2-digit'
@@ -295,8 +313,18 @@ function accessWindow(plan: ScheduleInterval, zone: string, before: number, afte
   const endDay = endsNextDay(plan.startsAt, plan.endsAt) ? addIsoDays(plan.shiftDate, 1) : plan.shiftDate
   const start = instant(plan.shiftDate + 'T' + plan.startsAt, plan.startsAtInstant)
   const end = instant(endDay + 'T' + plan.endsAt, plan.endsAtInstant)
+  const minutes = Math.round((end - start) / 60_000)
+  const duration = minutes > 0 && minutes <= 1440
+    ? [minutes >= 60 ? Math.floor(minutes / 60) + ' ч' : '', minutes % 60 ? (minutes % 60) + ' мин' : ''].filter(Boolean).join(' ')
+    : ''
+  return { start, end, civil, duration }
+}
+
+function accessWindow(plan: ScheduleInterval, zone: string, before: number, after: number): string {
+  const { start, end, civil } = intervalPreview(plan, zone)
   if (!(end > start)) return 'Уточните время смены с учётом перевода часов.'
-  const from = civil(start - before * 60_000)
+  const buffered = start - before * 60_000
+  const from = civil(plan.lateAssignmentAt ? Math.max(buffered, Date.parse(plan.lateAssignmentAt)) : buffered)
   const to = civil(end + after * 60_000)
   if (from.startsWith(plan.shiftDate) && to.startsWith(plan.shiftDate)) return from.slice(11) + '–' + to.slice(11)
   const label = (date: string) => formatDate(date.slice(0, 10)).slice(0, 5) + ' ' + date.slice(11)
@@ -350,15 +378,24 @@ function buildScheduleDom(root: HTMLDivElement, canManage: boolean): ScheduleRef
   nextButton.setAttribute('aria-label', 'Следующая неделя')
   currentButton.classList.add('venue-schedule-current-week')
   currentButton.hidden = true
-  append(weekNavigation, previousButton, weekLabel, nextButton, currentButton)
+  append(weekNavigation, previousButton, weekLabel, nextButton)
+  const dates = el('div', { className: 'venue-schedule-dates' })
+  dates.setAttribute('role', 'group')
+  dates.setAttribute('aria-label', 'Дни недели')
+  const search = el('input', { className: 'venue-input venue-schedule-search' })
+  search.type = 'search'
+  search.placeholder = 'Найти в графике по имени'
+  search.setAttribute('aria-label', search.placeholder)
+  search.hidden = true
   const refreshButton = el('button', { className: 'button-tertiary button-small venue-schedule-refresh', text: 'Обновить' }) as HTMLButtonElement
-  weekNavigation.appendChild(refreshButton)
 
   const timezoneCopy = el('p', {
     className: 'venue-order-sub venue-schedule-timezone',
     text: 'Часовой пояс заведения загружается…'
   }) as HTMLParagraphElement
-  append(header, headingRow, weekNavigation, timezoneCopy)
+  const footer = el('div', { className: 'venue-schedule-calendar-tools' })
+  append(footer, timezoneCopy, currentButton, refreshButton)
+  append(header, headingRow, weekNavigation, dates, footer, search)
 
   const status = el('p', { className: 'status venue-schedule-status' }) as HTMLParagraphElement
   status.setAttribute('aria-live', 'polite')
@@ -378,6 +415,9 @@ function buildScheduleDom(root: HTMLDivElement, canManage: boolean): ScheduleRef
   root.replaceChildren(wrapper)
 
   return {
+    header,
+    dates,
+    search,
     title,
     weekLabel,
     previousButton,
@@ -397,7 +437,8 @@ function buildScheduleDom(root: HTMLDivElement, canManage: boolean): ScheduleRef
 }
 
 function buildAdminDom(): AdminFormRefs {
-  const addButton = el('button', { className: 'button-small', text: 'Добавить смену' }) as HTMLButtonElement
+  const addButton = el('button', { className: 'button-small', text: 'Назначить' })
+  addButton.setAttribute('aria-label', 'Добавить смену')
 
   const formCard = el('section', { className: 'card venue-schedule-form' })
   formCard.hidden = true
@@ -410,6 +451,7 @@ function buildAdminDom(): AdminFormRefs {
   dateInput.className = 'venue-input'
   dateInput.type = 'date'
   dateInput.required = true
+  dateInput.setAttribute('aria-label', 'Дата начала')
   const startInput = document.createElement('input')
   startInput.className = 'venue-input'
   startInput.type = 'time'
@@ -448,7 +490,19 @@ function buildAdminDom(): AdminFormRefs {
     text: 'Если окончание не позже начала, смена завершится на следующий день.'
   }) as HTMLParagraphElement
   const bulkControls = el('div', { className: 'venue-schedule-bulk-controls' })
+  const presets = el('div', { className: 'venue-schedule-presets' })
+  const timing = el('div', { className: 'venue-schedule-timing' })
+  timing.setAttribute('aria-live', 'polite')
+  const draftError = el('p', { className: 'venue-schedule-row-warning' })
+  draftError.tabIndex = -1
+  draftError.setAttribute('role', 'alert')
+  draftError.hidden = true
   const profileOptionsTitle = el('h4', { text: 'Сотрудники' })
+  const profileSearch = el('input', { className: 'venue-input' })
+  profileSearch.type = 'search'
+  profileSearch.placeholder = 'Имя или должность'
+  profileSearch.setAttribute('aria-label', 'Поиск сотрудника')
+  profileSearch.hidden = true
   const profileOptions = el('div', {
     className: 'venue-schedule-profile-options'
   }) as HTMLDivElement
@@ -466,6 +520,7 @@ function buildAdminDom(): AdminFormRefs {
   append(
     bulkControls,
     profileOptionsTitle,
+    profileSearch,
     profileOptions,
     individualTimeButton,
     applyCommonTimeButton,
@@ -481,11 +536,14 @@ function buildAdminDom(): AdminFormRefs {
   append(
     formCard,
     formTitle,
+    bulkControls,
     formGrid,
+    presets,
+    timing,
     effectiveHoursStatus,
     effectiveHoursActions,
     overnightHint,
-    bulkControls,
+    draftError,
     formActions
   )
 
@@ -512,6 +570,7 @@ function buildAdminDom(): AdminFormRefs {
     profileField,
     profileSelect,
     bulkControls,
+    profileSearch,
     profileOptions,
     selectedAssignments,
     individualTimeButton,
@@ -523,6 +582,9 @@ function buildAdminDom(): AdminFormRefs {
     manualTimeButton,
     applyHoursButton,
     overnightHint,
+    presets,
+    timing,
+    draftError,
     previewButton,
     closeFormButton,
     confirmationCard,
@@ -638,6 +700,8 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
   let weekStart = startOfIsoWeek(bootstrapUtcDate())
   let venueToday: string | null = null
   let timezone: string | null = null
+  let selectedDate = ''
+  let serverNow = NaN
   let venueName = access.venueName?.trim() || `Заведение #${venueId}`
   let profiles: VenueStaffProfileDto[] = []
   let adminShifts: VenueStaffScheduleAdminShiftDto[] = []
@@ -673,6 +737,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
 
   const setStatus = (text: string) => {
     refs.status.textContent = text
+    refs.status.classList.toggle('venue-schedule-current', text === 'График обновлён.')
   }
 
   const hideError = () => {
@@ -709,7 +774,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     editorDirty = false
     panel = 'week'
     refs.list.hidden = false
-    refs.previousButton.parentElement!.hidden = false
+    refs.header.hidden = false
     if (refs.admin) refs.admin.addButton.hidden = false
     resumeDraft.hidden = true
     draftHint.hidden = true
@@ -731,6 +796,9 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     admin.profileSelect.disabled = false
     admin.profileField.hidden = false
     admin.bulkControls.hidden = true
+    admin.profileSearch.value = ''
+    admin.draftError.hidden = true
+    admin.timing.replaceChildren()
     admin.profileSelect.value = profiles[0] ? String(profiles[0].id) : ''
     admin.dateInput.disabled = false
     admin.startInput.disabled = false
@@ -752,7 +820,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     const admin = refs.admin
     if (!admin) return
     refs.list.hidden = panel !== 'week'
-    refs.previousButton.parentElement!.hidden = panel !== 'week'
+    refs.header.hidden = panel !== 'week'
     admin.addButton.hidden = panel !== 'week'
     admin.formCard.hidden = panel !== 'form'
     admin.confirmationCard.hidden = panel !== 'confirm'
@@ -761,7 +829,11 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     options.onDraftChange?.()
   }
   const showPanel = (next: 'form' | 'confirm') => {
-    if (refs.admin && next === 'confirm') refs.admin.confirmButton.disabled = false
+    if (refs.admin && next === 'confirm') {
+      refs.admin.confirmButton.disabled = false
+      refs.admin.closeConfirmationButton.textContent = pendingConfirmation?.kind === 'cancel' ? 'Вернуться' : 'Вернуться к редактированию'
+      refs.admin.closeConfirmationButton.setAttribute('aria-label', 'Вернуться')
+    }
     if (!editorId) editorId = crypto.randomUUID()
     panel = next
     syncPanel()
@@ -902,12 +974,15 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     if (!duty || !timezone) return ''
     const profile = profiles.find(p => p.id === plan.staffProfileId)
     if (profile?.linkageClass === 'DISPLAY_ONLY') return 'Нет привязки к аккаунту. Смена не откроет доступ к работе.'
-    if (duty.mode === 'FREE') return 'Свободный доступ к работе в пределах роли.'
+    if (duty.mode === 'FREE') return 'Свободный доступ · без привязки к смене.'
     if (isStaffView && duty.permanent) return 'Доступ к работе · Постоянный по роли'
     if (plan.opensWindow === false) return 'Эта смена не даёт отдельного окна доступа.'
     if (duty.beforeMinutes == null || duty.afterMinutes == null) return ''
     if (!isStaffView && profile?.linkageClass !== 'STAFF_LINKED') return ''
-    return 'Доступ по плану · ' + accessWindow(plan, timezone, duty.beforeMinutes, duty.afterMinutes)
+    const window = accessWindow(plan, timezone, duty.beforeMinutes, duty.afterMinutes)
+    if (!plan.lateAssignmentAt) return 'Доступ по плану · ' + window
+    return 'Доступ по смене · ' + window + '. Назначили ' + dutyTime(plan.lateAssignmentAt, timezone) +
+      '. Доступ начинается не раньше назначения.'
   }
 
   const addWindow = (target: HTMLElement, plan: ScheduleInterval & { staffProfileId: number }) => {
@@ -1003,7 +1078,11 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       return
     }
 
-    const choices = sortedProfiles()
+    admin.profileSearch.hidden = profiles.length < 7
+    const query = admin.profileSearch.value.trim().toLocaleLowerCase('ru')
+    const choices = sortedProfiles().filter(profile => bulkAssignments.has(profile.id) ||
+      (profile.displayName + ' ' + profileRoleLabel(profile)).toLocaleLowerCase('ru').includes(query))
+    if (!choices.length) admin.profileOptions.appendChild(el('p', { className: 'venue-empty', text: 'Сотрудник не найден. Измените запрос.' }))
     if (pinnedProfile != null) choices.sort((a, b) => Number(b.id === pinnedProfile) - Number(a.id === pinnedProfile))
     choices.forEach((profile) => {
       const option = el('label', { className: 'venue-schedule-profile-option' })
@@ -1012,9 +1091,9 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       checkbox.checked = bulkAssignments.has(profile.id)
       checkbox.disabled = !checkbox.checked && bulkAssignments.size >= MAX_BATCH_ASSIGNMENTS
       checkbox.setAttribute('aria-label', `Выбрать ${profile.displayName}`)
-      const copy = el('span', {
-        text: `${profile.displayName} · ${profileRoleLabel(profile)}`
-      })
+      const copy = el('span')
+      append(copy, el('strong', { text: profile.displayName }),
+        el('small', { text: profileRoleLabel(profile) + (profile.linkageClass === 'DISPLAY_ONLY' ? ' · без привязки' : '') }))
       checkbox.addEventListener('change', () => {
         hideError()
         if (checkbox.checked) {
@@ -1030,7 +1109,9 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
         invalidateBatchConfirmation()
         renderProfileOptions()
         renderSelectedAssignments()
+        admin.profileOptions.querySelector<HTMLInputElement>(`[data-profile-id="${profile.id}"]`)?.focus({ preventScroll: true })
       })
+      checkbox.dataset.profileId = String(profile.id)
       append(option, checkbox, copy)
       admin.profileOptions.appendChild(option)
     })
@@ -1080,6 +1161,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     admin.applyCommonTimeButton.hidden = !individualTimes || bulkAssignments.size < 2
     admin.applyCommonTimeButton.disabled = !admin.startInput.value || !admin.endInput.value
     admin.selectedAssignments.replaceChildren()
+    updateOvernightHint()
     if (!bulkAssignments.size) return
     const assignments = Array.from(bulkAssignments.values()).sort((a, b) =>
       profileNameFor(a.staffProfileId).localeCompare(profileNameFor(b.staffProfileId), 'ru'))
@@ -1341,60 +1423,116 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     return row
   }
 
+  type CalendarShift = VenueStaffScheduleAdminShiftDto | VenueStaffScheduleOwnShiftDto
+
+  const renderSingleSummary = (shift: CalendarShift, compact: HTMLElement, selected: boolean) => {
+    const status = el('span', { className: 'venue-schedule-lifecycle', text: statusLabel(shift.computedStatus) })
+    status.dataset.tone = statusTone(shift.computedStatus)
+    const name = shift.displayName || (isStaffView ? 'Моя смена' : venueName)
+    const initials = el('span', { className: 'venue-schedule-initials', text: name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toLocaleUpperCase('ru') })
+    initials.setAttribute('aria-hidden', 'true')
+    const interval = el('span', { className: 'venue-schedule-interval', text: formatInterval(shift.startsAt, shift.endsAt, shift.endsNextDay) })
+    append(compact, initials, el('strong', { text: name }), status, interval)
+    if (!shift.computedStatus || shift.computedStatus === 'canceled' || ('warning' in shift && shift.warning)) return
+    if (selected && timezone) {
+      const { start, end, duration, civil } = intervalPreview(shift, timezone)
+      if (duration) compact.appendChild(el('small', { className: 'venue-schedule-duration', text: duration }))
+      if (shift.computedStatus === 'active' && start <= serverNow && serverNow < end) {
+        const progress = el('progress')
+        progress.max = end - start
+        progress.value = serverNow - start
+        progress.setAttribute('aria-label', 'Прошло по плану')
+        append(compact, progress, el('small', { className: 'venue-schedule-clock', text: civil(serverNow).slice(11) + ' · время при обновлении' }))
+      }
+    }
+    if (compact.tagName !== 'BUTTON') addWindow(compact, shift)
+  }
+
   const renderWeek = () => {
+    if (!venueToday) return
+    const rows: CalendarShift[] = isStaffView ? ownShifts : adminShifts
+    const days = Array.from({ length: 7 }, (_, index) => addIsoDays(weekStart, index))
+    const minDate = addIsoDays(venueToday, -30)
+    const maxDate = addIsoDays(venueToday, 90)
+    const query = refs.search.value.trim().toLocaleLowerCase('ru')
+    const visible = query ? rows.filter(row => row.displayName?.toLocaleLowerCase('ru').includes(query)) : rows
+    refs.search.hidden = isStaffView || (!refs.search.value && rows.length < 6)
+    if (!days.includes(selectedDate) || selectedDate < minDate || selectedDate > maxDate) {
+      selectedDate = days.includes(venueToday) ? venueToday : days.find(date => date >= minDate) ?? weekStart
+    }
     refs.list.replaceChildren()
-    for (let index = 0; index < 7; index += 1) {
-      const date = addIsoDays(weekStart, index)
+    refs.dates.replaceChildren()
+    const more = el('div', { className: 'venue-schedule-more' })
+    const available = el('div', { className: 'venue-schedule-available' })
+    for (const [index, date] of days.entries()) {
+      const selected = date === selectedDate
+      const outside = date < minDate || date > maxDate
+      const shifts = visible.filter(row => row.shiftDate === date)
+      const weekday = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'][index]
+      const picker = el('button', { className: 'venue-schedule-date' })
+      picker.disabled = outside
+      picker.setAttribute('aria-pressed', String(selected))
+      if (date === venueToday) picker.setAttribute('aria-current', 'date')
+      picker.setAttribute('aria-label', [weekday, formatDate(date), date === venueToday ? 'Сегодня' : '',
+        outside ? 'За пределами доступного периода' : 'Смен ' + shifts.length].filter(Boolean).join(' · '))
+      append(picker, el('span', { text: weekday }), el('b', { text: String(Number(date.slice(-2))) }))
+      picker.classList.toggle('has-shifts', shifts.length > 0)
+      picker.addEventListener('click', () => {
+        selectedDate = date
+        renderWeek()
+        refs.dates.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus({ preventScroll: true })
+      })
+      refs.dates.appendChild(picker)
+
       const day = el('section', { className: 'card venue-schedule-day' })
       day.dataset.date = date
-      const dayTitle = el('h3', {
-        text: formatDate(date, true)
-      })
-      const shifts = isStaffView
-        ? ownShifts.filter((shift) => shift.shiftDate === date)
-        : adminShifts.filter((shift) => shift.shiftDate === date)
+      day.classList.toggle('venue-schedule-selected-day', selected)
+      day.classList.toggle('venue-schedule-day-empty', !shifts.length)
       const dayHeading = el('div', { className: 'venue-schedule-day-heading' })
+      const dayTitle = el('h3', { text: (date === venueToday ? 'Сегодня' : weekday) + ', ' + shortDate(date) })
       dayHeading.appendChild(dayTitle)
-      if (canManage && venueToday && date >= venueToday && date <= addIsoDays(venueToday, 90)) {
-        const add = el('button', { className: 'button-tertiary button-small', text: '+ Смена' }) as HTMLButtonElement
+      if (canManage && date >= venueToday && !outside && !query) {
+        const add = el('button', { className: 'button-tertiary button-small', text: selected || shifts.length ? '+ Смена' : '+ ' + shortDate(date) })
         add.setAttribute('aria-label', `Добавить смену на ${formatDate(date)}`)
         add.addEventListener('click', () => openCreateForm(date))
-        dayHeading.appendChild(add)
+        if (!selected && !shifts.length) dayHeading.replaceChildren(add)
+        else dayHeading.appendChild(add)
       }
       day.appendChild(dayHeading)
-      day.classList.toggle('venue-schedule-day-empty', !shifts.length)
       if (!shifts.length) {
-        const outside = venueToday && (date < addIsoDays(venueToday, -30) || date > addIsoDays(venueToday, 90))
-        day.appendChild(el('p', { className: 'venue-empty', text: outside ? 'За пределами доступного периода.' : 'Смен нет.' }))
+        if (selected || outside) {
+          day.appendChild(el('p', { className: 'venue-empty', text: outside ? 'За пределами доступного периода.'
+            : query ? 'На этот день совпадений нет.' : 'Смен нет.' }))
+        } else if (!dayHeading.querySelector('button')) continue
+        if (!selected) {
+          available.appendChild(day)
+          continue
+        }
       } else {
-        const buckets = new Map<string, number>()
-        shifts.forEach((shift) => {
-          const status = shift.computedStatus?.toLowerCase() ?? 'unknown'
-          buckets.set(status, (buckets.get(status) ?? 0) + 1)
-        })
-        const labels: Record<string, string> = { scheduled: 'Запланировано', active: 'Сейчас идут', completed: 'Завершено', canceled: 'Отменено' }
-        const summary = [...buckets].map(([status, count]) => `${labels[status] ?? 'Статус недоступен'}: ${count}`).join(' · ')
         const compact = el('div', { className: 'venue-schedule-day-summary' })
         const only = shifts.length === 1 ? shifts[0] : null
-        if (only) {
-          const status = el('span', { className: 'venue-schedule-lifecycle', text: statusLabel(only.computedStatus) })
-          status.dataset.tone = statusTone(only.computedStatus)
-          append(compact,
-            el('strong', { text: only.displayName || (isStaffView ? 'Моя смена' : venueName) }),
-            el('span', { className: 'venue-schedule-interval', text: formatInterval(only.startsAt, only.endsAt, only.endsNextDay) }),
-            status)
-          if (only.computedStatus && only.computedStatus !== 'canceled' && !('warning' in only && only.warning)) addWindow(compact, only)
-        } else compact.textContent = `Смены — ${summary}`
-        day.appendChild(compact)
-        const toggle = el('button', { className: 'button-tertiary button-small', text: 'Развернуть' })
+        if (only) renderSingleSummary(only, compact, selected)
+        else {
+          const buckets = new Map<string, number>()
+          shifts.forEach(shift => {
+            const status = shift.computedStatus?.toLowerCase() ?? 'unknown'
+            buckets.set(status, (buckets.get(status) ?? 0) + 1)
+          })
+          const labels: Record<string, string> = { scheduled: 'Запланировано', active: 'Сейчас идут', completed: 'Завершено', canceled: 'Отменено' }
+          compact.textContent = 'Смены — ' + [...buckets].map(([status, count]) => `${labels[status] ?? 'Статус недоступен'}: ${count}`).join(' · ')
+        }
+        const toggle = el('button', { className: 'button-tertiary button-small venue-schedule-details' })
         const body = el('div', { className: 'venue-schedule-day-body' })
         body.id = `schedule-${venueId}-${date}`
         toggle.setAttribute('aria-controls', body.id)
+        const people = el('div', { className: 'venue-schedule-people' })
         const update = () => {
           const expanded = expandedDates.has(date)
           compact.hidden = !!only && expanded
-          toggle.textContent = expanded ? 'Свернуть' : 'Развернуть'
+          toggle.textContent = expanded ? 'Свернуть' : only ? 'Подробности смены' : 'Развернуть'
+          toggle.setAttribute('aria-label', expanded ? 'Свернуть' : 'Развернуть')
           toggle.setAttribute('aria-expanded', String(expanded))
+          people.hidden = expanded || !people.childElementCount
           body.hidden = !expanded
         }
         toggle.addEventListener('click', () => {
@@ -1403,27 +1541,47 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
           update()
           toggle.focus({ preventScroll: true })
         })
-        if (isStaffView) (shifts as VenueStaffScheduleOwnShiftDto[]).forEach((shift) => body.appendChild(renderOwnShift(shift)))
-        else (shifts as VenueStaffScheduleAdminShiftDto[]).forEach((shift) => body.appendChild(renderAdminShift(shift)))
+        for (const shift of shifts) {
+          const row = isStaffView ? renderOwnShift(shift as VenueStaffScheduleOwnShiftDto)
+            : renderAdminShift(shift as VenueStaffScheduleAdminShiftDto)
+          body.appendChild(row)
+          if (!selected || only) continue
+          const button = el('button', { className: 'venue-schedule-person button-tertiary' })
+          renderSingleSummary(shift, button, false)
+          button.setAttribute('aria-controls', body.id)
+          button.addEventListener('click', () => {
+            expandedDates.add(date)
+            update()
+            row.tabIndex = -1
+            focusPanel(row)
+          })
+          people.appendChild(button)
+        }
         update()
-        append(day, toggle, body)
+        append(day, compact, people, toggle, body)
       }
-      refs.list.appendChild(day)
+      if (selected) refs.list.appendChild(day)
+      else more.appendChild(day)
     }
-
-    const total = isStaffView ? ownShifts.length : adminShifts.length
-    if (!total) {
-      refs.list.prepend(
-        el('section', {
-          className: 'card venue-schedule-empty',
-          text: isStaffView
-            ? 'На этой неделе у вас нет смен.'
-            : scheduleDuty?.mode === 'SHIFT'
-              ? 'На этой неделе смен нет. Добавьте смену, чтобы предоставить сотруднику доступ к работе.'
-              : 'На этой неделе смен нет. График необязателен и не блокирует текущую работу заведения.'
-        })
-      )
+    if (more.childElementCount) {
+      more.prepend(el('h3', { text: 'Ещё на неделе' }))
+    } else if (visible.length) {
+      more.appendChild(el('p', { className: 'venue-order-sub', text: query ? 'Других совпадений на неделе нет.' : 'Других назначений на этой неделе нет.' }))
+    } else {
+      more.appendChild(el('section', {
+        className: 'card venue-schedule-empty',
+        text: query ? 'Сотрудник не найден. Измените запрос или очистите поиск.' : isStaffView
+          ? 'На этой неделе у вас нет смен.'
+          : scheduleDuty?.mode === 'SHIFT'
+            ? 'На этой неделе смен нет. Для доступа по графику назначьте смену сотруднику с привязанным аккаунтом.'
+            : 'На этой неделе смен нет. График необязателен и не блокирует текущую работу заведения.'
+      }))
     }
+    if (available.childElementCount) {
+      if (available.querySelector('button')) available.prepend(el('h4', { text: 'Назначить на другой день' }))
+      more.appendChild(available)
+    }
+    refs.list.appendChild(more)
   }
 
   const markHoursRange = (from: string, state: EffectiveHoursLookupState) => {
@@ -1454,6 +1612,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     const admin = refs.admin
     if (!admin || !admin.dateInput.value) return
     const date = admin.dateInput.value
+    updateOvernightHint()
     const hours = effectiveHoursByDate.get(date)
     const lookupState = effectiveHoursLookupStates.get(date)
     admin.manualTimeButton.hidden = true
@@ -1565,11 +1724,9 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       effectiveHoursByDate.set(date, hours)
       effectiveHoursLookupStates.delete(date)
     }
-    if (result.data.timezone?.trim()) {
-      timezone = result.data.timezone
-      refs.timezoneCopy.textContent = `Все даты и время указаны в часовом поясе заведения: ${timezone}.`
-    }
     if (admin.dateInput.value === date) {
+      serverNow = Date.parse(result.data.serverNow ?? '')
+      venueToday = result.data.venueToday
       syncEffectiveHoursForForm(applyAuto)
       if (!editingShift && !restoringShift) reconcileBulkAssignments(resetChoices)
     }
@@ -1578,6 +1735,8 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
 
   const setLoading = () => {
     if (refs.admin) refs.admin.addButton.disabled = true
+    refs.dates.replaceChildren()
+    refs.search.hidden = true
     hideError()
     setStatus('Загрузка графика…')
     refs.list.replaceChildren(
@@ -1585,16 +1744,24 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     )
   }
 
-  function validRange(data: { venueId: number; from: string; to: string; venueToday: string; timezone: string; shifts: unknown[] }, from: string, to: string) {
+  function validRange(data: { venueId: number; from: string; to: string; venueToday: string; timezone: string; serverNow?: string; shifts: unknown[] }, from: string, to: string) {
     if (!data || data.venueId !== venueId || data.from !== from || data.to !== to ||
       !parseIsoDate(data.venueToday) || !data.timezone || !Array.isArray(data.shifts)) return false
-    try { new Intl.DateTimeFormat('ru-RU', { timeZone: data.timezone }) } catch { return false }
+    try {
+      const clock = new Intl.DateTimeFormat('en-GB', { timeZone: data.timezone, year: 'numeric', month: '2-digit', day: '2-digit' })
+      if (data.serverNow != null) {
+        const now = Date.parse(data.serverNow)
+        if (!Number.isFinite(now) || !/(Z|[+-]\d\d:\d\d)$/.test(data.serverNow)) return false
+        const civil = Object.fromEntries(clock.formatToParts(now).map(part => [part.type, part.value]))
+        if ([civil.year, civil.month, civil.day].join('-') !== data.venueToday) return false
+      }
+    } catch { return false }
     return true
   }
 
   function finishReadback(check: ScheduleReadback) {
     const { reply, date, action } = check
-    const matched = reply?.every(saved => adminShifts.some(row =>
+    const matched = reply?.every(saved => Number.isSafeInteger(saved.id) && !!saved.updatedAt && !!saved.storedStatus && adminShifts.some(row =>
       row.id === saved.id && sameDraft(row, saved) && row.updatedAt === saved.updatedAt &&
       row.storedStatus === saved.storedStatus))
     const day = refs.list.querySelector<HTMLElement>(`[data-date="${date}"]`)
@@ -1603,15 +1770,49 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       const result = reply.length === 1
         ? `${action} · ${first.displayName} · ${formatDate(date)} · ${formatInterval(first.startsAt, first.endsAt, first.endsNextDay)}`
         : `Смены сохранены · ${formatDate(date)} · ${reply.length}`
-      const notice = el('p', { className: 'venue-schedule-receipt', text: result })
+      const notice = el('div', { className: 'venue-schedule-receipt' })
       notice.tabIndex = -1
+      notice.setAttribute('role', 'status')
+      notice.appendChild(el('strong', { text: result }))
+      if (reply.length === 1 && first.storedStatus !== 'canceled') {
+        const row = adminShifts.find(shift => shift.id === first.id)!
+        const details = el('div', { className: 'venue-schedule-saved-plan' })
+        renderSingleSummary(row, details, true)
+        notice.append(details)
+        const profile = profiles.find(item => item.id === first.staffProfileId)
+        const target = { shiftId: first.id, day: date, userId: profile?.linkedUserId ?? undefined }
+        const linked = profile && profile.linkageClass !== 'DISPLAY_ONLY'
+        if (linked && venueToday && date > addIsoDays(venueToday, 14)) {
+          notice.append(el('p', { className: 'venue-order-sub', text: 'Запись появится в табеле ' +
+            formatDate(addIsoDays(date, -14)) + ', за 14 дней до смены. Режим работы не изменён.' }))
+        } else if (linked && options.onShiftAction) {
+          const actions = el('div', { className: 'venue-schedule-links' })
+          for (const key of ['access', 'records'] as const) {
+            const link = el('button', { text: key === 'access' ? 'Рабочий доступ' : 'Смена в табеле' })
+            link.onclick = () => options.onShiftAction?.(key, target)
+            actions.append(link)
+          }
+          notice.append(actions)
+        }
+        if (profile && options.onOpenProfile) {
+          const open = el('button', { className: 'button-secondary', text: 'Профиль · ' + profile.displayName })
+          open.addEventListener('click', () => options.onOpenProfile?.(profile.id, target))
+          notice.appendChild(open)
+        }
+      }
       day.prepend(notice)
       focusPanel(notice)
+      if (first.storedStatus !== 'canceled') options.onPlanSaved?.()
       return
     }
     refs.error.dataset.severity = 'warn'
     refs.errorTitle.textContent = reply ? 'График изменился после записи' : 'Результат операции не подтверждён'
-    refs.errorMessage.textContent = `Проверьте актуальный график на ${formatDate(date)}. Запрос на запись не повторялся.`
+    refs.errorMessage.textContent = (reply ? '' : 'Изменение могло сохраниться. ') +
+      `Сверьте график на ${formatDate(date)}. Запрос на запись не повторялся.`
+    for (const draft of check.expected) refs.errorMessage.appendChild(el('span', {
+      className: 'venue-schedule-check',
+      text: profileNameFor(draft.staffProfileId) + ' · ' + formatInterval(draft.startsAt, draft.endsAt, endsNextDay(draft.startsAt, draft.endsAt))
+    }))
     renderErrorActions(refs.errorActions, [{ label: 'Обновить график', kind: 'primary', onClick: () => void load() }])
     refs.error.hidden = false
     refs.errorTitle.tabIndex = -1
@@ -1670,6 +1871,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
         (result.data.viewerUserId != null && result.data.viewerUserId !== options.viewerUserId)) return fail()
       timezone = result.data.timezone
       venueToday = result.data.venueToday
+      serverNow = Date.parse(result.data.serverNow ?? '')
       venueName = result.data.venueName?.trim() || venueName
       const authoritativeWeek = startOfIsoWeek(venueToday)
       if (!weekExplicitlyChanged && authoritativeWeek !== weekStart) {
@@ -1694,6 +1896,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       if (!validRange(scheduleResult.data, from, to) || !Array.isArray(profilesResult.data?.profiles)) return fail()
       timezone = scheduleResult.data.timezone
       venueToday = scheduleResult.data.venueToday
+      serverNow = Date.parse(scheduleResult.data.serverNow ?? '')
       venueName = scheduleResult.data.venueName?.trim() || venueName
       const authoritativeWeek = startOfIsoWeek(venueToday)
       if (!weekExplicitlyChanged && authoritativeWeek !== weekStart) {
@@ -1712,9 +1915,9 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       syncEffectiveHoursForForm(true)
     }
 
-    refs.timezoneCopy.textContent = timezone
-      ? isStaffView ? venueName + ' · Время заведения · ' + timezone : `Все даты и время указаны в часовом поясе заведения: ${timezone}.`
-      : 'Часовой пояс заведения не загружен.'
+    refs.timezoneCopy.textContent = isStaffView ? venueName + ' · ' + timezone : 'Время заведения · ' + timezone
+    const dateLabel = refs.admin?.dateInput.labels?.[0]?.querySelector('.field-label')
+    if (dateLabel) dateLabel.textContent = 'Дата начала · ' + timezone
     updateWeekControls()
     renderWeek()
     if (refs.admin) refs.admin.addButton.disabled = false
@@ -1727,13 +1930,22 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
         setStatus('Карточка изменилась или недоступна для назначения. Проверьте привязку и права в разделе команды.')
         return
       }
-      openCreateForm(venueToday, id)
+      let date = venueToday
+      // Only skip confirmed occupied dates. Canceled assignments still require an explicit restore.
+      while (date <= weekEnd()) {
+        const existing = existingShiftFor(id, date)
+        if (!existing || existing.storedStatus === 'canceled') break
+        date = addIsoDays(date, 1)
+      }
+      openCreateForm(date, id)
     }
   }
 
   const setWeek = (nextStart: string, explicit: boolean) => {
     if (!discardEditor()) return
     if (weekStart !== nextStart) expandedDates.clear()
+    selectedDate = ''
+    refs.search.value = ''
     options.navigatePanel?.('#/shifts', true)
     weekStart = nextStart
     weekExplicitlyChanged = explicit
@@ -1755,11 +1967,11 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     if (!discardEditor()) return
     hideError()
     resetEditor()
-    admin.formTitle.textContent = profileId ? 'Назначить смену' : 'Добавить смены'
+    admin.formTitle.textContent = 'Новая смена · черновик'
     admin.previewButton.textContent = 'Проверить смены'
     admin.profileField.hidden = true
     admin.bulkControls.hidden = false
-    admin.dateInput.min = venueToday ?? ''
+    admin.dateInput.min = venueToday ? addIsoDays(venueToday, -1) : ''
     admin.dateInput.max = venueToday ? addIsoDays(venueToday, 90) : ''
     admin.dateInput.value = selectedDate ?? (venueToday && weekStart < venueToday ? venueToday : weekStart)
     admin.startInput.value = ''
@@ -1769,6 +1981,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       // Keep the card's selection in view even in a large team.
       pinnedProfile = profileId
       selectProfile(profileId, admin)
+      admin.profileSelect.value = String(profileId)
     }
     updateOvernightHint()
     admin.formCard.hidden = false
@@ -1792,8 +2005,10 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     if (disposed || !canManage || !canViewAll || !refs.admin || !Number.isSafeInteger(staffProfileId) || staffProfileId <= 0) return
     if (!discardEditor()) return
     requestedProfile = { id: staffProfileId, version }
+    weekExplicitlyChanged = false
+    selectedDate = ''
+    refs.search.value = ''
     if (!loadAbort) {
-      weekExplicitlyChanged = false
       void load()
     }
   }
@@ -1810,6 +2025,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       return
     }
     if (!rulesChanged) return
+    if (panel === 'form') updateOvernightHint()
     if (!loadAbort && refs.list.querySelector('.venue-schedule-day')) renderWeek()
     if (!pendingConfirmation) return
     const cancel = pendingConfirmation.kind === 'cancel'
@@ -1897,15 +2113,69 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
   function updateOvernightHint() {
     const admin = refs.admin
     if (!admin) return
-    admin.overnightHint.textContent = endsNextDay(admin.startInput.value, admin.endInput.value)
-      ? `Предпросмотр: ${formatInterval(admin.startInput.value, admin.endInput.value, true)}.`
-      : 'Если окончание не позже начала, смена завершится на следующий день.'
+    const single = bulkAssignments.size === 1 ? bulkAssignments.values().next().value : null
+    const saved = single?.timeSource === 'RESTORE_SAVED' ? single : null
+    admin.presets.hidden = !!editingShift || !!restoringShift || !!saved || individualTimes
+    const plan = { shiftDate: admin.dateInput.value, startsAt: saved?.startsAt ?? admin.startInput.value, endsAt: saved?.endsAt ?? admin.endInput.value }
+    admin.timing.replaceChildren()
+    for (const button of Array.from(admin.presets.querySelectorAll('button'))) {
+      button.setAttribute('aria-pressed', String(button.textContent === plan.startsAt + '–' + plan.endsAt))
+    }
+    admin.overnightHint.hidden = individualTimes
+    admin.overnightHint.textContent = 'Если окончание не позже начала, смена завершится на следующий день.'
+    if (!timezone || !parseIsoDate(plan.shiftDate) || !plan.startsAt || !plan.endsAt || individualTimes) return
+    const { start, end, duration } = intervalPreview(plan, timezone)
+    const overnight = endsNextDay(plan.startsAt, plan.endsAt)
+    admin.overnightHint.hidden = !overnight
+    if (overnight) admin.overnightHint.textContent =
+      `${formatInterval(plan.startsAt, plan.endsAt, true)} · ${shortDate(addIsoDays(plan.shiftDate, 1))}`
+    const line = el('div')
+    append(line, el('span', { text: saved ? 'По прежнему времени' : 'По плану' }), el('strong', { text: duration || 'Время уточнит сервер' }))
+    admin.timing.appendChild(line)
+    if (start <= serverNow && !editingShift?.canChangeEnd) {
+      const restore = restoringShift || saved || [...bulkAssignments.values()].some(item => item.operation === 'RESTORE' && item.timeSource === 'COMMON')
+      const message = end <= serverNow ? 'Смена уже закончилась. Укажите другое время. Фактические часы можно внести в табель.'
+        : restore || editingShift ? 'Укажите начало в будущем.'
+        : 'Время начала уже наступило. Запишем только план. Отработанные часы подтверждаются отдельно в табеле.'
+      admin.timing.appendChild(el('p', { className: 'venue-schedule-note', text: message }))
+    }
+  }
+
+  function draftIssue(plan: ShiftDraft, operation: 'CREATE' | 'RESTORE' | 'UPDATE'): string | null {
+    if (!timezone || !venueToday) return 'Обновите график, чтобы проверить время заведения.'
+    const profile = profiles.find(item => item.id === plan.staffProfileId)
+    if (!profile?.displayName?.trim() || (operation === 'CREATE' && !profile.updatedAt)) {
+      return 'Проверьте имя и статус карточки сотрудника в разделе команды.'
+    }
+    if (!parseIsoDate(plan.shiftDate) || plan.shiftDate > addIsoDays(venueToday, 90) ||
+        plan.shiftDate < addIsoDays(venueToday, -1)) return 'Выберите дату от вчерашнего дня до 90 дней вперёд.'
+    if (!plan.startsAt || !plan.endsAt) return 'Заполните начало и окончание смены.'
+    const { start, end } = intervalPreview(plan, timezone)
+    if (end - start > DAY_MS) return 'Смена не может длиться больше 24 часов. Проверьте перевод часов в этом часовом поясе.'
+    if (end <= serverNow) return 'Смена уже закончилась. Измените время или внесите фактические часы в табель.'
+    if (start <= serverNow && !editingShift?.canChangeEnd) {
+      if (operation !== 'CREATE') return 'Восстановить или перенести смену можно только на будущее время.'
+      if (scheduleDuty?.mode === 'FREE' && profile.linkageClass === 'DISPLAY_ONLY') {
+        return 'Для начавшейся смены нужен сотрудник с привязанным аккаунтом. Выберите сотрудника или укажите будущее время.'
+      }
+    }
+    return null
+  }
+
+  function showDraftIssue(message: string) {
+    const admin = refs.admin
+    if (!admin) return
+    admin.draftError.textContent = message
+    admin.draftError.hidden = false
+    focusPanel(admin.draftError)
   }
 
   const handleDateChange = () => {
     const admin = refs.admin
-    if (!admin || !admin.dateInput.value) return
+    if (!admin) return
     invalidateBatchConfirmation()
+    updateOvernightHint()
+    if (!admin.dateInput.validity.valid) return
     if (editingShift) timeSource = 'MANUAL'
     const date = admin.dateInput.value
     if (!effectiveHoursByDate.has(date) && !effectiveHoursLookupStates.has(date)) {
@@ -1966,7 +2236,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       return null
     }
     if (!admin.profileSelect.value || !admin.dateInput.value || !admin.startInput.value || !admin.endInput.value) {
-      showToast('Заполните сотрудника, дату и время смены')
+      showDraftIssue('Заполните сотрудника, дату и время смены.')
       return null
     }
     const staffProfileId = Number(admin.profileSelect.value)
@@ -1990,30 +2260,35 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       return null
     }
     if (!admin.dateInput.value) {
-      showToast('Выберите дату смен')
+      showDraftIssue('Выберите дату смен.')
       return null
     }
     if (!bulkAssignments.size) {
-      showToast('Выберите хотя бы одного сотрудника')
+      showDraftIssue('Выберите хотя бы одного сотрудника.')
       return null
     }
     const normalized: VenueStaffScheduleBatchAssignmentRequest[] = []
     for (const assignment of bulkAssignments.values()) {
       const name = profileNameFor(assignment.staffProfileId)
       if (!assignment.startsAt || !assignment.endsAt) {
-        showToast(`Укажите время для сотрудника: ${name}`)
+        showDraftIssue(`${name} · Укажите начало и окончание смены.`)
         return null
       }
       if (assignment.conflict) {
-        showToast(`${name}: ${assignment.conflict}`)
+        showDraftIssue(`${name} · ${assignment.conflict}`)
         return null
       }
       if (!assignment.operation) {
-        showToast(`${name}: выберите «Восстановить» или уберите сотрудника`)
+        showDraftIssue(`${name} · Выберите «Восстановить» или уберите сотрудника.`)
         return null
       }
       if (assignment.operation === 'RESTORE' && !assignment.existingShift?.updatedAt) {
-        showToast(`${name}: обновите данные отменённой смены`)
+        showDraftIssue(`${name} · Обновите данные отменённой смены.`)
+        return null
+      }
+      const issue = draftIssue({ ...assignment, shiftDate: admin.dateInput.value }, assignment.operation)
+      if (issue) {
+        showDraftIssue(name + ' · ' + issue)
         return null
       }
       normalized.push({
@@ -2039,6 +2314,10 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     if (!editingShift && !restoringShift) {
       if (!admin.dateInput.value || !bulkAssignments.size) {
         void readBatchAssignments()
+        return
+      }
+      if (!admin.dateInput.validity.valid) {
+        showDraftIssue('Проверьте дату смены. Её можно запланировать на 90 дней вперёд.')
         return
       }
       const checkedDate = admin.dateInput.value
@@ -2075,11 +2354,19 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       assignments.forEach((assignment) => {
         const name = profileNameFor(assignment.staffProfileId)
         const work = formatInterval(assignment.startsAt, assignment.endsAt, endsNextDay(assignment.startsAt, assignment.endsAt))
-        if (single) append(summary, el('strong', { text: name }), el('p', { text: 'Время работы · ' + work }))
+        const preview = timezone ? intervalPreview(assignment, timezone) : null
+        if (single) append(summary, el('strong', { text: name }), el('p', { className: 'venue-schedule-review-time', text: 'Время работы · ' + work }))
         else summary.appendChild(el('p', {
           text: `${name} · ${assignment.operation === 'CREATE' ? 'создание' : 'восстановление'} · ${work}`
         }))
-        addWindow(summary, assignment)
+        if (preview && preview.start <= serverNow && scheduleDuty?.mode === 'SHIFT' &&
+            profiles.find(p => p.id === assignment.staffProfileId)?.linkageClass === 'STAFF_LINKED') {
+          summary.appendChild(el('p', { text: 'Доступ по этой смене возможен только после сохранения, в пределах прав сотрудника.' }))
+        } else addWindow(summary, assignment)
+        if (preview?.duration) summary.appendChild(el('p', { className: 'venue-schedule-duration', text: 'По плану · ' + preview.duration }))
+        if (preview && preview.start <= serverNow && serverNow < preview.end) summary.appendChild(el('p', {
+          className: 'venue-schedule-note', text: 'Начало уже прошло. План не подтверждает отработанные часы.'
+        }))
       })
       if (scheduleDuty?.mode === 'SHIFT') summary.appendChild(el('p', {
         className: 'venue-order-sub', text: 'Запас времени для доступа не увеличивает часы в табеле.'
@@ -2099,6 +2386,8 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
 
     const draft = readDraft()
     if (!draft) return
+    const issue = draftIssue(draft, editingShift ? 'UPDATE' : 'RESTORE')
+    if (issue) return showDraftIssue(issue)
     if (editingShift && sameDraft(editingShift, draft)) {
       showToast('Изменений нет')
       resetEditor()
@@ -2136,7 +2425,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
         )}`
       })
     )
-    addWindow(summary, { ...draft, opensWindow: editingShift?.opensWindow })
+    addWindow(summary, { ...draft, opensWindow: editingShift?.opensWindow, lateAssignmentAt: editingShift?.lateAssignmentAt })
     summary.appendChild(el('p', { text: `Часовой пояс: ${timezone}` }))
     admin.confirmationSummary.replaceChildren(summary)
     admin.confirmButton.textContent = editingShift ? 'Сохранить изменения' : 'Восстановить смену'
@@ -2236,6 +2525,10 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     mutationPending = true
     admin.confirmButton.disabled = true
     admin.closeConfirmationButton.disabled = true
+    admin.confirmationCard.setAttribute('aria-busy', 'true')
+    const progress = el('progress')
+    progress.setAttribute('aria-label', 'Ждём подтверждения записи')
+    admin.confirmationCard.appendChild(progress)
     setStatus(
       confirmation.kind === 'cancel'
         ? 'Отменяем смену…'
@@ -2305,6 +2598,8 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
             )
 
     if (disposed || mutationAbort !== controller || mutationSeq !== seq) return
+    progress.remove()
+    admin.confirmationCard.removeAttribute('aria-busy')
     mutationAbort = null
     mutationPending = false
     admin.confirmButton.disabled = false
@@ -2330,12 +2625,14 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
         ? 'Смена восстановлена' : 'Смена сохранена'
     if (weekStart !== startOfIsoWeek(date)) expandedDates.clear()
     weekStart = startOfIsoWeek(date)
+    selectedDate = date
+    refs.search.value = ''
     weekExplicitlyChanged = true
     expandedDates.add(date)
     resetEditor()
     options.navigatePanel?.('#/shifts', true)
     updateWeekControls()
-    await load({ date, reply, action })
+    await load({ date, reply, action, expected })
   }
 
   const disposables: Array<() => void> = []
@@ -2346,6 +2643,9 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       options.navigatePanel?.('#/shifts', true)
       void load()
     }),
+    on(refs.search, 'input', () => {
+      if (!loadAbort) renderWeek()
+    }),
     on(resumeDraft, 'click', () => { if (editorId) showPanel('form') }),
     on(refs.previousButton, 'click', () => setWeek(addIsoDays(weekStart, -7), true)),
     on(refs.nextButton, 'click', () => setWeek(addIsoDays(weekStart, 7), true)),
@@ -2355,19 +2655,30 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
   )
   if (refs.admin) {
     const admin = refs.admin
+    for (const [start, end] of [['12:00', '23:30'], ['09:00', '16:00'], ['18:00', '04:00']]) {
+      const preset = el('button', { className: 'button-secondary button-small', text: start + '–' + end })
+      preset.addEventListener('click', () => {
+        admin.startInput.value = start
+        admin.endInput.value = end
+        markTimesManual()
+      })
+      admin.presets.appendChild(preset)
+    }
     const invalidatePreview = () => {
+      admin.draftError.hidden = true
       editorDirty = true
       options.onDraftChange?.()
       editorVersion += 1
       previewPending = false
       admin.previewButton.disabled = false
-      invalidateBatchConfirmation()
+      pendingConfirmation = null
     }
     disposables.push(
       on(admin.formCard, 'input', invalidatePreview),
       on(admin.formCard, 'change', invalidatePreview),
       on(admin.formCard, 'click', (event) => { if (event.target !== admin.previewButton) invalidatePreview() }),
-      on(admin.addButton, 'click', () => openCreateForm()),
+      on(admin.addButton, 'click', () => openCreateForm(venueToday && selectedDate >= addIsoDays(venueToday, -1) ? selectedDate : undefined)),
+      on(admin.profileSearch, 'input', renderProfileOptions),
       on(admin.closeFormButton, 'click', () => { if (discardEditor()) options.navigatePanel?.('#/shifts', true) }),
       on(admin.previewButton, 'click', () => void openDraftConfirmation()),
       on(admin.dateInput, 'input', handleDateChange),
