@@ -78,14 +78,14 @@ html[data-keyboard-open] .venue-public-staff .venue-profile-form-actions button 
   display: grid; gap: .75rem; grid-template-columns: minmax(0, 1fr); margin: .75rem 0 1.2rem;
 }
 .venue-staff .team-summary {
-  padding: .85rem; border-radius: var(--app-radius); color: white;
-  background: linear-gradient(105deg, #103f3a, #166b58); line-height: 1.45;
+  padding: .85rem; border-radius: var(--app-radius); color: var(--app-on-accent);
+  background: var(--app-accent); line-height: 1.45;
 }
 .venue-staff .team-summary :is(button, span) {
-  font-size: .8rem; padding: .4rem .6rem; background: #ffffff12;
-  border: 1px solid #ffffff55; color: white; border-radius: 12px;
+  font-size: .8rem; padding: .4rem .6rem; background: transparent;
+  border: 1px solid currentColor; color: inherit; border-radius: 12px;
 }
-.team-summary small { display: block; color: #dbf5e9; }
+.team-summary small { display: block; }
 .team-search input { min-width: 0; flex: 1; font-size: 1rem; min-height: 44px; }
 .team-search button { font-size: .85rem; padding: .55rem; }
 .team-people {

@@ -1,5 +1,4 @@
 .venue-staff-schedule {
-  --schedule-tint: color-mix(in srgb, var(--app-accent) 10%, var(--app-surface));
   overflow-wrap: anywhere;
   grid-template-columns: minmax(0, 1fr);
   font-variant-numeric: tabular-nums;
@@ -97,7 +96,7 @@
   width: 2.1rem;
   aspect-ratio: 1;
   border-radius: 50%;
-  background: var(--schedule-tint, var(--app-soft));
+  background: var(--app-soft);
   color: var(--app-text);
   font-size: .8rem;
   font-weight: 700;
@@ -110,7 +109,7 @@
   border: none;
   font-size: .75rem;
 }
-.venue-staff-schedule .venue-schedule-lifecycle[data-tone=active] { background: var(--schedule-tint, var(--app-soft)); }
+.venue-staff-schedule .venue-schedule-lifecycle[data-tone=active] { background: var(--app-soft); }
 .venue-staff-schedule .venue-schedule-interval { grid-column: 1 / 3; line-height: 1.25; }
 .venue-staff-schedule :is(.venue-schedule-selected-day > .venue-schedule-day-summary, .venue-schedule-saved-plan) .venue-schedule-interval {
   font-size: clamp(1.15rem, 5.3vw, 1.65rem);
@@ -143,7 +142,7 @@
 .venue-staff-schedule :is(.venue-schedule-details, .venue-schedule-presets button) {
   border-radius: .7rem;
   color: var(--app-text);
-  background: var(--schedule-tint, var(--app-soft));
+  background: var(--app-soft);
 }
 .venue-schedule-receipt {
   display: grid;
@@ -157,7 +156,7 @@
   padding: .8rem;
   border-radius: .8rem;
   color: var(--app-success);
-  background: var(--schedule-tint, var(--app-soft));
+  background: var(--app-soft);
 }
 .venue-schedule-check { display: block; margin-top: .45rem; font-weight: 600; }
 .venue-staff-schedule :is(.venue-schedule-form, .venue-schedule-confirmation) {
@@ -209,7 +208,7 @@
   align-items: center;
   cursor: pointer;
 }
-.venue-schedule-profile-option:has(:checked) { border-color: var(--app-accent); background: var(--schedule-tint, var(--app-soft)); }
+.venue-schedule-profile-option:has(:checked) { border-color: var(--app-accent); background: var(--app-soft); }
 .venue-staff-schedule .venue-schedule-profile-option input { accent-color: var(--app-accent); width: 1.12rem; height: 1.12rem; flex: none; }
 .venue-schedule-profile-option small { display: block; color: var(--app-muted); }
 .venue-staff-schedule .venue-schedule-draft-summary { padding: 0; background: transparent; font-size: .85rem; color: var(--app-muted); }
@@ -228,7 +227,7 @@
   padding: .75rem;
   border-radius: .8rem;
   line-height: 1.4;
-  background: var(--schedule-tint, var(--app-soft));
+  background: var(--app-soft);
   color: var(--app-text);
 }
 .venue-staff-schedule .venue-schedule-summary-lines { padding-block: .4rem; gap: .5rem; }
