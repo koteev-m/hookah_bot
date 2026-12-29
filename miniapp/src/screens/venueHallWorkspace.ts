@@ -48,7 +48,7 @@ export function hallWorkspaceBack(query: URLSearchParams, venueId: number, event
     return { hash: eventOrigin, label: 'К событиям', reopenEvents: true }
   }
   const fromHome = parsePositiveInt(query.get('homeVenue')) === venueId
-  if (fromHome && query.get('fromHall') !== '1') return { hash: '#/dashboard', label: 'К главной' }
+  if (fromHome && query.get('fromHall') !== '1') return { hash: '#/dashboard', label: 'К событиям' }
   const base = new URLSearchParams({ tableVenue: String(venueId) })
   if (fromHome) base.set('homeVenue', String(venueId))
   for (const key of ['view', 'scroll']) {

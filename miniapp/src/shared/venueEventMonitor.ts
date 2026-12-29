@@ -14,6 +14,7 @@ export type VenueMonitor = {
   setCompact: (compact: boolean) => void
   refresh: () => void
   refreshAfterChange: () => void
+  publicationChanged: (status: string | null) => void
   eventOrigin: () => string
   reopenEvents: () => void
   dispose: () => void
@@ -343,7 +344,7 @@ export function mountVenueEventMonitor(options: {
     list.replaceChildren()
     for (const event of snapshot?.attention ?? []) {
       const row = el('div', { className: 'venue-alert-row' }); row.dataset.eventId = event.id
-      const labels = { ORDER_CREATED: 'Первый заказ', BATCH_ADDED: 'Дозаказ · новые позиции', STAFF_CALL_CREATED: 'Вызов персонала', BOOKING_PENDING: 'Новая бронь', BOOKING_MESSAGE: 'Сообщение по брони', ORDER_SEND_UNKNOWN: 'Новые позиции · счёт не определён' }
+      const labels = { ORDER_CREATED: 'Первый заказ', BATCH_ADDED: 'Дозаказ · новые позиции', STAFF_CALL_CREATED: 'Вызов персонала', BOOKING_PENDING: 'Заявка на бронь', BOOKING_MESSAGE: 'Сообщение по брони', ORDER_SEND_UNKNOWN: 'Новые позиции · счёт не определён' }
       const age = Math.max(0, Math.floor((Date.now() - Date.parse(event.createdAt)) / 60000))
       const link = el('a', { text: `${event.billRequest ? 'Запрос счёта' : labels[event.kind] ?? 'Операционная задача'} · ${event.scheduledAt ? `${new Date(event.scheduledAt).toLocaleString('ru-RU')} (время устройства)` : event.tableNumber ? `стол ${event.tableNumber}` : 'стол не назначен'} · ожидание ${age} мин` })
       link.dataset.waitSince = event.createdAt
@@ -419,7 +420,10 @@ export function mountVenueEventMonitor(options: {
       audioMessage = monitoringProblem; paintAudio()
     } finally { if (lease) pendingLeases.delete(lease) }
   }
+  // Only a mutation invalidates an in-flight snapshot. Manual checks request one more
+  // read without dropping events or cancelling delivery from a successful response.
   let refreshPending = false
+  let recheckRequested = false
   const clearSnapshot = () => { snapshot = null; muted = []; recent.textContent = ''; paintList(); notify() }
   const poll = async () => {
     if (disposed || denied || controller || !foreground()) return
@@ -467,9 +471,16 @@ export function mountVenueEventMonitor(options: {
           return
         }
         if (refreshPending) return
+        // Publish the validated snapshot once. An open queue must not wait for another tab's
+        // delivery lease or for playback to finish. Muting and receipts stay in the monitor.
+        snapshot = next; uncertain = false; lastSuccess = Date.now()
+        paintList()
+        notify()
+        if (!isCurrentPoll() || refreshPending) return
         await consume(next, () => isCurrentPoll() && !refreshPending)
         if (!isCurrentPoll() || refreshPending) return
-        snapshot = next; uncertain = false; lastSuccess = Date.now(); paintList(); notify(); status(monitoringProblem ? `Связь есть. Мониторинг ограничен: ${monitoringProblem}` : 'Связь есть.', !monitoringProblem && next.attentionComplete)
+        paintList()
+        status(monitoringProblem ? `Связь есть. Мониторинг ограничен: ${monitoringProblem}` : 'Связь есть.', !monitoringProblem && next.attentionComplete)
       } catch (error) {
         if (isCurrentPoll()) {
           uncertain = true; paintList(); notify()
@@ -481,8 +492,8 @@ export function mountVenueEventMonitor(options: {
         if (controller === request) {
           controller = null
           refresh.disabled = false
-          if (refreshPending) {
-            refreshPending = false
+          if (refreshPending || recheckRequested) {
+            refreshPending = recheckRequested = false
             refreshNow()
           }
         }
@@ -495,6 +506,10 @@ export function mountVenueEventMonitor(options: {
     timer = window.setTimeout(async () => { await poll(); schedule() }, POLL_MS)
   }
   const refreshNow = () => { void poll().finally(schedule) }
+  const recheck = () => {
+    if (controller) recheckRequested = true
+    else refreshNow()
+  }
   const refreshAfterChange = () => {
     if (controller) refreshPending = true
     else refreshNow()
@@ -504,7 +519,7 @@ export function mountVenueEventMonitor(options: {
     if (!foreground()) {
       interruptAudio(false)
       pendingLeases.forEach(lease => { void ledger.release(lease).catch(() => undefined) })
-      window.clearTimeout(timer); controller?.abort(); controller = null; refreshPending = false; refresh.disabled = false
+      window.clearTimeout(timer); controller?.abort(); controller = null; refreshPending = recheckRequested = false; refresh.disabled = false
       uncertain = true; paintList(); notify()
       status(navigator.onLine ? 'Mini App неактивен: обновление и звук приостановлены.' : 'Нет связи: устройство offline. Данные могут быть устаревшими.')
     } else {
@@ -567,6 +582,16 @@ export function mountVenueEventMonitor(options: {
     setCompact(value) { compact = value; paintHeading() },
     eventOrigin: () => eventOrigin,
     reopenEvents: () => { if (!disposed && !denied && !dialog.open) dialog.showModal() },
-    refresh: refreshNow, refreshAfterChange, dispose
+    publicationChanged(status) {
+      // A publication response supersedes both the cached availability and any earlier poll.
+      // Keep the same attention ledger and never replay a signal just to update the draft label.
+      if (disposed || denied) return
+      if (snapshot) {
+        snapshot = { ...snapshot, venueStatus: status ?? '', guestAvailability: undefined }
+        notify()
+      }
+      refreshAfterChange()
+    },
+    refresh: recheck, refreshAfterChange, dispose
   }
 }

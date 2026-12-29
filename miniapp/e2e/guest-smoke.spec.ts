@@ -1,3 +1,4 @@
+import { expectUnifiedContrast } from './fixtures/unified-contrast'
 import type { GuestVenueAvailabilityDto, OrderDetailDto } from '../src/shared/api/venueDtos'
 import type { GuestVisitRepeatPlanResponse } from '../src/shared/api/guestDtos'
 import type { Placement } from '../src/shared/api/placementsApi'
@@ -1885,32 +1886,37 @@ async function navigateVenueSection(page: Page, name: string) {
   await expect(page.locator('.venue-access-state')).toContainText('Роль:')
   const targets: Record<string, string> = { 'Персонал': 'staff', 'Чат персонала': 'chat', 'График смен': 'shifts', 'Мои смены': 'shifts' }
   if (targets[name] && new URL(page.url()).hash.split('?')[0] === `#/${targets[name]}`) return
-  const owner = await page.locator('.venue-owner-shell').count() > 0
-  const label = owner && name === 'Обзор' ? 'Главная' : name
-  if (!owner || ['Главная', 'Брони', 'Заказы'].includes(label)) {
-    const button = label === 'Переписки' ? page.locator('[data-nav-route="messages"]') : page.locator('nav').getByRole('button', { name: label, exact: true })
-    await button.click()
+  const nav = page.getByRole('navigation', { name: 'Основная навигация' })
+  const names: Record<string, string> = {
+    'Обзор': 'Сегодня', 'Заказное меню': 'Меню и цены', 'Персонал': 'Команда',
+    'Предпросмотр для гостя': 'Предпросмотр гостя'
+  }
+  const label = names[name] ?? name
+  await expect(nav).toBeVisible()
+  if (label === 'График смен') {
+    await navigateVenueSection(page, 'Персонал')
+    await page.locator('.team-tabs').getByText('График', { exact: true }).click()
     return
   }
-  const operations: Record<string, string> = {
-    'Вызовы': 'Вызовы персонала', 'Заказное меню': 'Стоп-лист и меню', 'Персонал': 'Команда'
-  }
-  if (label === 'Предпросмотр для гостя') {
-    await page.evaluate(() => { window.location.hash = '#/guest-preview' })
+  if (label === 'Акции') {
+    await navigateVenueSection(page, 'Настройки')
+    await page.locator('.venue-settings-catalog').getByRole('link', { name: 'Акции', exact: true }).click()
     return
   }
-  await page.locator('[data-nav-route="more"]').click()
+  const primary = label === 'Переписки' ? nav.locator('[data-nav-route="messages"]')
+    : nav.getByRole('button', { name: label, exact: true })
+  if (await primary.isVisible()) {
+    await primary.click()
+    return
+  }
+  await nav.getByRole('button', { name: 'Разделы', exact: true }).click()
   const more = page.locator('.venue-owner-more')
   if (label === 'Переписки' || label === 'Сообщения') {
     await more.locator('a[data-owner-messages][href="#/messages"]').click()
     return
   }
-  if (label === 'Настройки' || label === 'Акции') {
-    await more.getByRole('link', { name: 'Настройки заведения', exact: true }).click()
-    if (label === 'Акции') await page.locator('.venue-settings-catalog').getByRole('link', { name: 'Акции', exact: true }).click()
-    return
-  }
-  await more.getByRole('link', { name: operations[label] ?? label, exact: true }).click()
+  const links: Record<string, string> = { 'Вызовы': 'Вызовы персонала', 'Настройки': 'Настройки заведения' }
+  await more.getByRole('link', { name: links[label] ?? label, exact: true }).click()
 }
 
 async function clickTelegramBackButton(page: Page) {
@@ -9039,7 +9045,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
     await expect(page.getByRole('heading', { name: 'Микс', exact: true })).toBeVisible()
     await expect(page.locator('.venue-header')).toContainText('Москва · Черновик')
     await expect(page.locator('.venue-owner-home')).toContainText('не видна гостям')
-    await expect(page.locator('.venue-owner-nav button:visible')).toHaveCount(viewport.width === 1280 ? 7 : 4)
+    await expect(page.locator('.venue-owner-nav button:visible')).toHaveCount(viewport.width === 1280 ? 12 : 5)
     await expect(page.locator('.venue-nav')).toBeHidden()
     await expect(page.locator('[data-nav-route="dashboard"]')).toHaveAttribute('aria-current', 'page')
     const setup = page.getByRole('link', { name: 'Настроить заведение' })
@@ -9073,7 +9079,7 @@ test('owner UX published metrics, unread badge, switching and portfolio history'
   await page.getByRole('combobox', { name: 'Выбрать заведение' }).selectOption('2')
   await expect(page.locator('.venue-header')).toContainText('Дымный берег')
   await expect(page.locator('.venue-header')).toContainText('Казань · Опубликовано')
-  await expect(page.locator('[data-nav-route="more"]')).toHaveAttribute('aria-label', 'Ещё')
+  await expect(page.locator('[data-nav-route="more"]')).toHaveAttribute('aria-label', 'Разделы')
   await expect(page).toHaveURL(/venueId=2/)
   await page.reload()
   await expect(page.getByRole('combobox', { name: 'Выбрать заведение' })).toHaveValue('2')
@@ -9108,18 +9114,23 @@ test('owner UX all allowed routes, active navigation, browser and Telegram back'
     await expect(page.getByText('У вас нет доступа к этому разделу.', { exact: true })).toHaveCount(0)
     await expect(page.locator('[data-nav-route="more"]')).toHaveAttribute('aria-current', 'page')
     await page.goBack()
-    await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
     await expectNoHorizontalOverflow(page)
   }
   await clickTelegramBackButton(page)
   await expect(page).toHaveURL(/#\/dashboard$/)
-  for (const route of ['orders', 'bookings']) {
+  for (const route of ['orders', 'hall']) {
     await page.locator(`[data-nav-route="${route}"]`).click()
     await expect(page.locator(`[data-nav-route="${route}"]`)).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('[data-nav-route="more"]')).not.toHaveAttribute('aria-current', 'page')
     await clickTelegramBackButton(page)
     await expect(page).toHaveURL(/#\/dashboard$/)
   }
+  await openVenueSection(page, 'Брони')
+  await expect(page).toHaveURL(/#\/bookings$/)
+  await expect(page.locator('[data-nav-route="more"]')).toHaveAttribute('aria-current', 'page')
+  await clickTelegramBackButton(page)
+  await expect(page).toHaveURL(/#\/more$/)
   await openVenueSection(page, 'Заказное меню')
   await expect(page).toHaveURL(/#\/menu$/)
   await expect(page.locator('.screen-root h2')).toHaveText('Меню')
@@ -9140,7 +9151,7 @@ test('owner UX restricted permissions hide actions and deny direct routes', asyn
   await expect(page.locator('[data-nav-route="orders"]')).toBeHidden()
   await showVenueSections(page)
   const more = page.locator('.venue-owner-more')
-  await expect(more.getByRole('link', { name: 'Стоп-лист и меню', exact: true })).toHaveCount(0)
+  await expect(more.getByRole('link', { name: 'Меню и цены', exact: true })).toHaveCount(0)
   await expect(more.getByRole('link', { name: 'Столы и QR', exact: true })).toHaveCount(0)
   await expect(more.locator('[data-owner-messages]')).toHaveCount(0)
   await expect(more.getByRole('link', { name: 'Запросы продления', exact: true })).toHaveCount(0)
@@ -9190,20 +9201,20 @@ test('UX08 switching roles retains shared shell and role permissions', async ({ 
     { venueId: 3, venueName: 'Рабочая', venueStatus: 'PUBLISHED', role: 'STAFF', permissions: ['ORDER_QUEUE_VIEW'] }
   ] })
   await page.goto('?mode=venue&venueId=1#/more')
-  await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
   const selector = page.getByRole('combobox', { name: 'Выбрать заведение' })
   for (const id of ['2', '3']) {
     await selector.selectOption(id)
     await expect(page.locator('.venue-owner-nav')).toBeVisible()
     await expect(page.locator('.venue-nav')).toBeHidden()
     await expect(page.locator('[data-nav-route="subscription"]')).toBeHidden()
-    await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
   }
   await expect(page.locator('[data-nav-route="settings"]')).toBeHidden()
   await expect(page.locator('[data-nav-route="staff"]')).toBeHidden()
   await selector.selectOption('1')
   await expect(page.locator('.venue-owner-nav')).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
   await expect(page.locator('.venue-owner-more a[href="#/subscription"]')).toBeVisible()
 })
 
@@ -9319,7 +9330,7 @@ test('ownership onboarding: owner explicitly selects and opens one or multiple v
   await expect(selector).toHaveValue('2')
 
   await page.locator('.venue-order-row').filter({ hasText: 'Микс' }).getByRole('button', { name: 'Открыть' }).click()
-  await expect(page).toHaveURL(/venueId=1.*#\/dashboard/)
+  await expect(page).toHaveURL(/venueId=1.*#\/overview/)
 })
 
 test('ownership dashboard opens non-public venues without reading the guest venue endpoint', async ({ page }) => {
@@ -9348,6 +9359,8 @@ test('ownership dashboard opens non-public venues without reading the guest venu
   await openVenueSection(page, 'Мои заведения')
   await page.locator('.venue-order-row').filter({ hasText: 'Скрытая' }).getByRole('button', { name: 'Открыть' }).click()
   await expect(page.getByRole('heading', { name: 'Скрытая' })).toBeVisible()
+  await expect(page.locator('.work-context')).toContainText('Заведение скрыто от гостей.')
+  await openVenueSection(page, 'Сегодня')
   await expect(page.locator('.venue-owner-home')).toContainText('Заведение скрыто от гостей.')
   await expect(page.locator('.venue-owner-home a')).toHaveCount(0)
   expect(guestVenueReads).toEqual([])
@@ -9796,7 +9809,7 @@ test('ownership onboarding: manager and staff cannot open the owner workspace', 
   expect(api.getOwnershipGetCalls()).toBe(0)
 
   await page.locator('.venue-controls .venue-select').selectOption('2')
-  await expect(page.getByText('Роль: персонал')).toBeVisible()
+  await expect(page.getByText('Роль: сотрудник')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Недостаточно прав' })).toBeVisible()
   await expect(page.getByRole('alert')).toBeFocused()
   expect(api.getOwnershipGetCalls()).toBe(0)
@@ -17185,7 +17198,7 @@ test('venue staff sees only own shifts and safe overlapping colleagues', async (
   await showVenueSections(page)
   const more = page.locator('.venue-owner-more')
   await expect(more.getByRole('link', { name: 'Команда', exact: true })).toHaveCount(0)
-  await more.getByRole('link', { name: 'Мои смены', exact: true }).click()
+  await navigateVenueSection(page, 'Мои смены')
   await expect(page).toHaveURL(/#\/shifts(?:\?|$)/)
 
   const schedule = page.locator('.venue-staff-schedule')
@@ -19140,6 +19153,7 @@ test('venue booking conversation discoverability keeps labels unread and exact t
   await expect(firstBookingCard).toHaveAttribute('data-unread-count', '2')
   await expect(messagesNav).toHaveAttribute('data-unread-count', '3')
 
+  await page.setViewportSize({ width: 390, height: 844 })
   await showVenueSections(page)
   const messagesLink = page.locator('.venue-owner-more a[data-owner-messages][href="#/messages"]')
   await expect(messagesLink).toHaveAccessibleName('Сообщения, непрочитанных: 3')
@@ -20831,7 +20845,7 @@ test('platform venue cockpit has discoverable sections, returns to filtered list
   await clickTelegramBackButton(page)
   const publicationLink = page.getByRole('button', { name: 'Публикация и гостевая ссылка', exact: true })
   await publicationLink.click()
-  await expect(page.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true })).toBeEnabled()
   await capture('venue-publication-dark')
   const deleteVenue = page.getByRole('button', { name: 'Удалить', exact: true })
   await expect(deleteVenue).toBeHidden()
@@ -20848,7 +20862,7 @@ test('platform venue cockpit has discoverable sections, returns to filtered list
   expect(publicationChanges).toBe(0)
   page.once('dialog', dialog => dialog.accept())
   await hide.click()
-  await expect(page.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true })).toBeDisabled()
   expect(publicationChanges).toBe(1)
   await clickTelegramBackButton(page)
   await expect(publicationLink).toBeFocused()
@@ -23249,9 +23263,9 @@ test('venue manager drafts cancels and atomically confirms one menu shift check 
   await expect(shiftCheck.getByRole('button', { name: 'Массовое изменение' })).toBeVisible()
   await expect(category(30)).toContainText('Позиции: 1/2 · Опции: 1/3')
   await expect(category(31)).toContainText('Позиции: 0/2 · Опции: 1/1')
-  await expect(confirmationGroups.nth(0)).toContainText('Доступны: 1')
+  await expect(confirmationGroups.nth(0)).toContainText('В наличии: 1')
   await expect(confirmationGroups.nth(0)).toContainText('Недоступны: 3')
-  await expect(confirmationGroups.nth(1)).toContainText('Доступны: 1')
+  await expect(confirmationGroups.nth(1)).toContainText('В наличии: 1')
   await expect(confirmationGroups.nth(1)).toContainText('Недоступны: 1')
 
   await shiftCheck.getByRole('button', { name: 'Есть несохранённые изменения', exact: true }).click()
@@ -23272,9 +23286,9 @@ test('venue manager drafts cancels and atomically confirms one menu shift check 
   await expect(itemAvailability(311, 'Кальян Классический')).toHaveAttribute('aria-checked', 'false')
   await expect(optionAvailability(401, 'Яблоко')).toHaveAttribute('aria-checked', 'true')
   await expect(optionAvailability(410, 'Большой чайник')).toHaveAttribute('aria-checked', 'false')
-  await expect(confirmationGroups.nth(0)).toContainText('Доступны: 0')
+  await expect(confirmationGroups.nth(0)).toContainText('В наличии: 0')
   await expect(confirmationGroups.nth(0)).toContainText('Недоступны: 0')
-  await expect(confirmationGroups.nth(1)).toContainText('Доступны: 0')
+  await expect(confirmationGroups.nth(1)).toContainText('В наличии: 0')
   await expect(confirmationGroups.nth(1)).toContainText('Недоступны: 0')
 
   await prepareDraft()
@@ -23467,7 +23481,10 @@ test('menu shift check clears venue drafts and ignores a disposed late menu resp
   await shiftCheck.getByRole('checkbox', { name: 'Выбрать Кальян Ягодный' }).check()
   await expect(shiftCheck.locator('.menu-item-badge').filter({ hasText: 'Изменено' })).toHaveCount(1)
   await expect(shiftCheck.getByRole('checkbox', { name: 'Выбрать Кальян Ягодный' })).toBeChecked()
-
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('Выйти из меню без сохранения')
+    await dialog.accept()
+  })
   await venueSelect.selectOption('2')
   editing = page.locator('details.venue-menu-editing')
   shiftCheck = page.locator('details.venue-menu-shift-check')
@@ -23552,12 +23569,12 @@ test('venue menu isolates form scroll focus and success across a venue switch', 
   const venueOneRequestsBefore = api.getMenuRequests().filter((venueId) => venueId === 1).length
   const releaseVenueOneReload = api.deferNextMenuLoad(1)
   await item
-    .getByRole('checkbox', { name: 'Доступно гостям: Кальян Ягодный', exact: true })
+    .getByRole('checkbox', { name: 'В наличии: Кальян Ягодный', exact: true })
     .uncheck()
 
   const success = page.locator('.venue-menu-builder .venue-menu-success')
   await expect(success).toHaveAttribute('role', 'status')
-  await expect(success).toHaveText('Позиция в стоп-листе')
+  await expect(success).toHaveText('Наличие сохранено. Сверяем меню…')
   await expect
     .poll(() => api.getMenuRequests().filter((venueId) => venueId === 1).length)
     .toBe(venueOneRequestsBefore + 1)
@@ -23576,6 +23593,17 @@ test('venue menu isolates form scroll focus and success across a venue switch', 
   const oldVenueScroll = await page.evaluate(() => window.scrollY)
   expect(oldVenueScroll).toBeGreaterThan(8)
 
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('Выйти из меню без сохранения')
+    await dialog.dismiss()
+  })
+  await venueSelect.selectOption('2')
+  await expect(venueSelect).toHaveValue('1')
+  await expect(oldDraftPrice).toHaveValue('777')
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('Выйти из меню без сохранения')
+    await dialog.accept()
+  })
   await venueSelect.selectOption('2')
   const secondBuilder = page.locator('.venue-menu-builder')
   const secondEditing = page.locator('details.venue-menu-editing')
@@ -23642,10 +23670,10 @@ test('venue menu isolates form scroll focus and success across an account replac
   const releaseOldAccountReload = api.deferNextMenuLoad()
   await category
     .locator('.venue-menu-item[data-item-id="310"]')
-    .getByRole('checkbox', { name: 'Доступно гостям: Кальян Ягодный', exact: true })
+    .getByRole('checkbox', { name: 'В наличии: Кальян Ягодный', exact: true })
     .uncheck()
   await expect(page.locator('.venue-menu-builder .venue-menu-success')).toHaveText(
-    'Позиция в стоп-листе'
+    'Наличие сохранено. Сверяем меню…'
   )
   await expect.poll(() => api.getMenuCalls()).toBe(2)
 
@@ -23755,24 +23783,24 @@ test('venue staff has no menu shift check but keeps individual stop-list access'
   await expect(item).toHaveCount(1)
   await expect(mintOption).toHaveCount(1)
   await expect(
-    item.getByRole('checkbox', { name: 'Доступно гостям: Кальян Ягодный', exact: true })
+    item.getByRole('checkbox', { name: 'В наличии: Кальян Ягодный', exact: true })
   ).toBeChecked()
   await expect(
     mintOption.getByRole('checkbox', {
-      name: 'В стоп-листе: вариант Мята для Кальян Ягодный',
+      name: 'В наличии: вариант Мята для Кальян Ягодный',
       exact: true
     })
   ).not.toBeChecked()
   await item
-    .getByRole('checkbox', { name: 'Доступно гостям: Кальян Ягодный', exact: true })
+    .getByRole('checkbox', { name: 'В наличии: Кальян Ягодный', exact: true })
     .uncheck()
   await expect.poll(() => api.getItemAvailabilityCalls()).toBe(1)
   await expect(
-    item.getByRole('checkbox', { name: 'В стоп-листе: Кальян Ягодный', exact: true })
+    item.getByRole('checkbox', { name: 'В наличии: Кальян Ягодный', exact: true })
   ).not.toBeChecked()
   await expect(
     mintOption.getByRole('checkbox', {
-      name: 'В стоп-листе: вариант Мята для Кальян Ягодный',
+      name: 'В наличии: вариант Мята для Кальян Ягодный',
       exact: true
     })
   ).not.toBeChecked()
@@ -23898,20 +23926,20 @@ test('venue manager manages menu item flavors from mini app', async ({ page }) =
       .click()
   }
   await expect(
-    hookahItem().getByRole('checkbox', { name: 'Доступно гостям: Кальян', exact: true })
+    hookahItem().getByRole('checkbox', { name: 'В наличии: Кальян', exact: true })
   ).toBeChecked()
   await hookahItem()
-    .getByRole('checkbox', { name: 'Доступно гостям: Кальян', exact: true })
+    .getByRole('checkbox', { name: 'В наличии: Кальян', exact: true })
     .uncheck()
   await expect(
-    hookahItem().getByRole('checkbox', { name: 'В стоп-листе: Кальян', exact: true })
+    hookahItem().getByRole('checkbox', { name: 'В наличии: Кальян', exact: true })
   ).not.toBeChecked()
   await expect(hookahItem().locator('.menu-item-badge').filter({ hasText: 'Стоп-лист' })).toBeVisible()
   await hookahItem()
-    .getByRole('checkbox', { name: 'В стоп-листе: Кальян', exact: true })
+    .getByRole('checkbox', { name: 'В наличии: Кальян', exact: true })
     .check()
   await expect(
-    hookahItem().getByRole('checkbox', { name: 'Доступно гостям: Кальян', exact: true })
+    hookahItem().getByRole('checkbox', { name: 'В наличии: Кальян', exact: true })
   ).toBeChecked()
   expect(api.getItemAvailabilityCalls()).toBe(2)
   await hookahItem().locator('.venue-menu-flavors > summary').click()
@@ -23965,13 +23993,13 @@ test('venue manager manages menu item flavors from mini app', async ({ page }) =
   const editedOption = () => page.locator('.venue-menu-option').filter({ hasText: 'Яблоко без мяты' })
   await editedOption()
     .getByRole('checkbox', {
-      name: 'Доступен гостям: вариант Яблоко без мяты для Кальян',
+      name: 'В наличии: вариант Яблоко без мяты для Кальян',
       exact: true
     })
     .uncheck()
   await expect(
     editedOption().getByRole('checkbox', {
-      name: 'В стоп-листе: вариант Яблоко без мяты для Кальян',
+      name: 'В наличии: вариант Яблоко без мяты для Кальян',
       exact: true
     })
   ).not.toBeChecked()
@@ -23979,13 +24007,13 @@ test('venue manager manages menu item flavors from mini app', async ({ page }) =
   expect(api.getAvailabilityCalls()).toBe(1)
   await editedOption()
     .getByRole('checkbox', {
-      name: 'В стоп-листе: вариант Яблоко без мяты для Кальян',
+      name: 'В наличии: вариант Яблоко без мяты для Кальян',
       exact: true
     })
     .check()
   await expect(
     editedOption().getByRole('checkbox', {
-      name: 'Доступен гостям: вариант Яблоко без мяты для Кальян',
+      name: 'В наличии: вариант Яблоко без мяты для Кальян',
       exact: true
     })
   ).toBeChecked()
@@ -24212,7 +24240,16 @@ test('venue menu restores the moved category summary and authoritative order', a
     .toBeLessThanOrEqual(1)
 })
 
-test('venue menu skips category focus restoration after manual scroll and focus', async ({ page }) => {
+async function scrollMenuOnTouchScreen(page: Page, delta: number) {
+  // Mobile WebKit has no wheel support. Exercise the touch interaction and wait for an actual scroll.
+  await page.evaluate(delta => new Promise<void>(resolve => {
+    document.dispatchEvent(new Event('touchstart', { bubbles: true }))
+    window.addEventListener('scroll', () => requestAnimationFrame(() => resolve()), { once: true })
+    window.scrollBy({ top: delta, behavior: 'instant' })
+  }), delta)
+}
+
+test('venue menu skips category focus restoration after manual scroll and focus', async ({ page, browserName, isMobile }) => {
   await installTelegramWebApp(page, 123456789)
   const categories = buildMenuShiftCheckFixture()
   for (let index = 0; index < 16; index += 1) {
@@ -24260,7 +24297,8 @@ test('venue menu skips category focus restoration after manual scroll and focus'
   await manualForm.getByLabel('Цена, ₽', { exact: true }).fill('777')
   await manualName.focus()
   const scrollBeforeWheel = await page.evaluate(() => window.scrollY)
-  await page.mouse.wheel(0, -320)
+  if (browserName === 'webkit' && isMobile) await scrollMenuOnTouchScreen(page, -320)
+  else await page.mouse.wheel(0, -320)
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(scrollBeforeWheel)
   const userScroll = await page.evaluate(() => window.scrollY)
   expect(Math.abs(userScroll - mutationScroll)).toBeGreaterThan(8)
@@ -24442,11 +24480,11 @@ test('venue menu management keeps cards and actions inside narrow viewports', as
         .locator('.venue-menu-item-secondary-actions')
         .getByRole('button', { name: 'Удалить', exact: true }),
       itemCard.getByRole('checkbox', {
-        name: /^Доступно гостям: Очень длинное русское название позиции/
+        name: /^В наличии: Очень длинное русское название позиции/
       }),
       itemCard.getByRole('button', { name: 'Добавить базовые вкусы', exact: true }),
       addOptionTrigger,
-      optionRow.getByRole('checkbox', { name: /^Доступен гостям: вариант Очень длинное название вкуса/ }),
+      optionRow.getByRole('checkbox', { name: /^В наличии: вариант Очень длинное название вкуса/ }),
       optionRow.getByRole('button', { name: 'Править вкус', exact: true }),
       optionRow.getByRole('button', { name: 'Удалить вкус', exact: true }),
       createItemForm.getByLabel('Название позиции', { exact: true }),
@@ -24503,7 +24541,7 @@ test('venue menu management keeps cards and actions inside narrow viewports', as
   }
 })
 
-test('venue menu price fields use empty new values and replace an existing zero', async ({ page }) => {
+test('venue menu price fields use empty new values and replace an existing zero', async ({ page, browserName }) => {
   await installTelegramWebApp(page, 123456789)
   const categories = buildMenuShiftCheckFixture()
   categories[0].items[1].priceMinor = 0
@@ -24527,6 +24565,8 @@ test('venue menu price fields use empty new values and replace an existing zero'
     { categoryId: 30, name: 'Новая позиция', priceMinor: 15000, currency: 'RUB' }
   ])
 
+  await expect(createItemForm.getByLabel('Название позиции', { exact: true })).toHaveValue('')
+  await expect(newItemPrice).toHaveValue('')
   await hookahItem.locator('.venue-menu-flavors:not([open]) > summary').click()
   await hookahItem.getByRole('button', { name: 'Добавить вкус', exact: true }).click()
   const createOptionForm = hookahItem.locator('.venue-menu-option-create-form')
@@ -24562,15 +24602,24 @@ test('venue menu price fields use empty new values and replace an existing zero'
   const pastedPrice = secondZeroOption
     .locator('.venue-menu-option-edit-form')
     .getByLabel('Доплата к вкусу, ₽', { exact: true })
-  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], {
-    origin: new URL(page.url()).origin
-  })
-  await page.evaluate(async () => {
-    await navigator.clipboard.writeText('175')
-  })
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('175')
-  await pastedPrice.focus()
-  await pastedPrice.press('ControlOrMeta+V')
+  if (browserName === 'webkit') {
+    // Playwright WebKit cannot grant clipboard-write. Verify the selection before inserting a whole amount.
+    await pastedPrice.focus()
+    await expect(pastedPrice).toHaveValue('0')
+    expect(await pastedPrice.evaluate((input: HTMLInputElement) =>
+      [input.selectionStart, input.selectionEnd])).toEqual([0, 1])
+    await page.keyboard.insertText('175')
+  } else {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], {
+      origin: new URL(page.url()).origin
+    })
+    await page.evaluate(async () => {
+      await navigator.clipboard.writeText('175')
+    })
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('175')
+    await pastedPrice.focus()
+    await pastedPrice.press('ControlOrMeta+V')
+  }
   await expect(pastedPrice).toHaveValue('175')
   await secondZeroOption.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect.poll(() => api.getUpdateOptionRequests()).toEqual([
@@ -24704,7 +24753,7 @@ test('venue menu restores an edited item and option context after authoritative 
   await expect.poll(() => page.evaluate(() => document.activeElement?.textContent)).toBe('Переименованный вкус')
 })
 
-test('venue menu does not steal user scroll or focus after a delayed authoritative reload', async ({ page }) => {
+test('venue menu does not steal user scroll or focus after a delayed authoritative reload', async ({ page, browserName, isMobile }) => {
   await installTelegramWebApp(page, 123456789)
   const categories = buildMenuShiftCheckFixture()
   for (let index = 0; index < 18; index += 1) {
@@ -24757,19 +24806,23 @@ test('venue menu does not steal user scroll or focus after a delayed authoritati
   await expect.poll(() => api.getMenuCalls()).toBe(2)
   const capturedScroll = await page.evaluate(() => window.scrollY)
 
-  await page.mouse.move(120, 120)
-  // Finish this wheel gesture before focus/typing can initiate another scroll.
-  // An unchanged scrollY sample can occur while Chromium still has wheel deltas pending.
-  const wheelFinished = await page.evaluateHandle(() => ({
-    finished: new Promise<void>((resolve) => {
-      window.addEventListener('wheel', () => {
-        window.addEventListener('scrollend', () => resolve(), { once: true })
-      }, { once: true })
-    })
-  }))
-  await page.mouse.wheel(0, -10_000)
-  await wheelFinished.evaluate(({ finished }) => finished)
-  await wheelFinished.dispose()
+  if (browserName === 'webkit' && isMobile) {
+    await scrollMenuOnTouchScreen(page, -10_000)
+  } else {
+    await page.mouse.move(120, 120)
+    // Finish this wheel gesture before focus/typing can initiate another scroll.
+    // An unchanged scrollY sample can occur while Chromium still has wheel deltas pending.
+    const wheelFinished = await page.evaluateHandle(() => ({
+      finished: new Promise<void>((resolve) => {
+        window.addEventListener('wheel', () => {
+          window.addEventListener('scrollend', () => resolve(), { once: true })
+        }, { once: true })
+      })
+    }))
+    await page.mouse.wheel(0, -10_000)
+    await wheelFinished.evaluate(({ finished }) => finished)
+    await wheelFinished.dispose()
+  }
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThan(capturedScroll)
   await currentWorkItem.getByRole('button', { name: 'Править позицию', exact: true }).click()
   const currentWorkForm = currentWorkItem.locator('.venue-menu-item-edit-form')
@@ -25035,11 +25088,11 @@ test('venue staff sees menu flavors without edit controls', async ({ page }) => 
   await expect(hookahItem.getByRole('button', { name: '↑' })).toHaveCount(0)
   await expect(hookahItem.getByRole('button', { name: '↓' })).toHaveCount(0)
   await expect(
-    hookahItem.getByRole('checkbox', { name: 'Доступно гостям: Кальян', exact: true })
+    hookahItem.getByRole('checkbox', { name: 'В наличии: Кальян', exact: true })
   ).toBeChecked()
   await expect(
     appleOption.getByRole('checkbox', {
-      name: 'Доступен гостям: вариант Яблоко для Кальян',
+      name: 'В наличии: вариант Яблоко для Кальян',
       exact: true
     })
   ).toBeChecked()
@@ -25047,19 +25100,19 @@ test('venue staff sees menu flavors without edit controls', async ({ page }) => 
 
   await appleOption
     .getByRole('checkbox', {
-      name: 'Доступен гостям: вариант Яблоко для Кальян',
+      name: 'В наличии: вариант Яблоко для Кальян',
       exact: true
     })
     .uncheck()
   await expect(
     appleOption.getByRole('checkbox', {
-      name: 'В стоп-листе: вариант Яблоко для Кальян',
+      name: 'В наличии: вариант Яблоко для Кальян',
       exact: true
     })
   ).not.toBeChecked()
   await expect(appleOption.locator('.menu-item-badge').filter({ hasText: 'Стоп-лист' })).toBeVisible()
   await hookahItem
-    .getByRole('checkbox', { name: 'Доступно гостям: Кальян', exact: true })
+    .getByRole('checkbox', { name: 'В наличии: Кальян', exact: true })
     .uncheck()
   await expect(hookahItem.locator('.menu-item-badge').filter({ hasText: 'Стоп-лист' })).toHaveCount(2)
   expect(api.getAvailabilityCalls()).toBe(1)
@@ -25097,7 +25150,9 @@ test('my order after restored table context keeps table scope', async ({ page })
   await expect(plainItemRow).toContainText(/1\s*500,00\s*₽/)
   await expect(plainItemRow).not.toContainText('к оплате')
   await expect(page.getByText('Сумма до скидок')).toHaveCount(0)
-  await expect(page.getByText('К оплате', { exact: true })).toBeVisible()
+  await expect(page.getByText('К оплате', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Предварительная сумма', { exact: true })).toBeVisible()
+  await expect(page.getByText('Включены позиции, которые заведение ещё не подтвердило.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Завершить визит' })).toHaveCount(0)
   await expect(page.getByRole('heading', { name: 'Заказ №900' })).toHaveCount(0)
   await expect(page.getByText('Заявка №333')).toHaveCount(0)
@@ -25711,6 +25766,7 @@ test('guest order status reflects all visible batches of the selected bill in ei
   const summary = page.locator('.order-screen .order-status').filter({ hasText: /^Статус:/ })
   await expect(rows).toHaveText(['Текущий счёт · Ожидает подтверждения', 'Добавлено к счёту · Принят'])
   await expect(summary).toHaveText('Статус: Частично принят')
+  await expect(page.getByText('Предварительная сумма', { exact: true })).toBeVisible()
   const refresh = async (batchStatus: string, additionalBatchStatus?: string) => {
     api.setActiveOrder({ batchStatus, additionalBatchStatus })
     await page.getByRole('button', { name: '🔄 Обновить' }).click()
@@ -25718,11 +25774,14 @@ test('guest order status reflects all visible batches of the selected bill in ei
   await refresh('ACCEPTED', 'NEW')
   await expect(rows).toHaveText(['Текущий счёт · Принят', 'Добавлено к счёту · Ожидает подтверждения'])
   await expect(summary).toHaveText('Статус: Частично принят')
+  await expect(page.getByText('Предварительная сумма', { exact: true })).toBeVisible()
   await refresh('DELIVERED', 'ACCEPTED')
   await expect(rows).toHaveText(['Текущий счёт · Выдан', 'Добавлено к счёту · Принят'])
   await expect(summary).toHaveCount(0)
   await refresh('ACCEPTED', 'ACCEPTED')
   await expect(summary).toHaveText('Статус: Принят')
+  await expect(page.getByText('К оплате', { exact: true })).toBeVisible()
+  await expect(page.getByText('Предварительная сумма', { exact: true })).toHaveCount(0)
   await refresh('NEW', 'REJECTED')
   await expect(rows).toHaveText(['Текущий счёт · Ожидает подтверждения', 'Добавлено к счёту · Отклонён'])
   await expect(summary).toHaveText('Статус: Ожидает подтверждения')
@@ -26153,7 +26212,10 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await catalog.getByRole('link', { name: label, exact: true }).click()
       await expect(page).toHaveURL(new RegExp(`#/${route}$`))
       await expect(page.locator('.screen-root h2').first()).toContainText(heading)
-      await expect(page.locator('.venue-owner-nav [data-nav-route="more"]')).toHaveAttribute('aria-current', 'page')
+      const selected = viewport.width < 1100 ? 'more'
+        : route === 'menu' ? 'menu' : route === 'settings/team' ? 'staff'
+          : route.startsWith('settings/') ? 'settings' : 'more'
+      await expect(page.locator(`.venue-owner-nav [data-nav-route="${selected}"]`)).toHaveAttribute('aria-current', 'page')
       if (route.startsWith('settings/')) {
         await expect(page.locator('.venue-settings.card, .venue-settings > section.card')).toHaveCount(route === 'settings/card' || route === 'settings/booking' ? 2 : 1)
         await expect(page.getByText('Настройки загружены.', { exact: true })).toHaveCount(0)
@@ -26183,10 +26245,13 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await page.goBack()
       await expect(catalog).toBeVisible()
     }
-    await page.getByRole('button', { name: 'Ещё', exact: true }).click()
+    await page.getByRole('button', { name: 'Разделы', exact: true }).click()
     const more = page.locator('.venue-owner-more')
     for (const name of ['Мои заведения', 'Настройки заведения', 'Статистика', 'Отзывы', 'Подписка', 'Поддержка']) {
-      await expect(more.getByRole('link', { name, exact: true })).toBeVisible()
+      if (name === 'Настройки заведения' && viewport.width >= 1100) {
+        await expect(page.locator('.venue-owner-nav [data-nav-route="settings"]')).toBeVisible()
+        await expect(more.getByRole('link', { name, exact: true })).toHaveCount(0)
+      } else await expect(more.getByRole('link', { name, exact: true })).toBeVisible()
     }
     await expectNoHorizontalOverflow(page)
   })
@@ -26260,7 +26325,7 @@ test('owner UX02 unsaved card blocks navigation, history and venue switch until 
   const description = page.getByPlaceholder(/авторские чаши/)
   await expect(description).toHaveValue('')
   await description.fill('Несохранённое первое')
-  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await page.getByRole('button', { name: 'Сегодня', exact: true }).click()
   await expect(venueSettingsStatus(page)).toContainText('Есть несохранённые изменения.')
   await expect(page).toHaveURL(/#\/settings\/card$/)
   await clickTelegramBackButton(page)
@@ -26400,6 +26465,7 @@ test('owner UX02 overlapping Back protects the editor across distinct entries wi
 })
 
 test('owner UX02 cancelled browser Back preserves subsequent Back and Forward history', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 820, height: 900 })
   await installTelegramWebApp(page, 123456789)
   const api = await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
   const writes: string[] = []
@@ -26433,7 +26499,7 @@ test('owner UX02 cancelled browser Back preserves subsequent Back and Forward hi
     await expect(description).toHaveValue('История без потерь')
     expect(await page.pageErrors()).toEqual([])
   }
-  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await page.getByRole('button', { name: 'Сегодня', exact: true }).click()
   await expect(description).toHaveValue('История без потерь')
   expect(writes).toHaveLength(0)
   await publicCardForm(page).getByRole('button', { name: 'Сохранить', exact: true }).click()
@@ -26449,7 +26515,7 @@ test('owner UX02 cancelled browser Back preserves subsequent Back and Forward hi
     await page.goBack()
     await expect(page).toHaveURL(/#\/dashboard$/)
     await page.goForward()
-    await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
     await page.goForward()
     await expect(page.locator('.venue-settings-catalog')).toBeVisible()
     await page.goForward()
@@ -26555,13 +26621,14 @@ test('owner UX02 harden overlapping Back never submits compensation and retains 
   await expect(description).toHaveValue('Два перехода назад')
   await page.locator('.card').filter({ has: page.getByRole('heading', { name: 'Публичная карточка', exact: true }) }).getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.locator('.venue-card-save-status')).toHaveText('Публичная карточка сохранена.')
-  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await page.getByRole('button', { name: 'Сегодня', exact: true }).click()
   await expect(page).toHaveURL(/#\/dashboard$/)
   await expect(page.locator('.venue-settings')).toHaveCount(0)
 })
 
 for (const traversal of ['double-back', 'multi-entry'] as const) {
   test(`owner UX02 harden native ${traversal} preserves dirty card and later navigation`, async ({ page, browserName }) => {
+    await page.setViewportSize({ width: 820, height: 900 })
     await installTelegramWebApp(page, 123456789)
     await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
     await page.goto('?mode=venue&venueId=1#/dashboard')
@@ -26733,12 +26800,12 @@ test('owner UX02 booking and extension forms save explicitly and protect unsaved
   await page.getByRole('link', { name: 'Продление времени', exact: true }).click()
   await page.getByLabel('Показывать гостям возможность продления').check()
   await page.getByPlaceholder('3000').fill('2500')
-  await page.getByRole('button', { name: 'Ещё', exact: true }).click()
+  await page.getByRole('button', { name: 'Разделы', exact: true }).click()
   await expect(page.getByPlaceholder('3000')).toHaveValue('2500')
   await page.getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect(page.locator('p.status')).toHaveText('Настройки сохранены.')
   expect(api.getSettings()).toMatchObject({ enabled: true, priceMinor: 250000 })
-  await page.getByRole('button', { name: 'Ещё', exact: true }).click()
+  await page.getByRole('button', { name: 'Разделы', exact: true }).click()
   await expect(page.locator('.venue-owner-more')).toBeVisible()
 })
 
@@ -26848,7 +26915,7 @@ test('venue hours keeps the active time field stable while picker events update 
   await expect(closes).toHaveValue('02:00')
   expect(venueRequests).toEqual([])
   page.once('dialog', dialog => void dialog.dismiss())
-  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await page.getByRole('button', { name: 'Сегодня', exact: true }).click()
   await expect(page).toHaveURL(/#\/settings\/hours$/)
   await expect(closes).toHaveValue('02:00')
   await monday.getByRole('button', { name: 'Сохранить день', exact: true }).click()
@@ -26911,12 +26978,12 @@ test('owner UX02 pending save blocks venue switch and additional edits', async (
   await page.locator('.venue-select').selectOption('2')
   await expect(page.locator('.venue-select')).toHaveValue('1')
   await expect(page.locator('p.status')).toHaveText('Дождитесь завершения сохранения.')
-  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await page.getByRole('button', { name: 'Сегодня', exact: true }).click()
   await expect(page).toHaveURL(/#\/settings\/hours$/)
   release()
   await expect(page.locator('p.status')).toHaveText('Часы работы сохранены.')
   expect(api.getScheduleSettings().weeklyHours[0].closesAt).toBe('02:30')
-  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await page.getByRole('button', { name: 'Сегодня', exact: true }).click()
   await expect(page.locator('.venue-owner-home')).toBeVisible()
 })
 
@@ -27001,7 +27068,7 @@ for (const fallback of [false, true]) {
     }
     page.on('dialog', dismiss)
     await clickTelegramBackButton(page)
-    await page.getByRole('button', { name: 'Главная', exact: true }).click()
+    await page.getByRole('button', { name: 'Сегодня', exact: true }).click()
     await expect(description).toHaveValue('Отказаться только явно')
     expect(confirmations).toBe(2)
     page.off('dialog', dismiss)
@@ -27178,7 +27245,7 @@ for (const secondRole of ['OWNER', 'MANAGER'] as const) {
     await expect(page.getByLabel('Выбрать заведение')).toHaveValue('2')
     await expect(page).toHaveURL(/venueId=2#\/settings\/card$/)
     await expect(description).toHaveValue('Черновик второго')
-    await expect(page.locator('.venue-access-state')).toContainText(secondRole === 'OWNER' ? 'владелец' : 'менеджер')
+    await expect(page.locator('.venue-access-state')).toContainText(secondRole === 'OWNER' ? 'владелец' : 'управляющий')
     for (let cycle = 0; cycle < 2; cycle++) {
       await page.evaluate(() => { location.hash = '#/settings' })
       await expect(page).toHaveURL(/venueId=2#\/settings$/)
@@ -28048,7 +28115,7 @@ for (const origin of ['more', 'team'] as const) {
     await expect(page.locator('.venue-chat-link')).not.toContainText('OLD111')
     await expect(page.getByRole('button', { name: 'Скопировать команду' })).not.toBeVisible()
     await clickTelegramBackButton(page)
-    await expect(page.getByRole('heading', { name: origin === 'more' ? 'Ещё' : 'Команда и доступ', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: origin === 'more' ? 'Разделы' : 'Команда и доступ', exact: true })).toBeVisible()
     expect(new URL(page.url()).hash).toBe(origin === 'more' ? '#/more' : '#/settings/team')
     expect(new URL(page.url()).searchParams.get('venueId')).toBe('2')
     await expect(page.locator('.venue-select')).toHaveValue('2')
@@ -29226,14 +29293,14 @@ for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
     await expect(page.locator('.venue-owner-home')).toBeVisible()
     await ux08Screenshots(page, `${role.toLowerCase()}-home`)
     await page.locator('[data-nav-route="more"]').click()
-    await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
     if (role !== 'OWNER') await expect(page.locator('.venue-owner-more a[href="#/subscription"]')).toHaveCount(0)
     if (role === 'STAFF') {
       await expect(page.locator('.venue-owner-more a[href="#/staff"]')).toHaveCount(0)
       await page.evaluate(() => { window.location.hash = '#/tables' })
       await expect(page.locator('[data-nav-route="more"]')).toHaveAttribute('aria-current', 'page')
       await clickTelegramBackButton(page)
-      await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
     }
     await page.evaluate(() => { window.location.hash = '#/shifts' })
     await expect(page.locator('.venue-schedule-status')).toHaveText('График обновлён.')
@@ -29318,7 +29385,7 @@ test('UX08 unavoidable browser exit retains raw schedule draft and completed off
   await form.getByLabel('Выбрать Светлана').check()
   await form.getByLabel('Начало', { exact: true }).fill('17:00')
   await page.evaluate(() => { window.location.hash = '#/more' })
-  await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Вернуться к черновику смены' })).toBeVisible()
   await page.getByRole('link', { name: 'Вернуться к черновику смены' }).click()
   await schedule.getByRole('button', { name: 'Продолжить черновик смены' }).click()
@@ -29330,7 +29397,7 @@ test('UX08 unavoidable browser exit retains raw schedule draft and completed off
   await schedule.getByRole('button', { name: 'Сохранить смену', exact: true }).click()
   await expect(schedule.getByRole('button', { name: 'Сохранить смену', exact: true })).toBeDisabled()
   await page.evaluate(() => { window.location.hash = '#/more' })
-  await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
   release()
   await expect.poll(() => api.getMutations()).toHaveLength(1)
   await expect(page.getByRole('link', { name: 'Вернуться к черновику смены' })).toHaveCount(0)
@@ -29658,7 +29725,7 @@ test('R2 photos noncancelable Back retains file and releases completed offscreen
   releaseAccess()
   // Access bootstrap pins venueId with replaceState; establish that entry before adding history.
   await expect(page).toHaveURL(/venueId=1#\/more$/)
-  await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
   await page.evaluate(() => { window.location.hash = '#/staff' })
   await openStaffCards(page, [503])
   const panel = photoPanel(page)
@@ -30367,6 +30434,7 @@ test('direct venue info media legacy delete explains reference-only cleanup and 
 
 
 test('direct venue info media History Back retains unknown file and idempotency key', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 900 })
   await page.addInitScript(() => Object.defineProperty(window, 'navigation', { value: undefined, configurable: true }))
   await installTelegramWebApp(page, 123456789)
   await mockVenueShiftExtensionApi(page, { role: 'MANAGER', permissions: [] })
@@ -31243,7 +31311,7 @@ for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
     await expect(work).toHaveAttribute('aria-pressed', 'true')
     await expect(guest).toBeEnabled()
     if (role === 'OWNER') {
-      await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Ещё' }).click()
+      await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Разделы' }).click()
       await checkGuestMobileLayout(page, 'return', async () => {
         await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
         await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
@@ -31564,14 +31632,14 @@ test('personal links owner copies the selected venue and manager sees read only 
   const block = page.locator('.venue-public-link')
   await expect(block).toContainText('Москва, Арбат, 1')
   await expect(block).toContainText('Гостевой доступ закрыт. Проверьте статус в разделе «Публикация заведения».')
-  await expect(block.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeDisabled()
+  await expect(block.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true })).toBeDisabled()
   await expect(block.getByRole('button', { name: /^Скопировать/ })).toHaveCount(1)
   expect(await page.evaluate(() => (window as any).__copiedPersonalLink)).toBeUndefined()
   const selector = page.locator('select').filter({ has: page.locator('option', { hasText: 'Дымный берег' }) })
   await selector.selectOption('2')
   await page.goto('?mode=venue&venueId=2#/settings/card')
   await expect(block).toContainText('Казань, Баумана, 2')
-  await block.getByRole('button', { name: 'Скопировать ссылку', exact: true }).click()
+  await block.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true }).click()
   expect(await page.evaluate(() => (window as any).__copiedPersonalLink)).toBe('https://t.me/hookah_tootah_bot?startapp=venue_2')
   await block.getByText('Дополнительные настройки ссылки', { exact: true }).click()
   await block.getByLabel('Адрес ссылки', { exact: true }).fill('mix-kazan-new')
@@ -31598,7 +31666,7 @@ test('personal links owner copies the selected venue and manager sees read only 
       telegramUrl: 'https://t.me/hookah_tootah_bot?startapp=venue_2' }))
   })
   await page.reload()
-  await expect(block.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeEnabled()
+  await expect(block.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true })).toBeEnabled()
   await expect(block.locator('details')).toBeHidden()
   expect(updates).toHaveLength(1)
   await expectNoHorizontalOverflow(page)
@@ -31628,7 +31696,7 @@ test('personal links copy only the confirmed Telegram link for each selected ven
     const block = page.locator('.venue-public-link')
     const telegramUrl = `https://t.me/hookah_tootah_bot?startapp=venue_${id}`
     await expect(block.getByLabel('Персональная ссылка в Telegram')).toHaveValue(telegramUrl)
-    await block.getByRole('button', { name: 'Скопировать ссылку', exact: true }).click()
+    await block.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true }).click()
     expect(await page.evaluate(() => (window as any).__copiedPersonalLink)).toBe(telegramUrl)
     await expect(block.getByRole('button', { name: /^Скопировать/ })).toHaveCount(1)
     await expect(block.getByLabel('Персональная ссылка заведения')).toHaveCount(0)
@@ -31667,7 +31735,7 @@ test('personal links explain missing server configuration without falling back t
     if (page.url().includes('#/settings/card')) await page.reload()
     else await page.goto('?mode=venue&venueId=1#/settings/card')
     const block = page.locator('.venue-public-link')
-    const copy = block.getByRole('button', { name: 'Скопировать ссылку', exact: true })
+    const copy = block.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true })
     await expect(copy).toBeDisabled()
     await expect(block.getByRole('button', { name: /^Скопировать/ })).toHaveCount(1)
     await expect(block.getByLabel('Персональная ссылка в Telegram')).toBeHidden()
@@ -31756,12 +31824,12 @@ test('personal links disable draft copy and select the exact staging startapp li
   })))
   await page.goto('?mode=venue&venueId=1#/settings/card')
   const block = page.locator('.venue-public-link')
-  await expect(block.getByRole('button', { name: 'Скопировать ссылку', exact: true })).toBeDisabled()
+  await expect(block.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true })).toBeDisabled()
   await expect(block).toContainText('Гостевой доступ закрыт. Проверьте статус в разделе «Публикация заведения».')
   available = true
   await page.reload()
-  await expect(block).toContainText('прямо в Mini App')
-  await block.getByRole('button', { name: 'Скопировать ссылку', exact: true }).click()
+  await expect(block).toContainText('Открывает карточку в Mini App. Стол для заказа выбирается по его QR-коду.')
+  await block.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true }).click()
   await expect(block.getByRole('status')).toContainText('Выделили ссылку.')
   const input = block.getByLabel('Персональная ссылка в Telegram')
   await expect(input).toBeFocused()
@@ -31970,11 +32038,14 @@ test('venue publication mobile owner checks saved data previews confirms and ref
   releasePublish()
   await expect(block).toContainText('Статус: Опубликовано')
   await expect(block).toContainText('Гостевой доступ: открыт')
+  await expect(block).toContainText('для просмотра карточки.')
+  await expect(block).toContainText('Приём заказов пока не подтверждён. Обновите статус или проверьте подписку.')
+  await expect(block).not.toContainText(/Приём заказов (?:доступен|разрешён)/)
   await expect(page.locator('.venue-header')).toContainText('Москва · Опубликовано')
   await expect(page.locator('.venue-select option:checked')).toHaveText('Микс · Москва · Опубликовано')
   const link = page.locator('.venue-public-link')
   await expect(link).toContainText('Гости могут открыть заведение по ссылке')
-  await expect(link.getByRole('button', { name: 'Скопировать ссылку' })).toBeEnabled()
+  await expect(link.getByRole('button', { name: 'Скопировать ссылку Telegram' })).toBeEnabled()
   await expect(link.getByLabel('Персональная ссылка в Telegram')).toHaveValue('https://t.me/hookah_tootah_bot?startapp=venue_1')
   await expect(page).toHaveURL(/#\/settings\/card$/)
   await capture('onboarding-published-light')
@@ -32740,7 +32811,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expectNoHorizontalOverflow(page)
     await page.screenshot({ path: testInfo.outputPath(`polish-role-choice-${theme}.png`), fullPage: true })
     await page.getByRole('navigation', { name: 'Режим приложения' }).getByRole('button', { name: 'Заведение', exact: true }).click()
-    await expect(page.locator('.venue-owner-home')).toBeVisible()
+    await expect(page.locator('.venue-owner-nav [data-nav-route="overview"][aria-current="page"]')).toBeVisible()
   })
 
   test(`guest inline five tall pages preserve width paging collapse and return ${theme}`, async ({ page }, testInfo) => {
@@ -32848,7 +32919,7 @@ test('guest polish ordinary owner entry ignores old guest browse and rechecks a 
   const roles = await mockHomeRoles(page, { role: 'OWNER' })
   await page.addInitScript(() => sessionStorage.setItem('hookah_browse_venue:user:123456789', 'venue_2'))
   await page.goto('./')
-  await expect(page.locator('.venue-owner-home')).toBeVisible()
+  await expect(page.locator('.venue-owner-nav [data-nav-route="overview"][aria-current="page"]')).toBeVisible()
   await expect(page.locator('.guest-shell')).toHaveCount(0)
   roles.revoke()
   await page.reload()
@@ -32998,34 +33069,6 @@ test('guest polish Telegram safe area updates and keyboard leave content usable'
   expect(await page.locator('.guest-visit-header').evaluate(el => parseFloat(getComputedStyle(el).paddingTop))).toBe(56)
   await expectNoHorizontalOverflow(page)
 })
-
-async function expectUnifiedContrast(page: Page) {
-  const values = await page.locator('#app').evaluate(root => {
-    const rgb = (text: string) => (text.match(/[\d.]+/g) ?? []).map(Number)
-    const lum = (c: number[]) => c.slice(0, 3).map(v => { const x = v / 255; return x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4 }).reduce((a, v, i) => a + v * [.2126, .7152, .0722][i], 0)
-    const background = (el: Element | null): number[] => {
-      if (!el) return [255, 255, 255]
-      const c = rgb(getComputedStyle(el).backgroundColor); const alpha = c.length === 4 ? c[3] : 1
-      const parent = alpha < 1 ? background(el.parentElement) : [0, 0, 0]
-      return c.slice(0, 3).map((v, i) => v * alpha + parent[i] * (1 - alpha))
-    }
-    return [...root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,p,span,strong,label,summary,button,a,td,th,input,textarea,select')]
-      .filter(el => el.getClientRects().length && (el.textContent?.trim() || el.matches('input, textarea')) &&
-        ([...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()) || el.matches('input,textarea,select')) &&
-        !el.matches('input[type=checkbox], input[type=radio], input[type=file]'))
-      .flatMap(el => { const style = getComputedStyle(el); const a = lum(rgb(style.color)); const b = lum(background(el)); const label = `${el.tagName}.${el.className}: ${(el.textContent || el.getAttribute('placeholder') || '').trim().slice(0, 55)}`; const values = [{
-        label, ratio: (Math.max(a, b) + .05) / (Math.min(a, b) + .05), minimum: 4.5
-      }]
-        if (el.matches('input:not(:disabled), textarea:not(:disabled), select:not(:disabled)') && parseFloat(style.borderTopWidth)) {
-          const edge = lum(rgb(style.borderTopColor)); const outside = lum(background(el.parentElement))
-          values.push({ label: `${label} control boundary`, ratio: (Math.max(edge, outside) + .05) / (Math.min(edge, outside) + .05), minimum: 3 })
-        }
-        return values
-      })
-  })
-  expect(values.length).toBeGreaterThan(3)
-  for (const item of values) expect(item.ratio, item.label).toBeGreaterThanOrEqual(item.minimum)
-}
 
 async function mockUnifiedWorkRole(page: Page, role: 'OWNER' | 'MANAGER' | 'STAFF' | 'PLATFORM') {
   await installTelegramWebApp(page, 123456789)
@@ -33542,9 +33585,23 @@ test('structured menu photos can be added, retried with the same identity, repla
   const file = editor.getByLabel('Выбрать фото')
   await expect(editor.getByText('Фото не добавлено')).toBeVisible()
   await file.setInputFiles(syntheticUpload)
+  let prompts = 0
+  const stay = async () => {
+    page.once('dialog', async dialog => {
+      expect(dialog.message()).toContain('без сохранения')
+      prompts++
+      await dialog.dismiss()
+    })
+    await page.locator('.venue-owner-nav [data-nav-route=dashboard]').click()
+    await expect(editor).toBeVisible()
+  }
+  await stay()
+  expect(prompts).toBe(1)
   await editor.getByRole('button', { name: 'Сохранить фото' }).click()
   await expect(editor.getByText(/Результат загрузки не подтверждён/)).toBeVisible()
   expect(writes).toHaveLength(1)
+  await stay()
+  expect(prompts).toBe(2)
   await editor.getByRole('button', { name: 'Повторить загрузку' }).click()
   await expect(photo).toBeVisible()
   expect(writes[1]).toEqual(writes[0])
@@ -36278,13 +36335,13 @@ test('guest venue application opens the linked OWNER cabinet when another STAFF 
   expect(staffResponse.status()).toBe(200)
   expect(await staffResponse.json()).toMatchObject({ venueId: 10, userId: 123456789, role: 'STAFF' })
   await expect(home.getByText('Новых обращений нет', { exact: true })).toBeVisible()
-  await expect(role).toHaveText('Роль: персонал')
+  await expect(role).toHaveText('Роль: сотрудник')
   await expect(select.locator('option:checked')).toContainText('Юг')
   await expect(home.getByRole('link', { name: 'Настроить заведение', exact: true })).toHaveCount(0)
   await expect(orders).toBeVisible()
   await page.reload()
   await expect(select).toHaveValue('10')
-  await expect(role).toHaveText('Роль: персонал')
+  await expect(role).toHaveText('Роль: сотрудник')
   await page.goBack()
   await expect(page.getByRole('heading', { name: 'Для заведений' })).toBeVisible()
 })
@@ -39108,7 +39165,7 @@ test('venue branding local candidate preserves the saved guest projection across
       expect(dialog.message()).toContain('Несохранённые изменения этой формы будут удалены')
       return dialog.dismiss()
     }),
-    page.getByRole('button', { name: 'Главная', exact: true }).click()
+    page.getByRole('button', { name: 'Сегодня', exact: true }).click()
   ])
   await expect(page).toHaveURL(/#\/settings\/card$/)
   await expect(artwork).toHaveAttribute('data-venue-branding', 'pine')
@@ -40732,4 +40789,126 @@ test.describe('HT-SPLIT-BILLS-001 guest invitation', () => {
     expect(attempts).toBe(1)
     expect(api.getAddBatchRequests()).toHaveLength(0)
   })
+})
+for (const scenario of ['confirmed', 'lost', 'leave during reconciliation']) {
+  test(`publication reconciles stale dashboard and ${scenario} acknowledgement without another write`, async ({ page }) => {
+    const lost = scenario !== 'confirmed'
+    await mockVenueShiftExtensionApi(page, { role: 'OWNER', permissions: ownerUxPermissions })
+    await mockOwnerUx(page)
+    let posts = 0
+    let rechecks = 0
+    let started = 0
+    let finishOld!: () => void
+    const old = new Promise<void>(resolve => { finishOld = resolve })
+    await page.route('**/api/venue/1/dashboard?monitoringVersion=3', async route => {
+      const first = ++started === 1
+      if (first) await old
+      await route.fulfill(jsonResponse({
+        venueId: 1, userId: 123456789, role: 'OWNER', permissions: ownerUxPermissions, monitoringVersion: 3,
+        eventCapacity: 256, attentionComplete: true, attentionTotalAtLeast: 0, attention: [],
+        activeOrders: 0, callsInWork: 0, bookingsPending: 0, occupiedTables: 0, activeTables: 1, unavailableItems: 0,
+        unavailableOptions: 0, accountingOpenedAt: null, staffChatLinked: true, venueStatus: first ? 'DRAFT' : 'PUBLISHED',
+        subscriptionStatus: null, refreshedAt: '2030-01-01T00:00:00Z'
+      }))
+    })
+    await page.route('**/api/venue/1/publication**', async route => {
+      const req = route.request()
+      if (req.method() === 'POST') {
+        expect(req.postDataJSON()).toEqual({ confirmed: true })
+        posts++
+        if (lost) return route.abort()
+      } else if (posts && ++rechecks === 1 && lost) return route.abort()
+      return route.fulfill(jsonResponse(posts
+        ? { name: 'Микс', status: 'PUBLISHED', ownerCanPublish: false, guestAccess: 'AVAILABLE', outcome: 'PUBLISHED' }
+        : { name: 'Микс', status: 'DRAFT', ownerCanPublish: true, guestAccess: 'UNAVAILABLE',
+          missing: new URL(req.url()).searchParams.has('check') ? [] : null }))
+    })
+    await page.goto('?mode=venue&venueId=1#/settings/card')
+    const block = page.getByTestId('venue-publication')
+    await block.getByRole('button', { name: 'Проверить готовность' }).click()
+    await expect.poll(() => started).toBe(1)
+    page.once('dialog', dialog => dialog.accept())
+    const publish = block.getByRole('button', { name: 'Опубликовать заведение' })
+    await publish.click()
+    if (lost) {
+      await expect(block).toContainText('Статус публикации уточняется')
+      await expect(page.locator('.venue-header')).not.toContainText('Москва · Черновик')
+      await expect(publish).toBeHidden()
+      await expect.poll(() => rechecks).toBe(1)
+      if (scenario === 'leave during reconciliation') {
+        await page.locator('.venue-owner-nav [data-nav-route="dashboard"]').click()
+        await expect(page).toHaveURL(/#\/dashboard$/)
+        await expect(page.locator('.venue-header')).not.toContainText('Москва · Черновик')
+        finishOld()
+        await expect.poll(() => started).toBeGreaterThan(1)
+        await expect(page.locator('.venue-header')).toContainText('Москва · Опубликовано')
+        await expect(page.locator('.work-today-top')).toBeVisible()
+        await expect(page.locator('.venue-home-overview')).toBeVisible()
+        await expect(page.locator('.venue-content')).not.toContainText('Черновик')
+        expect(posts).toBe(1)
+        return
+      }
+      await block.getByRole('button', { name: 'Обновить статус' }).click()
+    }
+    await expect(block).toContainText('Статус: Опубликовано')
+    await expect(page.locator('.venue-header')).toContainText('Москва · Опубликовано')
+    await expect(publish).toBeHidden()
+    finishOld()
+    await expect.poll(() => started).toBeGreaterThan(1)
+    await page.getByRole('button', { name: 'Сегодня', exact: true }).first().click()
+    await expect(page.locator('.venue-header')).toContainText('Москва · Опубликовано')
+    await expect(page.locator('.venue-content')).not.toContainText('Черновик')
+    await expect(page.locator('.venue-content').getByRole('heading', { name: 'До публикации' })).toBeHidden()
+    expect(posts).toBe(1)
+  })
+}
+
+
+test('two clicks on a pending menu item cannot submit twice and refusal keeps the input', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockVenueMenuApi(page, { categories: buildMenuShiftCheckFixture() })
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  let writes = 0
+  await page.route(url => url.pathname === '/api/venue/menu/items', async route => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    if (++writes === 1) {
+      await blocked
+      return route.fulfill({ status: 400, json: { error: { code: 'BAD_REQUEST', message: 'Проверьте позицию' } } })
+    }
+    return route.fallback()
+  })
+  await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await openVenueSection(page, 'Заказное меню')
+  const category = page.locator('details.venue-menu-category[data-category-id="30"]')
+  await page.locator('details.venue-menu-editing > summary').click()
+  await category.locator(':scope > summary').click()
+  const form = category.locator('.venue-menu-item-create-form')
+  const name = form.getByLabel('Название позиции', { exact: true })
+  const price = form.getByLabel('Цена, ₽', { exact: true })
+  const save = form.getByRole('button', { name: 'Добавить позицию', exact: true })
+  await name.fill('Облепиховый чай')
+  await price.pressSequentially('350')
+  await save.click()
+  await expect.poll(() => writes).toBe(1)
+  await expect(save).toBeDisabled()
+  const original = await form.elementHandle()
+  const picks = page.locator('.venue-menu-featured')
+  await picks.locator('summary').click()
+  await picks.getByRole('button', { name: 'Обновить подборку' }).click()
+  await expect.poll(() => original!.evaluate(el => el.isConnected)).toBe(false)
+  await expect(name).toHaveValue('Облепиховый чай')
+  await expect(save).toBeDisabled()
+  await form.evaluate(el => (el as HTMLFormElement).requestSubmit())
+  release()
+  await expect(save).toBeEnabled()
+  await expect(name).toHaveValue('Облепиховый чай')
+  await expect(price).toHaveValue('350')
+  expect(writes).toBe(1)
+  await save.click()
+  await expect.poll(() => api.getCreateItemRequests()).toEqual([
+    { name: 'Облепиховый чай', categoryId: 30, priceMinor: 35000, currency: 'RUB' }
+  ])
+  await expect(name).toHaveValue('')
+  expect(writes).toBe(2)
 })

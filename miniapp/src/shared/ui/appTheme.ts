@@ -64,8 +64,11 @@ export function bindAppTheme(element: HTMLElement, webApp: TelegramWebAppLike | 
     const onDanger = readable([255, 255, 255], [danger], 4.5)
     const success = readable(parseColor(dark ? '#a4c9b0' : '#296240')!, backgrounds, 4.5)
     const warning = readable(parseColor(dark ? '#e3c18c' : '#85551b')!, backgrounds, 4.5)
+    // The active destination and the overview summary share an accent-tinted surface.
+    const tint = mix(surface, accent, .1)
+    const accentSoft = [text, accent].every(fg => contrast(fg, tint) >= 4.5) ? tint : soft
     const values = {
-      bg, surface, text, muted, accent, 'on-accent': onAccent, soft,
+      bg, surface, text, muted, accent, 'on-accent': onAccent, 'accent-soft': accentSoft, soft,
       border: mix(surface, text, .14), 'control-border': readable(mix(surface, text, .45), backgrounds, 3),
       danger, 'on-danger': onDanger, success, warning,
       'danger-soft': soft, 'success-soft': soft, 'warning-soft': soft

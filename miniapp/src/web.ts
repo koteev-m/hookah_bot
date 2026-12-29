@@ -2,6 +2,7 @@ import './style.css'
 import './web.css'
 import { completeRedirect } from './screens/unifiedAccount'
 import { enableBrowserEntry } from './shared/api/webDevice'
+import { workTarget } from './screens/venueStart'
 import { mountWebAccess } from './screens/webAccess'
 import { bindAppTheme } from './shared/ui/appTheme'
 import { append, el } from './shared/ui/dom'
@@ -42,8 +43,9 @@ function render() {
     return
   }
   if (hash === '#/venue' || new URLSearchParams(location.search).get('work') === '1') {
+    const target = workTarget(new URL(location.href))
     history.replaceState(null, '', location.pathname + '#/venue')
-    access = mountWebAccess(root)
+    access = mountWebAccess(root, false, undefined, target)
     return
   }
   root.className = 'browser-entry'

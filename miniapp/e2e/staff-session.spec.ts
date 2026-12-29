@@ -33,8 +33,8 @@ async function installSession(page: Page, dark = false) {
     expiresAtEpochSeconds: Math.min(issuedAt + 600, originTime + 86400), absoluteExpiresAtEpochSeconds: originTime + 86400, monitorOnly
   })
   const denied = (code: string) => ({ error: { code, message: code } })
-  await page.clock.install({ time: new Date(originTime * 1000) })
-  await page.clock.pauseAt(new Date(originTime * 1000 + 1000))
+  // Jump the business clock between polls but let short browser coordination timers complete.
+  await page.clock.install({ time: new Date(originTime * 1000 + 1000) })
   await page.addInitScript(({ userId, dark }) => {
     const listeners = new Map<string, Set<() => void>>()
     const app = {
@@ -158,7 +158,9 @@ async function installSession(page: Page, dark = false) {
     }
     return route.fulfill({ json: { items: [], unreadCount: 0, tabs: [] } })
   })
+  const monitor = page.locator('.venue-alert-dialog').getByRole('button', { name: 'Обновить события', exact: true, includeHidden: true })
   const advance = async (seconds: number, waitForPoll = true) => {
+    if (waitForPoll) await expect(monitor).toBeEnabled()
     const before = polls
     now += seconds
     await page.clock.fastForward(seconds * 1000)
@@ -168,7 +170,7 @@ async function installSession(page: Page, dark = false) {
         const notice = page.locator('.venue-staff-session-notice')
         return !await notice.isVisible() || (await notice.innerText()).includes('Режим наблюдения.')
       }).toBe(true)
-      await expect(page.getByRole('button', { name: 'Обновить события', exact: true, includeHidden: true })).toBeEnabled()
+      await expect(monitor).toBeEnabled()
     }
   }
   const event = (name: string) => page.evaluate(name => (window as any).staffLifecycle(name), name)
@@ -235,7 +237,7 @@ test('lost refresh response, inactive sleep and recovery keep one session and re
   await expect.poll(api.polls).toBeGreaterThan(before+1)
   expect(api.authCalls()).toBe(1)
   api.revoke()
-  await expect(page.getByRole('button',{name:'Обновить события',exact:true,includeHidden:true})).toBeEnabled()
+  await expect(page.locator('.venue-alert-dialog').getByRole('button',{name:'Обновить события',exact:true,includeHidden:true})).toBeEnabled()
   await api.event('activated')
   await expect(page.getByText('Сессия истекла',{ exact: true })).toBeVisible()
   expect(api.writes()).toBe(0)
@@ -258,7 +260,7 @@ test('More groups account actions in full-width rows clear of navigation', async
   await page.goto('?mode=home&entry=venue&venueId=1#/dashboard')
   await expect.poll(api.polls).toBeGreaterThan(0)
   const nav = page.getByRole('navigation', { name: 'Основная навигация' })
-  await nav.getByRole('button', { name: 'Ещё' }).click()
+  await nav.getByRole('button', { name: 'Разделы' }).click()
   const group = page.getByRole('group', { name: 'Аккаунт и доступ' })
   const rows = group.getByRole('button')
   await expect(rows).toHaveCount(3)
@@ -301,8 +303,8 @@ test('order feedback is visible beside the desktop rail and ends with the order 
   const notice = page.getByText('Позиции приняты', { exact: true })
   await expect(notice).toBeInViewport({ ratio: 1 })
   await expect(notice).toHaveCSS('opacity', '1')
-  await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Ещё' }).click()
-  await expect(page.getByRole('heading', { name: 'Ещё', exact: true })).toBeVisible()
+  await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Разделы' }).click()
+  await expect(page.getByRole('heading', { name: 'Разделы', exact: true })).toBeVisible()
   // installSession keeps the clock paused. The toast cannot expire on its own.
   expect(await notice.count()).toBe(0)
   expect(api.writes()).toBe(1)
@@ -312,7 +314,7 @@ test('monitor-only keeps incoming events alive, blocks commands and retries logo
   const api = await installSession(page)
   await page.goto('?mode=home&entry=venue&visit=restore&venueId=1#/dashboard')
   await expect.poll(api.polls).toBeGreaterThan(0)
-  await page.getByRole('navigation',{name:'Основная навигация'}).getByRole('button',{name:'Ещё',exact:true}).click()
+  await page.getByRole('navigation',{name:'Основная навигация'}).getByRole('button',{name:'Разделы',exact:true}).click()
   await page.getByRole('button',{name:'Показывать только события',exact:true}).click()
   await expect(page.getByText(/Режим наблюдения. События продолжают/)).toBeVisible()
   await api.advance(540)

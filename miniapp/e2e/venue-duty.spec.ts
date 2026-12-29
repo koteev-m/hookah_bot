@@ -139,8 +139,8 @@ function scenario(role: Member['role'] = 'STAFF', state: Duty['start'] = 'OFF') 
 async function fixture(page: Page, data: ReturnType<typeof scenario>, channel: 'web' | 'mini', recent = true) {
   const web = channel === 'web'
   await page.setViewportSize(web ? { width: 1280, height: 860 } : { width: 390, height: 844 })
-  await page.clock.install({ time: new Date(data.clock) })
-  await page.clock.pauseAt(new Date(data.clock + 1000))
+  // Jump the business clock between polls but let short browser coordination timers complete.
+  await page.clock.install({ time: new Date(data.clock + 1000) })
   if (!web) await page.addInitScript(id => {
     const webApp = { initData: 'synthetic-launch', initDataUnsafe: { user: { id, first_name: 'Алина' } },
       themeParams: {}, colorScheme: 'light', isActive: true, ready() {}, expand() {},
@@ -279,6 +279,8 @@ test('Mini App and Web automatically pick up a scheduled night, a change and can
     data.version++
     await web.clock.fastForward(16000)
     await expect(dutyPanel(web)).toContainText('07:00')
+    // The replacement monitor must finish its initial read before skipping a whole poll.
+    await expect(web.locator('.venue-alert-dialog').getByRole('button', { name: 'Обновить события', includeHidden: true })).toBeEnabled()
     data.plan = false
     await grant(web, data, false)
     await page.clock.fastForward(16000)
@@ -309,9 +311,11 @@ test('free venue without a schedule works and the owner can choose automatic acc
   const data = scenario('OWNER', 'FREE')
   await fixture(page, data, 'web')
   await btn(page, 'Открыть рабочий кабинет').click()
+  await btn(page, 'Сегодня').click()
   await expect(page.locator('.venue-home-overview')).toContainText('Ожидают действия')
   await expect(page.locator('.venue-alert-launcher')).toBeVisible()
   await expect(btn(page, start)).toHaveCount(0)
+  await teamTab(page, 'Доступ')
   await btn(page, 'Доступ к работе · Свободный').click()
   data.unattended = true
   const choice = page.getByRole('radio', { name: 'По графику', exact: true })
@@ -323,14 +327,17 @@ test('free venue without a schedule works and the owner can choose automatic acc
   await expect(apply).toBeVisible()
   await page.getByRole('dialog').getByRole('button', { name: 'Закрыть' }).click()
   expect(data.commands).toHaveLength(0)
+  await teamTab(page, 'Доступ')
   await btn(page, 'Доступ к работе · Свободный').click()
   await expect(choice).not.toBeChecked()
   await choice.check()
   await apply.click()
   await expect(dutyPanel(page)).toContainText('нет сотрудников')
   await expect(page.locator('.venue-alert-launcher')).toBeHidden()
+  await btn(page, 'Сегодня').click()
   await expect(page.locator('.venue-home-overview')).toContainText('Ожидают действия')
   await shot(page, 'web-owner')
+  await teamTab(page, 'Доступ')
   await btn(page, 'Доступ к работе · По графику').click()
   await page.getByText('Изменить запас доступа', { exact: true }).click()
   await expect(page.getByLabel('До начала, мин')).toHaveValue('30')
@@ -341,11 +348,12 @@ test('free venue without a schedule works and the owner can choose automatic acc
   await page.getByLabel('До начала, мин').fill('15')
   await btn(page, 'Сохранить запас времени').click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  await teamTab(page, 'Доступ')
   await btn(page, 'Доступ к работе · По графику').click()
   await page.getByText('Доступ управляющих', { exact: true }).click()
   await page.getByLabel('Доступ · Артём').selectOption('VIEW')
   await shot(page, 'web-settings')
-  await btn(page, 'Сохранить').click()
+  await table(page).getByRole('button', { name: 'Сохранить', exact: true }).click()
   await expect.poll(() => data.manager.policy).toBe('VIEW')
   expect(data.commands).toEqual([{ action: 'MODE', mode: 'SHIFT', version: '1', previewVersion: 'forecast-1' },
     { action: 'BUFFER', version: '2', beforeMinutes: 15, afterMinutes: 60 },
@@ -370,12 +378,16 @@ for (const policy of ['SHIFT', 'VIEW', 'ALWAYS'] as const) {
     await expect(btn(page, 'Доступ к работе · По графику')).toHaveCount(0)
     if (policy === 'SHIFT') await expect(page.locator('.venue-home-overview')).toHaveCount(0)
     else await expect(page.locator('.venue-home-overview')).toBeVisible()
-    await btn(page, 'Ещё').click()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await btn(page, 'Разделы').click()
     if (policy === 'ALWAYS') {
       await expect(page.getByText('Настройки заведения', { exact: true })).toBeVisible()
     } else {
       await expect(page.getByText('Настройки заведения', { exact: true })).toHaveCount(0)
-      await page.locator('.venue-content a[href="#/shifts"]').click()
+      const schedule = page.locator('a[href="#/shifts"]:visible')
+      await expect(schedule).toHaveCount(1)
+      await expect(schedule).toHaveAccessibleName(policy === 'SHIFT' ? 'Мои смены' : 'График смен')
+      await schedule.click()
       await btn(page, 'Развернуть').click()
       await expect(page.locator('.venue-schedule-shift')).toContainText('Олег')
       await expect(page.locator('.venue-schedule-shift button')).toHaveCount(0)
@@ -421,7 +433,7 @@ test('a duty-only 403 in web removes the dashboard and keeps the authorized work
   await expect(dutyPanel(page)).toContainText('Доступ до')
   data.live = false
   data.version++
-  await btn(page, 'Обновить обзор').click()
+  await btn(page, 'Обновить события').click()
   await expect(dutyPanel(page)).toContainText('Вне смены')
   await expect(page.locator('.work-account')).toBeVisible()
   await expect(page.locator('.venue-home-overview')).toHaveCount(0)
@@ -488,7 +500,7 @@ test('day off blocks saved work routes and keeps the schedule available at 320px
     await expect(page.getByText('Раздел недоступен вне смены')).toBeVisible()
   }
   expect(data.traffic.filter(p => p.includes('/api/venue/') && !p.endsWith('/me') && !p.endsWith('/duty'))).toEqual([])
-  await btn(page, 'Главная').click()
+  await btn(page, 'Сегодня').click()
   await page.getByRole('link', { name: 'Мои смены' }).click()
   await btn(page, 'Развернуть').click()
   await expect(page.getByText(/Олег · Бармен/)).toBeVisible()
@@ -542,14 +554,16 @@ test('FREE drafts survive a venue switch and stay with the original venue', asyn
   await expect(teamDraft(page)).toBeVisible()
   await venueSelect(page).selectOption('2')
   await expect(venueSelect(page)).toHaveValue('2')
-  await expect(page.locator('.venue-home-overview')).toBeVisible()
+  await expect(btn(page, 'Обзор')).toHaveAttribute('aria-current', 'page')
   await expect(teamDraft(page)).toHaveCount(0)
   await venueSelect(page).selectOption('1')
   await expect(venueSelect(page)).toHaveValue('1')
   await expect(teamDraft(page)).toBeVisible()
   await teamDraft(page).click()
   await expect(page.getByTestId('staff-module-guest-visible')).not.toBeChecked()
-  expect(data.traffic.filter(p => p.endsWith('staff-module-settings'))).toEqual(['GET /api/venue/1/staff-module-settings'])
+  expect(data.traffic.filter(p => p.endsWith('staff-module-settings'))).toEqual([
+    'GET /api/venue/1/staff-module-settings', 'GET /api/venue/2/staff-module-settings', 'GET /api/venue/1/staff-module-settings'
+  ])
 })
 
 test('SHIFT drafts survive automatic opening and extension in open and detached editors', async ({ page }) => {
@@ -715,7 +729,7 @@ for (const restarted of [false, true]) {
     } }))
     await page.route('**/api/venue/2/duty', route => route.fulfill({ json: second.details() }))
     const refresh = page.waitForResponse('**/api/venue/me')
-    await btn(page, 'Обновить обзор').click()
+    await btn(page, 'Обновить события').click()
     await refresh
     await expect(venueSelect(page)).toHaveValue('2')
     await expect(dutyPanel(page)).toContainText(restarted ? 'Доступ до' : 'Вне смены')
@@ -733,10 +747,32 @@ for (const restarted of [false, true]) {
 
 const table = (page: Page) => page.locator('.duty-dialog[open]')
 const tableLink = (page: Page) => dutyPanel(page).getByRole('button', { name: /^Табель/ })
+
+async function teamTab(page: Page, tab: string) {
+  const nav = page.getByRole('navigation', { name: 'Основная навигация' })
+  await expect(nav).toBeVisible()
+  const tabs = page.locator('.team-tabs')
+  if (!await tabs.isVisible()) {
+    const team = nav.getByRole('button', { name: 'Команда', exact: true })
+    if (await team.isVisible()) await team.click()
+    else {
+      await btn(page, 'Разделы').click()
+      await page.locator('.venue-owner-more').getByRole('link', { name: 'Команда', exact: true }).click()
+    }
+  }
+  const item = tabs.getByText(tab, { exact: true })
+  if (await item.getAttribute('aria-current') !== 'page') await item.click()
+}
+
+async function openLedger(page: Page) {
+  await expect(page.locator('.venue-owner-nav')).toBeVisible()
+  if (await tableLink(page).isVisible()) await tableLink(page).click()
+  else await teamTab(page, 'Табель')
+}
 const activeForm = (page: Page) => table(page).locator('.duty-form:visible')
 
 async function openRow(page: Page) {
-  await tableLink(page).click()
+  await openLedger(page)
   await table(page).locator('.duty-entry > summary').first().click()
 }
 
@@ -794,7 +830,7 @@ test('owner can see corrections, compare staff times and decide a disputed recor
   await fixture(page, data, 'web')
   await page.setViewportSize({ width: 820, height: 1110 })
   await btn(page, 'Открыть рабочий кабинет').click()
-  await expect(tableLink(page)).toContainText('Без решения 1')
+  await expect(page.locator('.work-issue:visible')).toHaveText('Без решения · 1')
   await openRow(page)
   const dialog = table(page)
   await expect(dialog).toContainText('Более ранние смены видны, если спор открыт или за последние 30 дней было решение или корректировка.')
@@ -875,7 +911,7 @@ test('owner summary separates planned, preliminary, confirmed, missed and disput
   ]
   await fixture(page, data, 'web')
   await btn(page, 'Открыть рабочий кабинет').click()
-  await tableLink(page).click()
+  await openLedger(page)
   await table(page).getByText('Отклонения и корректировки').click()
   const metrics = table(page).locator('.duty-metrics')
   for (const label of ['План42 ч', 'Предварительно10 ч 30 мин', 'Подтверждено9 ч 30 мин', 'Вне графика1',
@@ -927,7 +963,7 @@ test('personal extra hours do not schedule work, even when the answer was lost',
   data.telegramAvailable = true
   data.loseResponse = true
   await fixture(page, data, 'mini')
-  await tableLink(page).click()
+  await openLedger(page)
   await table(page).getByText('Учесть работу без назначения').click()
   await activeForm(page).getByLabel('Фактическое начало работы').fill('2030-03-17T09:00')
   await activeForm(page).getByLabel('Фактическое окончание работы').fill('2030-03-17T11:15')
@@ -972,7 +1008,7 @@ test('a late private timesheet never reappears after disconnection and revocatio
     await route.fulfill({ json: result })
   })
   const getting = page.waitForRequest('**/api/venue/1/duty')
-  await tableLink(page).click()
+  await openLedger(page)
   await getting
   await page.context().setOffline(true)
   await expect(table(page)).toHaveCount(0)
@@ -987,7 +1023,7 @@ test('a late private timesheet never reappears after disconnection and revocatio
 test('a schedule-driven venue warns about loss of grants before cancellation or disabling schedules', async ({ page }) => {
   const data = scenario('OWNER', 'ACTIVE')
   await fixture(page, data, 'mini')
-  await page.getByRole('link', { name: 'График смен' }).click()
+  await teamTab(page, 'График')
   await btn(page, 'Развернуть').click()
   await btn(page, 'Отменить').click()
   await expect(page.locator('.venue-schedule-confirmation')).toContainText('перестанет давать доступ к работе на всех устройствах')
@@ -1004,7 +1040,7 @@ test('a schedule-driven venue warns about loss of grants before cancellation or 
 test('a supervisor extends a live night using only the end field in the schedule editor', async ({ page }) => {
   const data = scenario('MANAGER', 'ACTIVE')
   await fixture(page, data, 'mini')
-  await page.getByRole('link', { name: 'График смен' }).click()
+  await teamTab(page, 'График')
   await btn(page, 'Развернуть').click()
   await btn(page, 'Изменить окончание').click()
   await expect(page.getByLabel('Начало', { exact: true })).toBeDisabled()
@@ -1106,7 +1142,7 @@ for (const channel of ['web', 'mini'] as const) {
     await fixture(page, data, channel)
     if (channel === 'web') await btn(page, 'Открыть рабочий кабинет').click()
     await expect(dutyPanel(page)).toContainText('Вне смены')
-    await tableLink(page).click()
+    await openLedger(page)
     await expect(telegramOption(page)).toContainText('Выключены')
     await telegramOption(page).click()
     await expect(table(page).getByText(/в том числе вне смены/)).toBeVisible()
@@ -1185,7 +1221,7 @@ test('Telegram is offered to an eligible owner only and the extra scope is expli
     data.telegramAvailable = available
     data.telegramVersion = version
     data.telegramEnabled = available === false
-    await tableLink(page).click()
+    await openLedger(page)
     await expect(table(page).getByText('Как учитывается время')).toBeVisible()
     if (!available || !version?.trim()) await expect(telegramOption(page)).toHaveCount(0)
     else {
@@ -1202,7 +1238,7 @@ test('a prior consent can be withdrawn when new bot delivery is no longer availa
   const data = scenario()
   data.telegramAvailable = data.telegramEnabled = data.disableDelivery = true
   await fixture(page, data, 'mini')
-  await tableLink(page).click()
+  await openLedger(page)
   await telegramOption(page).click()
   await btn(page, 'Выключить личные сообщения').click()
   await expect(table(page)).toContainText('Личные уведомления в Telegram выключены.')
@@ -1217,13 +1253,13 @@ for (const problem of ['denyNotify', 'ignoreNotify', 'loseResponse', 'rejectOnce
     data.telegramAvailable = true
     data[problem] = true
     await fixture(page, data, 'mini')
-    await tableLink(page).click()
+    await openLedger(page)
     await telegramOption(page).click()
     await btn(page, 'Разрешить личные сообщения').click()
     await expect(dutyPanel(page)).toContainText('Изменение уведомлений не подтверждено')
     await expect(page.locator('body')).not.toContainText(/UNSAFE_NOTIFY_TEXT|Личные уведомления в Telegram включены/)
     await page.clock.fastForward(16000)
-    await tableLink(page).click()
+    await openLedger(page)
     await expect(telegramOption(page)).toContainText(problem === 'loseResponse' ? 'Включены' : 'Выключены')
     expect(data.commands).toEqual([{ action: 'NOTIFY', version: 'opt-1', enabled: true }])
   })
@@ -1238,7 +1274,7 @@ test('consent uses its own revision across devices and does not refresh work acc
     await fixture(web, data, 'web')
     await btn(web, 'Открыть рабочий кабинет').click()
     for (const device of [page, web]) {
-      await tableLink(device).click()
+      await openLedger(device)
       await telegramOption(device).click()
     }
     const accessReads = () => data.traffic.filter(t => t === 'GET /api/venue/me').length
@@ -1249,7 +1285,7 @@ test('consent uses its own revision across devices and does not refresh work acc
     expect(data.version).toBe(1)
     await btn(web, 'Разрешить личные сообщения').click()
     await expect(dutyPanel(web)).toContainText('Изменение уведомлений не подтверждено')
-    await tableLink(web).click()
+    await openLedger(web)
     await expect(telegramOption(web)).toContainText('Включены')
     await telegramOption(web).click()
     await btn(web, 'Выключить личные сообщения').click()
@@ -1273,7 +1309,8 @@ test('retained disable confirmation becomes invalid when the owner switches to s
   const data = scenario('OWNER', 'FREE')
   data.plan = true
   await fixture(page, data, 'mini')
-  await expect(dutyPanel(page)).toBeVisible()
+  await expect(dutyPanel(page)).toBeHidden()
+  await expect(btn(page, 'Сегодня')).toBeVisible()
   await page.evaluate(() => { location.hash = '#/settings/team' })
   const master = page.getByTestId('staff-module-master')
   const confirmation = page.getByTestId('staff-module-disable-confirmation')
@@ -1334,7 +1371,7 @@ test('a changed end time cannot promise access after it was withdrawn', async ({
   const data = scenario('MANAGER', 'ACTIVE')
   data.stopped = true
   await fixture(page, data, 'mini')
-  await page.getByRole('link', { name: 'График смен' }).click()
+  await teamTab(page, 'График')
   await btn(page, 'Развернуть').click()
   await btn(page, 'Изменить окончание').click()
   await page.getByLabel('Окончание', { exact: true }).fill('05:00')
@@ -1347,6 +1384,7 @@ test('a changed end time cannot promise access after it was withdrawn', async ({
 test('owner must confirm a fresh named impact even when losing access count is unchanged', async ({ page }) => {
   const data = scenario('OWNER', 'FREE')
   await fixture(page, data, 'mini')
+  await teamTab(page, 'Доступ')
   await btn(page, 'Доступ к работе · Свободный').click()
   await page.getByRole('radio', { name: 'По графику', exact: true }).check()
   const loss = page.locator('.duty-impact').first()
@@ -1370,6 +1408,7 @@ test('owner must confirm a fresh named impact even when losing access count is u
 test('a newly versioned owner forecast requires a fresh choice after access reload', async ({ page }) => {
   const data = scenario('OWNER', 'FREE')
   await fixture(page, data, 'mini')
+  await teamTab(page, 'Доступ')
   await btn(page, 'Доступ к работе · Свободный').click()
   await page.getByRole('radio', { name: 'По графику', exact: true }).check()
   data.rejectOnce = data.changedLoss = true
@@ -1405,6 +1444,7 @@ test('owner can plan before restricting anyone, while permanent roles keep work 
     return result
   }
   await fixture(page, data, 'mini')
+  await teamTab(page, 'Доступ')
   await btn(page, 'Доступ к работе · Свободный').click()
   await page.getByRole('radio', { name: 'По графику', exact: true }).check()
   await expect(table(page)).toContainText('Потеряют доступ 1 из 3')
@@ -1448,6 +1488,7 @@ test('return to free mode removes schedule mute and does not imply enabling soun
     return result
   }
   await fixture(page, data, 'mini')
+  await teamTab(page, 'Доступ')
   await btn(page, 'Доступ к работе · По графику').click()
   await page.getByRole('radio', { name: 'Свободный', exact: true }).check()
   await table(page).getByText(/Личные оповещения · 3/).click()
@@ -1489,6 +1530,7 @@ test('retry after planning rereads the forecast without repeating a write or swi
     }
     return route.fallback()
   })
+  await teamTab(page, 'Доступ')
   await btn(page, 'Доступ к работе · Свободный').click()
   await page.getByRole('radio', { name: 'По графику', exact: true }).check()
   await expect(page.locator('.duty-impact').first()).toContainText('Анна')
@@ -1506,4 +1548,180 @@ test('retry after planning rereads the forecast without repeating a write or swi
   expect(data.mode).toBe('FREE')
   expect(data.commands).toHaveLength(0)
   expect(written).toBe(1)
+})
+
+for (const channel of ['mini', 'web'] as const) {
+  test(`read-only events and automatic return to the active manager queue in ${channel}`, async ({ page }) => {
+    const data = scenario('MANAGER', 'OFF')
+    data.person.policy = 'VIEW'
+    await fixture(page, data, channel)
+    if (channel === 'web') await btn(page, 'Открыть рабочий кабинет').click()
+    const heading = page.locator('.venue-home-overview h2').first()
+    const seat = page.getByRole('link', { name: 'Посадить гостей' })
+    await expect(heading).toHaveText('События в зале · 1')
+    await expect(seat).toHaveCount(0)
+    await grant(page, data, true)
+    await expect(heading).toHaveText('Ожидают действия · 1')
+    await expect(seat).toBeVisible()
+    data.live = false
+    data.version++
+    await page.clock.fastForward(16_000)
+    await expect(dutyPanel(page)).toContainText('Только просмотр')
+    await expect(heading).toHaveText('События в зале · 1')
+    await expect(seat).toHaveCount(0)
+    expect(data.commands).toHaveLength(0)
+  })
+}
+
+test('restored card checks service on the current venue monitor without losing the owner draft', async ({ page }) => {
+  const data = scenario('OWNER', 'FREE')
+  data.extraVenue = true
+  await page.addInitScript(() => Object.defineProperty(window, 'navigation', { value: undefined, configurable: true }))
+  await fixture(page, data, 'mini')
+  await expect(page.locator('.venue-home-overview')).toBeVisible()
+  let activeTables = 1
+  let available: boolean | undefined = true
+  let published = true
+  let delay = false, captured = false, finished = false
+  let release!: () => void
+  const oldRead = new Promise<void>(resolve => { release = resolve })
+  let reads = 0
+  await page.route('**/api/venue/1/dashboard*', route => {
+    reads++
+    return route.fulfill({ json: {
+      ...dashboard, ...data.venue(), activeTables, venueStatus: published ? 'PUBLISHED' : 'HIDDEN', subscriptionStatus: 'TRIAL',
+      guestAvailability: available == null ? null : { available }
+    } })
+  })
+  await page.route('**/api/venue/1/public-card', route => route.fulfill({ json: {
+    venueId: 1, name: 'Север', city: 'Москва', address: 'Новая, 10'
+  } }))
+  await page.route('**/api/venue/1/public-link', route => route.fulfill({ json: {
+    venueId: 1, name: 'Север', telegramUrl: 'https://t.me/venue_test_bot?startapp=venue_1',
+    guestAvailable: published, guestUnavailableReason: published ? undefined : 'PUBLICATION'
+  } }))
+  await page.route('**/api/venue/1/publication*', async route => {
+    expect(route.request().method()).toBe('GET')
+    const json = { venueId: 1, name: 'Север', status: published ? 'PUBLISHED' : 'HIDDEN',
+      guestAccess: published ? 'AVAILABLE' : 'UNAVAILABLE' }
+    if (!delay) return route.fulfill({ json })
+    delay = false
+    captured = true
+    await oldRead
+    try { await route.fulfill({ json }) } finally { finished = true }
+  })
+  await page.evaluate(() => { location.hash = '#/settings/card' })
+  const panel = page.getByTestId('venue-publication')
+  const refresh = panel.getByRole('button', { name: 'Обновить статус' })
+  await refresh.click()
+  await expect(panel).toContainText('Приём заказов разрешён')
+  await expect(panel.getByRole('link', { name: /Столы и QR/ })).toHaveAttribute('href', '#/tables')
+  const name = page.getByLabel('Название заведения', { exact: true })
+  await expect(name).toHaveValue('Север')
+  await name.fill('Мой черновик')
+  await expect(page.locator('.venue-draft-notice')).toBeVisible()
+  await page.evaluate(() => { location.hash = '#/dashboard' })
+  const draft = page.locator('.venue-draft-notice a[href="#/settings/card"]')
+  await expect(draft).toBeVisible()
+  await venueSelect(page).selectOption('2')
+  await expect(venueSelect(page)).toHaveValue('2')
+  await expect(draft).toHaveCount(0)
+  activeTables = 0
+  await venueSelect(page).selectOption('1')
+  await draft.click()
+  await expect(name).toHaveValue('Мой черновик')
+  await expect(panel).toContainText('Нет активных столов')
+  activeTables = 1
+  available = false
+  const count = reads
+  await refresh.click()
+  await expect(panel).toContainText('Заказы сейчас недоступны')
+  expect(reads).toBeGreaterThan(count)
+  available = undefined
+  await refresh.click()
+  await expect(panel).toContainText('Приём заказов пока не подтверждён')
+  await expect(name).toHaveValue('Мой черновик')
+  const copy = page.getByRole('button', { name: 'Скопировать ссылку Telegram', exact: true })
+  await expect(copy).toBeEnabled()
+  delay = true
+  await refresh.click()
+  await expect.poll(() => captured).toBe(true)
+  await page.evaluate(() => { location.hash = '#/dashboard' })
+  await expect(draft).toBeVisible()
+  await venueSelect(page).selectOption('2')
+  await expect(venueSelect(page)).toHaveValue('2')
+  await expect(draft).toHaveCount(0)
+  published = false
+  available = false
+  await venueSelect(page).selectOption('1')
+  await draft.click()
+  await expect(panel).toContainText('Статус: Скрыто')
+  await expect(copy).toBeDisabled()
+  release()
+  await expect.poll(() => finished).toBe(true)
+  await expect(panel).toContainText('Статус: Скрыто')
+  await expect(panel).not.toContainText('открыт для просмотра')
+  await expect(panel.getByRole('link', { name: /Столы и QR/ })).toHaveCount(0)
+  await expect(copy).toBeDisabled()
+  await expect(name).toHaveValue('Мой черновик')
+})
+
+test('returning to a retained draft rechecks the guest link after a delayed link save', async ({ page }) => {
+  const data = scenario('OWNER', 'FREE')
+  data.extraVenue = true
+  await page.addInitScript(() => Object.defineProperty(window, 'navigation', { value: undefined, configurable: true }))
+  await fixture(page, data, 'mini')
+  await expect(page.locator('.venue-home-overview')).toBeVisible()
+  let published = true, writes = 0, freshReads = 0
+  let release!: () => void
+  const delayedSave = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/venue/1/public-card', route => route.fulfill({ json: {
+    venueId: 1, name: 'Север', city: 'Москва', address: 'Новая, 10'
+  } }))
+  await page.route('**/api/venue/1/publication*', route => route.fulfill({ json: {
+    venueId: 1, name: 'Север', status: published ? 'PUBLISHED' : 'HIDDEN', guestAccess: published ? 'AVAILABLE' : 'UNAVAILABLE'
+  } }))
+  await page.route('**/api/venue/1/public-link', async route => {
+    const write = route.request().method() === 'PUT'
+    const json = { venueId: 1, name: 'Север', slug: writes || write ? 'new-address' : 'old-address', canManage: true, catalogListed: true,
+      telegramUrl: 'https://t.me/venue_test_bot?startapp=venue_1',
+      guestAvailable: published, guestUnavailableReason: published ? undefined : 'PUBLICATION' }
+    if (write) {
+      writes++
+      await delayedSave
+    } else if (!published) freshReads++
+    await route.fulfill({ json })
+  })
+  await page.evaluate(() => { location.hash = '#/settings/card' })
+  const name = page.getByLabel('Название заведения', { exact: true })
+  await expect(name).toHaveValue('Север')
+  await name.fill('Несохранённое название')
+  const block = page.locator('.venue-public-link')
+  const copy = block.getByRole('button', { name: 'Скопировать ссылку Telegram' })
+  await expect(copy).toBeEnabled()
+  await block.getByText('Дополнительные настройки ссылки').click()
+  const address = block.getByLabel('Адрес ссылки')
+  await address.fill('new-address')
+  page.once('dialog', dialog => dialog.accept())
+  await block.getByRole('button', { name: 'Сохранить настройки ссылки' }).click()
+  await expect.poll(() => writes).toBe(1)
+  await page.evaluate(() => { location.hash = '#/dashboard' })
+  const draft = page.locator('.venue-draft-notice a[href="#/settings/card"]')
+  await expect(draft).toBeVisible()
+  await venueSelect(page).selectOption('2')
+  await expect(venueSelect(page)).toHaveValue('2')
+  await expect(draft).toHaveCount(0)
+  published = false
+  await venueSelect(page).selectOption('1')
+  await draft.click()
+  await expect(page.getByTestId('venue-publication')).toContainText('Статус: Скрыто')
+  await expect(copy).toBeDisabled()
+  release()
+  await expect(block).toContainText('Настройки ссылки сохранены.')
+  await expect(copy).toBeDisabled()
+  await expect(block).toContainText('Гостевой доступ закрыт.')
+  await expect(address).toHaveValue('new-address')
+  await expect(name).toHaveValue('Несохранённое название')
+  expect(writes).toBe(1)
+  expect(freshReads).toBe(1)
 })

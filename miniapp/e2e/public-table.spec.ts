@@ -313,3 +313,92 @@ test('a browser visit can be attached only after preview and a separate approval
   expect(previews).toBe(3)
   expect(claims).toBe(2)
 })
+
+async function orderDraft(page: Page) {
+  await page.goto(path)
+  await byName(page, 'В браузере').click()
+  await byName(page, 'Добавить').first().click()
+  await page.locator('.table-basket').click()
+  await expect(page.locator('.table-total')).toContainText('200,00')
+}
+
+test('first code distinguishes a service refusal from an unexplained 423 and a seating conflict, then resumes once', async ({ page }) => {
+  await fixture(page)
+  let writes = 0
+  let checks = 0
+  await page.route('**/api/public/table/visit/check', route => {
+    checks++
+    expect(route.request().headers()['x-visit-key']).toBe('only-key')
+    return route.fulfill({ json: { pending: true } })
+  })
+  await page.route('**/api/public/table/visit', route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers()['x-visit-key']).toBeUndefined()
+    switch (++writes) {
+      case 1: return route.fulfill({ status: 423, json: { error: { code: 'SERVICE_SUSPENDED', message: 'Не выводить сведения о подписке' } } })
+      case 2: return route.fulfill({ status: 423, body: 'locked' })
+      case 3: return route.fulfill({ status: 409 })
+      default: return route.fulfill({ json: { code: '010101', key: 'only-key', seconds: 300 } })
+    }
+  })
+  await orderDraft(page)
+  const button = byName(page, 'Получить код для сотрудника')
+  await button.evaluate(node => { node.click(); node.click() })
+  await expect(page.getByText(/Обслуживание сейчас недоступно/)).toBeVisible()
+  await expect(page.locator('body')).not.toContainText(/подписк|через минуту|активац|пробн/i)
+  await page.reload()
+  await expect(page.locator('.table-total')).toContainText('200,00')
+  expect(writes).toBe(1)
+  await button.click()
+  await expect(page.getByText(/Не удалось подтвердить доступ к заказам/)).toBeVisible()
+  await expect(page.locator('body')).not.toContainText(/обслуживание сейчас недоступно|подписк|активац/i)
+  await button.click()
+  await expect(page.getByText(/проверить посадку/)).toBeVisible()
+  await expect(page.locator('.table-code')).toHaveCount(0)
+  await button.evaluate(node => { node.click(); node.click() })
+  await expect(page.locator('.table-code')).toHaveText('010101')
+  await byName(page, 'Проверить подтверждение').click()
+  await expect.poll(() => checks).toBeGreaterThan(1)
+  await expect(page.locator('.table-code')).toHaveText('010101')
+  expect(writes).toBe(4)
+  await expect(page.getByText('Стол №105')).toBeVisible()
+  await expect(page.locator('.table-line')).toHaveCount(1)
+  await expect(byName(page, 'Отправить')).toHaveCount(0)
+})
+
+for (const failure of ['disconnect', 'invalid', 'reload'] as const) {
+  test(`uncertain visit code locks repeated writes even after reload · ${failure}`, async ({ page }) => {
+    await page.clock.install()
+    await fixture(page)
+    let writes = 0
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    await page.route('**/api/public/table/visit', async route => {
+      writes++
+      if (writes === 1) {
+        if (failure === 'reload') await gate
+        if (failure === 'invalid') return route.fulfill({ json: { code: 'bad' } })
+        return route.abort()
+      }
+      return route.fulfill({ status: 409 })
+    })
+    await orderDraft(page)
+    await byName(page, 'Получить код для сотрудника').click()
+    await expect.poll(() => writes).toBe(1)
+    if (failure !== 'reload') await expect(page.getByText(/Код мог быть выдан/)).toBeVisible()
+    await page.reload()
+    release()
+    await expect(page.getByText(/Код мог быть выдан/)).toBeVisible()
+    await expect(byName(page, 'Новый код пока недоступен')).toBeDisabled()
+    await expect(page.locator('.table-line')).toHaveCount(1)
+    await page.clock.fastForward(290_000)
+    await expect(byName(page, 'Новый код пока недоступен')).toBeDisabled()
+    await page.clock.fastForward(25_000)
+    const next = byName(page, 'Получить код для сотрудника')
+    await expect(next).toBeEnabled()
+    expect(writes).toBe(1)
+    await next.click()
+    await expect(page.getByText(/проверить посадку/)).toBeVisible()
+    expect(writes).toBe(2)
+  })
+}

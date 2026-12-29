@@ -276,3 +276,18 @@
   .order-workspace :is(.order-send-highlight, button, a) { scroll-margin-bottom: calc(4.5rem + var(--app-safe-bottom)); }
   .venue-owner-shell > .venue-content:has(.order-workspace) { padding-block-start: .25rem; }
 }
+
+.queue-pages:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem;
+  align-items: center;
+  justify-content: space-between;
+}
+.queue-pages > button.button-secondary {
+  width: auto;
+  min-height: 44px;
+  padding: .45rem .6rem;
+  font-size: .85rem;
+}
+.queue-pages > span { color: var(--app-muted); font-size: .8rem; }

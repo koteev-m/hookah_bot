@@ -279,7 +279,10 @@ function renderOrderBill(container: HTMLElement, order: ActiveOrderDto) {
   serviceCharges.forEach((charge) => {
     appendBillRow(bill, charge.label, formatMoney(charge.totalMinor, charge.currency))
   })
-  appendBillRow(bill, 'К оплате', formatMoney(order.finalPayableTotalMinor, order.currency), true)
+  const pending = !isClosedOrderStatus(order.status) &&
+    order.batches?.some(batch => ['new', 'active'].includes(batch.status.toLowerCase()))
+  appendBillRow(bill, pending ? 'Предварительная сумма' : 'К оплате', formatMoney(order.finalPayableTotalMinor, order.currency), true)
+  if (pending) bill.appendChild(el('p', { className: 'status', text: 'Включены позиции, которые заведение ещё не подтвердило.' }))
   container.appendChild(bill)
 }
 

@@ -2569,6 +2569,17 @@ body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])) > .toast {
   list-style: none;
 }
 
+.venue-menu-category-summary:has(.menu-item-badge) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: .3rem;
+}
+
+.venue-menu-category-summary > .menu-item-badge {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
 .venue-menu-category[open] > .venue-menu-category-summary {
   border-bottom: 1px solid var(--app-border);
   background: var(--app-surface);
@@ -2828,6 +2839,15 @@ body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])) > .toast {
 
 .venue-menu-item-price {
   color: var(--app-muted);
+}
+
+.venue-menu-item-info > .menu-item-badge {
+  justify-self: start;
+  border-radius: .5rem;
+}
+
+.venue-menu-item-info > [data-stock-status], .venue-menu-builder .venue-order-sub {
+  overflow-wrap: anywhere;
 }
 
 .venue-menu-options-title {
@@ -3372,6 +3392,10 @@ body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])) > .toast {
     max-width: 45%;
     text-align: right;
     white-space: normal;
+  }
+
+  .venue-menu-category-summary:has(.menu-item-badge) > .venue-menu-category-count {
+    max-width: none;
   }
 
   .venue-menu-category-toolbar,

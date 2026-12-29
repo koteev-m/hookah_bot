@@ -13,13 +13,13 @@ type LinkSettings = {
 export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDebug: boolean, venueId: number, canViewSubscription: boolean, onChange?: () => void) {
   const controller = new AbortController()
   const section = el('section', { className: 'card venue-public-link' })
-  const title = el('h3', { text: 'Ссылка заведения' })
+  const title = el('h3', { text: 'Карточка в Telegram' })
   const identity = el('p')
   const telegramLink = document.createElement('input')
   telegramLink.readOnly = true
   telegramLink.className = 'venue-input'
   telegramLink.setAttribute('aria-label', 'Персональная ссылка в Telegram')
-  const copyTelegram = el('button', { text: 'Скопировать ссылку' })
+  const copyTelegram = el('button', { text: 'Скопировать ссылку Telegram' })
   const telegramHint = el('p')
   const status = el('p', { text: 'Загружаем ссылку…' })
   status.setAttribute('role', 'status')
@@ -44,6 +44,7 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
   let settings: LinkSettings | null = null
   let saving = false
   let requestId = 0
+  let refreshAfterSave = false
   let savedIdentity: string | null = null
   const deps = { isDebug, getAccessToken, clearSession }
   const path = `/api/venue/${venueId}/public-link`
@@ -71,7 +72,7 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
     copyTelegram.disabled = !url || !data.guestAvailable
     if (url) {
       telegramHint.textContent = data.guestAvailable
-        ? 'Открывает это заведение прямо в Mini App внутри Telegram.'
+        ? 'Открывает карточку в Mini App. Стол для заказа выбирается по его QR-коду.'
         : 'Ссылку можно будет скопировать, когда откроется гостевой доступ.'
     } else if (data.telegramUnavailableReason === 'MAIN_MINI_APP_UNCONFIRMED') {
       telegramHint.textContent = 'Прямой запуск выключен в настройках этого окружения. Для его включения нужно подтвердить адрес Main Mini App у бота и включить TELEGRAM_MAIN_MINI_APP_CONFIGURED.'
@@ -81,15 +82,26 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
       telegramHint.textContent = 'Сервер не вернул прямую ссылку на это заведение. Проверьте настройку Main Mini App для этого окружения.'
     }
   }
-  const show = (data: LinkSettings) => {
+  const invalidateAvailability = () => {
+    // Preserve the editable slug and listing draft. Only a fresh read can re-enable copying.
+    requestId++
+    refreshAfterSave = false
+    copyTelegram.disabled = true
+    telegramLink.hidden = true
+    telegramHint.textContent = ''
+    availability.textContent = 'Для доступа к ссылке проверьте статус публикации.'
+  }
+  const show = (data: LinkSettings, current = true) => {
     settings = data
     identity.textContent = savedIdentity ?? `${data.name} · ${data.address || 'Адрес пока не указан'}`
-    showLinks(data)
+    if (current) {
+      showLinks(data)
+      showAvailability(data)
+    }
     slug.value = data.slug ?? ''
     listed.checked = data.catalogListed
     extra.hidden = !data.canManage
     save.disabled = !data.canManage
-    showAvailability(data)
     status.textContent = ''
   }
   copyTelegram.disabled = true
@@ -104,7 +116,7 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
     }
   }
   copyTelegram.addEventListener('click', async () => {
-    if (!settings?.guestAvailable) return
+    if (copyTelegram.disabled || !settings?.guestAvailable) return
     const url = directLink(settings)
     if (url) await copyUrl(url, telegramLink)
   })
@@ -115,7 +127,8 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
       return
     }
     if (!window.confirm('Сохранить адрес и видимость выбранного заведения? Старые ссылки продолжат вести в это заведение и не смогут перейти другому. Это не меняет публикацию или текущие визиты.')) return
-    saving = true; save.disabled = true; requestId++
+    saving = true; save.disabled = true
+    const id = ++requestId
     onChange?.()
     const result = await requestApi<LinkSettings>(backendUrl, path, {
       method: 'PUT', signal: controller.signal, headers: { 'Content-Type': 'application/json' },
@@ -123,13 +136,23 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
     }, deps)
     saving = false; save.disabled = false
     if (controller.signal.aborted) return
-    if (result.ok) { show(result.data); status.textContent = 'Настройки ссылки сохранены.' }
-    else status.textContent = result.error.message || 'Не удалось сохранить настройки. Обновите страницу и повторите.'
+    if (result.ok) {
+      // The write confirms the settings, but its access snapshot may predate a venue switch.
+      show(result.data, id === requestId)
+      status.textContent = 'Настройки ссылки сохранены.'
+    } else status.textContent = result.error.message || 'Не удалось сохранить настройки. Обновите страницу и повторите.'
     onChange?.()
+    if (refreshAfterSave && !controller.signal.aborted) void refresh()
   })
   const refresh = async () => {
+    if (saving) {
+      invalidateAvailability()
+      refreshAfterSave = true
+      return
+    }
+    refreshAfterSave = false
     const id = ++requestId
-    const result = await requestApi<LinkSettings>(backendUrl, path, { signal: controller.signal }, deps)
+    const result = await requestApi<LinkSettings>(backendUrl, path, { signal: controller.signal, cache: 'no-store' }, deps)
     if (controller.signal.aborted || id !== requestId || saving) return
     if (result.ok) {
       if (settings) {
@@ -157,6 +180,7 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
   window.addEventListener('venue-public-card-saved', updateIdentity)
   return {
     refresh,
+    invalidateAvailability,
     isDirty: () => Boolean(settings?.canManage && (slug.value !== (settings.slug ?? '') || listed.checked !== settings.catalogListed)),
     isSaving: () => saving,
     dispose: () => { controller.abort(); window.removeEventListener('venue-public-card-saved', updateIdentity); section.remove() }

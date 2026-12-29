@@ -104,6 +104,7 @@ function state(message: string, retry = false) {
 
 const storage = 'hookah.table.browser.v1'
 let ticket: Ticket | undefined
+let codeRetryAt = 0
 let notice = ''
 let activeScreen: AbortController | undefined
 let restored = false
@@ -119,8 +120,9 @@ function save() {
       history.replaceState({ ...history.state, tableVisit: ticket.tag }, '')
     }
     const lines = bound ? [] : [...getCartSnapshot().items.values()]
-    if (!ticket && !lines.length) sessionStorage.removeItem(storage)
-    else sessionStorage.setItem(storage, JSON.stringify({ pointer, lines, ticket }))
+    const retryAt = !ticket && codeRetryAt > Date.now() ? codeRetryAt : undefined
+    if (!ticket && !lines.length && !retryAt) sessionStorage.removeItem(storage)
+    else sessionStorage.setItem(storage, JSON.stringify({ pointer, lines, ticket, retryAt }))
   } catch {
     notice = 'Браузер не разрешил сохранение. Не закрывайте вкладку до завершения визита.'
   }
@@ -132,6 +134,7 @@ function restore(token: string) {
     if (saved?.pointer === token) {
       if (Array.isArray(saved.lines) && saved.lines.length) addLinesToCart(saved.lines)
       if (typeof saved.ticket?.key === 'string') ticket = saved.ticket
+      else if (Number.isSafeInteger(saved.retryAt) && saved.retryAt > Date.now()) codeRetryAt = saved.retryAt
     } else sessionStorage.removeItem(storage)
   } catch { /* Browsing still works without storage. */ }
   restored = true
@@ -140,6 +143,7 @@ subscribeCart(() => { if (!bound) save() })
 
 function discard(ended = false) {
   replacement = undefined
+  codeRetryAt = 0
   restored = false
   ticket = undefined
   notice = ''
@@ -441,14 +445,15 @@ async function refresh() {
       }
     } else {
       const confirm = access ? undefined : confirmation(token, signal, ticket, value => {
+        codeRetryAt = 0
         ticket = { ...value, tag: history.state.tableVisit }
         notice = ''
         save()
         void refresh()
-      }, () => void refresh(), notice)
+      }, () => void refresh(), notice, codeRetryAt, until => { codeRetryAt = until; save() })
       if (view === 'menu' && confirm) {
         const panel = el('details', { className: 'table-join' })
-        panel.open = !!ticket || !!notice
+        panel.open = !!ticket || !!notice || codeRetryAt > Date.now()
         append(panel, el('summary', { text: 'Подтвердить визит' }), confirm)
         root.append(panel)
       }
@@ -464,6 +469,7 @@ async function refresh() {
     if (stale()) return
     if (ticket && [401, 403, 404, 409].includes(Number(error))) return await recoverSeat(signal, token, ticket.key)
     if ([400, 401, 403, 404, 410].includes(Number(error))) unavailable()
+    else if (error === 423) state('Обслуживание сейчас недоступно. Уточните у сотрудника, когда можно продолжить, и повторите проверку.', true)
     else state('Не удалось загрузить меню. Проверьте подключение.', true)
   } finally {
     window.clearTimeout(timeout)

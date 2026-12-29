@@ -159,7 +159,7 @@ export function renderVenueHall(options: Options) {
       header.prepend(back)
     }
     if (!workspace && (bookingTarget != null || visitTarget != null || focusedAction) && access.permissions.includes('BOOKING_VIEW')) {
-      const back = el('a', { className: 'button-secondary', text: focusedAction === 'new' && scopedHome ? 'К главной' : returnBooking == null ? 'Вернуться к бронированиям' : 'Вернуться к брони' })
+      const back = el('a', { className: 'button-secondary', text: focusedAction === 'new' && scopedHome ? 'К событиям' : returnBooking == null ? 'Вернуться к бронированиям' : 'Вернуться к брони' })
       back.href = returnToBookings
       header.append(back)
     }
@@ -1349,7 +1349,7 @@ export function renderVenueHall(options: Options) {
     if (qr.length && !table.seating) {
       const session = qr[0].sessionId
       if (conflict) {
-        card.append(el('p', { text: 'На главной был указан другой заказ. Вернитесь на главную и обновите данные перед посадкой.' }))
+        card.append(el('p', { text: 'В разделе „Сегодня“ был указан другой заказ. Вернитесь к событиям и обновите данные перед посадкой.' }))
       } else if (table.active && canSeat && singleQr(current, table, session)) {
         const confirm = el('a', { className: freshQr ? 'button' : 'button-secondary', text: 'Подтвердить посадку' })
         confirm.href = `${hallWorkspaceHref(query, venueId, 'seat', table.id)}&fromTable=1&qrSession=${session}`

@@ -13,13 +13,20 @@ export async function visitRequest<T>(token: string, signal: AbortSignal, key?: 
   const response = await fetch('/api/public/table/visit' + (step ? '/' + step : key ? '/check' : ''), {
     method: 'POST', headers, credentials: 'omit', mode: 'same-origin', cache: 'no-store', redirect: 'error', signal
   })
-  if (!response.ok) throw response.status
+  if (!response.ok) {
+    if (response.status === 423 && !key) {
+      const body = await response.json().catch(() => null)
+      if ((body?.error?.code ?? body?.code) === 'SERVICE_SUSPENDED') throw 'SERVICE_SUSPENDED'
+    }
+    throw response.status
+  }
   return response.json()
 }
 
 export function confirmation(
   token: string, signal: AbortSignal, ticket: Ticket | undefined,
-  changed: (value: Ticket) => void, recheck: () => void, notice: string
+  changed: (value: Ticket) => void, recheck: () => void, notice: string,
+  retryAt: number, persistRetry: (until: number) => void
 ) {
   const box = el('section', { className: 'card table-note' })
   const action = el('button', { text: ticket ? 'Проверить подтверждение' : 'Получить код для сотрудника' })
@@ -32,18 +39,63 @@ export function confirmation(
   } else {
     append(box, el('p', { text: 'Чтобы заказывать без регистрации, один раз подтвердите визит у сотрудника.' }))
   }
-  action.onclick = async () => {
-    if (ticket) return recheck()
+  // A new challenge is a write with a server-generated key. If its response is lost,
+  // there is no safe probe without that key. Wait out the five-minute challenge.
+  const lifetime = 5 * 60_000
+  const timeout = 12_000
+  const unknown = (until: number) => {
     action.disabled = true
+    action.textContent = 'Новый код пока недоступен'
+    const time = new Date(until).toLocaleTimeString('ru-RU', { hourCycle: 'h23' })
+    message.textContent = `Ответ не получен. Код мог быть выдан. Не закрывайте вкладку с корзиной. После ${time} по времени устройства запросите новый код.`
+    const timer = window.setTimeout(() => {
+      if (signal.aborted) return
+      persistRetry(0)
+      message.textContent = 'Можно запросить новый код. Заказ не отправлен.'
+      action.disabled = false
+      action.textContent = 'Получить код для сотрудника'
+    }, Math.max(0, until - Date.now()))
+    signal.addEventListener('abort', () => window.clearTimeout(timer), { once: true })
+  }
+  if (!ticket && retryAt > Date.now()) unknown(retryAt)
+  action.onclick = async () => {
+    if (action.disabled || signal.aborted) return
+    if (ticket) return recheck()
+    if (!navigator.onLine) {
+      message.textContent = 'Нет связи. Проверьте подключение и запросите код ещё раз.'
+      return
+    }
+    action.disabled = true
+    message.textContent = 'Запрашиваем код…'
+    const request = new AbortController()
+    const abort = () => request.abort()
+    signal.addEventListener('abort', abort, { once: true })
+    const timer = window.setTimeout(abort, timeout)
+    const safeRetryAt = Date.now() + timeout + lifetime
+    persistRetry(safeRetryAt)
     try {
-      const challenge = await visitRequest<Challenge>(token, signal)
-      if (!signal.aborted) changed({ key: challenge.key, code: challenge.code })
+      const challenge = await visitRequest<Challenge>(token, request.signal)
+      if (signal.aborted) return
+      if (typeof challenge?.key !== 'string' || !challenge.key || typeof challenge.code !== 'string' || !/^\d{6}$/.test(challenge.code)) {
+        throw new Error('Invalid visit challenge')
+      }
+      changed({ key: challenge.key, code: challenge.code })
     } catch (error) {
       if (signal.aborted) return
-      message.textContent = error === 409 ? 'Попросите сотрудника оформить посадку за столом, затем получите код.'
-        : error === 429 ? 'Слишком много запросов. Попробуйте чуть позже.'
-          : 'Не удалось получить код. Проверьте связь и повторите попытку.'
+      if (error !== 'SERVICE_SUSPENDED' && ![400, 401, 403, 404, 409, 410, 423, 429].includes(Number(error))) {
+        unknown(safeRetryAt)
+        return
+      }
+      persistRetry(0)
+      message.textContent = error === 409 ? 'Попросите сотрудника проверить посадку за столом, затем получите код.'
+        : error === 'SERVICE_SUSPENDED' ? 'Обслуживание сейчас недоступно. Корзина остаётся здесь. Уточните у сотрудника, когда можно повторить запрос кода.'
+          : error === 423 ? 'Не удалось подтвердить доступ к заказам. Оставьте вкладку открытой и повторите запрос кода чуть позже.'
+            : error === 429 ? 'Слишком много запросов. Попробуйте чуть позже.'
+              : 'Не удалось получить код. Проверьте QR на столе или обратитесь к сотруднику.'
       action.disabled = false
+    } finally {
+      window.clearTimeout(timer)
+      signal.removeEventListener('abort', abort)
     }
   }
   append(box, message, action)

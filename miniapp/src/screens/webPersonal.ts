@@ -5,13 +5,13 @@ import { onDutyRequired } from '../shared/venueRecovery'
 import { dutyPlan, dutyStatus, dutyWindow } from '../shared/api/venueDuty'
 import type { VenueAccessDto, VenueStatsPeriod } from '../shared/api/venueDtos'
 import { WebFailure, type Personal } from '../shared/api/webDevice'
-import { exactMoney } from '../shared/ui/venueStatsFormat'
+import { calendarDateAt, exactMoney, formatCalendarDate, shiftCalendarDate } from '../shared/ui/venueStatsFormat'
 import { accountControls, accountLabel, browserExitHelp } from './workAccess'
 import { renderVenueStaffScheduleScreen } from './venueStaffSchedule'
 
 export type AccountActions = {
   change: (id: number) => void
-  start: (id: number) => void
+  start: (id: number, hash?: string) => void
   security: () => void
   join: () => void
   logout: () => void
@@ -26,13 +26,13 @@ function action(text: string, handler: () => void, className = 'button-secondary
 }
 
 export async function renderPersonal(root: HTMLElement, account: Personal, selected: number | undefined,
-  actions: AccountActions, signal: AbortSignal) {
+  actions: AccountActions, signal: AbortSignal, linked = false) {
   const result = await venueGetMe(location.origin, deps, signal)
   signal.throwIfAborted()
   if (!result.ok) throw new WebFailure(result.error.status, result.error.code ?? '')
   if (!isVenueAccessForUser(result.data, account.userId)) throw new WebFailure(401, 'UNAUTHORIZED')
   const { venues } = result.data
-  const access = venues.find(v => v.venueId === selected) ?? venues[0]
+  const access = selected ? venues.find(v => v.venueId === selected) : venues[0]
   const rail = el('div', { className: 'access-group' })
   const details = el('div', { className: 'personal-detail' })
   const profile = el('div', { className: 'access-group' })
@@ -48,11 +48,19 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
     el('p', { className: 'access-note', text: 'Чтобы сменить пользователя, выйдите из аккаунта. ' + browserExitHelp }),
     action(accountControls.logout, actions.logout, 'access-link'))
   root.append(rail, profile, details)
+  const name = (item: VenueAccessDto) => item.venueName?.trim() || 'Заведение №' + item.venueId
+  if (!access && venues.length) {
+    rail.append(el('h2', { text: 'Заведение недоступно' }),
+      el('p', { text: 'Проверьте аккаунт или выберите другое заведение.' }))
+    for (const item of venues) {
+      rail.append(action([name(item), item.venueCity].filter(Boolean).join(' · '), () => actions.change(item.venueId)))
+    }
+    return () => {}
+  }
   if (!access) {
     rail.append(el('h2', { text: 'Нет доступных заведений' }), el('p', { text: 'Попросите действующее приглашение и примите его в этом аккаунте.' }))
     return () => {}
   }
-  const name = (item: VenueAccessDto) => item.venueName?.trim() || 'Заведение №' + item.venueId
   if (venues.length > 1) {
     const picker = el('select')
     picker.setAttribute('aria-label', 'Заведение')
@@ -74,6 +82,7 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
       ? 'График отключён. Обратитесь к владельцу заведения.'
       : 'Нет ближайшей смены. Попросите руководителя проверить назначение.' }))
   }
+  if (linked) rail.append(el('p', { className: 'access-note', text: 'После входа проверим доступ к разделу по ссылке.' }))
   rail.append(action('Открыть рабочий кабинет', () => actions.start(access.venueId), 'button-primary'),
     el('p', { className: 'access-note', text: 'Для работы может понадобиться подтверждение. Работа в браузере завершится через 24 часа или после 4 часов без связи. Кассовая смена не откроется.' }))
   if (duty?.mode === 'SHIFT' && !duty.canWork) {
@@ -95,7 +104,11 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
     }, 15000)
     signal.addEventListener('abort', () => { unbind(); window.clearInterval(timer) }, { once: true })
   }
-  if (access.role !== 'STAFF' && duty?.canRead !== false) return stats(details, access.venueId)
+  if (access.role !== 'STAFF' && duty?.canRead !== false) {
+    // Keep the short summary beside the venue on desktop and before account settings on phones.
+    root.insertBefore(details, profile)
+    return stats(details, access.venueId, actions, duty?.zone)
+  }
   if (access.role === 'MANAGER') rail.append(el('p', { className: 'access-note', text: 'Статистика доступна на смене.' }))
   if (access.permissions.includes('STAFF_SCHEDULE_VIEW_OWN') && access.teamScheduleModuleEnabled !== false) {
     return renderVenueStaffScheduleScreen({
@@ -109,31 +122,58 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
 }
 
 // Personal access permits the existing /stats summary only. /stats/v1 and table filters require work.
-function stats(root: HTMLElement, venueId: number) {
+function stats(root: HTMLElement, venueId: number, actions: AccountActions, zone?: string | null) {
   const periods = el('div', { className: 'access-period' })
   const report = el('div', { className: 'access-metrics' })
   report.setAttribute('aria-live', 'polite')
-  root.append(el('h2', { text: 'Статистика' }), periods, report)
+  let target = '#/stats?period=today'
+  const dates = el('p', { className: 'access-note' })
+  const open = action('Подробный отчёт', () => actions.start(venueId, target))
+  root.append(el('h2', { text: 'Статистика' }), periods, dates, report,
+    el('p', { className: 'access-note', text: 'Зарегистрированные оплаты учитываются отдельно. Для подробного отчёта нужен рабочий вход.' }),
+    open)
   let controller: AbortController | undefined
   const choices: [VenueStatsPeriod, string][] = [['today', 'Сегодня'], ['7d', '7 дней'], ['30d', '30 дней']]
   const buttons = choices.map(([period, text]) => action(text, () => void load(period)))
   periods.append(...buttons)
   async function load(period: VenueStatsPeriod) {
+    open.disabled = true
+    target = '#/stats?period=' + period
+    dates.textContent = ''
     controller?.abort()
     controller = new AbortController()
     const { signal } = controller
     buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(choices[i][0] === period)))
     report.replaceChildren(el('p', { text: 'Загружаем статистику…' }))
+    const request = controller
+    let timedOut = false
+    const timeout = window.setTimeout(() => { timedOut = true; request.abort() }, 20000)
     const result = await venueGetStats(location.origin, { venueId, period }, deps, signal)
-    if (signal.aborted) return
-    if (!result.ok || result.data.venueId !== venueId || result.data.period !== period) {
+      .finally(() => clearTimeout(timeout))
+    if (request !== controller || (signal.aborted && !timedOut) || !root.isConnected) return
+    open.disabled = false
+    if (timedOut || !result.ok || result.data.venueId !== venueId || result.data.period !== period) {
       report.replaceChildren(el('p', { text: 'Сводка недоступна.' }), action('Повторить', () => void load(period)))
       return
     }
     const data = result.data
+    // /stats starts 7 (30) full dates ago and includes today, whereas the v1 shortcut
+    // includes today among its 7 (30). Carry the server's calendar dates across work entry.
+    const days = period === 'today' ? 0 : period === '7d' ? 7 : 30
+    if (days) dates.textContent = `Сводка за предыдущие ${days} дней и сегодня. В подробном отчёте сегодня входит в ${days} дней.`
+    if (zone && Number.isFinite(Date.parse(data.periodStart))) {
+      try {
+        const from = calendarDateAt(data.periodStart, zone)
+        const to = shiftCalendarDate(from, days)
+        dates.textContent = days
+          ? `${formatCalendarDate(from)} — ${formatCalendarDate(to)} · ${days} дней и сегодня`
+          : `Сегодня · ${formatCalendarDate(from)}`
+        target = `#/stats?from=${from}&to=${to}`
+      } catch { /* Keep the explicit scope difference when the venue zone is unavailable. */ }
+    }
     const money = (n: number) => Number.isSafeInteger(n) ? exactMoney(String(n), data.currency) : 'Нет данных'
     report.replaceChildren()
-    for (const [metric, value] of [['Выручка', money(data.revenueMinor)], ['Заказы', String(data.ordersCount)],
+    for (const [metric, value] of [['Выручка по выданным позициям', money(data.revenueMinor)], ['Заказы', String(data.ordersCount)],
       ['Средний чек', money(data.averageCheckMinor)], ['Скидки', money(data.discountMinor)]]) {
       report.append(append(el('div'), el('small', { text: metric }), el('strong', { text: value })))
     }

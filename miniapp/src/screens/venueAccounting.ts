@@ -1,3 +1,4 @@
+import { venueOrderSource } from '../shared/utils/venueTabLabels'
 import { registerVenueRecovery } from '../shared/venueRecovery'
 import { hallOrderContextKeys } from './venueHallWorkspace'
 import { accountingShiftEntries, type ShiftView } from './accountingShiftEntries'
@@ -19,7 +20,6 @@ type Draft = { version?: number; tableId: string; lines: LineDraft[]; reason: st
 type StoredCopy = { key: string; value: string }
 type StoredDraft = { draft: Draft; key: string; copies: StoredCopy[] }
 type PendingCommand = { body: AccountingCommand; draftCopies?: StoredCopy[]; draftKey?: string }
-const sourceNames: Record<string, string> = { MANUAL: 'Запись совершённой продажи', MINIAPP: 'Mini App', CHAT: 'Telegram', STAFF: 'Заказ персонала', MIXED: 'Смешанный заказ', SERVICE_CHARGE: 'Услуга в счёте' }
 const historyActions: Record<string, string> = {
   CREATE: 'Продажа записана', EDIT: 'Продажа исправлена', PAY: 'Оплата записана',
   PAY_SPLIT: 'Комбинированная оплата записана', VOID_PAYMENT: 'Запись оплаты исправлена',
@@ -423,7 +423,7 @@ export function renderVenueAccountingScreen(options: Options) {
       order.href = `#/orders/${sale.orderId}?${context}`
       box.append(order)
     }
-    append(box, el('h3', { text: sale.orderId ? `Заказ №${sale.displayNumber ?? sale.orderId}` : `${sale.tableLabel} · ${sourceNames[sale.source] ?? sale.source}` }),
+    append(box, el('h3', { text: sale.orderId ? `Заказ №${sale.displayNumber ?? sale.orderId}` : `${sale.tableLabel} · ${venueOrderSource(sale.source)}` }),
       el('p', { className: 'muted', text: sale.orderId ? `${contextLabel} · ${sale.tableLabel}` : contextLabel }),
       el('p', { className: 'muted', text: `${reference(sale)} · ${date(sale.createdAt, report!.timezone)}` }))
     const technical = el('details', { className: 'accounting-sale-technical' }); technical.append(el('summary', { text: 'Технические сведения' }), el('p', { text: `ID продажи: ${sale.id}` }))
@@ -623,7 +623,7 @@ export function renderVenueAccountingScreen(options: Options) {
       more.append(detailMetrics, button('Показать исправленные записи оплат', () => drill?.('payments', 'void')))
       for (const [label, rows] of [['По столам', report.byTable], ['По позициям', report.byItem], ['По источникам позиций', report.bySource]] as const) {
         const section = el('details'); section.append(el('summary', { text: label }))
-        rows.forEach(row => section.append(el('p', { text: row.label === 'TEXT_CONFIRMED_UNALLOCATED' ? `Сверено без товарной расшифровки · ${money(row.accruedMinor)}` : `${sourceNames[row.label] ?? row.label} · ${row.qty} · ${money(row.accruedMinor)}` }))); more.append(section)
+        rows.forEach(row => section.append(el('p', { text: row.label === 'TEXT_CONFIRMED_UNALLOCATED' ? `Сверено без товарной расшифровки · ${money(row.accruedMinor)}` : `${rows === report?.bySource ? venueOrderSource(row.label) : row.label} · ${row.qty} · ${money(row.accruedMinor)}` }))); more.append(section)
       }
       summary.append(more); content.append(summary)
       const entries = accountingShiftEntries({ report, state, reference, paymentBlock, tableNumber: sale => tables.find(t => t.tableId === sale.tableId)?.tableNumber,

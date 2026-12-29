@@ -177,6 +177,7 @@ export function createVenueMenuPhotoEditor(options: MenuPhotoEditorOptions) {
 
   return {
     element,
+    hasPending: () => !!attempt || !!write || uploadUnconfirmed,
     sync(nextName: string, nextId: string | null, canUpload: boolean) {
       const previewChanged = itemName !== nextName || photoId !== nextId
       if (photoId !== nextId && attempt && !write) {

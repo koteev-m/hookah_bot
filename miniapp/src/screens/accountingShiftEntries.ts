@@ -1,3 +1,4 @@
+import { venueOrderSource } from '../shared/utils/venueTabLabels'
 import { accountingStamp, compareAccountingTime, orderedSales, paymentOperations, venueDay, type PaymentOperation } from './accountingPresentation'
 import { salePaid, salePayable, type AccountingReport, type AccountingSale } from '../shared/api/accounting'
 import { append, el } from '../shared/ui/dom'
@@ -9,7 +10,6 @@ export type ShiftView = {
   totalsOpen: boolean; archiveOpen: boolean; scroll?: number; returnSale?: string; returnOperation?: string
   route?: string; saleDay?: string; paymentDay?: string; paymentFilter?: string
 }
-const names: Record<string, string> = { MANUAL: 'Запись совершённой продажи', MINIAPP: 'Mini App', CHAT: 'Telegram', STAFF: 'Заказ персонала', MIXED: 'Смешанный заказ', SERVICE_CHARGE: 'Услуга в счёте' }
 const money = (value: number) => formatPrice(value, 'RUB')
 const needsReview = (sale: AccountingSale) => Boolean(sale.issue || sale.sourceWarning || sale.disputeReason)
 function button(text: string, action: () => void) {
@@ -128,7 +128,7 @@ export function accountingShiftEntries(options: {
         const status = sale.cancelReason ? 'Отменено' : unknown ? 'Сумма не подтверждена · Требует сверки' : sale.disputeReason ? 'Спорная · Требует сверки' : total === 0 && paid === 0 ? 'Оплата не требуется' : paid >= total ? 'Оплачено' : paid > 0 ? 'Частично' : 'Не оплачено'
         const row = button('', () => openSale(sale.id)); row.dataset.saleId = sale.id; row.setAttribute('aria-describedby', `accounting-day-${day}`)
         if (sale.orderId !== null && !sale.orderClosed && !sale.cancelReason) row.append(el('span', { className: 'accounting-row-state', text: 'Заказ обслуживается' }))
-        const source = `${sale.tableLabel} · ${names[sale.source] ?? sale.source}`
+        const source = `${sale.tableLabel} · ${venueOrderSource(sale.source)}`
         const title = el('span', { className: 'accounting-row-top' })
         append(title, el('span', { className: 'accounting-row-title', text: sale.orderId ? `Заказ №${sale.displayNumber ?? sale.orderId}` : source }),
           el('span', { className: sale.cancelReason || unknown || sale.disputeReason ? 'accounting-row-warning' : 'accounting-row-state', text: status }))

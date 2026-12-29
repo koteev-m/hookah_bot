@@ -24,6 +24,24 @@ type StatsView = 'overview' | 'products' | 'additions' | 'finance' | 'service'
 const sections: [StatsView, string][] = [['overview', 'Обзор'], ['finance', 'Финансы'], ['products', 'Товары'], ['additions', 'Дозаказы'], ['service', 'Обслуживание']]
 const serverSection = (view: string): StatsSection => view === 'overview' || view === 'service' ? 'all' : view as StatsSection
 
+// Keep the view, never financial responses, only for the lifetime of this access object.
+type StatsPosition = {
+  route: string
+  preset: StatsPreset
+  dates: { from: string; to: string } | null
+  mode: 'closed' | 'current'
+  view: string
+  service: string
+  table: string
+  products: { search: string; categoryKey: string; currency: string; sort: string }
+  filtersOpen: boolean
+  page: number
+  category: string | null
+  item: string | null
+  y: number
+}
+const positions = new WeakMap<VenueAccessDto, StatsPosition>()
+
 const operational = (section: StatsSection) => ['orders', 'bookings', 'seatings', 'calls'].includes(section)
 
 export function renderVenueStatsScreen(options: VenueStatsOptions) {
@@ -130,8 +148,44 @@ export function renderVenueStatsScreen(options: VenueStatsOptions) {
   let controller: AbortController | null = null
   let tableController: AbortController | null = null
   let tablesLoaded = false
-  let preset: StatsPreset = '7d'
-  let appliedPeriod: { from: string; to: string } | null = null
+  const route = location.hash
+  const entry = new URLSearchParams(route.split('?')[1] ?? '')
+  const period = entry.get('period')
+  let preset: StatsPreset = period === 'today' || period === '30d' ? period : '7d'
+  const start = entry.get('from'), end = entry.get('to')
+  if (period === 'current') {
+    financeModes[1].checked = false
+    financeModes[0].checked = true
+  } else if (start && end && !periodValidation(start, end)) {
+    preset = 'custom'
+    from.value = start
+    to.value = end
+  }
+  let appliedPeriod: StatsPosition['dates'] = null
+  const saved = positions.get(access)
+  // A direct report link is a fresh request for those dates, even if the same
+  // link was previously used as a starting point for a different custom period.
+  const returning = saved?.route === route && !['period', 'from', 'to'].some(key => entry.has(key)) ? saved : null
+  if (returning) {
+    section.value = returning.view
+    serviceKind.value = returning.service
+    serviceLabel.hidden = section.value !== 'service'
+    tableLabel.hidden = tableNotice.hidden = !operational(selectedSection())
+    productControls.hidden = section.value !== 'products'
+    financeModes[returning.mode === 'current' ? 0 : 1].checked = true
+    appliedPeriod = returning.dates
+    preset = returning.preset
+    if (appliedPeriod) { from.value = appliedPeriod.from; to.value = appliedPeriod.to }
+    appliedProducts = returning.products
+    search.value = appliedProducts.search
+    sort.value = appliedProducts.sort
+    productControls.open = returning.filtersOpen
+    page = returning.page
+    expandedCategory = returning.category
+    expandedItem = returning.item
+  }
+  let restore = returning
+  let restoringTables: Promise<void> | undefined
   let timezone: string | null = null
   let serverAnchor: { ms: number; received: number } | null = null
   const currentActor = () => getTelegramContext().telegramUserId === actor
@@ -141,6 +195,7 @@ export function renderVenueStatsScreen(options: VenueStatsOptions) {
   const abort = () => { sequence++; controller?.abort(); controller = null; stopLoading() }
   const loseAccess = (reason: 'denied' | 'changed') => {
     if (denied || disposed) return
+    positions.delete(access)
     denied = true; abort(); tableController?.abort(); table.replaceChildren(); clearView(); status.textContent = ''
     error.replaceChildren(el('h3', { text: reason === 'changed' ? 'Аккаунт изменился' : 'Доступ к статистике потерян' }),
       el('p', { text: 'Прежние данные закрыты. Обновите доступ к заведению или откройте приложение заново.' }))
@@ -235,11 +290,11 @@ export function renderVenueStatsScreen(options: VenueStatsOptions) {
     if (expandedCategory && !data.products?.categoryTotals?.some(g => g.category.key === expandedCategory)) { expandedCategory = null; expandedItem = null; page = 1 }
     renderContent(data)
     if (data.products) {
-      const categoryValue = category.value
+      const categoryValue = restore ? appliedProducts.categoryKey : category.value
       while (category.options.length > 1) category.remove(1)
       data.products.categoryOptions?.forEach(option => category.add(new Option(option.name, option.key)))
       category.value = categoryValue
-      const currencyValue = currency.value
+      const currencyValue = restore ? appliedProducts.currency : currency.value
       while (currency.options.length > 1) currency.remove(1)
       data.products.currencies.forEach(value => currency.add(new Option(value, value))); currency.value = currencyValue
     }; stopLoading(); status.textContent = ''
@@ -259,6 +314,10 @@ export function renderVenueStatsScreen(options: VenueStatsOptions) {
     }, 8000)
     const timeout = window.setTimeout(() => { timedOut = true; request.abort() }, 30000)
     try {
+      if (restoringTables && restore?.table && operational(selectedSection())) {
+        await restoringTables
+        if (!current(seq)) return
+      }
       if (!timezone) {
         // Obtain server timezone/asOf through the smallest existing read-only section before selecting venue dates.
         const day = new Date().toISOString().slice(0, 10)
@@ -293,6 +352,8 @@ export function renderVenueStatsScreen(options: VenueStatsOptions) {
       if (productsFilter) { appliedProducts = productsFilter; page = 1 }
       if (!currentMode) appliedPeriod = { ...dates }
       show(result.data)
+      if (restore && !preserve) window.scrollTo(0, restore.y)
+      restore = null
       if (preserve) restorePosition(position)
     } catch {
       if (current(seq)) fail({ status: 0, code: 'STATS_CONTRACT_UNAVAILABLE' }, false, preserve && productsFilter != null, () => void load(0, preserveProducts, productsFilter))
@@ -305,15 +366,23 @@ export function renderVenueStatsScreen(options: VenueStatsOptions) {
     if (tablesLoaded || tableController || !currentActor() || denied || disposed) return
     table.disabled = true
     const request = new AbortController(); tableController = request
+    // The optional filter has its own request. Bound it before the report's deadline.
+    const timeout = window.setTimeout(() => request.abort(), 12000)
     const result = await venueGetTables(backendUrl, venueId, deps, request.signal)
+      .finally(() => window.clearTimeout(timeout))
     if (disposed || denied || tableController !== request) return
     tableController = null
     if (!currentActor()) { loseAccess('changed'); return }
-    if (!result.ok || !Array.isArray(result.data.tables)) {
+    if (!result.ok || request.signal.aborted || !Array.isArray(result.data.tables)) {
+      table.value = ''
       tableNotice.textContent = 'Фильтр по столу сейчас недоступен. Показаны данные всех столов.'; return
     }
     result.data.tables.forEach(item => table.add(new Option(`Стол ${item.tableNumber}${item.isActive ? '' : ' · неактивен'}`, String(item.tableId))))
     tablesLoaded = true; table.disabled = false
+    if (restore?.table && operational(selectedSection())) {
+      if (Array.from(table.options).some(option => option.value === restore?.table)) table.value = restore.table
+      else tableNotice.textContent = 'Выбранного стола больше нет в списке. Показаны данные всех столов.'
+    }
   }
   const disposables = buttons.map((button, index) => on(button, 'click', () => {
     preset = periods[index][0]; resetProducts(); activePeriod(); form.hidden = preset !== 'custom'; validation.textContent = ''
@@ -322,13 +391,14 @@ export function renderVenueStatsScreen(options: VenueStatsOptions) {
   }))
   disposables.push(on(modeLabel, 'change', () => { syncPeriods(); void load() }), on(productFilters, 'submit', event => { event.preventDefault(); if (sort.value === 'amount' && !currency.value) { validation.textContent = 'Выберите одну валюту для сортировки по стоимости.'; return }; void load(0, true, { search: search.value.trim(), categoryKey: category.value, currency: currency.value, sort: sort.value }) }), on(form, 'submit', event => { event.preventDefault(); resetProducts(); void load() }), on(refresh, 'click', () => void load(0, section.value === 'products')),
     on(section, 'change', () => {
+      restore = null
       wrapper.classList.toggle('stats-products-view', section.value === 'products')
       syncPeriods(); resetProducts(); productControls.hidden = section.value !== 'products'; serviceLabel.hidden = section.value !== 'service'
       table.value = ''; tableLabel.hidden = !operational(selectedSection()); tableNotice.hidden = tableLabel.hidden
       tableNotice.textContent = 'Фильтр относится только к выбранным показателям и текущему столу. Прошлые перемещения не восстанавливаются.'
       if (!tableLabel.hidden) void loadTables()
       void load()
-    }), on(serviceKind, 'change', () => { table.value = ''; tableLabel.hidden = !operational(selectedSection()); tableNotice.hidden = tableLabel.hidden; if (!tableLabel.hidden) void loadTables(); void load() }), on(table, 'change', () => void load()), ...[from, to].map(input => on(input, 'input', () => {
+    }), on(serviceKind, 'change', () => { restore = null; table.value = ''; tableLabel.hidden = !operational(selectedSection()); tableNotice.hidden = tableLabel.hidden; if (!tableLabel.hidden) void loadTables(); void load() }), on(table, 'change', () => void load()), ...[from, to].map(input => on(input, 'input', () => {
       abort(); clearView(); error.hidden = true; validation.textContent = ''; status.textContent = 'Нажмите «Показать период», чтобы применить даты.'; syncPeriods()
     })))
   const resume = () => {
@@ -341,8 +411,20 @@ export function renderVenueStatsScreen(options: VenueStatsOptions) {
   document.addEventListener('visibilitychange', resume); window.addEventListener('focus', resume)
   webApp?.onEvent?.('activated', activated); webApp?.onEvent?.('deactivated', deactivated)
   const identityWatch = window.setInterval(() => { if (!currentActor()) loseAccess('changed') }, 1000)
-  syncPeriods(); activePeriod(); void load()
+  syncPeriods(); activePeriod()
+  if (!tableLabel.hidden) {
+    tableNotice.textContent = 'Фильтр учитывает текущий стол. Прошлые перемещения не восстанавливаются.'
+    restoringTables = loadTables().finally(() => { restoringTables = undefined })
+  }
+  void load()
   return () => {
+    if (!denied && currentActor() && lastSnapshot && (preset !== 'custom' || appliedPeriod)) {
+      positions.set(access, {
+        route, view: section.value, preset, dates: appliedPeriod, mode: financeMode(), table: table.value,
+        service: serviceKind.value, products: appliedProducts, filtersOpen: productControls.open, page,
+        category: expandedCategory, item: expandedItem, y: window.scrollY
+      })
+    }
     disposed = true; abort(); tableController?.abort(); window.clearInterval(identityWatch)
     document.removeEventListener('visibilitychange', resume); window.removeEventListener('focus', resume)
     webApp?.offEvent?.('activated', activated); webApp?.offEvent?.('deactivated', deactivated)

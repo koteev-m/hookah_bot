@@ -120,7 +120,7 @@ async function openTasks(page: Page) {
 }
 async function taskAction(page: Page, name: string) {
   await openTasks(page)
-  await page.getByRole('button', { name, exact: true }).click()
+  await page.getByRole('dialog', { name: 'Задачи заведения' }).getByRole('button', { name, exact: true }).click()
   await page.keyboard.press('Escape')
 }
 async function enableSound(page: Page) {
@@ -144,24 +144,32 @@ async function expandTableActivity(table: ReturnType<Page['locator']>) {
   const details = tableActivity(table)
   if (!await details.evaluate(node => (node as HTMLDetailsElement).open)) await details.locator('summary').click()
 }
+const workNav = (page: Page, name: string) =>
+  page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name, exact: true })
+const monitorRefresh = (page: Page) =>
+  page.locator('.venue-alert-dialog').getByRole('button', { includeHidden: true, name: 'Обновить события', exact: true })
+const todayRefresh = (page: Page) =>
+  page.locator('.venue-home-overview').getByRole('button', { name: 'Обновить события', exact: true })
 const refresh = async (page: Page) => {
-  const dashboardRefresh = page.getByRole('button', { name: 'Обновить обзор', exact: true })
+  const dashboardRefresh = todayRefresh(page)
   // Refresh an inactive tab without clicking its explicit audio activation control.
   if (await page.getByRole('button', { name: 'События и звук. Разрешить звук', exact: true }).isVisible()) {
     await Promise.all([
       page.waitForResponse(response => /\/api\/venue\/\d+\/dashboard$/.test(new URL(response.url()).pathname)),
       dashboardRefresh.click()
     ])
+    // Response headers can arrive while the previous success label is still visible.
+    await expect(monitorRefresh(page)).toBeEnabled()
     await expect(page.locator('.venue-alert-status')).toContainText('Связь есть.')
     return
   }
   await openTasks(page)
-  await expect(page.getByRole('button', { includeHidden: true, name: 'Обновить события', exact: true })).toBeEnabled()
+  await expect(monitorRefresh(page)).toBeEnabled()
   await Promise.all([
     page.waitForResponse(response => /\/api\/venue\/\d+\/dashboard$/.test(new URL(response.url()).pathname)),
     taskAction(page, 'Обновить события')
   ])
-  await expect(page.getByRole('button', { includeHidden: true, name: 'Обновить события', exact: true })).toBeEnabled()
+  await expect(monitorRefresh(page)).toBeEnabled()
   await expect(page.locator('.venue-alert-status')).toContainText('Связь есть.')
 }
 
@@ -207,6 +215,36 @@ test('first connection is silent, first batch and append of one order plus calls
   await expect.poll(() => tones(page)).toBe(0)
   await enableSound(page); await refresh(page)
   await expect.poll(() => tones(page)).toBe(1)
+})
+
+test('manual refresh during a slow read keeps its order and sound when the one follow-up fails', async ({ page }) => {
+  const api = await fixture(page)
+  await enableSound(page)
+  await expect.poll(() => tones(page)).toBe(1)
+  await expect(monitorRefresh(page)).toBeEnabled()
+  const before = api.requests()
+  let release!: () => void
+  api.hold(new Promise<void>(resolve => { release = resolve }))
+  api.set({ ...empty(), attention: [event('batch:42', 'BATCH_ADDED')] })
+  await todayRefresh(page).click()
+  await expect.poll(api.requests).toBe(before + 1)
+  api.fail(503)
+  await todayRefresh(page).click()
+  await todayRefresh(page).click()
+  expect(api.requests()).toBe(before + 1)
+  api.hold(null)
+  release()
+  await expect(page.locator('.venue-home-status')).toContainText('устарел')
+  await expect(monitorRefresh(page)).toBeEnabled()
+  expect(api.requests()).toBe(before + 2)
+  await expect(page.locator('.venue-alert-row[data-event-id="batch:42"]')).toHaveCount(1)
+  expect(await tones(page)).toBe(2)
+  api.fail(0)
+  await todayRefresh(page).click()
+  await expect(monitorRefresh(page)).toBeEnabled()
+  await expect(page.locator('.venue-home-queue [data-work-event="batch:42"]')).toBeVisible()
+  expect(await tones(page)).toBe(2)
+  expect(api.mutations()).toBe(0)
 })
 
 test('offline recovery catches lower delayed IDs and already handled creations without a sound storm', async ({ page }) => {
@@ -321,7 +359,7 @@ test('visibility pause, timeout, offline and account switch discard stale privat
     page.waitForRequest(request => /\/api\/venue\/\d+\/dashboard$/.test(new URL(request.url()).pathname)),
     taskAction(page, 'Обновить события')
   ])
-  await expect(page.getByRole('button', { includeHidden: true, name: 'Обновить события', exact: true })).toBeDisabled()
+  await expect(monitorRefresh(page)).toBeDisabled()
   await page.clock.runFor(10001)
   await expect(page.locator('.venue-alert-status')).toContainText('Нет связи')
   api.hold(null); release()
@@ -353,7 +391,7 @@ test('deactivation during delivery invalidates the count until a current foregro
   const api = await fixture(page)
   await enableSound(page)
   await page.getByRole('button', { name: 'Заказы', exact: true }).click()
-  const home = page.getByRole('button', { name: 'Главная', exact: true })
+  const home = workNav(page, 'Сегодня')
   const unknown = 'События всего заведения: данные пока недоступны'
   await expect(home).toHaveAccessibleDescription('Ожидают действия во всём заведении: 0')
   api.set({ ...empty(), attention: [event('call:93', 'STAFF_CALL_CREATED')] })
@@ -614,6 +652,47 @@ test('two enabled tabs concurrently deliver one successful audio receipt', async
   expect(await tones(page) + await tones(bPage)).toBe(3)
 })
 
+for (const stale of ['new event', 'live lease', 'silent tab'] as const) {
+  test(`a stale first storage read cannot replay a sound already delivered by another tab · ${stale}`, async ({ page, context }) => {
+    const first = await fixture(page)
+    const nextPage = await context.newPage()
+    const second = await fixture(nextPage)
+    await enableSound(page)
+    if (stale !== 'silent tab') await enableSound(nextPage)
+    const key = 'hookah:venue-events:v2'
+    const old = await nextPage.evaluate(key => localStorage.getItem(key), key)
+    expect(old).not.toBeNull()
+    const pending = { ...empty(), attention: [event('batch:43', 'BATCH_ADDED')] }
+    first.set(pending)
+    await refresh(page)
+    const delivered = () => nextPage.evaluate(key => JSON.parse(localStorage.getItem(key)!).scopes[0].receipts['batch:43']?.sounds, key)
+    await expect.poll(delivered).toBe(1)
+    const expected = stale === 'silent tab' ? 2 : 3
+    expect(await tones(page) + await tones(nextPage)).toBe(expected)
+    const previous = JSON.parse(old!)
+    if (stale === 'live lease') {
+      const scope = previous.scopes[0]
+      scope.receipts['batch:43'] = { baseline: false, sounds: 0, soundedAt: 0, muted: false, desktop: false, seenAt: Date.now() }
+      scope.lease = { owner: 'previous', expires: Date.now() + 8000, audio: ['batch:43'], desktop: [] }
+    }
+    // WebKit may grant the origin lock before propagating the previous tab's storage update.
+    await nextPage.evaluate(({ key, old }) => {
+      const getItem = Storage.prototype.getItem
+      Storage.prototype.getItem = function (name) {
+        if (name !== key) return getItem.call(this, name)
+        Storage.prototype.getItem = getItem
+        return old
+      }
+    }, { key, old: JSON.stringify(previous) })
+    second.set(pending)
+    await refresh(nextPage)
+    expect(await tones(page) + await tones(nextPage)).toBe(expected)
+    expect(await delivered()).toBe(1)
+    await refresh(page)
+    expect(await tones(page) + await tones(nextPage)).toBe(expected)
+  })
+}
+
 test('closed delivery owner leaves an expiring lease and another enabled tab recovers', async ({ page, context }) => {
   const a = await fixture(page)
   const bPage = await context.newPage()
@@ -677,7 +756,7 @@ test('failed automatic playback is not a receipt and manual enable retries pendi
   await page.getByText('Оповещения на этом устройстве', { exact: true }).click()
   await page.evaluate(() => { (window as unknown as { holdDelivery: boolean }).holdDelivery = true })
   api.set({ ...empty(), attention: [event('call:61', 'STAFF_CALL_CREATED'), event('call:62', 'STAFF_CALL_CREATED')] })
-  await page.getByRole('button', { name: 'Обновить события', exact: true }).click()
+  await monitorRefresh(page).click()
   await expect.poll(() => page.evaluate(() => Boolean(JSON.parse(localStorage.getItem('hookah:venue-events:v2')!).scopes[0].lease))).toBe(true)
   await page.getByLabel('Громкость сигнала').fill('0')
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('hookah:venue-events:v2')!).scopes[0].lease)).toBeNull()
@@ -711,7 +790,7 @@ test('venue sound preference survives mode navigation and only the new document 
   await expect.poll(preference).toBe(true)
   await nav.getByRole('button', { name: 'Заказы', exact: true }).click()
   await expect(page).toHaveURL(/#\/orders/)
-  await nav.getByRole('button', { name: 'Главная', exact: true }).click()
+  await nav.getByRole('button', { name: 'Сегодня', exact: true }).click()
   await expect(panel).toHaveCount(1)
   await expect(panel).toHaveAttribute('data-sound', 'ready')
   await expect(activate).toBeHidden()
@@ -920,7 +999,7 @@ for (const width of [360, 390, 1440]) test(`operations compact alerts and single
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({ path: testInfo.outputPath(`compact-${width}.png`), fullPage: true })
   await openTasks(page)
-  const dialogBooking = page.getByRole('dialog', { name: 'Задачи заведения' }).getByRole('link', { name: /Новая бронь/ })
+  const dialogBooking = page.getByRole('dialog', { name: 'Задачи заведения' }).getByRole('link', { name: /Заявка на бронь/ })
   await expect(dialogBooking).toHaveAttribute('href', '#/bookings?bookingId=12')
   await expect(dialogBooking).toContainText('время устройства')
   const scroll = await page.locator('.venue-alert-list').evaluate(node => getComputedStyle(node).overflowY)
@@ -940,7 +1019,7 @@ for (const width of [360, 390, 1440]) test(`operations compact alerts and single
   await activeFilter.selectOption('bookings')
   await activeFilter.focus()
   api.set({ ...snapshot, activeOrders: 9 })
-  await page.getByRole('button', { name: 'Обновить обзор', exact: true }).evaluate(node => (node as HTMLButtonElement).click())
+  await todayRefresh(page).evaluate(node => (node as HTMLButtonElement).click())
   await expect(activeFilter).toBeFocused()
   expect(api.mutations()).toBe(0)
   if (width === 360) {
@@ -1046,12 +1125,12 @@ test('shift overview keeps the visit identity, honest availability and hall retu
   const available = page.locator('[data-home-table="20"]')
   await expect(available).toContainText('Посадить')
   api.setHall({ ...hall, tables: [null as unknown as HallTable] })
-  await page.getByRole('button', { name: 'Обновить обзор' }).click()
+  await todayRefresh(page).click()
   await expect(available).toContainText('Требует сверки')
   await expect(available.getByRole('link', { name: /Посадить/ })).toHaveCount(0)
   await expect(card).not.toContainText('Заказ закрыт')
   api.setHall(hall)
-  await page.getByRole('link', { name: 'Открыть зал', exact: true }).click()
+  await workNav(page, 'Зал').click()
   const open = page.locator('[data-hall-table-id="29"]').getByRole('link', { name: 'Открыть стол' })
   await open.click({ trial: true })
   const previous = await page.evaluate(() => scrollY)
@@ -1249,11 +1328,11 @@ test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and 
     const before = api.requests()
     await taskAction(page, 'Обновить события')
     await expect.poll(api.requests).toBeGreaterThan(before)
-    await expect(page.getByRole('button', { includeHidden: true, name: 'Обновить события', exact: true })).toBeEnabled()
+    await expect(monitorRefresh(page)).toBeEnabled()
   }
-  await page.getByRole('button', { name: 'Обновить обзор' }).click()
+  await todayRefresh(page).click()
   await expect(homeQr).toContainText('2 гостя')
-  await page.getByRole('link', { name: 'Открыть зал', exact: true }).click()
+  await workNav(page, 'Зал').click()
   const row = page.locator('[data-hall-table-id="12"]')
   await expect(row).toBeVisible()
   tabs.push(secondTab)
@@ -1298,14 +1377,14 @@ test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and 
   await expect(page.locator('.venue-alert-dialog')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(row).toBeVisible()
-  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await workNav(page, 'Сегодня').click()
   await expect(homeQr).toContainText('Новые позиции · 1 отправка')
   await expect(homeQr).toContainText('2 гостя')
   const third = { ...second, batchId: 23, createdAt: sends[1].createdAt, updatedAt: sends[1].createdAt,
     items: [{ ...second.items[0], batchItemId: 103, itemId: 3, name: 'Морс' }] }
   batches.push(third)
   api.set({ ...snapshot, attention: sends })
-  await page.getByRole('button', { name: 'Обновить обзор' }).click()
+  await todayRefresh(page).click()
   await expect(homeQr).toContainText('Новые позиции · 2 отправки')
   const later = page.locator('[data-work-event="batch:23"]')
   const laterRow = card.locator('[data-batch-id="23"]')
@@ -1323,7 +1402,7 @@ test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and 
   await laterRow.evaluate(node => node.scrollIntoView({ block: 'center' }))
   await expect(laterRow).toBeFocused()
   await capture('event-table-later')
-  await page.getByRole('link', { name: 'К главной', exact: true }).click()
+  await page.getByRole('link', { name: 'К событиям', exact: true }).click()
   await expect(homeQr).toContainText('Новые позиции · 2 отправки')
   await expandTableActivity(homeQr)
   const queue = page.locator('[data-work-event="batch:22"]')
@@ -1358,7 +1437,7 @@ test('HT-SPLIT-BILLS-001 second QR entry and new sends update the open hall and 
   } finally { api.hold(null); release() }
   await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 1')
   await expect(page.locator('.venue-alert-dialog [data-event-id="batch:22"]')).toHaveCount(0)
-  await page.getByRole('link', { name: 'К главной', exact: true }).click()
+  await page.getByRole('link', { name: 'К событиям', exact: true }).click()
   await expect(homeQr).toContainText('Новые позиции · 1 отправка')
   await expect(homeQr).toContainText('2 гостя')
   await expect(queue).toHaveCount(0)
@@ -1397,11 +1476,11 @@ test('HT-SPLIT-BILLS-001 conflicting orders keep the warning when opening an eve
   const blocked = new Promise<void>(resolve => { release = resolve })
   await page.route('**/api/venue/1/hall', async route => { await blocked; await route.fallback() }, { times: 1 })
   try {
-    await Promise.all([page.waitForRequest('**/api/venue/1/hall'), page.getByRole('button', { name: 'Обновить обзор' }).click()])
+    await Promise.all([page.waitForRequest('**/api/venue/1/hall'), todayRefresh(page).click()])
     const entry = page.locator('[data-work-event="batch:22"]')
     await expect(entry).toHaveAttribute('href', /focusOrder=10&focusBatch=22.*checkOrder=11/)
     await entry.click()
-    await expect(card).toContainText('На главной был указан другой заказ')
+    await expect(card).toContainText('В разделе „Сегодня“ был указан другой заказ')
     await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
   } finally { release() }
   expect(api.mutations()).toBe(0)
@@ -1502,7 +1581,7 @@ test('HT-SPLIT-BILLS-001 accepted before opening home stays current through hall
   const { api, commands, homeQr, card, capture, snapshot } = await qrTableService(page, browserName, true)
   await expect(homeQr).toContainText('Заказ по QR')
   await expect(homeQr).not.toContainText('Требует сверки')
-  await page.getByRole('link', { name: 'Открыть зал', exact: true }).click()
+  await workNav(page, 'Зал').click()
   const row = page.locator('[data-hall-table-id="12"]')
   await expect(row).toContainText('Заказ по QR · посадка не отмечена')
   await row.getByRole('link', { name: 'Открыть стол' }).click()
@@ -1519,11 +1598,11 @@ test('HT-SPLIT-BILLS-001 accepted before opening home stays current through hall
   await expect(batch.getByRole('button', { name: /^Принять/ })).toHaveCount(0)
   // A genuinely different order must still require reconciliation, even after acceptance.
   api.set({ ...snapshot, attention: [{ ...homeSnapshot.attention[0], orderId: 11, tableNumber: 100 }] })
-  await page.getByRole('button', { name: 'Главная', exact: true }).click()
+  await workNav(page, 'Сегодня').click()
   await expect(homeQr).toContainText('Требует сверки')
   await homeQr.getByRole('link', { name: 'Открыть стол' }).click()
   const verifyConflict = async () => {
-    await expect(card).toContainText('На главной был указан другой заказ')
+    await expect(card).toContainText('В разделе „Сегодня“ был указан другой заказ')
     await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toHaveCount(0)
     await expect(card.getByRole('button', { name: 'Выдать', exact: true })).toHaveCount(2)
   }
@@ -1536,11 +1615,11 @@ test('HT-SPLIT-BILLS-001 accepted before opening home stays current through hall
   await verifyConflict()
   await expect(card.locator('[data-batch-id="21"]')).toHaveClass(/order-send-highlight/)
   api.set(snapshot)
-  await page.getByRole('link', { name: 'К главной', exact: true }).click()
+  await page.getByRole('link', { name: 'К событиям', exact: true }).click()
   await expect(homeQr).toContainText('Заказ по QR')
   await homeQr.getByRole('link', { name: 'Открыть стол' }).click()
   await expect(card.getByRole('link', { name: 'Подтвердить посадку' })).toBeVisible()
-  await expect(card).not.toContainText('На главной был указан другой заказ')
+  await expect(card).not.toContainText('В разделе „Сегодня“ был указан другой заказ')
   expect(commands).toEqual([])
   expect(api.mutations()).toBe(0)
 })
@@ -1552,7 +1631,7 @@ for (const late of ['hall', 'order'] as const) test(
     if (late === 'order') {
       const before = api.requests()
       api.hold(new Promise(resolve => { releaseQueue = resolve }))
-      await page.getByRole('button', { name: 'Обновить обзор' }).click()
+      await todayRefresh(page).click()
       await expect.poll(api.requests).toBe(before + 1)
     }
     await homeQr.getByRole('link', { name: 'Открыть стол' }).click()
@@ -1598,9 +1677,9 @@ for (const late of ['hall', 'order'] as const) test(
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
     await assertFresh()
     const beforeReturn = api.requests()
-    await page.getByRole('link', { name: 'К главной', exact: true }).click()
+    await page.getByRole('link', { name: 'К событиям', exact: true }).click()
     if (releaseQueue) {
-      await expect(page.getByRole('button', { name: 'Обновить обзор' })).toBeVisible()
+      await expect(todayRefresh(page)).toBeVisible()
       await expect(page.locator('[data-work-event="batch:21"]')).toHaveCount(0)
       api.hold(null)
       releaseQueue()
@@ -1696,7 +1775,7 @@ for (const boundary of ['late hall', 'saved edit', 'session changed', 'lost seat
       await card.getByRole('button', { name: 'Сохранить количество' }).click()
       await expect(card).toContainText('3 гостя · с 19:03')
     }
-    await page.getByRole('link', { name: 'К главной', exact: true }).click()
+    await page.getByRole('link', { name: 'К событиям', exact: true }).click()
     await open.click()
     await expect(card).toContainText('с 19:03')
     await expect(offer).toHaveCount(0)
@@ -1745,7 +1824,7 @@ for (const reason of ['old', 'ambiguous', 'conflicting event', 'partial conflict
         ...event(`batch:${i + 22}`, 'BATCH_ADDED'), batchId: i + 22, tableId: 12, orderId: 11
       }))
       api.set({ ...snapshot, attentionComplete: false, attention })
-      await page.getByRole('button', { name: 'Обновить обзор' }).click()
+      await todayRefresh(page).click()
       await expect(page.getByText('Список событий неполный.', { exact: false })).toBeVisible()
       // The original batch has been delivered, but the event still points to a different order.
       api.setHall({ ...hall, unseatedWork: [{ ...work, currentQrOrder: false }] })
@@ -1758,7 +1837,7 @@ for (const reason of ['old', 'ambiguous', 'conflicting event', 'partial conflict
     await expect(card).toContainText('Требует сверки')
     await expect(card).not.toContainText('Получен заказ по QR-коду')
     if (reason.includes('conflict')) {
-      await expect(card).toContainText('На главной был указан другой заказ')
+      await expect(card).toContainText('В разделе „Сегодня“ был указан другой заказ')
       const more = page.locator('[data-work-table="12"] + .venue-work-table-actions')
       await more.getByText('Ещё по этому столу', { exact: true }).click()
       await expect(more).toContainText('Требует сверки')
@@ -1862,7 +1941,7 @@ test('venue home free tables exclude non-free and preserve plan, booking and nav
   await expect(halls).toHaveValue('1')
   await expect(plan.locator('.hall-marker')).toHaveCount(1)
   await expect(booking).toBeVisible()
-  const refresh = page.getByRole('button', { name: 'Обновить обзор' })
+  const refresh = todayRefresh(page)
   api.set({ ...freeTableOverview, attentionComplete: false, attention: Array.from({ length: 256 }, (_, i) => ({
     ...event(`batch:${i + 100}`, 'BATCH_ADDED'), batchId: i + 100, tableId: 14
   })) })
@@ -1879,7 +1958,7 @@ test('venue home free tables exclude non-free and preserve plan, booking and nav
   api.setHall({ ...hall, tables: [null as unknown as HallTable] })
   await refresh.click()
   await expect(page.getByText('Данные столов устарели.', { exact: false })).toBeVisible()
-  await expect(page.getByText('Свободные столы не подтверждены. Обновите обзор.', { exact: true })).toBeVisible()
+  await expect(page.getByText('Свободные столы не подтверждены. Обновите события.', { exact: true })).toBeVisible()
   api.setHall(hall)
   await refresh.click()
   await assertTableIds(page, 14, 15)
@@ -1898,7 +1977,7 @@ test('venue home free tables exclude non-free and preserve plan, booking and nav
   try {
     await Promise.all([page.waitForRequest('**/api/venue/1/hall'), refresh.click()])
     await expect(page.getByText('Обзор событий устарел.', { exact: false })).toBeHidden()
-    await expect(page.getByText('Свободные столы не подтверждены. Обновите обзор.', { exact: true })).toBeVisible()
+    await expect(page.getByText('Свободные столы не подтверждены. Обновите события.', { exact: true })).toBeVisible()
     await assertTableIds(page)
     await expect(plan.locator('.hall-marker')).toHaveCount(0)
   } finally {
@@ -1965,6 +2044,7 @@ for (const width of [320, 360, 390]) for (const theme of ['dark', 'light'] as co
     await expect(tableBooking(15)).toHaveAttribute('href', '#/bookings?bookingId=56&bookingVenue=1&homeVenue=1')
     const upcoming = page.locator('.venue-home-upcoming')
     const rows = upcoming.locator('.venue-home-upcoming-row')
+    await expect(upcoming.getByRole('heading', { level: 2 })).toHaveText('Ближайшие подтверждённые брони')
     await expect(upcoming.locator('h3')).toHaveText(['Сегодня, 10.08.2030', '11.08.2030'])
     await expect(rows).toHaveCount(5)
     await expect(rows.first()).toContainText('Максим · 4 гостя')
@@ -2048,7 +2128,7 @@ test('venue home reference states fit the 380 pixel panel', async ({ page }, inf
     { ...event('batch:21'), tableId: 101, tableNumber: 101, batchId: 21, createdAt: '2030-08-10T01:32:00Z' },
     { ...event('call:7', 'STAFF_CALL_CREATED'), tableId: 103, tableNumber: 103, createdAt: '2030-08-10T01:33:00Z' }
   ] })
-  await page.getByRole('button', { name: 'Обновить обзор', exact: true }).click()
+  await todayRefresh(page).click()
   const rows = page.locator('[data-work-event]')
   await expect(rows).toHaveCount(3)
   expect(await rows.evaluateAll(list => list.map(row => row.getAttribute('data-work-event')))).toEqual(['booking:54', 'batch:21', 'call:7'])
@@ -2113,7 +2193,7 @@ test('compact venue home and manual booking through the application entry', asyn
     ...row, tableId: row.tableId == null ? row.tableId : 11,
     kind: index === 0 ? 'ORDER_CREATED' : row.kind, createdAt: `2030-08-10T15:0${index}:00Z`
   })) })
-  await page.getByRole('button', { name: 'Обновить обзор', exact: true }).click()
+  await todayRefresh(page).click()
   await expect(queue.locator('[data-work-event]')).toHaveCount(4)
   await expect(queue.locator('[data-work-event]').first()).toHaveAttribute('data-work-event', 'batch:21')
   await expect(queue.locator('[data-work-event="batch:21"]')).toContainText('Новый заказ')
@@ -2149,16 +2229,21 @@ test('compact venue home and manual booking through the application entry', asyn
   await screenshot('06-sound-activation')
 
   const nav = page.getByRole('navigation', { name: 'Основная навигация' })
-  await nav.getByRole('button', { name: 'Ещё', exact: true }).click()
-  for (const name of ['Стоп-лист и меню', 'Вызовы персонала', 'Сообщения', 'Запросы продления', 'График смен', 'Настройки заведения']) {
+  await nav.getByRole('button', { name: 'Разделы', exact: true }).click()
+  for (const name of ['Меню и цены', 'Вызовы персонала', 'Сообщения', 'Запросы продления', 'Команда', 'Настройки заведения']) {
     await expect(page.getByRole('link', { name, exact: true })).toBeVisible()
   }
   await page.getByRole('link', { name: 'Чат персонала', exact: true }).click({ trial: true })
   await noHorizontalScroll()
   await screenshot('04-more', true)
-  await page.getByRole('link', { name: 'Стоп-лист и меню', exact: true }).click()
+  await page.locator('.venue-owner-more').getByRole('link', { name: 'Команда', exact: true }).click()
+  const shifts = page.getByRole('navigation', { name: 'Команда и смены' }).getByRole('link', { name: 'График', exact: true })
+  await expect(shifts).toBeVisible()
+  await expect(shifts).toHaveAttribute('href', '#/shifts')
+  await nav.getByRole('button', { name: 'Разделы', exact: true }).click()
+  await page.getByRole('link', { name: 'Меню и цены', exact: true }).click()
   await expect(page).toHaveURL(/#\/menu/)
-  await nav.getByRole('button', { name: 'Главная', exact: true }).click()
+  await nav.getByRole('button', { name: 'Сегодня', exact: true }).click()
 
   const commands: SeatingCommand[] = []
   await page.route('**/api/venue/1/hall/commands', async route => {
@@ -2178,8 +2263,8 @@ test('compact venue home and manual booking through the application entry', asyn
     await route.fulfill({ json: { id: 55, revision: 1 } })
   })
   await page.getByRole('link', { name: 'Новая бронь', exact: true }).click()
-  await expect(page.getByRole('link', { name: 'К главной', exact: true })).toHaveCount(1)
-  await expect(page.getByRole('button', { name: /К обзору/ })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'К событиям', exact: true })).toHaveCount(1)
+  await expect(page.getByRole('button', { name: /К (обзору|событиям)/ })).toHaveCount(0)
   const conditions = page.locator('.hall-manual-conditions')
   await expect(conditions.locator('summary')).toBeVisible()
   await expect(conditions).not.toHaveAttribute('open')
@@ -2218,7 +2303,7 @@ test('compact venue home and manual booking through the application entry', asyn
   await end.fill('2030-08-10T22:30')
   await conditions.getByLabel(/Комментарий/).fill('У окна')
   await conditions.locator('summary').click()
-  await page.getByRole('link', { name: 'К главной', exact: true }).click()
+  await page.getByRole('link', { name: 'К событиям', exact: true }).click()
   await page.getByRole('link', { name: 'Новая бронь', exact: true }).click()
   await expect(form.getByLabel('Имя или обозначение гостя')).toHaveValue('Тестовая компания')
   await expect(conditions).not.toHaveAttribute('open')
@@ -2274,13 +2359,13 @@ test('compact venue home and manual booking through the application entry', asyn
   expect(commands[2]).toEqual({ ...commands[0], requestId: commands[2].requestId })
   expect(commands[3].requestId).not.toBe(commands[2].requestId)
   expect(commands[3]).toEqual({ ...commands[2], requestId: commands[3].requestId, shorterVisitAcknowledged: true })
-  await nav.getByRole('button', { name: 'Главная', exact: true }).click()
+  await nav.getByRole('button', { name: 'Сегодня', exact: true }).click()
   const orders = queue.getByRole('combobox', { name: 'Тип события' })
   await orders.focus()
   await expect(orders).toBeFocused()
   api.setHall(hall)
   api.set(snapshot)
-  const refreshOverview = page.getByRole('button', { name: 'Обновить обзор', exact: true })
+  const refreshOverview = todayRefresh(page)
   await refreshOverview.evaluate((button: HTMLButtonElement) => button.click())
   await expect(queue).toBeHidden()
   await expect(refreshOverview).toBeFocused()
@@ -2297,8 +2382,8 @@ test('compact venue home and manual booking through the application entry', asyn
 test('venue home with table access and no monitor keeps the working hall reachable', async ({ page }) => {
   const api = await fixture(page, { ...empty(1, 'STAFF'), permissions: ['TABLE_VIEW'] }, homeHall, 503)
   await expect(page.getByText('Очередь событий недоступна при текущих правах.')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Обновить обзор' })).toHaveCount(0)
-  await page.getByRole('link', { name: 'Открыть зал', exact: true }).click()
+  await expect(todayRefresh(page)).toHaveCount(0)
+  await workNav(page, 'Зал').click()
   await expect(page).toHaveURL(/#\/hall/)
   expect(api.requests()).toBe(0)
   expect(api.mutations()).toBe(0)
@@ -2366,7 +2451,7 @@ test('venue home shows separate table facts and returns to the same overview aft
     if (await touchTarget.isVisible()) expect((await touchTarget.boundingBox())!.height).toBeGreaterThanOrEqual(44)
   }
   await page.setViewportSize({ width: 360, height: 680 })
-  await expect(page.locator('.venue-home-tables').getByRole('link', { name: 'Открыть зал', exact: true })).toBeVisible()
+  await expect(workNav(page, 'Зал')).toBeVisible()
   await halls.scrollIntoViewIfNeeded()
   await expect(halls).toBeInViewport()
   await page.setViewportSize({ width: 390, height: 844 })
@@ -2424,7 +2509,7 @@ test('venue home shows separate table facts and returns to the same overview aft
   await expect(page.locator('[data-batch-id="21"]')).not.toHaveClass(/order-send-highlight/)
   let releasePlan!: () => void
   planGate = new Promise(resolve => { releasePlan = resolve })
-  await page.getByRole('button', { name: 'Назад к обзору' }).click()
+  await page.getByRole('button', { name: 'Назад к событиям' }).click()
   await expect(halls).toHaveValue('2')
   await expect(page.getByText('Загружаем схему…')).toBeVisible()
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(from)
@@ -2436,15 +2521,15 @@ test('venue home shows separate table facts and returns to the same overview aft
   const call = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/staff-calls') && new URL(req.url()).searchParams.get('callId') === '8')
   await bill.click()
   await call
-  await page.getByRole('button', { name: '← К обзору' }).click()
+  await page.getByRole('button', { name: '← К событиям', exact: true }).click()
   await expect(halls).toHaveValue('2')
   await page.locator('.venue-home-unassigned').getByRole('link').click()
   await expect(page.locator('[data-booking-id="54"]')).toHaveClass(/order-send-highlight/)
-  await page.getByRole('button', { name: '← К обзору' }).click()
+  await page.getByRole('button', { name: '← К событиям', exact: true }).click()
   await table.getByRole('link', { name: 'Открыть стол · Стол №3', exact: true }).click()
   await expect(page.locator('[data-work-table="12"]')).toBeVisible()
   await expect(page.locator('[data-work-table="11"]')).toHaveCount(0)
-  await page.getByRole('link', { name: 'К главной', exact: true }).click()
+  await page.getByRole('link', { name: 'К событиям', exact: true }).click()
   await expect(marker).toBeVisible()
   await plan(true)
   await page.getByRole('button', { name: 'Скрыть схему' }).click()
@@ -2461,7 +2546,7 @@ test('venue home shows separate table facts and returns to the same overview aft
     { id: 'bookingMessage:75', bookingId: 53, threadId: 71, kind: 'BOOKING_MESSAGE', tableId: 12,
       tableNumber: 3, orderId: null, callId: null, createdAt: homeSnapshot.refreshedAt }] })
   api.setHall({ ...homeHall, timezone: 'Invalid/Zone' })
-  const refreshOverview = page.getByRole('button', { name: 'Обновить обзор' })
+  const refreshOverview = todayRefresh(page)
   await refreshOverview.click()
   await expect(page.getByText('Данные столов устарели.', { exact: false })).toBeVisible()
   await expect(page.locator('.venue-home-unassigned')).toContainText('Бронь №4')
@@ -2534,7 +2619,7 @@ for (const role of ['MANAGER', 'STAFF'] as const) {
     if (role === 'STAFF') {
       api.hold(new Promise(resolve => { releasePending = resolve }))
       const initialRequests = api.requests()
-      await page.getByRole('button', { name: 'Обновить обзор' }).click()
+      await todayRefresh(page).click()
       await expect.poll(api.requests).toBe(initialRequests + 1)
     }
     await expandTableActivity(page.locator('[data-home-table="12"]'))
@@ -2561,7 +2646,7 @@ for (const role of ['MANAGER', 'STAFF'] as const) {
     }
     await expect.poll(api.requests).toBe(requestsBeforeCompletion + 1)
     await expect(monitorButton(page)).toHaveAccessibleDescription('Требуют внимания: 4')
-    await page.getByRole('button', { name: '← К обзору' }).click()
+    await page.getByRole('button', { name: '← К событиям', exact: true }).click()
     await expect(hall).toHaveValue('2')
     await expect(link).toHaveCount(0)
     await expect.poll(() => page.evaluate(() => scrollY)).toBe(scroll)
@@ -2689,7 +2774,7 @@ test('staff call history on mobile separates terminal facts, paginates and clear
       { ...base, id: 10, status: 'DONE', statusLabel: 'Выполнен', completedAt: day, finishKind: 'ORDER_CLOSED' }
     ], nextCursor: `${day}|10` } })
   })
-  await page.getByRole('button', { name: 'Ещё', exact: true }).click()
+  await workNav(page, 'Разделы').click()
   await page.locator('.venue-owner-more').getByRole('link', { name: 'Вызовы персонала', exact: true }).click()
   expect(historyReads).toBe(0)
   const archive = page.locator('.venue-call-history')
@@ -2793,7 +2878,7 @@ test('venue home shows table loading only during an actual request and recovers 
   })
   const api = await fixture(page, homeSnapshot, homeHall, 503)
   const tables = page.locator('.venue-home-tables')
-  await expect(tables.getByRole('status')).toHaveText('Данные залов и столов недоступны. Обновите обзор.')
+  await expect(tables.getByRole('status')).toHaveText('Данные залов и столов недоступны. Обновите события.')
   expect(hallRequests).toHaveLength(0)
   let releaseHall!: () => void
   const pendingHall = new Promise<void>(resolve => { releaseHall = resolve })
@@ -2803,7 +2888,7 @@ test('venue home shows table loading only during an actual request and recovers 
   })
   api.fail(0)
   try {
-    await page.getByRole('button', { name: 'Обновить обзор', exact: true }).click()
+    await todayRefresh(page).click()
     await expect.poll(() => hallRequests.length).toBe(1)
     await expect(tables.getByRole('status')).toHaveText('Загружаем состояние залов и столов…')
   } finally {
@@ -3025,11 +3110,12 @@ for (const startsWithBooking of [false, true]) test(
     await expect(page.getByRole('button', { name: 'История', exact: true })).toHaveAttribute('aria-pressed', 'true')
     await page.getByRole('button', { name: 'Telegram Back', exact: true }).click()
     await expect(tableFilter(page, 'Свободные')).toHaveAttribute('aria-pressed', 'true')
-    await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Брони' }).click()
+    await workNav(page, 'Разделы').click()
+    await page.locator('.venue-owner-more').getByRole('link', { name: 'Брони', exact: true }).click()
     await page.getByRole('button', { name: 'История', exact: true }).click()
     await page.getByLabel('Исход брони').selectOption('SEATED')
     await expect(booking).toContainText('гость пришёл')
-    await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Главная' }).click()
+    await workNav(page, 'Сегодня').click()
   } else {
     await page.getByRole('link', { name: 'Посадить гостей', exact: true }).click()
     const tableSelect = page.getByLabel('Стол для гостей')
@@ -3040,7 +3126,7 @@ for (const startsWithBooking of [false, true]) test(
     await expect(page.getByRole('button', { name: 'Посадить за стол 3' })).toBeInViewport()
     await page.getByRole('button', { name: 'Посадить за стол 3' }).click()
     await expect(table).toContainText('3 гостя · с ')
-    await page.getByRole('link', { name: 'К главной', exact: true }).click()
+    await page.getByRole('link', { name: 'К событиям', exact: true }).click()
   }
   await page.getByRole('combobox', { name: 'Зал для обзора' }).selectOption('2')
   await expect(tableFilter(page, 'Свободные')).toHaveAttribute('aria-pressed', 'true')
@@ -3156,11 +3242,11 @@ for (const startsWithBooking of [false, true]) test(
   await expect(table).toContainText('Обслуживание завершено')
   await expect(table).toContainText('Свободен сейчас')
   expect(payments).toHaveLength(2)
-  await page.getByRole('link', { name: 'К главной', exact: true }).click()
+  await page.getByRole('link', { name: 'К событиям', exact: true }).click()
   await page.getByRole('combobox', { name: 'Зал для обзора' }).selectOption('2')
   await tableFilter(page, 'Свободные').click()
   await expect(page.locator('[data-home-table="12"]')).toContainText('Свободен сейчас')
-  await page.getByRole('button', { name: 'Ещё', exact: true }).click()
+  await workNav(page, 'Разделы').click()
   await expect(page.getByRole('link', { name: 'Мои заведения', exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Учёт смены', exact: true })).toBeVisible()
   await snapshot('05-Ещё')
@@ -3185,24 +3271,52 @@ for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
         'STAFF_CHAT_LINK', 'SHIFT_EXTENSION_SETTINGS', 'STAFF_MODULE_SETTINGS_MANAGE'] : [])
     ] }, homeHall)
     const nav = page.getByRole('navigation', { name: 'Основная навигация' })
-    const wide = page.viewportSize()!.width >= 1100
-    const shortcuts = wide ? ['Зал', 'Вызовы', ...(manages ? ['Переписки'] : [])] : []
-    await expect(nav.getByRole('button')).toHaveCount(4 + shortcuts.length)
-    for (const name of ['Главная', 'Брони', 'Заказы', ...shortcuts, 'Ещё']) {
-      await expect(nav.getByRole('button', { name, exact: true })).toBeVisible()
-    }
-    await nav.getByRole('button', { name: 'Ещё', exact: true }).click()
+    const viewport = page.viewportSize()!
+    const wide = viewport.width >= 1100
+    const owner = role === 'OWNER'
     const more = page.locator('.venue-owner-more')
-    for (const name of ['Учёт смены', 'Рабочий зал', 'Стоп-лист и меню', 'Вызовы персонала', 'Запросы продления', 'Столы и QR']) {
-      await expect(more.getByRole('link', { name, exact: true })).toBeVisible()
+    const entry = (name: string) => more.getByRole('link', { name, exact: true })
+    const checkSections = async (desktop: boolean) => {
+      const sections = [
+        ...(owner ? ['Обзор'] : []), 'Сегодня', 'Зал', 'Заказы', ...(desktop || !owner ? ['Брони'] : []),
+        ...(desktop ? ['Вызовы', ...(manages ? ['Переписки'] : []), 'Учёт смены', 'Меню и цены',
+          ...(manages ? ['Команда', 'Настройки'] : ['Мои смены'])] : []), 'Разделы'
+      ]
+      await expect(nav.getByRole('button')).toHaveCount(sections.length)
+      for (const name of sections) await expect(workNav(page, name)).toBeVisible()
+      await workNav(page, 'Разделы').click()
+      await expect(more).toBeVisible()
+      for (const name of ['Запросы продления', 'Столы и QR']) await expect(entry(name)).toBeVisible()
+      for (const name of ['Учёт смены', 'Меню и цены', 'Вызовы персонала', manages ? 'Команда' : 'Мои смены']) {
+        if (desktop) await expect(entry(name)).toHaveCount(0)
+        else await expect(entry(name)).toBeVisible()
+      }
+      if (owner && !desktop) await expect(entry('Брони')).toBeVisible()
+      else await expect(entry('Брони')).toHaveCount(0)
+      for (const name of ['Статистика', 'Отзывы', 'Поддержка', 'Чат персонала']) {
+        await expect(entry(name)).toHaveCount(manages ? 1 : 0)
+      }
+      for (const name of ['Сообщения', 'Настройки заведения']) {
+        await expect(entry(name)).toHaveCount(manages && !desktop ? 1 : 0)
+      }
+      await expect(entry('Подписка')).toHaveCount(owner ? 1 : 0)
     }
-    await expect(more.getByRole('link', { name: manages ? 'График смен' : 'Мои смены', exact: true })).toBeVisible()
-    for (const name of ['Статистика', 'Отзывы', 'Сообщения', 'Поддержка', 'Чат персонала', 'Настройки заведения']) {
-      await expect(more.getByRole('link', { name, exact: true })).toHaveCount(manages ? 1 : 0)
+    if (wide) {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await checkSections(false)
+      await page.setViewportSize(viewport)
     }
-    await expect(more.getByRole('link', { name: 'Подписка', exact: true })).toHaveCount(role === 'OWNER' ? 1 : 0)
+    await checkSections(wide)
     if (manages) {
-      await more.getByRole('link', { name: 'Настройки заведения', exact: true }).click()
+      await (wide ? workNav(page, 'Команда') : entry('Команда')).click()
+      const tabs = page.getByRole('navigation', { name: 'Команда и смены' })
+      for (const [label, path] of [['Люди', '#/staff'], ['График', '#/shifts'], ['Доступ', '#/settings/team']]) {
+        const tab = tabs.getByRole('link', { name: label, exact: true })
+        await expect(tab).toBeVisible()
+        await expect(tab).toHaveAttribute('href', path)
+      }
+      if (!wide) await workNav(page, 'Разделы').click()
+      await (wide ? workNav(page, 'Настройки') : entry('Настройки заведения')).click()
       await expect(page.locator('.venue-settings-catalog a > span')).toHaveText([
         'Сотрудники и график', 'Карточка заведения', 'Часы работы', 'Залы и столы', 'Столы и QR', 'Правила посадки',
         'Настройки бронирования', 'Продление времени', 'Меню', 'Акции', 'Лояльность', 'Настроить доставку'

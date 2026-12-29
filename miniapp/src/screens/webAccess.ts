@@ -1,4 +1,5 @@
 import './webAccess.css'
+import { startNamespace, type WorkTarget } from './venueStart'
 import { accountControls, accountLabel, browserExitHelp, requestBrowserSetup } from './workAccess'
 import { mountIdentity } from './unifiedAccount'
 import { append, el } from '../shared/ui/dom'
@@ -86,7 +87,7 @@ function explanation(error: unknown) {
     : error.status === 403 ? messages.FORBIDDEN : 'Ответ не получен. Проверьте соединение и состояние аккаунта перед повтором.')
 }
 
-export function mountWebAccess(root: HTMLElement, telegram = false, connect?: string) {
+export function mountWebAccess(root: HTMLElement, telegram = false, connect?: string, requested?: WorkTarget) {
   let page = new AbortController()
   let release = () => {}
   let connecting = false
@@ -97,7 +98,8 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
   let recovering = false
   let reconnectPersonal = false
   let proof: string | undefined
-  let venueId: number | undefined
+  let venueId: number | undefined = requested?.venueId
+  let destination = requested
   let methods: Methods | undefined
   let panel: HTMLElement
   let status: HTMLElement
@@ -159,6 +161,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     window.clearTimeout(expiry)
     methods = undefined
     venueId = proof = undefined
+    destination = undefined
     clearBrowserWork()
     forgetDevice()
     if (!telegram) history.replaceState(null, '', location.pathname + (location.hash === '#/account' ? '#/account' : '#/venue'))
@@ -257,7 +260,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       const subject = ctx.telegramSubject ?? ctx.telegramUserId
       screen('Нужен новый запуск').append(note(subject && requestBrowserSetup(subject)
         ? 'Закройте Mini App и откройте её из бота в течение 10 минут. Выберите «Способы входа и устройства».'
-        : 'Заново откройте Mini App из бота. В кабинете заведения выберите «Ещё» → «Настроить вход на сайте».'), closeTelegram())
+        : 'Заново откройте Mini App из бота. В кабинете заведения выберите «Разделы» → «Настроить вход на сайте».'), closeTelegram())
     } else login(next, message)
   }
   function accept(identity: Personal, next: Action, issuedAt = concealCount) {
@@ -416,7 +419,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       if (guestEntry) identityOptions(box, 'login')
       const telegramHelp = el('details', { className: 'access-phone' })
       telegramHelp.append(el('summary', { text: 'Уже пользуетесь Telegram Mini App?' }),
-        note('В том же аккаунте Telegram откройте профиль гостя или «Ещё» в кабинете заведения. Нажмите «Настроить вход на сайте» и заново откройте Mini App из бота в течение 10 минут.'),
+        note('В том же аккаунте Telegram откройте профиль гостя или «Разделы» в кабинете заведения. Нажмите «Настроить вход на сайте» и заново откройте Mini App из бота в течение 10 минут.'),
         note('Выберите «Способы входа и устройства» и настройте пароль. Вернитесь сюда и войдите с новым кодом из приложения. Новый аккаунт и приглашение не нужны.'))
       const links = el('div', { className: 'access-assist' })
       links.append(button('У меня есть приглашение', () => setup('INVITE'), 'access-link'),
@@ -763,8 +766,15 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       return
     }
     const actions: AccountActions = {
-      change: id => { venueId = id; home() },
-      start: id => {
+      change: id => {
+        // A background refresh of this venue must not consume the pending deep link.
+        if (destination?.venueId !== id) destination = undefined
+        venueId = id
+        home()
+      },
+      start: (id, hash) => {
+        if (hash) destination = { venueId: id, hash }
+        else if (destination?.venueId !== id) destination = undefined
         venueId = id
         if (confirmed()) openWork()
         else confirmWork()
@@ -774,7 +784,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     void run(async signal => {
       status.textContent = message
       methods = await post<Methods>('devices')
-      const cleanup = await renderPersonal(box, identity, venueId, actions, signal)
+      const cleanup = await renderPersonal(box, identity, venueId, actions, signal, !!destination)
       if (active(signal)) release = cleanup
       else cleanup()
     }, error => {
@@ -805,6 +815,8 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
         if (afterConfirmation || current.hasVenue === false || current.guestOnly) return home(messages.WORK_UNAVAILABLE)
         return confirmWork()
       }
+      const startScope = await startNamespace(device())
+      if (!active(signal)) return
       installBrowserWork(work, proof)
       proof = undefined
       resetPage()
@@ -812,14 +824,15 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       const target = new URL(location.pathname, location.origin)
       if (venueId) target.searchParams.set('venueId', String(venueId))
       target.searchParams.set('work', '1')
-      target.hash = '#/dashboard'
+      target.hash = destination?.venueId === venueId && destination ? destination.hash : ''
+      destination = undefined
       history.replaceState(null, '', target)
       root.className = ''
       const shell = el('div')
       root.append(shell)
       release = mountVenueApp({ root: shell, backendUrl: location.origin,
         browser: {
-          name: accountLabel(device()?.displayName),
+          name: accountLabel(device()?.displayName), startScope,
           switchAccount: () => logout(false),
           finish: target => {
             venueId = Number(new URL(location.href).searchParams.get('venueId')) || venueId
@@ -838,6 +851,10 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
   async function discover(afterSetup = false, target?: 'security') {
     // Exiting a handoff must not load another person's existing device cookie.
     if (location.hash === '#/login') return login()
+    // Only the initial, sanitised navigation intent can survive a missing device cookie.
+    // Expiry, account changes, an explicit logout and denied requests discard it.
+    const pendingLink = !device() && !target && !afterSetup && !logoutGuard() && requested === destination
+      ? destination : undefined
     const box = screen('Проверяем вход…')
     await run(async signal => {
       await resumeDevice()
@@ -846,8 +863,13 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       if (target === 'security') return security()
       home(afterSetup ? 'Проверьте способы входа. Если коды не сохранились, выпустите новые.' : '')
     }, error => {
-      if (error instanceof WebFailure && error.status === 401) exit(afterSetup ? 'Войдите настроенным способом, чтобы проверить результат.' : '')
-      else {
+      if (error instanceof WebFailure && error.status === 401) {
+        exit(afterSetup ? 'Войдите настроенным способом, чтобы проверить результат.' : '')
+        if (pendingLink && !logoutGuard()) {
+          destination = pendingLink
+          venueId = pendingLink.venueId
+        }
+      } else {
         status.textContent = explanation(error)
         const back = el('a', { text: '← К выбору входа' })
         back.href = '#/'
@@ -858,6 +880,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
   function handleDenial(statusCode: number) {
     if (recovering || disposed) return
     recovering = true
+    destination = undefined
     clearBrowserWork()
     proof = undefined
     history.replaceState(null, '', location.pathname + '#/venue')

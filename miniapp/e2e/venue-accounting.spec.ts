@@ -206,7 +206,7 @@ test('manager records mixed payments and confirms frozen report hash before clos
 
 test('unfinished digital order explains prerequisite and cannot record an assumed payment', async ({ page }) => {
   await fixture(page, 'STAFF', [{ ...sale(), id: 'order:31', orderId: 31, displayNumber: 7, source: 'MINIAPP', orderClosed: false, originalPayableMinor: 10000 }])
-  await openAccountingSale(page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол 1 · Mini App/ }))
+  await openAccountingSale(page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол 1 · Цифровой заказ/ }))
   await expect(page.getByText(/Завершение заказа само по себе не подтверждает/)).toBeVisible()
   await expect(page.getByRole('button', { name: 'Записать оплату', exact: true })).toHaveCount(0)
   const href = await page.getByRole('link', { name: 'Открыть заказ №7', exact: true }).getAttribute('href')

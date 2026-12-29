@@ -1,3 +1,4 @@
+import { venueEventBriefs } from './venueEventBriefs'
 import { guestCount } from '../shared/ui/guestCount'
 import { hallRead, currentQrOrder, tableStateLabel, venueDate, type HallState, type HallTable, type TableBooking } from '../shared/api/seating'
 import type { AttentionEvent, DashboardSnapshot } from '../shared/api/venueDashboardApi'
@@ -12,6 +13,7 @@ export type VenueHomePosition = {
   plan?: boolean
   scroll?: number
   eventFilter?: string
+  queueAnchor?: { id: string; top: number }
   queueExpanded?: boolean
   unassignedExpanded?: boolean
   expandedTableEvents?: Set<number>
@@ -19,6 +21,8 @@ export type VenueHomePosition = {
 }
 
 type Options = {
+  isDebug: boolean
+  current: () => boolean
   base: string
   venueId: number
   position: VenueHomePosition
@@ -39,7 +43,7 @@ const eventLabels = {
   BATCH_ADDED: 'Дозаказ',
   ORDER_SEND_UNKNOWN: 'Новые позиции · счёт не определён',
   STAFF_CALL_CREATED: 'Вызов персонала',
-  BOOKING_PENDING: 'Новая бронь',
+  BOOKING_PENDING: 'Заявка на бронь',
   BOOKING_MESSAGE: 'Сообщение по брони'
 }
 
@@ -55,6 +59,15 @@ const activityTypeByEvent = {
   STAFF_CALL_CREATED: 'calls', BOOKING_PENDING: 'bookings', BOOKING_MESSAGE: 'messages'
 } satisfies Record<AttentionEvent['kind'], keyof typeof activityTypes>
 const plural = new Intl.PluralRules('ru')
+
+function eventAge(updated: number, created: number): string {
+  const minutes = Math.floor((updated - created) / 60000)
+  if (!Number.isFinite(minutes) || minutes < 0) return ''
+  if (minutes < 1) return '< 1 мин'
+  if (minutes < 60) return `${minutes} мин`
+  if (minutes >= 1440) return `${Math.floor(minutes / 1440)} дн.`
+  return `${Math.floor(minutes / 60)} ч` + (minutes % 60 ? ` ${minutes % 60} мин` : '')
+}
 
 function actionCount(count: number): string {
   const form = plural.select(count)
@@ -154,9 +167,7 @@ export function buildVenueHomeTables(options: Options) {
   status.setAttribute('role', 'status')
   const controls = el('div', { className: 'venue-home-hall-controls' })
   const title = el('div', { className: 'venue-home-overview-heading' })
-  const hallLink = el('a', { className: 'button-secondary', text: 'Открыть зал' })
-  hallLink.href = venueHomeHref('#/hall', venueId)
-  append(title, el('h2', { text: 'Столы' }), hallLink)
+  title.append(el('h2', { text: 'Столы' }))
   const tableModes = el('div', { className: 'venue-home-table-modes' })
   tableModes.setAttribute('role', 'group')
   tableModes.setAttribute('aria-label', 'Показать столы')
@@ -228,6 +239,7 @@ export function buildVenueHomeTables(options: Options) {
   append(upcoming, upcomingHeading, upcomingList)
   append(queue, filters, queueList, more)
   const paintQueue = stableList(queueList)
+  const briefs = venueEventBriefs(options, display)
   const paintUpcoming = stableList(upcomingList)
   const eventFilters = [
     ['all', 'Все события'], ['orders', 'Заказы'], ['calls', 'Вызовы'], ['bills', 'Запросы счёта'],
@@ -262,6 +274,10 @@ export function buildVenueHomeTables(options: Options) {
   let planKey = ''
   let selectorKey = ''
   let restore = position.scroll
+  const queueAnchor = position.queueAnchor
+  delete position.queueAnchor
+  const findEvent = (id: string) => Array.from(queueList.querySelectorAll<HTMLAnchorElement>('a[data-work-event]'))
+    .find(node => node.dataset.workEvent === id)
   let restoreFrame = 0
   let initialHallReady = false
   let byTable = new Map<number, AttentionEvent[]>()
@@ -308,17 +324,30 @@ export function buildVenueHomeTables(options: Options) {
     return link
   }
 
-  function queueLink(event: AttentionEvent, context: string, time: HTMLTimeElement) {
+  function queueLink(event: AttentionEvent, context: string, time: HTMLTimeElement, age: string, brief?: string) {
     const link = eventTarget(event)
     const type = eventType(event)
     link.dataset.workEvent = event.id
+    if (link instanceof HTMLAnchorElement) {
+      link.addEventListener('click', e => {
+        if (!e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+          position.queueAnchor = { id: event.id, top: link.getBoundingClientRect().top }
+        }
+      })
+    }
     link.dataset.eventType = type
     const icon = el('span', { className: 'venue-event-icon' })
     icon.setAttribute('aria-hidden', 'true')
     const copy = el('span', { className: 'venue-event-copy' })
     copy.append(el('strong', { text: event.billRequest ? 'Запрос счёта' : eventLabels[event.kind] }))
     if (context) copy.append(el('span', { text: context }))
-    append(link, icon, copy, time)
+    if (brief) copy.append(el('span', { className: 'venue-event-brief', text: brief }))
+    const when = el('span', { className: 'venue-event-when' })
+    if (age) when.append(el('span', { text: age }))
+    when.append(time)
+    const mark = el('span', { className: 'venue-event-mark' })
+    mark.append(icon)
+    append(link, mark, copy, when)
     return link
   }
 
@@ -330,13 +359,16 @@ export function buildVenueHomeTables(options: Options) {
   }
 
   function display() {
+    const focus = document.activeElement
+    const focused = focus instanceof HTMLAnchorElement && focus.dataset.workEvent && queueList.contains(focus)
+      ? { id: focus.dataset.workEvent, top: focus.getBoundingClientRect().top } : null
     const state = hall
     const filter = position.eventFilter ?? 'all'
     const ordered = [...events].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id))
     const filtered = filter === 'all' ? ordered : ordered.filter(event => eventType(event) === filter)
     for (const { key, label, option } of filterOptions) {
-      const count = key === 'all' ? ordered.length : ordered.filter(event => eventType(event) === key).length
-      const text = snapshot?.attentionComplete && !snapshotStale ? `${label} ${count}` : label
+      const text = key !== 'all' && snapshot?.attentionComplete && !snapshotStale
+        ? `${label} ${ordered.filter(event => eventType(event) === key).length}` : label
       if (option.textContent !== text) option.textContent = text
     }
     category.value = filter
@@ -356,6 +388,9 @@ export function buildVenueHomeTables(options: Options) {
       if (event.kind === 'BOOKING_PENDING' && Number.isFinite(scheduled) && state) {
         parts.push(dayKey.format(scheduled) === today ? `Сегодня, ${localTime.format(scheduled)}`
           : venueDate(new Date(scheduled).toISOString(), timezone))
+        const tableId = booking?.tableId ?? event.tableId
+        const table = state.tables.find(item => item.id === tableId)
+        if (table) parts.push('Стол №' + table.number)
         if (positiveId(booking?.partySize)) parts.push(guestCount(booking.partySize))
       } else if (positiveId(event.tableNumber)) parts.push(`Стол №${event.tableNumber}`)
       else if (booking?.displayNumber) parts.push(`Бронь №${booking.displayNumber}`)
@@ -377,13 +412,15 @@ export function buildVenueHomeTables(options: Options) {
             : event.bookingId ? `Бронь #${event.bookingId}`
               : event.orderId ? `Заказ №${event.orderId}` : ''
       const detail = [context, reference].filter(Boolean).join(' · ')
+      const brief = briefs.label(event)
+      const age = snapshotStale ? '' : eventAge(Date.parse(snapshot?.refreshedAt ?? ''), Date.parse(event.createdAt))
       return {
-        key: event.id, signature: JSON.stringify([event, detail, timeText, eventHref(event)]),
+        key: event.id, signature: JSON.stringify([event, detail, timeText, eventHref(event), age, brief]),
         build() {
           const row = el('div', { className: 'venue-work-event' })
           const time = el('time', { text: timeText })
           time.dateTime = event.createdAt
-          row.append(queueLink(event, detail, time))
+          row.append(queueLink(event, detail, time, age, brief))
           return row
         }
       }
@@ -402,8 +439,8 @@ export function buildVenueHomeTables(options: Options) {
     const sampled = partial || stale
     const availabilityStale = stale || hallNeedsRefresh
     const message = !state && request ? 'Загружаем состояние залов и столов…'
-      : hallStatus || (state ? '' : snapshotStale ? 'Данные залов и столов недоступны. Обновите обзор.'
-        : 'Залы и столы появятся после обновления обзора.')
+      : hallStatus || (state ? '' : snapshotStale ? 'Данные залов и столов недоступны. Обновите события.'
+        : 'Залы и столы появятся после обновления событий.')
     if (status.textContent !== message) status.textContent = message
     status.hidden = !message
     controls.hidden = !state
@@ -496,7 +533,7 @@ export function buildVenueHomeTables(options: Options) {
           break
         case 'free':
           displayed = availabilityStale ? [] : hallTables.filter(table => table.active === true && table.state === 'FREE' && table.seating === null)
-          emptyText.textContent = availabilityStale ? 'Свободные столы не подтверждены. Обновите обзор.' : 'В этом зале нет свободных столов.'
+          emptyText.textContent = availabilityStale ? 'Свободные столы не подтверждены. Обновите события.' : 'В этом зале нет свободных столов.'
           break
         case 'all':
           displayed = hallTables
@@ -632,11 +669,11 @@ export function buildVenueHomeTables(options: Options) {
             link.href = bookingHref(booking.id)
             link.dataset.eventType = 'bookings'
             link.setAttribute('aria-label', `${bookingIdentity(booking, date, time)} · ${label}`)
-            link.setAttribute('aria-description', 'Ближайшая бронь стола')
+            link.setAttribute('aria-description', booking.status === 'PENDING' ? 'Заявка ожидает решения' : 'Ближайшая бронь стола')
             const icon = el('span', { className: 'venue-event-icon' }); icon.setAttribute('aria-hidden', 'true')
             const clock = el('time', { text: time }); clock.dateTime = booking.scheduledAt
             const top = append(el('span', { className: 'venue-home-booking-top' }), icon, clock,
-              el('span', { text: bookingReference(booking) }))
+              el('span', { text: booking.status === 'PENDING' ? 'Заявка' : bookingReference(booking) }))
             append(link, top, el('span', { className: 'venue-home-booking-meta', text: date }),
               el('span', { className: 'venue-home-booking-meta', text: label[0].toUpperCase() + label.slice(1) }))
             card.append(link)
@@ -709,8 +746,17 @@ export function buildVenueHomeTables(options: Options) {
       const top = restore
       restore = undefined
       restoreFrame = requestAnimationFrame(() => {
-        if (!disposed) window.scrollTo(0, top)
+        if (disposed) return
+        const link = queueAnchor && findEvent(queueAnchor.id)
+        if (queueAnchor && link) {
+          link.focus({ preventScroll: true })
+          window.scrollBy(0, link.getBoundingClientRect().top - queueAnchor.top)
+        } else window.scrollTo(0, top)
       })
+    } else if (focused && focused.top >= 0 && focused.top < innerHeight && window.scrollY > 0) {
+      // A delayed summary or a new event above the selected row can change the row offsets.
+      const same = findEvent(focused.id)
+      if (same && document.activeElement === same) window.scrollBy(0, same.getBoundingClientRect().top - focused.top)
     }
   }
 
@@ -726,12 +772,14 @@ export function buildVenueHomeTables(options: Options) {
 
   return {
     area, queue, upcoming,
+    resetBriefs: briefs.clear,
     eventCount(next: DashboardSnapshot) { return next.attention.filter(allow).length },
     update(next: DashboardSnapshot | null, stale: boolean) {
       snapshot = next
       snapshotStale = stale
       if (stale) hallNeedsRefresh = true
       events = next?.attention.filter(allow) ?? []
+      briefs.update(stale ? null : next, events)
       if (!next) {
         request?.abort()
         request = null
@@ -763,7 +811,7 @@ export function buildVenueHomeTables(options: Options) {
           hall = null
           hallStatus = 'Данные залов и столов недоступны для этого заведения.'
         } else {
-          hallStatus = hall ? 'Данные столов устарели. Обновите обзор.' : 'Не удалось загрузить столы. Обновите обзор.'
+          hallStatus = hall ? 'Данные столов устарели. Обновите события.' : 'Не удалось загрузить столы. Обновите события.'
         }
         display()
       }).finally(() => window.clearTimeout(timer))
@@ -771,6 +819,7 @@ export function buildVenueHomeTables(options: Options) {
     dispose() {
       if (area.isConnected) position.scroll = restore ?? window.scrollY
       disposed = true
+      briefs.clear()
       request?.abort()
       window.cancelAnimationFrame(restoreFrame)
       window.removeEventListener('pointerdown', onInteraction)

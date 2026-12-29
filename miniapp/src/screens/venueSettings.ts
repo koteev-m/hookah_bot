@@ -43,9 +43,10 @@ import { countryName, filterCities, filterCountries, type LocalCityOption } from
 import { append, el, on } from '../shared/ui/dom'
 import { formatPrice } from '../shared/ui/price'
 import { showToast } from '../shared/ui/toast'
+import type { VenueMonitor } from '../shared/venueEventMonitor'
 
 export type VenueSettingsDraftState = {
-  refreshWorkMode: (duty: VenueAccessDto['duty']) => void
+  resume: (duty: VenueAccessDto['duty'], monitor: VenueMonitor | null) => void
   hasFormDraft: () => boolean
   hasPendingMedia: () => boolean
   isSaving: () => boolean
@@ -62,10 +63,10 @@ export type VenueSettingsOptions = {
   setDraftState?: (state: VenueSettingsDraftState) => void
   onDraftChange?: () => void
   onOpenAccess?: () => void
-  onOpenRecords?: () => void
   onBack?: () => void
   onOpenPreview?: () => void
   onCardSaved?: (card: VenuePublicCardSettingsResponse) => void
+  monitor?: VenueMonitor | null
   onPublicationStatusChanged?: (status: string | null) => void
   onStaffModuleSettingsSaved?: (settings: VenueStaffModuleSettingsDto) => void
 }
@@ -1170,24 +1171,6 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
         mode.onclick = options.onOpenAccess
         links.append(mode)
       }
-      if (access.role === 'OWNER' || access.role === 'MANAGER') {
-        const staff = el('a', { className: 'venue-owner-action', text: 'Персонал и приглашения' })
-        staff.href = '#/staff'
-        links.appendChild(staff)
-      }
-      if (access.permissions.includes('STAFF_SCHEDULE_VIEW')) {
-        const schedule = el('a', { text: 'График смен' })
-        schedule.href = '#/shifts'
-        schedule.hidden = access.teamScheduleModuleEnabled === false
-        schedule.dataset.staffSchedule = ''
-        links.append(schedule)
-      }
-      if (options.onOpenRecords && access.duty) {
-        const ledger = el('button', { text: 'Табель команды' })
-        ledger.type = 'button'
-        ledger.onclick = options.onOpenRecords
-        links.append(ledger)
-      }
       if (access.permissions.includes('STAFF_CHAT_LINK')) {
         const chat = el('a', { className: 'venue-owner-action', text: 'Чат персонала' })
         chat.href = '#/chat'
@@ -1197,6 +1180,8 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     }
   }
   const disposables: Array<() => void> = []
+  let dismissHours: (() => void) | undefined
+  disposables.push(() => dismissHours?.())
   const reminders = canManageBookingSettings && (access.role === 'OWNER' || access.role === 'MANAGER')
     ? mountBookingReminders(refs.bookingCard, backendUrl, venueId, access.role === 'OWNER', deps)
     : null
@@ -1972,7 +1957,7 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     if (savedRow) savedRow.dataset.dirty = 'false'
     renderScheduleSettings(refs, currentScheduleSettings, scheduleCallbacks)
     refs.status.textContent = 'Часы работы сохранены.'
-    showToast('Часы работы сохранены.')
+    dismissHours = showToast('Часы работы сохранены.')
   }
 
   const saveScheduleOverride = async () => {
@@ -2466,6 +2451,8 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     publicLink = mountVenuePublicLink(linkSlot, backendUrl, isDebug, venueId, isOwner, notifyDraftChange)
     publication = mountVenuePublication({
       root: publicationSlot, backendUrl, isDebug, venueId, initialStatus: access.venueStatus, isOwner,
+      monitor: options.monitor,
+      canGetTableLink: access.permissions.includes('TABLE_VIEW') && access.permissions.includes('TABLE_QR_EXPORT'),
       blocked: () => {
         if (!settingsLoaded) return 'Дождитесь загрузки карточки заведения.'
         if (brandingEditor?.busy() || publicCardSaving || reviewLinkSaving || publicLink?.isSaving() || mediaEditor?.busy()) return 'Дождитесь завершения сохранения.'
@@ -2481,14 +2468,15 @@ export function renderVenueSettingsScreen(options: VenueSettingsOptions) {
     disposables.push(publication.dispose, publicLink.dispose)
   }
   options.setLeaveGuard?.(canLeave)
-  const refreshWorkMode = (duty: VenueAccessDto['duty']) => {
+  const resume = (duty: VenueAccessDto['duty'], monitor: VenueMonitor | null) => {
+    if (publication?.resume(monitor)) publicLink?.invalidateAvailability()
     if (scheduled === (duty?.mode === 'SHIFT')) return
     scheduled = duty?.mode === 'SHIFT'
     refs.describeMode(scheduled)
     closeStaffModuleConfirmation()
     updateStaffModuleControls()
   }
-  options.setDraftState?.({ refreshWorkMode, hasFormDraft: hasUnsavedChanges, hasPendingMedia: () => Boolean(mediaEditor?.pending()), isSaving })
+  options.setDraftState?.({ resume, hasFormDraft: hasUnsavedChanges, hasPendingMedia: () => Boolean(mediaEditor?.pending()), isSaving })
   disposables.push(on(root, 'input', notifyDraftChange))
   disposables.push(on(root, 'change', notifyDraftChange))
   disposables.push(on(root, 'click', notifyDraftChange))

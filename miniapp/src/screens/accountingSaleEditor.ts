@@ -66,7 +66,7 @@ export function accountingSaleEditor(options: Options) {
   options.tables.filter(t => t.isActive || t.tableId === sale?.tableId).forEach(t => table.append(new Option(t.tableLabel, String(t.tableId))))
   table.value = draft.tableId; table.disabled = !!sale
   append(form, el('h3', { text: sale ? 'Исправление учётной записи' : 'Добавить продажу по столу' }))
-  if (!sale) append(form, el('p', { className: 'accounting-manual-guidance', text: 'Для продаж вне приложения. Заказы из бота и Mini App уже учитываются автоматически. Не добавляйте их повторно.' }))
+  if (!sale) append(form, el('p', { className: 'accounting-manual-guidance', text: 'Для продаж вне приложения. Заказы с сайта, из бота и Mini App уже учитываются автоматически. Не добавляйте их повторно.' }))
   addField(form, 'table', 'Стол', table)
   const orderLinks = el('div', { className: 'accounting-digital-links' }); form.append(orderLinks)
   const updateLinks = () => { orderLinks.replaceChildren(); if (!options.canOpenOrders || sale) return; options.digitalSales.filter(s => s.tableId === Number(draft.tableId) && s.orderId).forEach(s => { const a = el('a', { text: `Открыть заказ №${s.displayNumber ?? s.orderId}` }); a.href = `#/order/${s.orderId}`; orderLinks.append(a) }) }

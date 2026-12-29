@@ -305,7 +305,7 @@ export function renderVenueAssistant(options: Options) {
         draft = undefined
         controls.replaceChildren()
         output.replaceChildren(el('p', { text: 'Помощник отключён. Откройте данные напрямую.' }),
-          links([...shiftLinks, ['dashboard', 'Главная'], promotionLink]))
+          links([...shiftLinks, ['dashboard', 'Сегодня'], promotionLink]))
       } else if (data.status !== 'OK' || (action !== 'CHECK' && !data.text.trim())) {
         fail(data.status === 'ERROR' && data.text ? data.text : 'Данные недоступны.', retry)
       } else if (action === 'CHECK') {
