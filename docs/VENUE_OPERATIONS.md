@@ -83,7 +83,10 @@
    Из карточки человека «Назначить смену» открывает тот же график с выбранным сотрудником.
    «Карточка для гостей» управляет показом отдельно. Скрытие сохраняет назначение и привязку.
    При ручном показе публикация сама по себе не отмечает сотрудника на сегодня.
-   Назначение связанного сотрудника нельзя заменить ручной отметкой. Для автоматического
+   Ручное решение действует на местную дату и сохраняется при смене источника показа.
+   Проверьте отмену и восстановление будущего плана с исправленным временем. У гостя
+   в ручном режиме остаётся карточка без времени смены. Выключение «сегодня» не снимает
+   публикацию, а «Скрыть карточку» скрывает её до новой публикации. Для автоматического
    показа проверьте настройку всей команды. Изменение показа не меняет рабочий доступ.
    В обоих режимах можно назначить ещё не завершившуюся смену. В свободном режиме
    для такого назначения нужна карточка с действующим аккаунтом сотрудника заведения.
@@ -1471,14 +1474,12 @@ ASSIGNMENT / DONE / MVP / STAGING-SMOKE-PASSED`):
 - create uses effective `OPEN` hours only as defaults, `CLOSED`/`NOT_CONFIGURED` remain blank with
   manual entry, manual values survive date changes, and edit always starts from stored times;
 - effective hours never prohibit manually creating a shift outside opening hours;
-- the schema remains one `staff_shifts` row per profile/date under
-  `UNIQUE (staff_profile_id, shift_date)`. The exact former gap was that a canceled historical row
-  occupied this slot while canceled rows were immutable, so ordinary create could only return a
-  generic conflict;
+- one real plan per profile/date. PostgreSQL V164 and H2 V165 retain untimed legacy marks
+  separately from the plan slot. Manual choices live in `staff_today_visibility` only;
 - a future canceled row now offers explicit `Восстановить`: it reuses the same `shiftId`, keeps or
   explicitly replaces both times, requires `expectedUpdatedAt`, advances the CAS token and writes
   `STAFF_SHIFT_RESTORED` in the same transaction. Past canceled, scheduled, active, completed,
-  Today-overlay, stale and foreign rows fail closed;
+  protected, stale and foreign rows fail closed;
 - ordinary create never restores silently. Authorized Owner/Manager receives a typed safe conflict:
   canceled can offer restore; scheduled says `Смена уже запланирована на эту дату.`; active and
   completed keep lifecycle denial. Foreign/unauthorized actors receive no existing-row details;

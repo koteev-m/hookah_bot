@@ -803,6 +803,12 @@ def duty_points(root, cid, recipient, image):
                                  created_by_user_id,manually_marked_active) OVERRIDING SYSTEM VALUE VALUES
             (18001,17001,18001,'2026-12-24','18:00','04:00',17001,false),
             (18002,17001,18001,'2026-12-25',NULL,NULL,17001,true);
+        INSERT INTO staff_profiles(id,venue_id,display_name,created_by_user_id,is_guest_visible,published_at)
+            OVERRIDING SYSTEM VALUE VALUES (18002,17001,'Public',17001,true,now());
+        INSERT INTO staff_shifts(venue_id,staff_profile_id,shift_date,created_by_user_id,
+                                 status,is_guest_visible,manually_marked_active) VALUES
+            (17001,18002,'2026-12-24',17001,'active',true,true),
+            (17001,18002,'2026-12-25',17001,'canceled',false,false);
     """)
     require(sql(cid, source) == "t", "V162 source already has duty objects")
     before = digest(162)
@@ -862,7 +868,64 @@ def duty_points(root, cid, recipient, image):
     pin = capture(populated, cid, recipient, image, include_bytes=True, schema=163)
     return ((cold, cold_pin, {"schema": "162", "inventory_sha256": before}),
             (closed, closed_pin, {"schema": "163", "inventory_sha256": closed_hash}),
-            (populated, pin, {"schema": "163", "inventory_sha256": full}))
+            (populated, pin, {"schema": "163", "inventory_sha256": full}),
+            *visibility_points(root, cid, recipient, image, full))
+
+
+def visibility_points(root, cid, recipient, image, before):
+    contract = strict_transition(163, 164)
+    source = (PROFILE / contract.source_sql).read_text()
+    pristine = (PROFILE / contract.pristine_sql).read_text()
+    physical = (PROFILE / "staff-today-schema.sql").read_text()
+
+    def digest(version):
+        return media_backup.database_inventory(cid, contract.inventory_sql, version)
+
+    require(sql(cid, source) == "t" and digest(163) == before, "V163 visibility source or restore receipt differs")
+    migrate_source(root, cid, 164)
+    require(sql(cid, physical) == "t" and sql(cid, pristine) == "t" and digest(163) == before,
+            "V164 visibility projection or historical inventory differs")
+    require(sql(cid, """SELECT count(*) = 4 AND count(*) FILTER (WHERE is_visible) = 1
+                       AND bool_and(NOT is_visible OR (staff_profile_id=18002 AND visibility_date='2026-12-24'))
+                       FROM staff_today_visibility WHERE venue_id=17001 AND staff_profile_id IN (18001,18002)""") == "t",
+            "hidden, scheduled or canceled staff appeared after migration")
+    require(sql(cid, """SELECT count(*) FILTER (WHERE legacy_today_only) = 3
+                              AND count(*) FILTER (WHERE NOT legacy_today_only AND id=18001) = 1
+                       FROM staff_shifts WHERE staff_profile_id IN (18001,18002)""") == "t",
+            "V164 misclassified a protected plan or legacy marker")
+    for change, check in (
+        ("UPDATE staff_shifts SET legacy_today_only=false WHERE id=18002", pristine),
+        ("ALTER TABLE staff_shifts DROP CONSTRAINT staff_shifts_legacy_today_check", physical),
+        ("ALTER TABLE staff_shifts ALTER COLUMN legacy_today_only SET DEFAULT TRUE", physical),
+        ("ALTER TABLE staff_shifts DROP CONSTRAINT staff_shifts_one_per_profile_date", physical),
+        ("UPDATE staff_today_visibility SET is_visible=NOT is_visible", pristine),
+        ("DELETE FROM staff_today_visibility", pristine),
+        ("ALTER TABLE staff_today_visibility ALTER COLUMN is_visible SET DEFAULT TRUE", physical),
+        ("ALTER TABLE staff_today_visibility DROP CONSTRAINT staff_today_profile_fk", physical),
+        ("ALTER TABLE staff_today_visibility DROP CONSTRAINT staff_today_one_per_date", physical),
+    ):
+        negative = check.replace("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",
+                                 f"BEGIN; {change};").replace("COMMIT;", "ROLLBACK;")
+        require(sql(cid, negative) == "f", "visibility drift accepted")
+    closed, populated = root / "closed164", root / "populated164"
+    closed_hash = digest(164)
+    closed_pin = capture(closed, cid, recipient, image, include_bytes=True, schema=164)
+    sql(cid, "UPDATE staff_today_visibility SET is_visible=false WHERE staff_profile_id=18002")
+    full = digest(164)
+    require(sql(cid, pristine) == "f" and sql(cid, physical) == "t" and full != closed_hash
+            and digest(163) == before, "current decisions missing or changes to staff and financial history")
+    # Restore a genuine new shift and the historical marker sharing the same date.
+    sql(cid, """INSERT INTO staff_shifts(venue_id,staff_profile_id,shift_date,starts_at,ends_at,
+                created_by_user_id,manually_marked_active,is_guest_visible,duty_subject_id)
+                VALUES (17001,18001,'2026-12-25','05:50','06:05',17001,false,false,17002)""")
+    require(sql(cid, """SELECT count(*) = 2 AND count(*) FILTER (WHERE legacy_today_only AND id=18002) = 1
+                       FROM staff_shifts WHERE staff_profile_id=18001 AND shift_date='2026-12-25'""") == "t"
+            and sql(cid, physical) == "t" and digest(164) != full,
+            "new plan displaced legacy visibility or escaped recovery inventory")
+    full = digest(164)
+    pin = capture(populated, cid, recipient, image, include_bytes=True, schema=164)
+    return ((closed, closed_pin, {"schema": "164", "inventory_sha256": closed_hash}),
+            (populated, pin, {"schema": "164", "inventory_sha256": full}))
 
 
 def rehearse_staff_sessions(root, image):
@@ -954,7 +1017,7 @@ def rehearse_staff_sessions(root, image):
                     "restored account or visit data differs from the captured point")
         else:
             subprocess.run([*command, extra, "--point-sha256", pin], **options)
-    print("PASS V155→V158→V160→V161→V162→V163 cold, closed and populated encrypted restore with account, finance, visit and duty history")
+    print("PASS V155→V158→V160→V161→V162→V163→V164 cold, closed and populated encrypted restore with account, finance, visit, duty and independent visibility history")
 
 
 if __name__ == "__main__":

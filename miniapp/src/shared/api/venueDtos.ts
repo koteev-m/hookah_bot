@@ -350,6 +350,7 @@ export type VenueStaffProfileDto = {
   disabledAt?: string | null
   createdAt: string
   updatedAt: string
+  todayDate?: string
   todayShift?: VenueStaffShiftDto | null
 }
 
@@ -387,6 +388,9 @@ export type VenueStaffProfileUpdateRequest = {
 }
 
 export type VenueStaffShiftUpsertRequest = {
+  expectedDate?: string
+  expectedProfileUpdatedAt?: string
+  expectedUpdatedAt?: string | null
   status?: VenueStaffShiftStatus
   startsAt?: string | null
   endsAt?: string | null
@@ -440,7 +444,9 @@ export type VenueStaffScheduleAdminShiftDto = {
   storedStatus: VenueStaffShiftStatus
   isGuestVisible: boolean
   manuallyMarkedActive: boolean
+  canEdit?: boolean
   canChangeEnd?: boolean
+  restrictionReason?: string | null
   restoreAllowed: boolean
   warning?: VenueStaffScheduleWarningDto | null
 }

@@ -717,6 +717,11 @@ class GuestVenueRoutesTest {
                     insertVenueTimezone(connection, otherVenueId, "UTC")
                     seedUser(connection, 9101L)
                     seedUser(connection, 9102L)
+                    connection.createStatement().use {
+                        it.executeUpdate(
+                            "INSERT INTO venue_members(venue_id,user_id,role) VALUES ($venueId,9102,'STAFF')",
+                        )
+                    }
                     val visibleProfile =
                         insertStaffProfile(
                             connection = connection,
@@ -1446,6 +1451,17 @@ class GuestVenueRoutesTest {
         status: String,
         isGuestVisible: Boolean,
     ): Long {
+        if (status == "active" && isGuestVisible) {
+            connection.prepareStatement(
+                "INSERT INTO staff_today_visibility(venue_id,staff_profile_id,visibility_date,is_visible," +
+                    "updated_by_user_id) VALUES(?,?,?,TRUE,9101)",
+            ).use {
+                it.setLong(1, venueId)
+                it.setLong(2, profileId)
+                it.setObject(3, shiftDate)
+                it.executeUpdate()
+            }
+        }
         connection.prepareStatement(
             """
             INSERT INTO staff_shifts (

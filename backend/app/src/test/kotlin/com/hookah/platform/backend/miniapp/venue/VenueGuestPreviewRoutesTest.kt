@@ -973,6 +973,16 @@ class VenueGuestPreviewRoutesTest {
                 }
             }
         connection.prepareStatement(
+            "INSERT INTO staff_today_visibility(venue_id,staff_profile_id,visibility_date,is_visible," +
+                "updated_by_user_id) VALUES(?,?,?,TRUE,?)",
+        ).use {
+            it.setLong(1, venueId)
+            it.setLong(2, profileId)
+            it.setObject(3, shiftDate)
+            it.setLong(4, ACTOR_USER_ID)
+            it.executeUpdate()
+        }
+        connection.prepareStatement(
             """
             INSERT INTO staff_shifts (
                 venue_id,

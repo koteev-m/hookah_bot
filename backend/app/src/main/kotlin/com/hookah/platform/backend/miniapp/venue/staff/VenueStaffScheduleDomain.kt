@@ -59,6 +59,8 @@ data class VenueStaffScheduledShift(
     val opensWindow: Boolean? = null,
     val lateAssignment: Instant? = null,
     val decision: ScheduleDecision? = null,
+    val restriction: String? = null,
+    val activeProfile: Boolean = true,
 )
 
 data class StaffScheduleBatchAssignment(
@@ -140,26 +142,29 @@ fun invalidStaffScheduleAllowedActions(
     }
 }
 
+// Historical visibility flags are never permission to change a plan or to publish it.
 fun VenueStaffShift.hasScheduleDefaults(): Boolean =
-    status.equals(STAFF_SHIFT_SCHEDULED_STATUS, ignoreCase = true) &&
-        !isGuestVisible &&
-        !manuallyMarkedActive
+    !manuallyMarkedActive && status in setOf(STAFF_SHIFT_SCHEDULED_STATUS, "active")
 
-fun VenueStaffShift.hasScheduleVisibilityDefaults(): Boolean = !isGuestVisible && !manuallyMarkedActive
-
-fun VenueStaffShift.isRestorableCanceledShift(
+internal fun VenueStaffScheduledShift.restoreRestriction(
     now: Instant,
     venueToday: LocalDate,
     zoneId: ZoneId,
-): Boolean {
-    if (!status.equals(STAFF_SHIFT_CANCELED_STATUS, ignoreCase = true) ||
-        !hasScheduleVisibilityDefaults() ||
-        shiftDate.isAfter(venueToday.plusDays(STAFF_SCHEDULE_FUTURE_DAYS))
-    ) {
-        return false
+): String? {
+    restriction?.let { return it }
+    if (shift.status != STAFF_SHIFT_CANCELED_STATUS || shift.manuallyMarkedActive) {
+        return "Это не отменённая плановая смена. Проверьте график сотрудника."
     }
-    val interval = resolveStaffScheduleInterval(shiftDate, startsAt, endsAt, zoneId).interval ?: return false
-    return interval.startsAt.isAfter(now)
+    if (shift.shiftDate.isAfter(venueToday.plusDays(STAFF_SCHEDULE_FUTURE_DAYS))) {
+        return "До смены больше 90 дней. Вернитесь к ней позже."
+    }
+    val interval =
+        resolveStaffScheduleInterval(shift.shiftDate, shift.startsAt, shift.endsAt, zoneId).interval
+            ?: return "У записи нет корректного времени. Проверьте график и табель сотрудника."
+    if (interval.startsAt <= now) {
+        return "Время начала уже наступило. Проверьте табель или выберите другую дату."
+    }
+    return null
 }
 
 fun nextStaffShiftUpdatedAt(

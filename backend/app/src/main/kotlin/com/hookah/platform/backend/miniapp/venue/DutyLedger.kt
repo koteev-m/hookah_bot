@@ -222,7 +222,19 @@ internal fun retireAssignments(
     c: Connection,
     venue: Long,
     user: Long,
+    actor: Long,
 ) {
+    val day = Instant.now().atZone(DutyAccess.read(c, user, venue).zone).toLocalDate()
+    c.write(
+        "UPDATE staff_today_visibility SET is_visible=FALSE,updated_by_user_id=?,updated_at=CURRENT_TIMESTAMP " +
+            "WHERE venue_id=? AND visibility_date>=? AND is_visible AND staff_profile_id IN " +
+            "(SELECT id FROM staff_profiles WHERE venue_id=? AND linked_user_id=?)",
+        actor,
+        venue,
+        day,
+        venue,
+        user,
+    )
     c.write(
         "UPDATE staff_shifts SET duty_stopped_at=CURRENT_TIMESTAMP WHERE venue_id=? AND duty_subject_id=? " +
             "AND duty_stopped_at IS NULL AND shift_date>=CURRENT_DATE-2",

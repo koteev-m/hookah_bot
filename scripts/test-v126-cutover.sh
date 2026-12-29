@@ -8325,6 +8325,8 @@ extra = {
     'h2/V163__table_browser_visits.sql': '681074bee9633e83e831b81d910e7913b02a47984f2ea29b48657552ea40c464',
     'postgresql/V163__personal_duty.sql': '6e081a01def39e85cb87c003eefeaf66ea62069cba40c12d7b17f4750271c47a',
     'h2/V164__personal_duty.sql': '6e081a01def39e85cb87c003eefeaf66ea62069cba40c12d7b17f4750271c47a',
+    'postgresql/V164__staff_today_visibility.sql': '63ce3b48ab18697b924d5246504f2eecdd575ba818657b479f50e36717d1c28d',
+    'h2/V165__staff_today_visibility.sql': '63ce3b48ab18697b924d5246504f2eecdd575ba818657b479f50e36717d1c28d',
 }
 paths = {p.relative_to(root).as_posix(): p for p in root.rglob('*') if not p.is_dir() or p.is_symlink()}
 if set(paths) != set(historical) | set(extra):
@@ -8485,7 +8487,9 @@ PY
     postgresql/V162__table_browser_visits.sql \
     h2/V163__table_browser_visits.sql \
     postgresql/V163__personal_duty.sql \
-    h2/V164__personal_duty.sql; do
+    h2/V164__personal_duty.sql \
+    postgresql/V164__staff_today_visibility.sql \
+    h2/V165__staff_today_visibility.sql; do
     printf '\n-- forbidden reviewed tail drift\n' >> "${fixture}/${addition}"
     expect_failure "changed reviewed tail SQL rejects lineage: ${addition}" 'reviewed migration drift' \
       verify_current_migration_lineage "${fixture}"
@@ -8551,7 +8555,9 @@ PY
     postgresql/V162__table_browser_visits.sql \
     h2/V163__table_browser_visits.sql \
     postgresql/V163__personal_duty.sql \
-    h2/V164__personal_duty.sql; do
+    h2/V164__personal_duty.sql \
+    postgresql/V164__staff_today_visibility.sql \
+    h2/V165__staff_today_visibility.sql; do
     rm "${fixture}/${addition}"
     expect_failure "missing reviewed SQL rejects lineage: ${addition}" 'migration inventory drift' \
       verify_current_migration_lineage "${fixture}"

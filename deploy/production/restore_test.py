@@ -16,7 +16,8 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
-from production_profile import (GATE, RESTORABLE_SCHEMAS, UNIFIED_ACCOUNT_TRANSITION, DUTY_TRANSITION, Refused, check_history,
+from production_profile import (GATE, RESTORABLE_SCHEMAS, UNIFIED_ACCOUNT_TRANSITION, DUTY_TRANSITION,
+                                VISIBILITY_TRANSITION, Refused, check_history,
                                 require, schema_contracts, strict_transition)
 import media_backup
 
@@ -207,8 +208,9 @@ def restore(point, identity, image, assertions, attempt, metadata=None, keep=Fal
                         b"NOT has_schema_privilege('hookah_app','hookah_recovery','USAGE') FROM hookah_recovery.objects")
         require(result == f"{counts['selected']}|t|t|t", "recovered database isolation or object count mismatch")
     if account_inventory:
-        # Each schema uses its full inventory. V162 is also the unchanged source of V163.
-        pair = DUTY_TRANSITION if schema == DUTY_TRANSITION[1] else UNIFIED_ACCOUNT_TRANSITION
+        # A restored point must cover the complete inventory of its own version.
+        pair = {VISIBILITY_TRANSITION[1]: VISIBILITY_TRANSITION,
+                DUTY_TRANSITION[1]: DUTY_TRANSITION}.get(schema, UNIFIED_ACCOUNT_TRANSITION)
         require(schema in pair and not (assertions or keep or metadata),
                 "full account inventory requires the reviewed single-point schema")
         contract = strict_transition(*pair)

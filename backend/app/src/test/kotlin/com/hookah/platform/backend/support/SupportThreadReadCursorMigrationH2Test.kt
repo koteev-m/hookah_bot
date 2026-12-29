@@ -83,6 +83,7 @@ class SupportThreadReadCursorMigrationH2Test {
                     "162" to "V162__unified_account.sql",
                     "163" to "V163__table_browser_visits.sql",
                     "164" to "V164__personal_duty.sql",
+                    "165" to "V165__staff_today_visibility.sql",
                 ),
             ddlFailureContract = MigrationDdlFailureContract.NON_TRANSACTIONAL,
         )

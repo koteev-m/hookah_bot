@@ -5,7 +5,9 @@ import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.StaffShiftCanceledConflictException
 import com.hookah.platform.backend.api.StaffShiftConfirmationStaleException
+import com.hookah.platform.backend.api.StaffShiftDateConflictException
 import com.hookah.platform.backend.api.StaffShiftImmutableException
+import com.hookah.platform.backend.api.StaffShiftTodayOverrideException
 import com.hookah.platform.backend.miniapp.venue.seating.OWNER
 import com.hookah.platform.backend.miniapp.venue.seating.STAFF
 import com.hookah.platform.backend.miniapp.venue.seating.h2Seating
@@ -13,7 +15,12 @@ import com.hookah.platform.backend.miniapp.venue.seating.insert
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.seedSeating
 import com.hookah.platform.backend.miniapp.venue.seating.write
+import com.hookah.platform.backend.miniapp.venue.staff.StaffScheduleBatchAssignment
+import com.hookah.platform.backend.miniapp.venue.staff.StaffScheduleBatchOperation
 import com.hookah.platform.backend.miniapp.venue.staff.StaffScheduleConfirmationState
+import com.hookah.platform.backend.miniapp.venue.staff.StaffShiftWrite
+import com.hookah.platform.backend.miniapp.venue.staff.StaffTodayShiftMutationResult
+import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffShift
 import com.hookah.platform.backend.test.PostgresTestEnv
 import com.zaxxer.hikari.HikariDataSource
 import kotlinx.coroutines.runBlocking
@@ -38,6 +45,173 @@ class DutyLateAssignmentTest {
     fun postgres() = exercise(PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()))
 
     private fun JsonObject.value(key: String) = getValue(key).jsonPrimitive.content
+
+    @Test
+    fun manualTodayH2() = manualToday(h2Seating())
+
+    @Test
+    fun manualTodayPostgres() = manualToday(PostgresTestEnv.createDataSource(PostgresTestEnv.createDatabase()))
+
+    private fun manualToday(source: HikariDataSource) =
+        source.use { ds ->
+            runBlocking<Unit> {
+                val f = DutyDayFixture.setup(ds)
+                ds.connection.use {
+                    it.write(
+                        "UPDATE staff_profiles SET published_at=CURRENT_TIMESTAMP, is_guest_visible=TRUE WHERE id=?",
+                        f.profile,
+                    )
+                }
+                val start = LocalTime.of(5, 50)
+                val end = LocalTime.of(6, 5)
+                var day = f.day
+
+                suspend fun mark(): VenueStaffShift {
+                    val input = StaffShiftWrite(null, null, "active", true, true)
+                    val result =
+                        f.profiles.upsertTodayShift(
+                            f.venue,
+                            f.profile,
+                            day,
+                            OWNER,
+                            VenueRole.OWNER,
+                            input,
+                            f.audit,
+                            Clock.fixed(f.now, f.zone),
+                        )
+                    return (result as StaffTodayShiftMutationResult.Success).shift
+                }
+
+                suspend fun create(batch: Boolean): VenueStaffShift {
+                    val clock = Clock.fixed(f.now, ZoneOffset.UTC)
+                    if (!batch) {
+                        return checkNotNull(
+                            f.profiles.createScheduledShift(
+                                f.venue, f.profile, day, start, end, OWNER, clock, f.zone, f.audit,
+                            ),
+                        ).shift
+                    }
+                    val item =
+                        StaffScheduleBatchAssignment(f.profile, day, start, end, StaffScheduleBatchOperation.CREATE)
+                    return f.profiles.mutateScheduledShiftsBatch(
+                        f.venue,
+                        listOf(item),
+                        OWNER,
+                        clock,
+                        f.zone,
+                        f.audit,
+                    ).single().shift
+                }
+
+                for (mode in listOf("FREE", "SHIFT")) {
+                    f.mode(mode)
+                    for ((before, after) in listOf(0 to 0, 30 to 60)) {
+                        ds.connection.use {
+                            it.write(
+                                "UPDATE venues SET duty_before_minutes=?, duty_after_minutes=? WHERE id=?",
+                                before,
+                                after,
+                                f.venue,
+                            )
+                        }
+                        for (minutes in listOf(30, 15, 5, 4, 1, 0, -1)) {
+                            day = day.plusDays(1)
+                            val planned = day.atTime(start).atZone(f.zone).toInstant()
+                            f.now = planned.minusSeconds(minutes * 60L)
+                            val original = mark()
+                            assertEquals(
+                                0,
+                                ds.connection.use { c ->
+                                    c.rows(
+                                        "SELECT COUNT(*) FROM staff_shifts WHERE staff_profile_id=? AND shift_date=?",
+                                        f.profile,
+                                        day,
+                                    ) { it.getInt(1) }.single()
+                                },
+                            )
+                            val batch = minutes % 2 == 0
+                            val saved = create(batch)
+                            assertEquals(original, mark())
+                            assertEquals(f.now, saved.updatedAt)
+                            assertTrue(!saved.isGuestVisible && !saved.manuallyMarkedActive)
+                            val guest = f.profiles.listPublicTodayStaff(f.venue, day).single()
+                            assertEquals("active", guest.shiftStatus)
+                            assertNull(guest.startsAt)
+                            assertNull(guest.endsAt)
+                            assertEquals(start, saved.startsAt)
+                            assertEquals(end, saved.endsAt)
+                            if (minutes > 0) {
+                                assertFailsWith<StaffShiftDateConflictException> { create(!batch) }
+                            } else {
+                                assertFailsWith<StaffShiftImmutableException> { create(!batch) }
+                            }
+                            val state = f.state(STAFF)
+                            assertEquals(mode, state.value("mode"))
+                            assertEquals((mode == "FREE" || minutes <= before).toString(), state.value("canWork"))
+                            val row = f.row(STAFF, saved.id)
+                            assertEquals("PLANNED", row.value("status"))
+                            assertEquals("null", row.value("actualStart"))
+                            assertEquals("ASSIGN", row.getValue("history").jsonArray.single().jsonObject.value("kind"))
+                            assertEquals(planned.toString(), row.value("planStart"))
+                            assertEquals(planned.plusSeconds(900).toString(), row.value("planEnd"))
+                            ds.connection.use { c ->
+                                assertEquals(
+                                    listOf("STAFF_SHIFT_CREATED"),
+                                    c.rows(
+                                        "SELECT action FROM audit_log WHERE entity_type='staff_shift' " +
+                                            "AND entity_id=? ORDER BY id",
+                                        saved.id,
+                                    ) { it.getString(1) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                fun legacy(canceled: Boolean): Long {
+                    day = day.plusDays(1)
+                    f.now = day.atStartOfDay(f.zone).toInstant()
+                    return ds.connection.use { c ->
+                        c.insert(
+                            "INSERT INTO staff_shifts(venue_id,staff_profile_id,shift_date,status," +
+                                "manually_marked_active,is_guest_visible,created_by_user_id) VALUES(?,?,?,?,?,?,?)",
+                            f.venue,
+                            f.profile,
+                            day,
+                            if (canceled) "canceled" else "active",
+                            !canceled,
+                            !canceled,
+                            OWNER,
+                        )
+                    }
+                }
+                for (canceled in listOf(false, true)) {
+                    val id = legacy(canceled)
+                    ds.connection.use { it.write("UPDATE staff_shifts SET legacy_today_only=TRUE WHERE id=?", id) }
+                    assertTrue(id != create(canceled).id)
+                    assertTrue(f.profiles.listPublicTodayStaff(f.venue, day).isEmpty())
+                }
+                val protected =
+                    listOf("starts_at=TIME '05:00:00'", "duty_stopped_at=CURRENT_TIMESTAMP", "duty_subject_id=$STAFF")
+                for (field in protected) {
+                    val id = legacy(false)
+                    ds.connection.use { it.write("UPDATE staff_shifts SET $field WHERE id=?", id) }
+                    assertFailsWith<StaffShiftTodayOverrideException> { create(true) }
+                }
+                val stopped = legacy(false)
+                ds.connection.use {
+                    it.write(
+                        "INSERT INTO staff_time_events(venue_id,shift_id,subject_id,actor_id,actor_name," +
+                            "subject_name,kind,reason) VALUES (?,?,?,?,'Владелец','Сотрудник','STOP','Стоп')",
+                        f.venue,
+                        stopped,
+                        STAFF,
+                        OWNER,
+                    )
+                }
+                assertFailsWith<StaffShiftTodayOverrideException> { create(true) }
+            }
+        }
 
     private fun exercise(source: HikariDataSource) =
         source.use { ds ->
@@ -190,17 +364,26 @@ class DutyLateAssignmentTest {
                 val canceled =
                     checkNotNull(
                         f.profiles.cancelScheduledShift(
-                            f.venue, planned.id, planned.updatedAt, StaffScheduleConfirmationState.SCHEDULED,
-                            OWNER, f.now, tomorrow, f.zone, f.audit,
+                            f.venue,
+                            planned.id,
+                            planned.updatedAt,
+                            StaffScheduleConfirmationState.SCHEDULED,
+                            OWNER,
+                            clock(),
+                            f.zone,
+                            f.audit,
                         ),
                     ).shift
                 f.now = tomorrow.atTime(12, 0).atZone(f.zone).toInstant()
-                assertFailsWith<StaffShiftCanceledConflictException> {
-                    f.profiles.createScheduledShift(
-                        f.venue, f.profile, tomorrow, LocalTime.NOON, LocalTime.MIDNIGHT,
-                        manager, clock(), f.zone, f.audit,
-                    )
-                }
+                val denial =
+                    assertFailsWith<StaffShiftCanceledConflictException> {
+                        f.profiles.createScheduledShift(
+                            f.venue, f.profile, tomorrow, LocalTime.NOON, LocalTime.MIDNIGHT,
+                            manager, clock(), f.zone, f.audit,
+                        )
+                    }
+                assertTrue(denial.message.orEmpty().contains("табель"))
+                assertTrue("«Восстановить»" !in denial.message.orEmpty())
                 assertFailsWith<StaffShiftImmutableException> {
                     f.profiles.restoreScheduledShift(
                         f.venue, canceled.id, null, null, canceled.updatedAt, manager, clock(), f.zone, f.audit,

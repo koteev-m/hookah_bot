@@ -7,20 +7,27 @@ WITH venue_policy AS (
     LEFT JOIN venue_subscriptions sub ON sub.venue_id = v.id
 ), shifts AS (
     SELECT venue_id, staff_profile_id,
-           bool_or(status IN ('scheduled','active') AND is_guest_visible) AS manual_candidate,
-           bool_or(status IN ('scheduled','active') AND starts_at IS NOT NULL AND ends_at IS NOT NULL) AS scheduled_candidate,
-           jsonb_agg(jsonb_build_array(shift_date, starts_at, ends_at, status, is_guest_visible, manually_marked_active)
+           bool_or(status IN ('scheduled','active') AND NOT manually_marked_active AND NOT legacy_today_only
+                   AND starts_at IS NOT NULL AND ends_at IS NOT NULL) AS scheduled_candidate,
+           jsonb_agg(jsonb_build_array(shift_date, starts_at, ends_at, status, manually_marked_active, legacy_today_only)
                      ORDER BY shift_date, id) AS schedule
     FROM staff_shifts GROUP BY venue_id, staff_profile_id
+), manual AS (
+    -- A recovery candidate is never a public read grant. Bind every decision to the policy digest.
+    SELECT venue_id, staff_profile_id,
+           (array_agg(is_visible ORDER BY visibility_date DESC))[1] AS candidate,
+           jsonb_agg(jsonb_build_array(visibility_date, is_visible) ORDER BY visibility_date) AS decisions
+    FROM staff_today_visibility GROUP BY venue_id, staff_profile_id
 ), objects(key, bytes, sha, policy, selectable) AS (
     SELECT f.object_key, f.byte_count, f.checksum,
            jsonb_build_array('staff', f.venue_id, v.status, v.subscription, v.city, v.timezone,
-               v.team_schedule_module_enabled, v.guest_team_visible, v.today_staff_source, shifts.schedule, f.profile_id, f.state, f.linked_user_id,
+               v.team_schedule_module_enabled, v.guest_team_visible, v.today_staff_source, shifts.schedule, manual.decisions,
+               f.profile_id, f.state, f.linked_user_id,
                f.consent_kind, f.consent_actor_id, f.consent_policy, s.current_id, s.candidate_id,
                p.linked_user_id, p.is_guest_visible, p.published_at IS NOT NULL, p.disabled_at IS NOT NULL),
            v.status = 'PUBLISHED' AND coalesce(v.subscription IN ('TRIAL','ACTIVE','PAST_DUE'), false)
              AND v.team_schedule_module_enabled IS TRUE AND v.guest_team_visible IS TRUE
-             AND CASE v.today_staff_source WHEN 'MANUAL' THEN shifts.manual_candidate
+             AND CASE v.today_staff_source WHEN 'MANUAL' THEN manual.candidate
                                           WHEN 'SCHEDULE' THEN shifts.scheduled_candidate ELSE false END
              AND p.is_guest_visible AND p.published_at IS NOT NULL AND p.disabled_at IS NULL
              AND f.state = 'APPROVED' AND f.id = s.current_id AND f.linked_user_id IS NOT DISTINCT FROM p.linked_user_id
@@ -29,6 +36,7 @@ WITH venue_policy AS (
     JOIN staff_profiles p ON p.id = f.profile_id AND p.venue_id = f.venue_id
     JOIN venue_policy v ON v.id = f.venue_id
     LEFT JOIN shifts ON shifts.venue_id = f.venue_id AND shifts.staff_profile_id = f.profile_id
+    LEFT JOIN manual ON manual.venue_id = f.venue_id AND manual.staff_profile_id = f.profile_id
     WHERE f.state IN ('PENDING', 'APPROVED', 'HIDDEN') AND f.deleted_at IS NULL
       AND f.id IN (s.current_id, s.candidate_id)
     UNION ALL

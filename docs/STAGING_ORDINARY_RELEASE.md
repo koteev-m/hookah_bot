@@ -864,7 +864,7 @@ Future recovery plan, after publication and separate execution authorization:
 
 HT70 refuses ordinary deployments crossing V144–V147 (guest participation),
 V151 (billing), V153 (open reservations), V154–V155 (operational visits and
-orders), V156 (split bills), V159–V160 (browser access) V161–V162 (accounts and browser visits) or V163 (staff duty).
+orders), V156 (split bills), V159–V160 (browser access) V161–V162 (accounts and browser visits), V163 (staff duty) or V164 (staff visibility).
 Ordinary compatibility attestations do not
 override these checks. Compatible additions outside that set keep the
 exact-manifest attestation requirement. Ordinary rollback requires identical manifests.
@@ -1204,3 +1204,50 @@ HTTPS, polling, PDF worker и прежний runtime. Следующие V151 �
    ключ предупреждения и персональные настройки доставки.
    Для замены обслуживающей БД отдельно сверяйте актуальные права и
    изменения после точки по [порядку V163](DEPLOYMENT_RUNBOOK.md#duty-cutover).
+
+<a id="staff-today-staging"></a>
+
+### Строгий staging-переход V163 → V164
+
+Обычное обновление HT70 с V163 на V164 запрещено. Старый backend берёт
+ручной показ из строки смены. После миграции такой образ способен нарушить
+решение о скрытии сотрудника. Применяйте только `participation-cutover`
+с `--strict-transition 163:164` по процедуре выше и
+[регламенту восстановления](DEPLOYMENT_RUNBOOK.md#staff-today-cutover).
+
+1. Сверьте предыдущий SUCCESS V163, привязку PostgreSQL 17, полную историю,
+   неизменные конфигурацию и ключи, точную успешную попытку main CI,
+   ревизию, артефакт и digest образа. В JAR обязательны прежние компоненты
+   и классы `StaffTodayVisibilityKt`, `VenueStaffProfileRepository`.
+   Установите проверенный контроллер и все файлы из `VISIBILITY_SQL`
+   с правами `0600` рядом с ним. Список включает прежние проверки схем,
+   в том числе `personal-duty-schema.sql`, и четыре файла
+   `deploy/production/staff-today-{source,inventory,schema,pristine}.sql`.
+2. Сохраните ID операции. В PREPARE после полной остановки писателей
+   проверьте отсутствие объектов V164, вынесите защищённую холодную точку
+   V163 и восстановите именно её в выделенной изолированной VM. Сверьте
+   привязку, историю, схемы и SHA-256 полного успешного вывода
+   `staff-today-inventory.sql` через
+   `psql -XqAtw -v ON_ERROR_STOP=1 -v cutover_from=163` с источником.
+   Формат совпадает с полной описью V163. Не публикуйте строки. Продолжайте
+   только в рамках этого ID с `--restored-backup-sha256` восстановленного
+   дампа. Не подставляйте туда хеш описи.
+3. При прерывании START допустим только тот же закрытый контейнер,
+   неизменная привязка и точная V163 или V164 с исходными данными.
+   При расхождении сохраните журнал, оставьте писателей остановленными.
+   Не создавайте вторую операцию, не запускайте прежний образ и ручные SQL.
+4. В ACCEPTANCE разрешено только чтение. Проверьте точные SHA, digest,
+   PostgreSQL V164, прежнюю опись в проекции V163 и физические контракты.
+   Начальная проверка сверяет решения с источником и проверяет все признаки
+   `legacy_today_only`. На одной дате могут сосуществовать старая отметка
+   без времени и одна рабочая смена. Полная опись V164 учитывает обе строки.
+   Неоднозначные состояния не должны стать видимыми. Прежние смены, события
+   табеля и правила рабочего доступа сохраняются. Проверьте health, БД,
+   Mini App, Web и PDF worker. Остановитесь до отдельного разрешения владельца
+   на `participation-open` для того же ID.
+5. После отдельного открытия проверьте SUCCESS / PRODUCT, HTTPS, polling,
+   оба интерфейса и резервирование. На разрешённых синтетических данных
+   проверьте независимость показа, назначения и отмены, а также отсутствие
+   показа скрытой карточки. Для заполненной V164 используйте полную опись
+   с `cutover_from=164`. Никогда не восстанавливайте текущее решение о показе
+   из старой смены или аудита.

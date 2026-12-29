@@ -287,7 +287,7 @@ class PersonalDutyTest {
                             5,
                             0,
                         ),
-                        slot.updatedAt, manager, now, day.plusDays(1), zone, audit,
+                        slot.updatedAt, manager, clock(), zone, audit,
                     )
                 assertEquals(LocalTime.of(5, 0), extension!!.shift.endsAt)
                 assertEquals("2030-01-09T02:45:00Z", state().field("until"))
@@ -335,17 +335,18 @@ class PersonalDutyTest {
                 assertEquals("1", state(OWNER).field("openDisputes"))
                 assertEquals("DISPUTED", row(OWNER).field("status"))
                 apply(OWNER, "MODE", mode = "FREE")
-                assertFailsWith<DutyManagerLimitException> {
-                    profiles.upsertTodayShift(
-                        venue,
-                        staff,
-                        day,
-                        manager,
-                        VenueRole.MANAGER,
-                        StaffShiftWrite(null, null, "active", true, true),
-                        audit,
-                    )
-                }
+                val recordBefore = row(STAFF)
+                profiles.upsertTodayShift(
+                    venue,
+                    staff,
+                    now.atZone(zone).toLocalDate(),
+                    manager,
+                    VenueRole.MANAGER,
+                    StaffShiftWrite(null, null, "active", true, true),
+                    audit,
+                    clock(),
+                )
+                assertEquals(recordBefore, row(STAFF))
                 assertEquals("DISPUTED", row(OWNER).field("status"))
                 apply(OWNER, "MODE", mode = "SHIFT")
                 assertEquals("false", row(manager).field("canResolve"))
@@ -453,8 +454,14 @@ class PersonalDutyTest {
                     }
                 }
                 profiles.cancelScheduledShift(
-                    venue, third.id, third.updatedAt, StaffScheduleConfirmationState.SCHEDULED,
-                    manager, now, day.plusDays(1), zone, audit,
+                    venue,
+                    third.id,
+                    third.updatedAt,
+                    StaffScheduleConfirmationState.SCHEDULED,
+                    manager,
+                    clock(),
+                    zone,
+                    audit,
                 )
                 assertEquals("CANCELED", secondRow().field("status"))
                 assertFailsWith<InvalidInputException> {

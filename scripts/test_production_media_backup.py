@@ -151,7 +151,7 @@ class ProductionMediaBackupTest(unittest.TestCase):
     def test_restore_manifests_and_queries_do_not_grant_production_admission(self):
         from production_profile import history_for, recovery_admission_sql, source_manifest
 
-        self.assertTrue({148, 149, 150, 151, 155, 156, 158, 159, 160, 161, 162, 163}.issubset(media.RESTORABLE_SCHEMAS))
+        self.assertTrue({148, 149, 150, 151, 155, 156, 158, 159, 160, 161, 162, 163, 164}.issubset(media.RESTORABLE_SCHEMAS))
         for schema, rows in ((147, source_manifest()), *((n, source_manifest(restore_schema=n))
                              for n in media.RESTORABLE_SCHEMAS if n > 147)):
             with self.subTest(schema=schema):
@@ -172,7 +172,7 @@ class ProductionMediaBackupTest(unittest.TestCase):
         raw = b"browser_identities\ntable_browser_visits\n" + b"d" * 70000 + b"\n"
         with patch.object(subprocess, "Popen") as popen:
             reader = popen.return_value.__enter__.return_value
-            for schema in (160, 162):
+            for schema in (160, 162, 163, 164):
                 for payload, status in ((raw, 1), (b"", 0), (raw, 0)):
                     reader.stdout = io.BytesIO(payload)
                     reader.wait.return_value = status
@@ -194,7 +194,9 @@ class ProductionMediaBackupTest(unittest.TestCase):
                      "browser-access-inventory", "browser-access-pristine", "browser-access-schema",
                      "unified-account-inventory", "unified-account-pristine", "unified-account-schema",
                      "unified-account-source", "table-browser-visits-schema",
-                     "personal-duty-inventory", "personal-duty-source", "personal-duty-schema", "personal-duty-pristine"):
+                     "personal-duty-inventory", "personal-duty-source", "personal-duty-schema", "personal-duty-pristine",
+                     "staff-today-inventory", "staff-today-source", "staff-today-schema", "staff-today-pristine",
+                     "media-inventory-through-v163", "media-inventory"):
             changed = PROFILE / f"{part}.sql"
             with self.subTest(part=part), patch.object(
                     Path, "read_bytes", lambda path: original(path) + (b"\n" if path == changed else b"")):
@@ -207,6 +209,13 @@ class ProductionMediaBackupTest(unittest.TestCase):
                 self.assertEqual(media.inventory_sql(150), media.inventory_sql(schema))
                 self.assertEqual(media.branding_inventory_sql(150), media.branding_inventory_sql(schema))
                 self.assertEqual(flatten(150), flatten(schema))
+
+        self.assertNotIn("staff_today_visibility", media.inventory_sql(163))
+        self.assertIn("staff_today_visibility", media.inventory_sql(164))
+        self.assertNotIn("shifts.manual_candidate", media.inventory_sql(164))
+        self.assertEqual(media.branding_inventory_sql(163), media.branding_inventory_sql(164))
+        self.assertEqual(flatten(163), flatten(164))
+        self.assertEqual(media.media_inventories(163)[0].key_limits, media.media_inventories(164)[0].key_limits)
 
     def test_stale_local_inventory_cannot_enable_export(self):
         result = subprocess.run([sys.executable, "-B", recovery.__file__, "point", "key", "image",

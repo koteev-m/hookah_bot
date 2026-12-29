@@ -594,7 +594,7 @@ class VenueStaffRoutesTestSchedule {
         }
 
     @Test
-    fun `horizon completed stale cancel and Today overlay fail closed without false audit`() =
+    fun `protected shifts fail closed and legacy display flag does not block future edits`() =
         testApplication {
             val now = Instant.parse("2026-08-01T10:00:00Z")
             val jdbcUrl = buildJdbcUrl("staff-schedule-guards")
@@ -648,7 +648,7 @@ class VenueStaffRoutesTestSchedule {
             val overlay = list.shifts.single { it.id == overlayId }
             assertEquals("completed", completed.computedStatus)
             assertNull(completed.cancelConfirmationState)
-            assertTrue(overlay.isGuestVisible)
+            assertFalse(overlay.isGuestVisible)
 
             val completedUpdate =
                 client.updateShiftRequest(
@@ -673,20 +673,20 @@ class VenueStaffRoutesTestSchedule {
                     overlay.id,
                     token,
                     overlay.updatedAt,
-                    "2026-08-03",
+                    "2026-08-02",
                     "11:00",
                     "19:00",
                 )
-            assertEquals(HttpStatusCode.Conflict, overlayUpdate.status)
-            assertApiErrorEnvelope(overlayUpdate, ApiErrorCodes.STAFF_SHIFT_TODAY_OVERRIDE)
+            assertEquals(HttpStatusCode.OK, overlayUpdate.status)
+            val edited = overlayUpdate.decodeMutation().shift
             val overlayCancel =
-                client.cancelShiftRequest(venueId, overlay.id, token, overlay.updatedAt, "SCHEDULED")
+                client.cancelShiftRequest(venueId, overlay.id, token, edited.updatedAt, "SCHEDULED")
             assertEquals(HttpStatusCode.OK, overlayCancel.status)
             val canceledOverlay = overlayCancel.decodeMutation().shift
             assertEquals("canceled", canceledOverlay.storedStatus)
-            assertTrue(canceledOverlay.isGuestVisible)
-            assertEquals(Triple("10:00", "18:00", true), shiftState(jdbcUrl, overlay.id))
-            assertEquals(listOf("STAFF_SHIFT_CANCELED"), auditActions(jdbcUrl, overlay.id))
+            assertFalse(canceledOverlay.isGuestVisible)
+            assertEquals(Triple("11:00", "19:00", true), shiftState(jdbcUrl, overlay.id))
+            assertEquals(listOf("STAFF_SHIFT_UPDATED", "STAFF_SHIFT_CANCELED"), auditActions(jdbcUrl, overlay.id))
             assertTrue(auditActions(jdbcUrl, completed.id).isEmpty())
 
             val staleProfile = seedProfile(jdbcUrl, venueId, ownerId, "Stale cancel")

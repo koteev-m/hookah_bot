@@ -1910,6 +1910,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     staffModuleGuard = venueStaffModuleGuard,
                     abuseProtection = miniAppAbuseProtection,
                     telegramBotUsername = telegramConfig.botUsername,
+                    clock = staffOperationsClock,
                 )
                 venueStaffScheduleRoutes(
                     venueAccessRepository = venueAccessRepository,

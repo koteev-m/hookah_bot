@@ -83,6 +83,7 @@ private fun VenueStaffScheduledShift.toActivePublicCandidate(
     now: Instant,
     zoneId: ZoneId,
 ): ActivePublicStaffCandidate? {
+    if (!activeProfile) return null
     if (!profile.isGuestVisible || profile.publishedAt == null || profile.disabledAt != null) return null
     if (shift.status.lowercase(Locale.ROOT) !in PUBLIC_SCHEDULE_STORED_STATUSES) return null
     val resolution = resolveStaffScheduleInterval(shift.shiftDate, shift.startsAt, shift.endsAt, zoneId)
@@ -102,8 +103,8 @@ private fun PublicVenueStaffToday.toGuestDto(): GuestTodayStaffDto =
         bio = bio,
         tags = tags,
         shiftDate = shiftDate.toString(),
-        startsAt = startsAt?.toString(),
-        endsAt = endsAt?.toString(),
+        startsAt = null,
+        endsAt = null,
         shiftStatus = shiftStatus,
     )
 

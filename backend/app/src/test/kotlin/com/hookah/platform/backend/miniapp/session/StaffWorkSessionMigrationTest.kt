@@ -191,7 +191,7 @@ class StaffWorkSessionMigrationTest {
         )
         assertEquals(0, visits.migrate().migrationsExecuted)
         val historyBeforeDuty = visits.info().applied().map { Triple(it.version, it.script, it.checksum) }
-        val duty = Flyway.configure().dataSource(source).locations(location).load()
+        val duty = Flyway.configure().dataSource(source).locations(location).target((expected + 4).toString()).load()
         assertEquals(listOf("V${expected + 4}__personal_duty.sql"), duty.info().pending().map { it.script })
         assertEquals(1, duty.migrate().migrationsExecuted)
         duty.validate()
@@ -200,6 +200,45 @@ class StaffWorkSessionMigrationTest {
             duty.info().applied().dropLast(1).map { Triple(it.version, it.script, it.checksum) },
         )
         assertEquals(0, duty.migrate().migrationsExecuted)
+        val beforeVisibility = duty.info().applied().map { Triple(it.version, it.script, it.checksum) }
+        source.connection.use { c ->
+            val profile =
+                c.insert(
+                    "INSERT INTO staff_profiles(venue_id,display_name,created_by_user_id," +
+                        "is_guest_visible,published_at) " +
+                        "SELECT id,'Test',7,TRUE,CURRENT_TIMESTAMP FROM venues",
+                )
+            c.write(
+                "INSERT INTO staff_shifts(venue_id,staff_profile_id,shift_date,status,manually_marked_active," +
+                    "is_guest_visible,created_by_user_id) " +
+                    "SELECT id,?,DATE '2030-01-01','active',TRUE,TRUE,7 FROM venues",
+                profile,
+            )
+            c.write(
+                "INSERT INTO staff_shifts(venue_id,staff_profile_id,shift_date,status,manually_marked_active," +
+                    "is_guest_visible,created_by_user_id) " +
+                    "SELECT id,?,DATE '2030-01-02','canceled',FALSE,FALSE,7 FROM venues",
+                profile,
+            )
+        }
+        val visibility = Flyway.configure().dataSource(source).locations(location).load()
+        val script = "V${expected + 5}__staff_today_visibility.sql"
+        assertEquals(listOf(script), visibility.info().pending().map { it.script })
+        assertEquals(1, visibility.migrate().migrationsExecuted)
+        visibility.validate()
+        val retained = visibility.info().applied().dropLast(1).map { Triple(it.version, it.script, it.checksum) }
+        assertEquals(beforeVisibility, retained)
+        assertEquals(0, visibility.migrate().migrationsExecuted)
+        source.connection.use { c ->
+            assertEquals(
+                listOf(true, false),
+                c.rows("SELECT is_visible FROM staff_today_visibility ORDER BY visibility_date") { it.getBoolean(1) },
+            )
+            assertEquals(
+                2,
+                c.rows("SELECT COUNT(*) FROM staff_shifts WHERE legacy_today_only") { it.getInt(1) }.single(),
+            )
+        }
         source.connection.use { c ->
             assertEquals(
                 0,
