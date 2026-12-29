@@ -37,5 +37,5 @@ export function currentQrOrder(hall: HallState | null, table: HallTable): number
   return row.activeOrderIds[0]
 }
 export const qrOrderLabel = 'Заказ по QR · посадка не отмечена'
-export const tableStateLabel = (state: string) => ({ FREE: 'Свободен сейчас', PREPARING: 'Подготовка стола', OCCUPIED: 'Занят', OVERDUE: 'Время превышено', RECONCILE: 'Требует сверки', DISABLED: 'Отключён', AVAILABLE: 'Доступен', UNAVAILABLE: 'Недоступен' }[state] ?? state)
+export const tableStateLabel = (state: string) => ({ FREE: 'Свободен сейчас', PREPARING: 'Подготовка стола', OCCUPIED: 'Занят', OVERDUE: 'Время превышено', RECONCILE: 'Требует сверки', DISABLED: 'Отключён', AVAILABLE: 'Доступен', UNAVAILABLE: 'Недоступен' }[state] ?? 'Занятость неизвестна')
 export function venueDate(value: string | null, timezone: string) { return value ? new Intl.DateTimeFormat('ru-RU', { timeZone: timezone, dateStyle: 'short', timeStyle: 'short' }).format(new Date(value)) : 'Без согласованного окончания' }

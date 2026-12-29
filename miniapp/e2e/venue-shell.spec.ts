@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { OperationalVisit, Seating } from '../src/shared/api/seating'
 import type { OrderBatchDto, OrderQueueItemDto } from '../src/shared/api/venueDtos'
+import { statsResponse } from './fixtures/venue-stats'
 import dashboard from './fixtures/venue-dashboard-http.json' with { type: 'json' }
 
-const tabs = ['Главная', 'Брони', 'Заказы', 'Ещё']
+const tabs = ['Обзор', 'Сегодня', 'Зал', 'Заказы', 'Разделы']
 const venueName = 'Микс'
-const role = { OWNER: 'владелец', MANAGER: 'менеджер', STAFF: 'персонал' }
+const role = { OWNER: 'владелец', MANAGER: 'управляющий', STAFF: 'сотрудник' }
 const activeTable = { id: 1, number: 100, hallId: 1 }
 const seating: Seating = {
   id: 18, tableId: activeTable.id, visitId: 42, tableSessionId: 49, bookingId: null,
@@ -40,12 +41,14 @@ async function installFixture(page: Page, options: {
   partial?: () => boolean
   active?: boolean
   orders?: OrderQueueItemDto[]
+  staffAvailability?: boolean
   soundActivation?: boolean
 } = {}) {
   const userId = dashboard.userId
   const venueRole = options.role ?? 'OWNER'
   const permissions = venueRole === 'STAFF'
-    ? ['BOOKING_VIEW', 'TABLE_VIEW', 'ORDER_QUEUE_VIEW', 'MENU_VIEW']
+    ? ['BOOKING_VIEW', 'TABLE_VIEW', 'ORDER_QUEUE_VIEW', 'MENU_VIEW',
+      ...(options.staffAvailability ? ['MENU_AVAILABILITY_MANAGE'] : [])]
     : dashboard.permissions
   let polls = 0
   let accessRequests = 0
@@ -62,7 +65,9 @@ async function installFixture(page: Page, options: {
     }
     const subscriptions = new Map<string, Set<() => void>>()
     const backHandlers = new Set<() => void>()
-    const backButton = { show() {}, hide() {},
+    const backButton = {
+      show() { document.documentElement.dataset.tgBack = 'visible' },
+      hide() { document.documentElement.dataset.tgBack = 'hidden' },
       onClick: (fn: () => void) => backHandlers.add(fn), offClick: (fn: () => void) => backHandlers.delete(fn) }
     Object.assign(window, {
       Telegram: { WebApp: {
@@ -238,7 +243,7 @@ for (const scenario of [
 }
 
 for (const dark of [true, false]) {
-  test(`venue shell keeps the same header and navigation on all four tabs (${dark ? 'dark' : 'light'})`, async ({ page }, info) => {
+  test(`venue shell keeps the same header and navigation on all five tabs and bookings (${dark ? 'dark' : 'light'})`, async ({ page }, info) => {
     await page.setViewportSize(dark ? { width: 390, height: 844 } : { width: 360, height: 800 })
     await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' })
     const fixture = await installFixture(page, { dark, active: dark })
@@ -267,9 +272,13 @@ for (const dark of [true, false]) {
     const launcher = await audio(page).elementHandle()
     const layout = (await nav(page).boundingBox())!
     const initialPolls = fixture.polls()
-    for (const [index, name] of tabs.entries()) {
-      if (index) await tab(page, name).click()
-      await expect(tab(page, name)).toHaveAttribute('aria-current', 'page')
+    for (const [index, name] of ['Сегодня', 'Обзор', 'Зал', 'Брони', 'Заказы', 'Разделы'].entries()) {
+      if (name === 'Брони') {
+        await tab(page, 'Разделы').click()
+        await page.locator('.venue-owner-more').getByRole('link', { name: 'Брони', exact: true }).click()
+      } else if (index) await tab(page, name).click()
+      await expect(tab(page, name === 'Брони' ? 'Разделы' : name)).toHaveAttribute('aria-current', 'page')
+      await expect(nav(page).getByRole('button')).toHaveCount(tabs.length)
       for (const [position, label] of tabs.entries()) await expect(nav(page).getByRole('button').nth(position)).toHaveAccessibleName(label)
       await expect(page.getByRole('navigation', { name: 'Режим приложения' })).toBeVisible()
       await expect(page.locator('.venue-alert-status')).toBeHidden()
@@ -294,14 +303,15 @@ for (const dark of [true, false]) {
           await expect(row).toContainText(`Отправок: ${activeOrder.activeBatchesCount}`)
         } else await expect(page.getByText('Очередь пуста.', { exact: true })).toBeInViewport()
       }
-      if (name === 'Ещё') {
+      if (name === 'Разделы') {
         const links = page.locator('.venue-owner-more').getByRole('link')
-        await expect(links.nth(1)).toHaveText('Учёт смены')
-        await expect(links.nth(2)).toHaveText('Стоп-лист и меню')
-        await expect(links.nth(3)).toHaveText('Рабочий зал')
+        await expect(links.filter({ hasText: 'Учёт смены' })).toBeVisible()
+        await expect(links.filter({ hasText: 'Меню и цены' })).toBeVisible()
+        await expect(links.filter({ hasText: /^Зал$|Рабочий зал/ })).toHaveCount(0)
+        await expect(tab(page, 'Зал')).toBeVisible()
         await expect(page.locator('.venue-owner-more').getByRole('link', { name: 'Столы и QR' })).toBeVisible()
       }
-      if (index > 0) await expect(tab(page, 'Главная')).toHaveAccessibleDescription(
+      if (index > 0) await expect(tab(page, 'Сегодня')).toHaveAccessibleDescription(
         `Ожидают действия во всём заведении: ${dark ? 3 : 0}`
       )
       await page.screenshot({ scale: 'css', path: info.outputPath(`${dark ? '390-dark' : '360-light'}-${index + 1}.png`) })
@@ -324,8 +334,12 @@ const activeCall = (id: number) => ({
 
 async function openCalls(page: Page) {
   await open(page)
-  await tab(page, 'Ещё').click()
-  await page.locator('.venue-owner-more').getByRole('link', { name: 'Вызовы персонала', exact: true }).click()
+  await expect(tab(page, 'Сегодня')).toBeVisible()
+  if ((page.viewportSize()?.width ?? 390) >= 1100) await tab(page, 'Вызовы').click()
+  else {
+    await tab(page, 'Разделы').click()
+    await page.locator('.venue-owner-more').getByRole('link', { name: 'Вызовы персонала', exact: true }).click()
+  }
 }
 
 for (const deniedAt of ['ack', 'refresh']) {
@@ -558,6 +572,10 @@ test('venue access distinguishes an empty membership, denied venue and retryable
   status = 200
   await page.getByRole('button', { name: 'Обновить доступ', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Брони' })).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(tab(page, 'Разделы')).toHaveAttribute('aria-current', 'page')
+  await expect(tab(page, 'Брони')).toHaveCount(0)
+  await page.setViewportSize({ width: 1440, height: 900 })
   await expect(tab(page, 'Брони')).toHaveAttribute('aria-current', 'page')
 })
 
@@ -569,8 +587,9 @@ test('venue shell wraps a long name and reports partial or stale venue events se
   await installFixture(page, { dark: true, active: true, venueName: longName, soundActivation: true,
     dashboardStatus: () => status, partial: () => partial })
   await open(page)
-  await tab(page, 'Брони').click()
-  await expect(tab(page, 'Главная')).toHaveAccessibleDescription('Неполные данные о событиях всего заведения. Известно: 257')
+  await tab(page, 'Разделы').click()
+  await page.locator('.venue-owner-more').getByRole('link', { name: 'Брони', exact: true }).click()
+  await expect(tab(page, 'Сегодня')).toHaveAccessibleDescription('Неполные данные о событиях всего заведения. Известно: 257')
   await expect(page.locator('.venue-alert-status')).toContainText('Список событий неполный')
   await expect(page.getByRole('button', { name: 'Ждём гостей', exact: true })).toHaveAttribute('aria-pressed', 'true')
   const header = page.locator('.venue-header')
@@ -584,24 +603,27 @@ test('venue shell wraps a long name and reports partial or stale venue events se
   status = 503
   await audio(page).click()
   await page.getByRole('button', { name: 'Обновить события', exact: true }).click()
-  await expect(tab(page, 'Главная')).toHaveAccessibleDescription('События всего заведения: данные пока недоступны')
+  await expect(tab(page, 'Сегодня')).toHaveAccessibleDescription('События всего заведения: данные пока недоступны')
   await page.getByRole('button', { name: 'Закрыть задачи', exact: true }).click()
   await expect(page.locator('.venue-alert-status')).toContainText('Нет связи')
   partial = false
   status = 200
   await audio(page).click()
   await page.getByRole('button', { name: 'Обновить события', exact: true }).click()
-  await expect(tab(page, 'Главная')).toHaveAccessibleDescription('Ожидают действия во всём заведении: 3')
+  await expect(tab(page, 'Сегодня')).toHaveAccessibleDescription('Ожидают действия во всём заведении: 3')
 })
 
 for (const actor of ['MANAGER', 'STAFF'] as const) {
   test(`venue shell retains ${actor} work and settings boundaries`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
     await installFixture(page, { role: actor })
     await open(page)
     await expect(page.locator('.venue-access-state')).toContainText(role[actor])
-    await tab(page, 'Ещё').click()
-    await expect(page.getByRole('link', { name: 'Рабочий зал' })).toBeVisible()
-    await expect(page.getByRole('link', { name: 'Стоп-лист и меню' })).toBeVisible()
+    await tab(page, 'Разделы').click()
+    await expect(tab(page, 'Зал')).toBeVisible()
+    await expect(tab(page, 'Брони')).toBeVisible()
+    await expect(page.locator('.venue-owner-more').getByRole('link', { name: /^Брони$|^Зал$/ })).toHaveCount(0)
+    await expect(page.getByRole('link', { name: 'Меню и цены' })).toBeVisible()
     await expect(page.getByRole('link', { name: 'Столы и QR' })).toBeVisible()
     await expect(page.getByRole('link', { name: 'Подписка', exact: true })).toHaveCount(0)
     if (actor === 'STAFF') {
@@ -643,4 +665,293 @@ test('wide order queue restores scrolling across resizing and respects a return 
   await refreshed
   await expect(page.locator('.queue-pane button[aria-busy=true]')).toHaveCount(0)
   expect(await position()).toBe(0)
+})
+
+test('native back is resolved after checking the owner on a direct route', async ({ page }) => {
+  await installFixture(page, { role: 'OWNER' })
+  await page.route('**/api/venue/1/stats/v1?*', r => r.fulfill({ json: statsResponse(new URL(r.request().url())) }))
+  await page.goto('?mode=venue&venueId=1#/overview')
+  await expect(page.locator('.venue-overview')).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-tg-back', 'hidden')
+  await page.goto('?mode=venue&venueId=1&entry=test#/dashboard')
+  await expect(page.locator('.work-today-top')).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('data-tg-back', 'visible')
+  await page.evaluate(() => (window as unknown as { venueShellBack(): void }).venueShellBack())
+  await expect(page).toHaveURL(/#\/overview$/)
+  await expect(page.locator('html')).toHaveAttribute('data-tg-back', 'hidden')
+})
+
+async function stopListMenu(page: Page, writes: string[]) {
+  await page.route('**/api/venue/menu**', r => {
+    if (r.request().method() !== 'GET') writes.push(r.request().method())
+    return r.fulfill({ json: { venueId: 1, categories: [{
+      id: 1, name: 'Напитки', categoryType: 'DRINK', sortOrder: 0,
+      items: Array.from({ length: 6 }, (_, index) => ({
+        id: index + 1, categoryId: 1, name: `Напиток ${index + 1}`, effectiveItemType: 'DRINK',
+        priceMinor: 35000, currency: 'RUB', isAvailable: index === 5, sortOrder: index, options: []
+      }))
+    }] } })
+  })
+}
+
+test('today separates seating, expected bookings, active calls and stop-list without writing on entry', async ({ page }) => {
+  await installFixture(page, { role: 'MANAGER' })
+  const writes: string[] = []
+  await page.route('**/api/venue/1/dashboard?*', r => r.fulfill({ json: {
+    ...dashboard, role: 'MANAGER', attention: [], attentionTotalAtLeast: 0, callsInWork: 2,
+    occupiedTables: 3, bookingsUpcoming: 4, bookingsPending: 0, unavailableItems: 5, activeOrders: 1
+  } }))
+  await stopListMenu(page, writes)
+  await page.goto('?mode=venue&venueId=1#/dashboard')
+  const service = page.locator('.work-service')
+  for (const [label, value] of [['Столы с посадкой', '3'], ['Предстоящие брони', '4'],
+    ['Вызовы в работе', '2'], ['Стоп-лист · позиции', '5'], ['Активные заказы', '1']]) {
+    await expect(service.locator('a').filter({ hasText: label }).locator('strong')).toHaveText(value)
+  }
+  await service.locator('a').filter({ hasText: 'Стоп-лист' }).click()
+  await expect(page.getByRole('button', { name: 'Нет в наличии', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('switch', { name: /^Позиция Напиток/ })).toHaveCount(5)
+  await expect(page.getByRole('switch', { name: /^Позиция Напиток 6/ })).toHaveCount(0)
+  expect(writes).toEqual([])
+})
+
+for (const canChange of [false, true]) {
+  test(`staff sees the actual stop-list without bulk editing, availability permission ${canChange}`, async ({ page }) => {
+    await installFixture(page, { role: 'STAFF', staffAvailability: canChange })
+    const writes: string[] = []
+    await stopListMenu(page, writes)
+    await page.route('**/api/venue/1/dashboard?*', r => r.fulfill({ json: {
+      ...dashboard, role: 'STAFF', attention: [], attentionTotalAtLeast: 0, unavailableItems: 5,
+      permissions: ['BOOKING_VIEW', 'TABLE_VIEW', 'ORDER_QUEUE_VIEW', 'MENU_VIEW',
+        ...(canChange ? ['MENU_AVAILABILITY_MANAGE'] : [])]
+    } }))
+    await page.goto('?mode=venue&venueId=1#/dashboard')
+    await page.locator('.work-service a').filter({ hasText: 'Стоп-лист' }).click()
+    const names = page.getByRole('heading', { name: /^Напиток / })
+    await expect(names).toHaveCount(5)
+    await expect(names.first()).toBeVisible()
+    const controls = page.getByRole('checkbox', { name: /^В наличии:/ })
+    await expect(controls).toHaveCount(canChange ? 5 : 0)
+    if (canChange) await expect(controls.first()).not.toBeChecked()
+    await expect(page.locator('.venue-menu-item-info .menu-item-badge', { hasText: 'Стоп-лист' })).toHaveCount(5)
+    await expect(page.getByText('Проверка меню перед сменой')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Показать всё меню' }).click()
+    await expect(names).toHaveCount(6)
+    expect(writes).toEqual([])
+  })
+}
+
+test('today matches authorized batch and call summaries, groups reads, preserves the filter and ignores a late list', async ({ page }) => {
+  await page.clock.install()
+  await installFixture(page, { role: 'MANAGER', active: true })
+  let reads = 0, calls = 0, dashboards = 0, singleReads = 0
+  let batch = 2
+  const late = barrier()
+  await page.route('**/api/venue/1/dashboard?*', route => {
+    dashboards++
+    const attention = activeEvents.map(item => item.batchId === 2 ? { ...item, batchId: batch, id: `batch:${batch}` } : item)
+    return route.fulfill({ json: { ...dashboard, role: 'MANAGER', attention, refreshedAt: '2026-11-09T15:18:45Z' } })
+  })
+  await page.route(url => /^\/api\/venue\/orders\/\d+/.test(url.pathname), route => {
+    singleReads++
+    return route.abort()
+  })
+  await page.route('**/api/venue/orders/queue?*', async route => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.get('status')).toBe('new')
+    expect(params.get('venueId')).toBe('1')
+    const current = batch
+    ++reads
+    if (current === 3) await late.wait
+    return route.fulfill({ json: { items: [
+      { ...activeOrder, batchId: 1, orderId: 99, comment: 'Другой заказ' },
+      { ...activeOrder, batchId: current, itemsCount: 2, comment: current === 2 ? 'Два стакана' : 'Запоздавшая запись' }
+    ] } })
+  })
+  await page.route('**/api/venue/1/staff-calls?*', route => {
+    calls++
+    return route.fulfill({ json: { items: [{
+      id: 1, tableId: activeTable.id, tableNumber: activeTable.number, status: 'NEW', reasonLabel: 'Заменить угли'
+    }] } })
+  })
+  await open(page)
+  const queue = page.locator('.venue-home-queue')
+  const filter = queue.getByRole('combobox', { name: 'Тип события' })
+  await expect(queue.locator('[data-work-event="call:1"]')).toContainText('Заменить угли')
+  await expect(queue.locator('[data-work-event="batch:2"]')).toContainText('2 позиции · Два стакана')
+  await expect(queue.locator('[data-work-event="batch:1"]')).not.toContainText('Другой заказ')
+  await expect(queue.getByText('8 мин', { exact: true })).toHaveCount(3)
+  await expect(filter.locator('[value="all"]')).toHaveText('Все события')
+  const monitorRefresh = page.locator('.venue-alert-dialog').getByRole('button', { name: 'Обновить события', includeHidden: true })
+  await filter.selectOption('orders')
+  await expect(monitorRefresh).toBeEnabled()
+  await page.clock.fastForward(16_000)
+  await expect.poll(() => dashboards).toBeGreaterThan(1)
+  await expect(filter).toHaveValue('orders')
+  expect([reads, calls, singleReads]).toEqual([1, 1, 0])
+  batch = 3
+  await expect(monitorRefresh).toBeEnabled()
+  await page.clock.fastForward(16_000)
+  await expect.poll(() => reads).toBe(2)
+  await expect(queue.locator('[data-work-event="batch:3"]')).toBeVisible()
+  await expect(queue).not.toContainText('Два стакана')
+  batch = 4
+  await page.route('**/api/venue/orders/queue?*', route => route.fulfill({ status: 503, json: {} }), { times: 1 })
+  await expect(monitorRefresh).toBeEnabled()
+  await page.clock.fastForward(16_000)
+  const entry = queue.locator('[data-work-event="batch:4"]')
+  await expect(entry).toBeVisible()
+  late.release()
+  await expect(entry).toHaveAttribute('href', /focusBatch=4|batchId=4/)
+  await expect(queue).not.toContainText('Запоздавшая запись')
+  await expect(filter).toHaveValue('orders')
+  expect([calls, singleReads]).toEqual([1, 0])
+})
+
+test('stock switch states only the item flag, rechecks its category and a conflict, and keeps a failed read locked', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await installFixture(page, { role: 'STAFF', staffAvailability: true })
+  const item = { id: 9, categoryId: 1, name: 'Зелёный чай', effectiveItemType: 'DRINK',
+    priceMinor: 35000, currency: 'RUB', isAvailable: false, sortOrder: 1, options: [] }
+  const category = { id: 1, name: 'Напитки', categoryType: 'DRINK', isActive: false, sortOrder: 1, items: [item] }
+  const release = barrier()
+  const changes: boolean[] = []
+  let reads = 0, failed = false
+  await page.route('**/api/venue/menu**', async route => {
+    const request = route.request()
+    if (request.method() === 'PATCH') {
+      expect(new URL(request.url()).pathname).toBe('/api/venue/menu/items/9/availability')
+      const change = request.postDataJSON()
+      expect(change).toEqual({ isAvailable: changes.length === 0 || changes.length === 3 })
+      changes.push(change.isAvailable)
+      if (changes.length === 1) await release.wait
+      if (changes.length === 2) {
+        category.isActive = true
+        return route.fulfill({ status: 409, json: { error: { code: 'STALE' } } })
+      }
+      if (changes.length === 4) {
+        category.items = []
+        return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND' } } })
+      }
+      item.isAvailable = change.isAvailable
+      if (changes.length === 3) failed = true
+      return route.fulfill({ json: item })
+    }
+    expect(request.method()).toBe('GET')
+    reads++
+    if (failed) return route.fulfill({ status: 503, json: {} })
+    return route.fulfill({ json: { venueId: 1, categories: [category] } })
+  })
+  await page.goto('?mode=venue&venueId=1#/menu')
+  const editing = page.locator('details.venue-menu-editing')
+  if (!await editing.evaluate(node => (node as HTMLDetailsElement).open)) await editing.locator(':scope > summary').click()
+  await page.locator('details.venue-menu-category > summary').click()
+  const control = page.getByRole('checkbox', { name: 'В наличии: Зелёный чай' })
+  const row = page.locator('.venue-menu-item[data-item-id="9"]')
+  await expect(control).not.toBeChecked()
+  await expect(row).toContainText('Стоп-лист · категория также скрыта')
+  const count = page.locator('.venue-menu-category-count')
+  await expect(count).toHaveText('Позиции: 1')
+  expect(await count.evaluate(node => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    return range.getClientRects().length
+  })).toBe(1)
+  await control.check()
+  await expect(control).toBeDisabled()
+  await expect(row).toContainText('Сохраняем')
+  await expect(row.locator('.menu-item-badge')).toBeHidden()
+  release.release()
+  await expect(control).toBeEnabled()
+  await expect(control).toBeChecked()
+  await expect(row).toContainText('Гостям не видно · категория скрыта')
+  // A rejected PATCH can restore the server value before Playwright finishes the click.
+  await control.click()
+  await expect(row).toContainText('В меню гостей')
+  await expect(control).toBeChecked()
+  const error = page.locator('.venue-menu-builder .error-card')
+  await expect(error).toBeVisible()
+  await expect(error).toContainText('Изменение отклонено')
+  await expect(error).toContainText('Зелёный чай — в наличии')
+  await control.uncheck()
+  await expect(row).toContainText('Обновите меню')
+  await expect(control).toBeDisabled()
+  failed = false
+  await page.locator('.venue-menu-builder .error-card').getByRole('button', { name: 'Повторить' }).click()
+  await expect(control).toBeEnabled()
+  await expect(control).not.toBeChecked()
+  await expect(row.locator('.menu-item-badge')).toHaveText('Стоп-лист')
+  expect(changes).toEqual([true, false, false])
+  expect(reads).toBe(5)
+  await control.click()
+  await expect(row).toHaveCount(0)
+  await expect(error).toContainText('В обновлённом меню нет позиции «Зелёный чай»')
+  await expect(error).not.toContainText('Заведение не найдено')
+  expect(changes).toEqual([true, false, false, true])
+  expect(reads).toBe(6)
+})
+
+test('menu retains pending and rejected stock state when editors close or a shift check repaints the menu', async ({ page }) => {
+  await installFixture(page, { role: 'OWNER' })
+  const option = { id: 8, itemId: 9, name: 'Мята', priceDeltaMinor: 10000, isAvailable: true, sortOrder: 1 }
+  const item = { id: 9, categoryId: 1, name: 'Чай', effectiveItemType: 'DRINK', priceMinor: 35000,
+    currency: 'RUB', isAvailable: true, sortOrder: 1, options: [option] }
+  const categories = [{ id: 1, name: 'Напитки', categoryType: 'DRINK', isActive: true, sortOrder: 1, items: [item] }]
+  let failed = false
+  let writes = 0
+  await page.route('**/api/venue/menu**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('bootstrap')) return route.fulfill({ json: { venueId: 1 } })
+    if (path.endsWith('shift-check')) return route.fulfill({ json: {
+      venueId: 1, categories, changedItemCount: 0, changedOptionCount: 0
+    } })
+    if (route.request().method() === 'PATCH') {
+      writes++
+      failed = true
+      if (writes === 2) return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
+      item.isAvailable = false
+      return route.fulfill({ json: item })
+    }
+    if (failed) return route.fulfill({ status: 503, json: {} })
+    return route.fulfill({ json: { venueId: 1, categories } })
+  })
+  await page.goto('?mode=venue&venueId=1#/menu')
+  const editing = page.locator('details.venue-menu-editing')
+  if (!await editing.evaluate(node => (node as HTMLDetailsElement).open)) await editing.locator(':scope > summary').click()
+  await page.locator('details.venue-menu-category > summary').click()
+  const row = page.locator('.venue-menu-item[data-item-id="9"]')
+  const control = row.locator('[data-stock="item-9"]')
+  const retry = row.getByRole('button', { name: 'Сверить наличие' })
+  await control.uncheck()
+  await expect(row).toContainText('Изменение сохранено. Обновите меню')
+  await row.locator('[data-menu-control="item-edit"]').click()
+  await row.getByRole('button', { name: 'Отменить', exact: true }).click()
+  await expect(control).toBeDisabled()
+  await expect(row.locator('[data-stock-status]')).toBeHidden()
+  await expect(retry).toBeVisible()
+  const check = page.locator('details.venue-menu-shift-check')
+  await check.locator(':scope > summary').click()
+  await check.getByRole('button', { name: 'Подтвердить проверку' }).click()
+  await expect(check).toContainText('Проверка меню завершена')
+  await editing.locator(':scope > summary').click()
+  await expect(retry).toBeVisible()
+  await expect(row).toContainText('Наличие не подтверждено')
+  failed = false
+  await retry.click()
+  await expect(control).toBeEnabled()
+  await expect(control).not.toBeChecked()
+  await expect(row.locator('[data-stock-status]')).toHaveText('Стоп-лист')
+  const variant = row.locator('[data-stock="option-8"]')
+  await variant.click()
+  await expect(row).toContainText('Изменение отклонено')
+  await row.locator('[data-menu-control="option-edit"]').click()
+  await row.getByRole('button', { name: 'Отменить', exact: true }).click()
+  await expect(variant).toBeDisabled()
+  await expect(variant).toHaveJSProperty('indeterminate', true)
+  await expect(row).toContainText('Изменение отклонено')
+  failed = false
+  await retry.click()
+  await expect(variant).toBeEnabled()
+  await expect(variant).toBeChecked()
+  expect(writes).toBe(2)
 })

@@ -1,8 +1,10 @@
 import { el } from '../shared/ui/dom'
+import type { VenueMonitor } from '../shared/venueEventMonitor'
 import { renderVenueOrderDetailScreen } from './venueOrderDetail'
 import { renderVenueOrdersScreen, type QueuePosition } from './venueOrders'
 
 type WorkspaceOptions = Parameters<typeof renderVenueOrderDetailScreen>[0] & {
+  monitor: VenueMonitor | null
   showDetails: boolean
   position: QueuePosition
   onOpenOrder: (orderId: number, batchId: number) => void

@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import dashboard from './fixtures/venue-dashboard-http.json' with { type: 'json' }
+import { statsResponse } from './fixtures/venue-stats'
+import { workTarget } from '../src/screens/venueStart'
 
 const deviceId = '057219bd-07ed-4537-85f8-58f242c72911'
 const userId = 9007199254740990
@@ -10,11 +12,15 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 const now = () => Math.floor(Date.now() / 1000)
 
 // Synthetic responses exercise browser races. The real TLS/DB run is recorded separately.
-async function staff(page: Page, options: { recent?: boolean; drop?: boolean; staff?: boolean; displayName?: string } = {}) {
-  const identity = { userId, deviceId, displayName: options.displayName, trusted: false, expiresAt: now() + 3600, token: 'personal-only-fixture',
+async function staff(page: Page, options: { recent?: boolean; drop?: boolean; staff?: boolean; displayName?: string
+  owner?: boolean; calendar?: boolean; trusted?: boolean; second?: boolean; entry?: string } = {}) {
+  const identity = { userId, deviceId, displayName: options.displayName, trusted: !!options.trusted, expiresAt: now() + 3600, token: 'personal-only-fixture',
     tokenExpiresAt: now() + 600, confirmedUntil: options.recent === false ? 0 : now() + 300 }
-  const venue = { venueId: 1, venueName: 'Север — учебный зал', role: options.staff ? 'STAFF' : 'MANAGER',
+  const venue = { venueId: 1, venueName: 'Север — учебный зал', role: options.staff ? 'STAFF' : options.owner ? 'OWNER' : 'MANAGER',
+    ...(options.calendar ? { duty: { mode: 'FREE', canWork: true, canRead: true, active: false, alerts: true,
+      start: 'FREE', version: '1', zone: 'Europe/Moscow' } } : {}),
     permissions: options.staff ? ['STAFF_SCHEDULE_VIEW_OWN'] : dashboard.permissions, teamScheduleModuleEnabled: false }
+  const venues = options.second ? [venue, { ...venue, venueId: 2, venueName: 'Порт' }] : [venue]
   const seen: string[] = []
   const proofs: string[] = []
   const issues: string[] = []
@@ -85,19 +91,26 @@ async function staff(page: Page, options: { recent?: boolean; drop?: boolean; st
     }
     if (path === '/api/auth/web/logout') return json({ ok: true })
     if (headers.authorization !== 'Bearer ' + (working ? session.token : identity.token)) issues.push('scope ' + path)
-    if (path === '/api/venue/me') return json({ userId, venues: [venue] })
-    if (path === '/api/venue/1/stats') {
+    if (path === '/api/venue/me') return json({ userId, venues })
+    const venueId = Number(path.split('/')[3])
+    if (path === `/api/venue/${venueId}/stats`) {
       if (deny) return reject(deny)
-      return json({ venueId: 1, period: new URL(req.url()).searchParams.get('period'), currency: 'RUB',
+      return json({ venueId, period: new URL(req.url()).searchParams.get('period'), currency: 'RUB',
+        ...(options.calendar ? { periodStart: { today: '2026-12-28T21:00:00Z', '7d': '2026-12-21T21:00:00Z',
+          '30d': '2026-11-28T21:00:00Z' }[new URL(req.url()).searchParams.get('period') as 'today' | '7d' | '30d'] } : {}),
         revenueMinor: 210000, ordersCount: 3, averageCheckMinor: 70000, discountMinor: 2000 })
     }
     if (!working) issues.push('personal grant ' + path)
-    if (path === '/api/venue/1/dashboard') return json({ ...dashboard, role: venue.role, userId })
+    if (path === `/api/venue/${venueId}/dashboard`) return json({ ...dashboard, role: venue.role, venueId, userId, duty: venue.duty })
+    if (path === `/api/venue/${venueId}/stats/v1`) return json({ ...statsResponse(new URL(req.url())), venueId })
+    if (path === '/api/venue/menu' || path === '/api/venue/menu/bootstrap') {
+      return json({ categories: [], venueId: Number(new URL(req.url()).searchParams.get('venueId')) })
+    }
     return json({ items: [], count: 0 })
   })
-  await page.goto(url)
-  await expect(button(page, 'Открыть рабочий кабинет')).toBeVisible()
-  return { seen, proofs, issues, confirmations: () => confirmations, deny: (code: number) => { deny = code }, revoke: () => { revoked = true } }
+  await page.goto(options.entry ?? url)
+  if (!options.entry) await expect(button(page, 'Открыть рабочий кабинет')).toBeVisible()
+  return { seen, proofs, issues, setTemporary: () => { identity.trusted = false }, confirmations: () => confirmations, deny: (code: number) => { deny = code }, revoke: () => { revoked = true } }
 }
 
 test('browser personal access never opens work on discovery or reload and respects disabled schedules', async ({ page }) => {
@@ -123,7 +136,7 @@ test('browser personal access never opens work on discovery or reload and respec
 test('browser More ends work without offering Telegram enrollment or logging out the device', async ({ page }) => {
   const api = await staff(page)
   await button(page, 'Открыть рабочий кабинет').click()
-  await button(page, 'Ещё').click()
+  await button(page, 'Разделы').click()
   const group = page.getByRole('group', { name: 'Аккаунт и доступ' })
   await expect(group).toBeVisible()
   await expect(button(page, 'Настроить вход на сайте')).toHaveCount(0)
@@ -844,7 +857,7 @@ test('work device settings finish work, keep personal access and protect the las
   await expect(page.getByText(/Временный вход в этом браузере/)).toBeVisible()
   await button(page, 'Открыть рабочий кабинет').click()
   await expect(page.locator('.work-account summary')).toHaveText('Марина · Работа на сайте')
-  await button(page, 'Ещё').click()
+  await button(page, 'Разделы').click()
   await page.route('**/api/auth/web/devices', route => route.fulfill({ json: {
     passkeyIds: ['synthetic-key'], devices: [
       { deviceId, current: true, trusted: false, createdAt: now(), lastSeen: now(), expiresAt: now() + 600 }
@@ -1178,4 +1191,281 @@ test('key owner adds a password in the same account only after a verified second
   expect(attempts).toEqual(['SESSION', 'finish'])
   expect(api.proofs).toEqual([])
   expect(api.issues).toEqual([])
+})
+
+test('work link retains only venue-bound read targets and no actions or credentials', () => {
+  const target = (value: string) => workTarget(new URL('https://example.test/web.html?work=1&venueId=1' + value))
+  expect(target('#/orders/25?batchId=7&token=hidden&issue=1')).toEqual({ venueId: 1, hash: '#/orders/25?batchId=7' })
+  expect(target('#/bookings?bookingVenue=1&bookingId=5&queue=requests~2026-12-29')).toEqual({
+    venueId: 1, hash: '#/bookings?bookingVenue=1&bookingId=5&queue=requests%7E2026-12-29'
+  })
+  expect(target('#/shifts?panel=confirm&editor=previous')?.hash).toBe('#/shifts')
+  expect(target('#/calls?callId=6&callVenue=2')).toBeUndefined()
+  expect(target('&venueId=2#/orders')).toBeUndefined()
+  expect(target('#/connect/another-session')).toBeUndefined()
+  expect(target('#/accounting?av=1&view=new')?.hash).toBe('#/accounting?av=1')
+})
+
+test('work link with no cookie survives fresh sign-in but never opens a cabinet without confirmation', async ({ page }) => {
+  const api = await staff(page, { owner: true })
+  let loggedIn = false
+  await page.route('**/api/auth/web/session', route => loggedIn ? route.fallback() :
+    route.fulfill({ status: 401, json: { error: { code: 'UNAUTHORIZED' } } }))
+  await page.route('**/api/auth/web/password', route => {
+    loggedIn = true
+    return route.fulfill({ json: { userId, deviceId, token: 'personal-only-fixture',
+      trusted: false, expiresAt: now() + 3600, tokenExpiresAt: now() + 600, confirmedUntil: now() + 300 } })
+  })
+  await page.goto('web.html?work=1&venueId=1#/calls?callVenue=1&callId=7&command=finish')
+  const alt = page.locator('.access-choice').filter({ hasText: 'Войти с паролем и кодом' })
+  if (!await alt.evaluate((e: HTMLDetailsElement) => e.open)) await alt.locator('summary').click()
+  await page.getByLabel('Логин', { exact: true }).fill('fixture.user')
+  await page.getByLabel('Пароль', { exact: true }).fill('demo input')
+  await page.getByLabel('Код из приложения').fill('010222')
+  await button(page, 'Войти').click()
+  await expect(page.getByText(/проверим доступ к разделу по ссылке/)).toBeVisible()
+  expect(api.proofs).toHaveLength(0)
+  await button(page, 'Открыть рабочий кабинет').click()
+  await expect(page).toHaveURL(/venueId=1&work=1#\/calls\?callVenue=1&callId=7$/)
+  await expect(page.getByRole('heading', { name: /Вызовы/ }).first()).toBeVisible()
+  expect(api.proofs).toHaveLength(1)
+  expect(api.issues).toEqual([])
+})
+
+test('work link to unavailable venue does not open an unrelated order or select another point', async ({ page }) => {
+  const api = await staff(page, { owner: true, entry: 'web.html?work=1&venueId=77#/order/45' })
+  await expect(page.getByText('Заведение недоступно')).toBeVisible()
+  await expect(button(page, 'Открыть рабочий кабинет')).toHaveCount(0)
+  expect(api.seen.every(path => !path.match(/venue\/\d+\//))).toBe(true)
+  await button(page, 'Север — учебный зал').click()
+  await button(page, 'Открыть рабочий кабинет').click()
+  await expect(page).toHaveURL(/venueId=1&work=1#\/overview$/)
+  expect(api.seen.every(path => !path.includes('orders/45'))).toBe(true)
+  expect(api.issues).toEqual([])
+})
+
+test('owner start is per venue on a trusted browser, never shadows a link and is ignored on shared devices', async ({ page }) => {
+  const api = await staff(page, { owner: true, second: true, trusted: true })
+  const open = button(page, 'Открыть рабочий кабинет')
+  const pick = page.getByLabel('Выбрать заведение')
+  const preference = page.getByLabel('При открытии рабочего кабинета')
+  await open.click()
+  await expect(page).toHaveURL(/venueId=1&work=1#\/overview$/)
+  await pick.selectOption('2')
+  await expect(page).toHaveURL(/venueId=2&work=1#\/overview$/)
+  await button(page, 'Разделы').click()
+  await preference.selectOption('dashboard')
+  await expect(page.getByText(/Сохранено в этом браузере/)).toBeVisible()
+  await pick.selectOption('1')
+  await expect(page).toHaveURL(/venueId=1&work=1#\/overview$/)
+  await pick.selectOption('2')
+  await expect(page).toHaveURL(/venueId=2&work=1#\/dashboard$/)
+  await expect(page.locator('.venue-header h1')).toHaveText('Порт')
+  expect(api.proofs).toHaveLength(1)
+  const stored = await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('hookah:venue-home:'))
+    .map(key => [key, localStorage.getItem(key)]))
+  expect(stored).toEqual([[expect.stringMatching(/^hookah:venue-home:[a-f0-9]{64}:2$/), 'dashboard']])
+  await page.goto('web.html?work=1&venueId=2#/stats?period=30d')
+  await open.click()
+  await expect(page.locator('[data-period="30d"]')).toHaveAttribute('aria-pressed', 'true')
+  await page.goto(url)
+  await page.getByRole('combobox', { name: 'Заведение', exact: true }).selectOption('2')
+  await open.click()
+  await expect(page).toHaveURL(/venueId=2&work=1#\/dashboard$/)
+  api.setTemporary()
+  await page.goto(url)
+  await page.getByRole('combobox', { name: 'Заведение', exact: true }).selectOption('2')
+  await open.click()
+  await expect(page).toHaveURL(/venueId=2&work=1#\/overview$/)
+  await button(page, 'Разделы').click()
+  await expect(preference).toHaveCount(0)
+  expect(api.issues).toEqual([])
+})
+
+test('personal report carries the selected period through the standard work prompt exactly once', async ({ page }) => {
+  const api = await staff(page, { recent: false, owner: true })
+  await button(page, '30 дней').click()
+  await expect(page.getByText('Выручка по выданным позициям')).toBeVisible()
+  expect(api.seen.some(path => path.endsWith('stats/v1'))).toBe(false)
+  await button(page, 'Подробный отчёт').click()
+  const method = page.locator('.access-choice')
+  if (!await method.evaluate((e: HTMLDetailsElement) => e.open)) await method.locator('summary').click()
+  await page.getByLabel('Пароль', { exact: true }).fill('test input')
+  await page.getByLabel('Код из приложения').fill('010222')
+  await button(page, 'Подтвердить вход').click()
+  await expect(page.locator('[data-period="30d"]')).toHaveAttribute('aria-pressed', 'true')
+  await button(page, 'Сегодня').first().click()
+  expect(api.proofs).toHaveLength(1)
+  expect(api.confirmations()).toBe(1)
+  expect(api.issues).toEqual([])
+})
+
+test('venue menu protects an unfinished form on workplace switch and drops it only after explicit discard', async ({ page }) => {
+  const api = await staff(page, { owner: true, second: true, entry: 'web.html?work=1&venueId=1#/menu' })
+  await button(page, 'Открыть рабочий кабинет').click()
+  await page.locator('.venue-menu-editing > summary').click()
+  const init = button(page, 'Добавить стандартные категории')
+  await expect(init).toBeVisible()
+  expect(api.seen.filter(p => p.endsWith('/bootstrap'))).toEqual([])
+  await init.click()
+  await expect(init).toBeEnabled()
+  expect(api.seen.filter(p => p.endsWith('/bootstrap'))).toHaveLength(1)
+  await button(page, 'Добавить категорию').click()
+  const input = page.locator('#venue-menu-create-category-form input')
+  await input.fill('Проверка Севера')
+  const picker = page.getByLabel('Выбрать заведение')
+  const prompts: string[] = []
+  page.on('dialog', dialog => {
+    prompts.push(dialog.message())
+    return prompts.length === 1 ? dialog.dismiss() : dialog.accept()
+  })
+  await picker.selectOption('2')
+  await expect(picker).toHaveValue('1')
+  await expect(input).toHaveValue('Проверка Севера')
+  await picker.selectOption('2')
+  await expect(page).toHaveURL(/venueId=2&work=1#\/overview$/)
+  await expect(input).toHaveCount(0)
+  expect(prompts).toEqual([expect.stringMatching(/без сохранения/), expect.stringMatching(/без сохранения/)])
+  expect(api.issues).toEqual([])
+})
+
+
+test('history across venues clears the old workplace and rechecks membership before showing a deep link', async ({ page }) => {
+  const api = await staff(page, { owner: true, second: true, trusted: true })
+  await button(page, 'Открыть рабочий кабинет').click()
+  await expect(page).toHaveURL(/venueId=1&work=1#\/overview$/)
+  await button(page, 'Разделы').click()
+  await page.getByLabel('Выбрать заведение').selectOption('2')
+  await expect(page.locator('.venue-header h1')).toHaveText('Порт')
+  await expect(page.locator('.venue-overview')).toBeVisible()
+  let release!: () => void
+  const hold = new Promise<void>(r => { release = r })
+  let reads = 0
+  await page.route(u => u.pathname === '/api/venue/me', async route => {
+    reads++
+    await hold
+    await route.fulfill({ json: { userId, venues: [{ venueId: 2, venueName: 'Порт', role: 'OWNER',
+      venueStatus: 'PUBLISHED', permissions: dashboard.permissions }] } })
+  })
+  try {
+    await page.goBack()
+    await expect(page).toHaveURL(/venueId=1&work=1#\/overview$/)
+    await expect.poll(() => reads).toBe(1)
+    await expect(page.locator('.venue-overview')).toHaveCount(0)
+    await expect(page.locator('.venue-header h1')).toHaveText('Панель заведения')
+    await expect(page.locator('.venue-select option')).toHaveCount(0)
+    await expect(page.locator('.venue-owner-nav')).toBeHidden()
+  } finally { release() }
+  await expect(page.getByRole('heading', { name: 'Нет доступа к заведению' })).toBeVisible()
+  await expect(page.locator('.venue-overview')).toHaveCount(0)
+  expect(reads).toBe(1)
+  expect(api.proofs).toHaveLength(1)
+  expect(api.issues).toEqual([])
+})
+
+test('personal report passes the complete local interval to the working report', async ({ page }) => {
+  const reports: URL[] = []
+  page.on('request', req => {
+    const url = new URL(req.url())
+    if (url.pathname.endsWith('/stats/v1')) reports.push(url)
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  const api = await staff(page, { owner: true, calendar: true })
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/venue/1/stats?period=7d', async r => {
+    await blocked
+    await r.fallback()
+  })
+  await button(page, '7 дней').click()
+  await expect(button(page, 'Подробный отчёт')).toBeDisabled()
+  await expect(button(page, 'Открыть рабочий кабинет')).toBeEnabled()
+  release()
+  await expect(page.getByText(/22 декабря.*29 декабря/)).toBeVisible()
+  const revenue = page.getByText('Выручка по выданным позициям')
+  await expect(revenue).toBeInViewport()
+  await expect(button(page, 'Выйти из аккаунта в этом браузере')).toBeVisible()
+  await expect(button(page, 'Способы входа и устройства')).toBeVisible()
+  expect(reports).toEqual([])
+  await button(page, 'Подробный отчёт').click()
+  await expect(page.getByLabel('Начало периода')).toHaveValue('2026-12-22')
+  await expect(page.getByLabel('Окончание периода (включительно)')).toHaveValue('2026-12-29')
+  await expect.poll(() => reports.at(-1)?.searchParams.get('to')).toBe('2026-12-30')
+  expect(reports.at(-1)?.searchParams.get('from')).toBe('2026-12-22')
+  expect(api.issues).toEqual([])
+})
+
+test('venue menu protects native back without Navigation API and accepts a single discard', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'navigation', { configurable: true, value: undefined }))
+  const api = await staff(page, { owner: true, trusted: true })
+  await button(page, 'Открыть рабочий кабинет').click()
+  await button(page, 'Разделы').click()
+  await page.locator('[data-nav-route="menu"]:visible, a[href="#/menu"]:visible').click()
+  await page.locator('.venue-menu-editing > summary').click()
+  await button(page, 'Добавить категорию').click()
+  const input = page.locator('#venue-menu-create-category-form input')
+  await input.fill('Категория Севера')
+  const prompts: string[] = []
+  page.on('dialog', dialog => {
+    prompts.push(dialog.message())
+    return prompts.length === 1 ? dialog.dismiss() : dialog.accept()
+  })
+  await page.goBack()
+  await expect.poll(() => prompts.length).toBe(1)
+  await expect(page).toHaveURL(/#\/menu$/)
+  await expect(input).toHaveValue('Категория Севера')
+  await page.goBack()
+  await expect(page).toHaveURL(/#\/more$/)
+  await expect(input).toHaveCount(0)
+  expect(prompts).toEqual([expect.stringMatching(/без сохранения/), expect.stringMatching(/без сохранения/)])
+  expect(api.issues).toEqual([])
+})
+
+test('a pending work link survives a venue notification refresh before entry', async ({ page }) => {
+  await page.clock.install()
+  const api = await staff(page, { owner: true, calendar: true, entry: 'web.html?work=1&venueId=1#/calls?callVenue=1&callId=7' })
+  const open = button(page, 'Открыть рабочий кабинет')
+  await expect(open).toBeVisible()
+  const first = await open.elementHandle()
+  await page.route('**/api/venue/me', r => r.fulfill({ json: {
+    userId, venues: [{ venueId: 1, role: 'OWNER', venueName: 'Север — учебный зал',
+      teamScheduleModuleEnabled: false, permissions: dashboard.permissions,
+      duty: { mode: 'FREE', canWork: true, canRead: true, active: false, alerts: true, start: 'FREE',
+        version: '1', zone: 'Europe/Moscow', openDisputes: 2 } }]
+  } }))
+  await page.clock.fastForward(16000)
+  await expect.poll(() => first!.evaluate(el => el.isConnected)).toBe(false)
+  await expect(page.getByText(/После входа проверим доступ к разделу/)).toBeVisible()
+  await open.click()
+  await expect(page).toHaveURL(/venueId=1&work=1#\/calls\?callVenue=1&callId=7$/)
+  expect(api.proofs).toHaveLength(1)
+})
+
+test('venue menu never reuses permission to leave from a modified event link click', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await staff(page, { owner: true, entry: 'web.html?work=1&venueId=1#/menu' })
+  await button(page, 'Открыть рабочий кабинет').click()
+  const alerts = page.locator('.venue-alert-launcher')
+  await alerts.click()
+  const call = page.locator('.venue-alert-list a[href^="#/calls"]').first()
+  await expect(call).toBeVisible()
+  // Model Cmd/Ctrl+click while preventing the unrelated tab itself from being launched.
+  await page.evaluate(() => window.addEventListener('click', e => e.preventDefault(), { once: true }))
+  await call.dispatchEvent('click', { metaKey: true, button: 0, cancelable: true, bubbles: true })
+  await expect(page.getByRole('dialog', { name: 'Задачи заведения' })).toBeHidden()
+  await expect(page).toHaveURL(/#\/menu/)
+  await page.locator('.venue-menu-editing > summary').click()
+  await button(page, 'Добавить категорию').click()
+  const input = page.locator('#venue-menu-create-category-form input')
+  await input.fill('Чай')
+  await alerts.click()
+  let prompts = 0
+  page.on('dialog', async dialog => {
+    expect(dialog.message()).toMatch(/без сохранения/)
+    prompts++
+    await dialog.dismiss()
+  })
+  await call.click()
+  await expect(input).toHaveValue('Чай')
+  expect(prompts).toBe(1)
 })

@@ -1,5 +1,5 @@
 import { registerVenueRecovery } from '../shared/venueRecovery'
-import { staffBatches } from '../shared/utils/venueTabLabels'
+import { staffBatches, venueOrderSource } from '../shared/utils/venueTabLabels'
 import { changeBatch, confirmReward, renderBatchActions, REJECT_REASONS, type BatchAction, type BatchActions } from './venueBatchActions'
 import { hallOrderContextKeys } from './venueHallWorkspace'
 import { parsePositiveInt } from '../shared/parse'
@@ -437,7 +437,7 @@ function renderBatches(
     state.dataset.state = batch.status
     append(header, el('strong', { text: tab }), state)
     const reference = el('small', { className: 'order-batch-comment', text: label })
-    const source = batch.source === 'STAFF' ? 'Персонал' : batch.source === 'CHAT' ? 'Telegram' : 'Mini App'
+    const source = batch.source === 'STAFF' ? 'Персонал' : venueOrderSource(batch.source)
     const meta = el('p', { className: 'order-batch-comment', text: `${orderTime(batch.createdAt, order.timezone)} · ${source}` })
     meta.append(' · ', reference)
     const comment = batch.comment?.trim() ? el('p', { className: 'order-batch-comment', text: batch.comment }) : null

@@ -1,5 +1,24 @@
 # Menu / Options / Stop-List Model
 
+## Наличие и доступность гостям · HT-UX-001 03.1
+
+Откройте «Меню и цены» или перейдите из «Сегодня» в «Стоп-лист». В Web и Mini App
+отмеченный флажок «В наличии» относится только к выбранной позиции или варианту.
+Снятый флажок означает собственный стоп-лист. В скрытой категории даже доступная
+позиция не попадает в гостевое меню. Изменение позиции не открывает категорию.
+У варианта сохраняются ограничения родительской позиции. Счётчик стоп-листа
+использует серверные признаки наличия, а не общее число скрытых от гостей блюд.
+
+При записи и последующей сверке меняемый флажок заблокирован. Клиент заново
+читает меню и учитывает одновременные действия коллег. Если чтение не удалось,
+«Сверить наличие» повторяет только чтение. До него состояние не подтверждено,
+в том числе после отказа записи или возврата из редактора. «Проверка меню перед
+сменой» по-прежнему применяет свой набор только при подтверждении. Право
+`MENU_AVAILABILITY_MANAGE` не даёт `MENU_MANAGE`. Изменение цены сохраняет
+цену уже отправленных позиций.
+
+### История модели
+
 Дата актуализации: 2026-11-10 (HT-MENU-DESCRIPTIONS-FEATURED-FIX-01).
 
 Статус: **current product reference / SPEC UPDATED**. Guest stale-menu cart recovery is **GUEST CART STALE MENU SELECTION RECOVERY / REMOVED OR UNAVAILABLE ITEMS AND OPTIONS / PAYLOAD-BOUND IDEMPOTENCY + ATOMIC REJECTION / DONE / MVP / STAGING-SMOKE-PASSED**; its **ITEM-LEVEL ACTION AND COPY POLISH / DONE / MVP / STAGING-SMOKE-PASSED**. Menu/options/flavors parity is documented as smoke-closed for the structured selected-option flow. The bounded shift-check and earlier menu audit slices remain release-closed. The current category/item closure is **VENUE MENU MANAGEMENT / EXISTING-CONTRACT AUDIT AND TRANSACTION CLOSURE / DONE / MVP / STAGING-SMOKE-PASSED**. Shared initial menu bootstrap is **VENUE MENU ONBOARDING / SHARED INITIAL MENU BOOTSTRAP / DONE / MVP / STAGING-SMOKE-PASSED**. The broader menu constructor, media/top-list governance, non-menu audit coverage and permission parity remain **PARTIAL** unless a specific implementation task proves them.

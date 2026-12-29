@@ -195,7 +195,7 @@ test('manual accounting mixed text source retains known totals warns and blocks 
   await page.goto('accounting-percent-test#/accounting?av=1')
   await expect(page.getByText('Итоги содержат известную часть', { exact: false })).toBeVisible()
   await expect(page.locator('.accounting-primary-totals')).toContainText('2 700')
-  await openAccountingSale(page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол.*Mini App/ }))
+  await openAccountingSale(page.locator('.accounting-sales [data-sale-id]').filter({ hasText: /Стол.*Цифровой заказ/ }))
   await expect(page.getByText('Есть текстовая часть без товарного состава', { exact: false })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Исправить продажу', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Подтвердить внешнюю оплату', exact: true })).toHaveCount(0)

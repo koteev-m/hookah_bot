@@ -35,12 +35,22 @@ import { createVenueMenuPhotoEditor } from './venueMenuPhoto'
 
 const DEFAULT_CURRENCY = 'RUB'
 
+type MenuEditableControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+// Compare with the server rendering, before any interrupted drafts are put back.
+// Search, focus, expanded rows and stop-list filters do not count as edits.
+const renderedForms = new WeakMap<HTMLFormElement, string>()
+const formValues = (form: HTMLFormElement) => JSON.stringify(
+  Array.from(form.querySelectorAll<MenuEditableControl>('input, select, textarea')).map(control =>
+    [control.value, control instanceof HTMLInputElement && control.checked, control.dataset.menuDescriptionForceClear])
+)
+
 export type VenueMenuOptions = {
   root: HTMLDivElement | null
   backendUrl: string
   isDebug: boolean
   venueId: number
   access: VenueAccessDto
+  setLeaveGuard?: (guard: () => boolean) => void
 }
 
 type MenuRefs = {
@@ -52,6 +62,8 @@ type MenuRefs = {
   errorActions: HTMLDivElement
   errorDetails: HTMLDivElement
   editingDetails: HTMLDetailsElement
+  editingTitle: HTMLSpanElement
+  editingDescription: HTMLSpanElement
   editingCategoryCount: HTMLSpanElement
   editingItemCount: HTMLSpanElement
   categories: HTMLDivElement
@@ -215,7 +227,7 @@ function buildShiftCheckDom(): ShiftCheckRefs {
   append(
     itemSummary,
     el('strong', { text: 'Позиции:' }),
-    el('p', { text: 'Доступны: ' }),
+    el('p', { text: 'В наличии: ' }),
     el('p', { text: 'Недоступны: ' })
   )
   itemSummary.children[1].appendChild(itemMadeAvailable)
@@ -227,7 +239,7 @@ function buildShiftCheckDom(): ShiftCheckRefs {
   append(
     optionSummary,
     el('strong', { text: 'Опции:' }),
-    el('p', { text: 'Доступны: ' }),
+    el('p', { text: 'В наличии: ' }),
     el('p', { text: 'Недоступны: ' })
   )
   optionSummary.children[1].appendChild(optionMadeAvailable)
@@ -350,6 +362,8 @@ function buildMenuDom(root: HTMLDivElement, canShiftCheck: boolean): MenuRefs {
     errorActions,
     errorDetails,
     editingDetails,
+    editingTitle,
+    editingDescription,
     editingCategoryCount,
     editingItemCount,
     categories,
@@ -408,9 +422,7 @@ function getOptionCopy(isHookah: boolean) {
     emptyText: 'Добавьте вкусы, чтобы гости выбирали их при заказе.',
     addedToast: isHookah ? 'Вкус добавлен' : 'Опция добавлена',
     updatedToast: isHookah ? 'Вкус обновлён' : 'Опция обновлена',
-    deletedToast: isHookah ? 'Вкус удалён' : 'Опция удалена',
-    enabledToast: isHookah ? 'Вкус доступен гостям' : 'Опция доступна гостям',
-    disabledToast: isHookah ? 'Вкус скрыт от гостей' : 'Опция скрыта от гостей'
+    deletedToast: isHookah ? 'Вкус удалён' : 'Опция удалена'
   }
 }
 
@@ -428,11 +440,8 @@ type MenuMutationHandlers = {
     onFailure?: MutationFailureHandler
   ) => void
   onDeleteItem: (item: VenueMenuItemDto, onFailure?: MutationFailureHandler) => void
-  onSetItemAvailability: (
-    item: VenueMenuItemDto,
-    isAvailable: boolean,
-    onFailure?: MutationFailureHandler
-  ) => void
+  syncStock: (key: string, scope: HTMLElement) => void
+  onSetItemAvailability: (item: VenueMenuItemDto, isAvailable: boolean) => void
   onMoveItem: (item: VenueMenuItemDto, direction: 'up' | 'down', onFailure?: MutationFailureHandler) => void
   onCreateOption: (
     item: VenueMenuItemDto,
@@ -448,11 +457,7 @@ type MenuMutationHandlers = {
     onFailure?: MutationFailureHandler
   ) => void
   onDeleteOption: (option: VenueMenuOptionDto, onFailure?: MutationFailureHandler) => void
-  onSetOptionAvailability: (
-    option: VenueMenuOptionDto,
-    isAvailable: boolean,
-    onFailure?: MutationFailureHandler
-  ) => void
+  onSetOptionAvailability: (option: VenueMenuOptionDto, isAvailable: boolean) => void
 }
 
 function buildField(labelText: string, placeholder: string, value = '') {
@@ -525,6 +530,28 @@ function focusMenuControl(scope: HTMLElement, control: string, fallbackSelector:
   )
 }
 
+function stockControl(
+  kind: 'item' | 'option',
+  id: number,
+  name: string,
+  available: boolean,
+  change: (available: boolean) => void
+) {
+  // A check always means the same thing, even when a parent is hidden.
+  const label = el('label', { className: 'venue-menu-option-toggle' })
+  const input = document.createElement('input')
+  input.type = 'checkbox'
+  input.checked = available
+  input.dataset.menuControl = `${kind}-availability`
+  input.dataset.stock = `${kind}-${id}`
+  input.setAttribute('aria-label', `В наличии: ${name}`)
+  input.addEventListener('change', () => change(input.checked))
+  const status = el('span', { text: 'В наличии' })
+  status.setAttribute('role', 'status')
+  append(label, input, status)
+  return label
+}
+
 function renderOptionRow(
   option: VenueMenuOptionDto,
   itemName: string,
@@ -532,7 +559,7 @@ function renderOptionRow(
   canManage: boolean,
   canManageAvailability: boolean,
   copy: ReturnType<typeof getOptionCopy>,
-  handlers: Pick<MenuMutationHandlers, 'onEditOption' | 'onDeleteOption' | 'onSetOptionAvailability' | 'canFocusEditor'>
+  handlers: Pick<MenuMutationHandlers, 'onEditOption' | 'onDeleteOption' | 'onSetOptionAvailability' | 'syncStock' | 'canFocusEditor'>
 ) {
   const row = el('div', { className: 'venue-menu-option' })
   row.dataset.optionId = String(option.id)
@@ -546,34 +573,16 @@ function renderOptionRow(
     append(info, name)
     const price = formatOptionPrice(option, currency)
     if (price) info.appendChild(el('span', { className: 'venue-menu-item-price', text: price }))
-    if (!option.isAvailable) info.appendChild(el('span', { className: 'menu-item-badge', text: 'Стоп-лист' }))
+    if (!option.isAvailable) {
+      const badge = el('span', { className: 'menu-item-badge', text: 'Стоп-лист' })
+      badge.dataset.stockStatus = 'true'
+      info.appendChild(badge)
+    }
 
     const actions = el('div', { className: 'venue-menu-option-actions' })
     if (canManageAvailability) {
-      const availabilityLabel = el('label', { className: 'venue-menu-option-toggle' })
-      const availabilityInput = document.createElement('input')
-      const availabilityText = el('span', {
-        text: option.isAvailable ? 'Доступен гостям' : 'В стоп-листе'
-      })
-      availabilityInput.type = 'checkbox'
-      availabilityInput.checked = option.isAvailable
-      availabilityInput.dataset.menuControl = 'option-availability'
-      availabilityInput.setAttribute(
-        'aria-label',
-        option.isAvailable
-          ? `Доступен гостям: вариант ${option.name} для ${itemName}`
-          : `В стоп-листе: вариант ${option.name} для ${itemName}`
-      )
-      availabilityInput.addEventListener('change', () => {
-        availabilityInput.disabled = true
-        handlers.onSetOptionAvailability(option, availabilityInput.checked, (message) => {
-          availabilityInput.checked = option.isAvailable
-          availabilityInput.disabled = false
-          showMutationFeedback(feedback, message)
-        })
-      })
-      append(availabilityLabel, availabilityInput, availabilityText)
-      actions.appendChild(availabilityLabel)
+      actions.appendChild(stockControl('option', option.id, `вариант ${option.name} для ${itemName}`,
+        option.isAvailable, checked => handlers.onSetOptionAvailability(option, checked)))
     }
 
     if (canManage) {
@@ -592,6 +601,7 @@ function renderOptionRow(
       append(actions, editButton, deleteButton)
     }
     row.replaceChildren(info, actions, feedback)
+    handlers.syncStock(`option-${option.id}`, row)
   }
 
   const renderEditForm = () => {
@@ -622,6 +632,7 @@ function renderOptionRow(
       handlers.onEditOption(option, trimmed, priceDeltaMinor, (message) => showMutationFeedback(feedback, message))
     })
     append(form, name.field, price.field, actions)
+    renderedForms.set(form, formValues(form))
     append(actions, save, cancel)
     row.replaceChildren(form, feedback)
     if (handlers.canFocusEditor()) name.input.focus()
@@ -633,6 +644,7 @@ function renderOptionRow(
 
 function renderItemRow(
   item: VenueMenuItemDto,
+  categoryHidden: boolean,
   canManage: boolean,
   canManageAvailability: boolean,
   handlers: MenuMutationHandlers
@@ -663,32 +675,19 @@ function renderItemRow(
     name.setAttribute('aria-level', '4')
     append(info, name, price)
     if (item.description) info.appendChild(el('p', { className: 'menu-item-description', text: item.description }))
-    if (!item.isAvailable) info.appendChild(el('span', { className: 'menu-item-badge', text: 'Стоп-лист' }))
+    const visibility = el('span', {
+      className: item.isAvailable && !categoryHidden ? 'venue-order-sub' : 'menu-item-badge',
+      text: categoryHidden
+        ? item.isAvailable ? 'Гостям не видно · категория скрыта' : 'Стоп-лист · категория также скрыта'
+        : item.isAvailable ? 'В меню гостей' : 'Стоп-лист'
+    })
+    visibility.dataset.stockStatus = 'true'
+    info.appendChild(visibility)
 
     const primaryActions = el('div', { className: 'venue-menu-item-actions venue-menu-item-primary-actions' })
     if (canManageAvailability) {
-      const availabilityLabel = el('label', { className: 'venue-menu-option-toggle' })
-      const availabilityInput = document.createElement('input')
-      const availabilityText = el('span', {
-        text: item.isAvailable ? 'Доступно гостям' : 'В стоп-листе'
-      })
-      availabilityInput.type = 'checkbox'
-      availabilityInput.checked = item.isAvailable
-      availabilityInput.dataset.menuControl = 'item-availability'
-      availabilityInput.setAttribute(
-        'aria-label',
-        item.isAvailable ? `Доступно гостям: ${item.name}` : `В стоп-листе: ${item.name}`
-      )
-      availabilityInput.addEventListener('change', () => {
-        availabilityInput.disabled = true
-        handlers.onSetItemAvailability(item, availabilityInput.checked, (message) => {
-          availabilityInput.checked = item.isAvailable
-          availabilityInput.disabled = false
-          showMutationFeedback(feedback, message)
-        })
-      })
-      append(availabilityLabel, availabilityInput, availabilityText)
-      primaryActions.appendChild(availabilityLabel)
+      primaryActions.appendChild(stockControl('item', item.id, item.name, item.isAvailable,
+        checked => handlers.onSetItemAvailability(item, checked)))
     }
     if (canManage) {
       const editButton = el('button', { className: 'button-small', text: 'Править позицию' }) as HTMLButtonElement
@@ -720,6 +719,7 @@ function renderItemRow(
     row.replaceChildren(info, primaryActions)
     if (optionSection) row.appendChild(optionSection)
     append(row, photoEditor, secondaryActions, feedback)
+    handlers.syncStock(`item-${item.id}`, row)
   }
 
   const renderOptionSection = () => {
@@ -790,6 +790,7 @@ function renderItemRow(
         })
         append(formActions, save, cancel)
         append(addForm, name.field, price.field, formActions)
+        renderedForms.set(addForm, formValues(addForm))
         optionSection.insertBefore(addForm, optionsList)
         if (handlers.canFocusEditor()) name.input.focus()
       })
@@ -859,6 +860,7 @@ function renderItemRow(
     })
     append(actions, save, cancel)
     append(form, name.field, price.field, description.field, clear, actions)
+    renderedForms.set(form, formValues(form))
     row.replaceChildren(form, feedback)
     if (photoEditor) row.appendChild(photoEditor)
     if (handlers.canFocusEditor()) name.input.focus()
@@ -889,7 +891,7 @@ function renderCategoryCard(
       currency: string,
       description: string,
       onFailure?: MutationFailureHandler
-    ) => void
+    ) => Promise<void>
   } & MenuMutationHandlers
 ) {
   const card = el('details', { className: 'venue-menu-category' })
@@ -907,6 +909,9 @@ function renderCategoryCard(
     text: `Позиции: ${category.items.length}`
   })
   append(summary, title, itemCount)
+  if (category.isActive === false) {
+    summary.appendChild(el('span', { className: 'menu-item-badge', text: 'Категория скрыта' }))
+  }
 
   const body = el('div', { className: 'venue-menu-category-body' })
   const header = el('div', { className: 'venue-menu-category-toolbar' })
@@ -956,6 +961,7 @@ function renderCategoryCard(
     })
     append(actions, save, cancel)
     append(renameForm, name.field, actions)
+    renderedForms.set(renameForm, formValues(renameForm))
     body.insertBefore(renameForm, list)
     if (handlers.canFocusEditor()) name.input.focus()
   }
@@ -984,6 +990,7 @@ function renderCategoryCard(
     list.appendChild(
       renderItemRow(
         item,
+        category.isActive === false,
         canManage,
         canManageAvailability,
         handlers
@@ -1002,8 +1009,9 @@ function renderCategoryCard(
   const createButton = el('button', { className: 'button-small', text: 'Добавить позицию' }) as HTMLButtonElement
   const createFeedback = buildMutationFeedback()
   createButton.type = 'submit'
-  createRow.addEventListener('submit', (event) => {
+  createRow.addEventListener('submit', async (event) => {
     event.preventDefault()
+    if (createButton.disabled) return
     const priceMinor = parsePriceMinor(price.input.value)
     const trimmed = name.input.value.trim()
     if (!trimmed || priceMinor === null) {
@@ -1011,11 +1019,16 @@ function renderCategoryCard(
       return
     }
     createFeedback.hidden = true
-    handlers.onCreateItem(category, trimmed, priceMinor, currencySelect.value, normalizeMenuDescription(description.input.value), (message) =>
-      showMutationFeedback(createFeedback, message)
-    )
+    createButton.disabled = true
+    try {
+      await handlers.onCreateItem(category, trimmed, priceMinor, currencySelect.value,
+        normalizeMenuDescription(description.input.value), message => showMutationFeedback(createFeedback, message))
+    } finally {
+      if (!createButton.dataset.menuMutationPending) createButton.disabled = false
+    }
   })
   append(createRow, name.field, price.field, description.field, currencySelect, createButton, createFeedback)
+  renderedForms.set(createRow, formValues(createRow))
 
   if (canManage) {
     body.appendChild(header)
@@ -1045,7 +1058,20 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
   let loadAbort: AbortController | null = null
   let confirmAbort: AbortController | null = null
   let loadSeq = 0
-  let bootstrapCompleted = !canBootstrap
+  const entry = new URLSearchParams(location.hash.split('?')[1])
+  const fromLink = entry.get('entry') === 'read'
+  let bootstrapCompleted = !canBootstrap || fromLink
+  const initialize = el('button', { className: 'button-secondary', text: 'Добавить стандартные категории' })
+  initialize.hidden = true
+  if (fromLink && canBootstrap) {
+    refs.createCategoryForm.after(initialize)
+    initialize.onclick = async () => {
+      if (disposed || initialize.disabled || !initialize.isConnected || menu.length) return
+      initialize.disabled = true
+      bootstrapCompleted = false
+      try { await loadMenu() } finally { bootstrapCompleted = true; initialize.disabled = false }
+    }
+  }
   let interactionGeneration = 0
   let restoreGeneration = 0
   let programmaticRestoreDepth = 0
@@ -1222,7 +1248,30 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
       ;(enabledTarget ?? summary).focus({ preventScroll: true })
     }
   }
-  let shiftFilter: ShiftCheckFilter = 'all'
+  const openStopList = canView && fromLink && entry.get('availability') === 'unavailable'
+  const hiddenNote = el('p', { className: 'venue-order-sub' })
+  hiddenNote.hidden = true
+  if (openStopList) (refs.shiftCheck?.details ?? refs.editingDetails).before(hiddenNote)
+  let shiftFilter: ShiftCheckFilter = openStopList && canShiftCheck ? 'unavailable' : 'all'
+  if (openStopList && refs.shiftCheck) refs.shiftCheck.details.open = true
+  // Without bulk-check permission, use the regular item rows and their existing permissions.
+  let itemsOnStopOnly = openStopList && !canShiftCheck && !canManage
+  if (itemsOnStopOnly) {
+    refs.editingDetails.open = true
+    refs.editingTitle.textContent = 'Стоп-лист'
+    refs.editingDescription.textContent = canManageAvailability
+      ? 'Отметьте позицию, когда она снова в наличии.'
+      : 'Эти позиции сейчас не видны гостям.'
+    const all = el('button', { className: 'button-secondary', text: 'Показать всё меню' })
+    refs.categories.before(all)
+    all.onclick = () => {
+      itemsOnStopOnly = false
+      refs.editingTitle.textContent = 'Меню'
+      refs.editingDescription.textContent = 'Категории, цены и наличие.'
+      all.remove()
+      renderMenu()
+    }
+  }
   let shiftSearch = ''
   let shiftMassMode = false
   let shiftConfirming = false
@@ -1271,21 +1320,21 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
     refs.error.hidden = true
   }
 
-  const showError = (error: ApiErrorInfo) => {
+  const showError = (error: ApiErrorInfo, readback?: { title: string; message: string }) => {
     const normalized = normalizeErrorCode(error)
     if (normalized === ApiErrorCodes.UNAUTHORIZED || normalized === ApiErrorCodes.INITDATA_INVALID) {
       clearSession(undefined, 'venue')
     }
     const presentation = presentApiError(error, { isDebug, scope: 'venue' })
     refs.error.dataset.severity = presentation.severity
-    refs.errorTitle.textContent = presentation.title
-    refs.errorMessage.textContent = presentation.message
+    refs.errorTitle.textContent = readback?.title ?? presentation.title
+    refs.errorMessage.textContent = readback?.message ?? presentation.message
     const actions: ApiErrorAction[] = presentation.actions.length
       ? presentation.actions.map((action) =>
           action.label === 'Повторить' ? { ...action, onClick: () => void loadMenu() } : action
         )
       : [{ label: 'Повторить', kind: 'primary' as const, onClick: () => void loadMenu() }]
-    renderErrorActions(refs.errorActions, actions)
+    renderErrorActions(refs.errorActions, readback ? [] : actions)
     renderErrorDetails(refs.errorDetails, error, { isDebug })
     refs.error.hidden = false
   }
@@ -1341,6 +1390,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
     return null
   }
 
+  let submitting: Event | undefined
   const captureMenuContext = (
     context: Omit<
       MenuRestoreContext,
@@ -1367,7 +1417,10 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
       categoryId,
       anchorSelector: context.anchorSelector ?? anchor?.selector ?? null,
       anchorTop: anchor?.target.getBoundingClientRect().top ?? null,
-      submittedForm: captureActiveMenuInteraction()
+      // WebKit need not focus a submit button. Associate the write with the form that
+      // actually emitted submit, never an unrelated (or absent) focused editor.
+      submittedForm: submitting && submitting.eventPhase !== Event.NONE && submitting.target instanceof HTMLFormElement
+        ? captureActiveMenuInteraction(submitting.target) : null
     } satisfies MenuRestoreContext
   }
 
@@ -1437,7 +1490,6 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
     focusControl: string | null
   }
 
-  type MenuEditableControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
 
   const readMenuEntityId = (node: HTMLElement | null, key: 'categoryId' | 'itemId' | 'optionId') => {
     const raw = node?.dataset[key]
@@ -1661,6 +1713,91 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
 
   // Mutation success survives failed refreshes independently of focus/scroll generations.
   const pendingMenuMutations: MenuRestoreContext[] = []
+  // Keep this control locked through a re-render until a GET started after the write.
+  type StockChange = {
+    context: MenuRestoreContext
+    desired: boolean
+    name: string
+    phase: 'writing' | 'reading' | 'retry'
+    error?: ApiErrorInfo
+  }
+  const pendingStock = new Map<string, StockChange>()
+  const syncStock = (key: string, scope: HTMLElement = refs.categories) => {
+    const change = pendingStock.get(key)
+    if (!change) return
+    const input = scope.querySelector<HTMLInputElement>(`input[data-stock="${key}"]`)
+    if (!input) return
+    const row = input.closest<HTMLElement>('.venue-menu-option, .venue-menu-item')
+    if (!row) return
+    const badge = row.querySelector<HTMLElement>('[data-stock-status]')
+    if (badge) badge.hidden = true
+    const status = input.nextElementSibling
+    input.disabled = true
+    input.checked = change.error ? !change.desired : change.desired
+    input.indeterminate = change.phase === 'retry' || Boolean(change.error)
+    row.querySelector(':scope > [data-stock-retry]')?.remove()
+    if (status) status.textContent = change.phase === 'writing' ? 'Сохраняем…'
+      : change.phase === 'reading' ? 'Сверяем…' : 'Наличие не подтверждено'
+    if (change.phase !== 'retry') return
+    const note = buildMutationFeedback()
+    note.dataset.stockRetry = 'true'
+    const rejected = [400, 401, 403, 404, 409, 422].includes(change.error?.status ?? 0)
+    const outcome = !change.error ? 'Изменение сохранено.' : rejected ? 'Изменение отклонено.' : 'Ответ о сохранении не получен.'
+    showMutationFeedback(note, change.error?.status === 401 ? mutationErrorMessage(change.error)
+      : `${outcome} Обновите меню, чтобы проверить наличие.`)
+    if (change.error?.status !== 401) {
+      const retry = el('button', { className: 'button-small button-secondary', text: 'Сверить наличие' })
+      retry.type = 'button'
+      retry.onclick = () => void loadMenu()
+      note.append(' ', retry)
+    }
+    row.append(note)
+  }
+  const changeStock = async (item: VenueMenuItemDto | VenueMenuOptionDto, desired: boolean) => {
+    const option = 'itemId' in item
+    const key = `${option ? 'option' : 'item'}-${item.id}`
+    if (pendingStock.has(key) || disposed) return
+    const context = captureMenuContext({
+      ...(option ? { itemId: item.itemId, optionId: item.id } : { categoryId: item.categoryId, itemId: item.id }),
+      focusSelector: '[data-menu-focus="true"]'
+    })
+    const change: StockChange = { context, desired, name: item.name, phase: 'writing' }
+    pendingStock.set(key, change)
+    syncStock(key)
+    const body = { isAvailable: desired }
+    const result = option
+      ? await venueSetOptionAvailability(backendUrl, { venueId, optionId: item.id, body }, deps)
+      : await venueSetItemAvailability(backendUrl, { venueId, itemId: item.id, body }, deps)
+    if (disposed) return
+    if (!result.ok) {
+      change.error = result.error
+      if (result.error.status === 401) {
+        change.phase = 'retry'
+        syncStock(key)
+        showError(result.error)
+        return
+      }
+    }
+    if (result.ok) announceMenuSuccess(context, 'Наличие сохранено. Сверяем меню…')
+    change.phase = 'reading'
+    await loadMenu({ restoreContext: context })
+  }
+  const describeStock = ({ context, desired, name, error }: StockChange) => {
+    const item = context.itemId != null ? findItemById(context.itemId) : null
+    const target = context.optionId != null ? findOptionById(context.optionId) : item
+    if (!item || !target) {
+      const missing = context.optionId == null ? 'позиции' : 'варианта'
+      return `В обновлённом меню нет ${missing} «${name}». Проверьте доступный ассортимент.`
+    }
+    const current = error || target.isAvailable === desired ? '' : 'Наличие уже изменилось. '
+    const stock = target.isAvailable ? 'в наличии' : 'в стоп-листе'
+    const category = menu.find(group => group.id === item.categoryId)
+    const reason = category?.isActive === false ? ' Категория скрыта от гостей.'
+      : context.optionId != null && !item.isAvailable ? ' Сама позиция в стоп-листе.' : ''
+    return `${current}${target.name} — ${stock}.${reason}`
+  }
+  // A fresh menu GET may replace the initiating form before its POST has returned.
+  const creatingItems = new Set<number>()
   const isSubmittedMenuForm = (draft: MenuActiveInteractionContext) =>
     pendingMenuMutations.some(({ submittedForm: submitted }) =>
       draft.formKind && submitted?.formKind === draft.formKind &&
@@ -1671,7 +1808,9 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
 
   const updateSubmittedMenuForms = () => {
     refs.categories.querySelectorAll<HTMLFormElement>('form').forEach((form) => {
-      const submitted = isSubmittedMenuForm(captureActiveMenuInteraction(form))
+      const draft = captureActiveMenuInteraction(form)
+      const submitted = (draft.formKind === 'item-create' && draft.categoryId != null && creatingItems.has(draft.categoryId)) ||
+        isSubmittedMenuForm(draft)
       form.querySelectorAll<HTMLButtonElement>('button[type="submit"]').forEach((button) => {
         if (submitted) {
           button.dataset.menuMutationPending = 'true'
@@ -1870,6 +2009,12 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
             `Опции: ${availableOptions}/${allCategoryOptions.length}`
         })
       )
+      if (category.isActive === false) {
+        categoryHeading.appendChild(el('p', {
+          className: 'venue-order-sub',
+          text: 'Категория скрыта от гостей. Изменение наличия её не откроет.'
+        }))
+      }
       const categoryActions = el('div', { className: 'venue-inline-actions' })
       const categoryAvailable = el('button', {
         className: 'button-small',
@@ -2141,6 +2286,13 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
     }
   }
 
+  const hasDraft = () => !!(refs.createCategoryInput.value.trim() || draftItemAvailability.size ||
+    Array.from(photoEditors.values()).some(editor => editor.hasPending()) ||
+    draftOptionAvailability.size || featuredUnknown || (featuredExpected && !sameIds(featuredDraft, featuredExpected)) ||
+    Array.from(refs.categories.querySelectorAll<HTMLFormElement>('form')).some(form =>
+      renderedForms.has(form) && renderedForms.get(form) !== formValues(form) &&
+      !isSubmittedMenuForm(captureActiveMenuInteraction(form))))
+
   const renderMenu = (active?: MenuActiveInteractionContext | null) => {
     const drafts = Array.from(refs.categories.querySelectorAll<HTMLFormElement>('form'))
       .map((form) => captureActiveMenuInteraction(form))
@@ -2160,26 +2312,38 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
         photoEditors.delete(itemId)
       }
     })
-    refs.editingCategoryCount.textContent = String(menu.length)
+    if (openStopList) {
+      const hidden = menu.filter(category => category.isActive === false && category.items.length)
+      hiddenNote.hidden = !itemsOnStopOnly || !hidden.length
+      hiddenNote.textContent = hidden.length
+        ? `Скрытые категории (${hidden.map(category => category.name).join(', ')}) не видны гостям даже при наличии позиций.`
+        : ''
+    }
+    const display = itemsOnStopOnly
+      ? menu.map(category => ({ ...category, items: category.items.filter(item => !item.isAvailable) }))
+        .filter(category => category.items.length)
+      : menu
+    refs.editingCategoryCount.textContent = String(display.length)
     refs.editingItemCount.textContent = String(
-      menu.reduce((total, category) => total + category.items.length, 0)
+      display.reduce((total, category) => total + category.items.length, 0)
     )
     const categoryIds = new Set(menu.map((category) => category.id))
     for (const categoryId of expandedCategoryIds) {
       if (!categoryIds.has(categoryId)) expandedCategoryIds.delete(categoryId)
     }
-    if (!menu.length) {
-      refs.categories.appendChild(el('p', { className: 'venue-empty', text: 'Категории не найдены.' }))
+    if (!display.length) {
+      refs.categories.appendChild(el('p', { className: 'venue-empty',
+        text: itemsOnStopOnly ? 'Позиций в стоп-листе нет.' : 'Категории не найдены.' }))
       renderShiftCheck()
       return
     }
-    menu.forEach((category) => {
+    display.forEach((category) => {
       refs.categories.appendChild(
         renderCategoryCard(
           category,
           canManage,
           canManageAvailability,
-          expandedCategoryIds.has(category.id),
+          itemsOnStopOnly || expandedCategoryIds.has(category.id),
           {
           expandedFlavorIds,
           canFocusEditor: () => programmaticRestoreDepth === 0,
@@ -2249,21 +2413,28 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
             await refreshAfterMutation(context, 'Порядок обновлён')
           },
           onCreateItem: async (target, name, priceMinor, currency, description, onFailure) => {
-            const context = captureMenuContext({ categoryId: target.id })
-            const result = await venueCreateItem(
-              backendUrl,
-              { venueId, body: { categoryId: target.id, name, priceMinor, currency, isAvailable: true, description } },
-              deps
-            )
-            if (disposed) return
-            if (!result.ok) {
-              reportMutationFailure(result.error, onFailure)
-              return
+            if (creatingItems.has(target.id)) return
+            creatingItems.add(target.id)
+            try {
+              const context = captureMenuContext({ categoryId: target.id })
+              const result = await venueCreateItem(
+                backendUrl,
+                { venueId, body: { categoryId: target.id, name, priceMinor, currency, isAvailable: true, description } },
+                deps
+              )
+              if (disposed) return
+              if (!result.ok) {
+                reportMutationFailure(result.error, onFailure)
+                return
+              }
+              await refreshAfterMutation(
+                { ...context, itemId: result.data.id, focusSelector: '[data-menu-focus="true"]' },
+                'Позиция добавлена'
+              )
+            } finally {
+              creatingItems.delete(target.id)
+              if (!disposed) updateSubmittedMenuForms()
             }
-            await refreshAfterMutation(
-              { ...context, itemId: result.data.id, focusSelector: '[data-menu-focus="true"]' },
-              'Позиция добавлена'
-            )
           },
           onEditItem: async (item, name, priceMinor, description, onFailure) => {
             const context = captureMenuContext({
@@ -2314,27 +2485,8 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
             }
             await refreshAfterMutation(context, 'Позиция удалена')
           },
-          onSetItemAvailability: async (item, isAvailable, onFailure) => {
-            const context = captureMenuContext({
-              categoryId: item.categoryId,
-              itemId: item.id,
-              focusSelector: '[data-menu-focus="true"]'
-            })
-            const result = await venueSetItemAvailability(
-              backendUrl,
-              { venueId, itemId: item.id, body: { isAvailable } },
-              deps
-            )
-            if (disposed) return
-            if (!result.ok) {
-              reportMutationFailure(result.error, onFailure)
-              return
-            }
-            await refreshAfterMutation(
-              context,
-              isAvailable ? 'Позиция доступна гостям' : 'Позиция в стоп-листе'
-            )
-          },
+          syncStock,
+          onSetItemAvailability: changeStock,
           onMoveItem: async (item, direction, onFailure) => {
             const category = menu.find((cat) => cat.id === item.categoryId)
             if (!category) return
@@ -2422,25 +2574,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
             }
             await refreshAfterMutation(context, getOptionCopyForOption(option).deletedToast)
           },
-          onSetOptionAvailability: async (option, isAvailable, onFailure) => {
-            const context = captureMenuContext({
-              itemId: option.itemId,
-              optionId: option.id,
-              focusSelector: '[data-menu-focus="true"]'
-            })
-            const result = await venueSetOptionAvailability(
-              backendUrl,
-              { venueId, optionId: option.id, body: { isAvailable } },
-              deps
-            )
-            if (disposed) return
-            if (!result.ok) {
-              reportMutationFailure(result.error, onFailure)
-              return
-            }
-            const copy = getOptionCopyForOption(option)
-            await refreshAfterMutation(context, isAvailable ? copy.enabledToast : copy.disabledToast)
-          }
+          onSetOptionAvailability: changeStock
           }
         )
       )
@@ -2451,11 +2585,12 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
       if (draft.itemId != null && !findItemById(draft.itemId)) return
       restoreActiveMenuInteraction(draft, false)
     })
+    if (creatingItems.size) updateSubmittedMenuForms()
     renderShiftCheck()
   }
 
   const loadMenu = async (
-    options: { rebaseDraft?: boolean; shiftRefresh?: boolean; restoreContext?: MenuRestoreContext | null } = {}
+    options: { shiftRefresh?: boolean; restoreContext?: MenuRestoreContext | null } = {}
   ): Promise<boolean> => {
     if (!canView) {
       refs.categories.replaceChildren(el('p', { className: 'venue-empty', text: 'Недостаточно прав для просмотра меню.' }))
@@ -2500,20 +2635,28 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
       bootstrapCompleted = true
     }
     const refreshedMutations = [...pendingMenuMutations]
+    const refreshedStock = [...pendingStock].filter(([, change]) => change.phase !== 'writing')
+    for (const [key, change] of refreshedStock) {
+      change.phase = 'reading'
+      syncStock(key)
+    }
     const result = await venueGetMenu(backendUrl, venueId, deps, controller.signal)
     if (disposed || loadSeq !== seq) return false
     loadAbort = null
     if (!result.ok && result.error.code === REQUEST_ABORTED_CODE) return false
     if (!result.ok) {
+      refreshedStock.forEach(([key, change]) => {
+        change.phase = 'retry'
+        syncStock(key)
+        if (!change.error) announceMenuSuccess(change.context, 'Наличие сохранено. Обновите меню, чтобы проверить результат.')
+      })
       showError(result.error)
       setStatus('')
       return false
     }
     const previousItemDrafts = new Map(draftItemAvailability)
     const previousOptionDrafts = new Map(draftOptionAvailability)
-    if (options.rebaseDraft === false) {
-      clearShiftDraft()
-    } else {
+    if (previousItemDrafts.size || previousOptionDrafts.size || selectedItemIds.size || selectedOptionIds.size) {
       rebaseShiftDraft(result.data.categories, previousItemDrafts, previousOptionDrafts)
     }
     const activeInteraction = captureActiveMenuInteraction()
@@ -2523,6 +2666,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
         : null
     if (currentInteractionContext) refs.categories.style.overflowAnchor = 'none'
     menu = result.data.categories
+    initialize.hidden = menu.length > 0
     photoUploadAvailable = result.data.photoUploadAvailable === true
     featuredServerVersion = typeof result.data.featuredVersion === 'string' && /^(0|[1-9]\d*)$/.test(result.data.featuredVersion) ? result.data.featuredVersion : null
     featuredServerIds = featuredIds()
@@ -2538,7 +2682,22 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
         expandedCategoryIds.delete(currentInteractionContext.categoryId)
       }
     }
+    refreshedStock.forEach(([key]) => pendingStock.delete(key))
     renderMenu(currentInteractionContext)
+    for (const [, change] of refreshedStock) {
+      if (!change.error) {
+        announceMenuSuccess(change.context, describeStock(change))
+        continue
+      }
+      // A successful menu read rules out the generic "venue not found" explanation for a missing item.
+      const readback = [404, 409].includes(change.error.status)
+        ? { title: 'Изменение отклонено', message: describeStock(change) } : undefined
+      showError(change.error, readback)
+      const row = findMenuAnchor(change.context)?.target
+      const feedback = row?.querySelector<HTMLElement>(':scope > .venue-menu-mutation-feedback')
+      if (feedback) showMutationFeedback(feedback, readback
+        ? `${readback.title}. ${readback.message}` : mutationErrorMessage(change.error))
+    }
     refreshedMutations.forEach((context) => {
       const index = pendingMenuMutations.indexOf(context)
       if (index >= 0) pendingMenuMutations.splice(index, 1)
@@ -2570,7 +2729,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
       {
         label: 'Обновить проверку',
         kind: 'secondary',
-        onClick: () => void loadMenu({ rebaseDraft: true, shiftRefresh: true })
+        onClick: () => void loadMenu({ shiftRefresh: true })
       }
     ]
 
@@ -2588,7 +2747,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
         {
           label: 'Обновить проверку',
           kind: 'primary',
-          onClick: () => void loadMenu({ rebaseDraft: true, shiftRefresh: true })
+          onClick: () => void loadMenu({ shiftRefresh: true })
         }
       ]
     } else if (normalized === ApiErrorCodes.FORBIDDEN) {
@@ -2606,7 +2765,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
         {
           label: 'Обновить проверку',
           kind: 'primary',
-          onClick: () => void loadMenu({ rebaseDraft: true, shiftRefresh: true })
+          onClick: () => void loadMenu({ shiftRefresh: true })
         }
       ]
     }
@@ -2721,15 +2880,20 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
       return
     }
     const context = captureMenuContext()
+    if (refs.createCategoryButton.disabled) return
+    refs.createCategoryButton.disabled = true
     const result = await venueCreateCategory(backendUrl, { venueId, body: { name } }, deps)
+      .finally(() => { refs.createCategoryButton.disabled = !canManage })
     if (disposed) return
     if (!result.ok) {
       reportMutationFailure(result.error)
       return
     }
-    refs.createCategoryInput.value = ''
-    refs.createCategoryForm.hidden = true
-    refs.createCategoryAction.setAttribute('aria-expanded', 'false')
+    if (refs.createCategoryInput.value.trim() === name) {
+      refs.createCategoryInput.value = ''
+      refs.createCategoryForm.hidden = true
+      refs.createCategoryAction.setAttribute('aria-expanded', 'false')
+    }
     const summarySelector = categorySummarySelector(result.data.id)
     await refreshAfterMutation(
       {
@@ -2743,7 +2907,24 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
   }
 
   const disposables: Array<() => void> = []
+  let leaving = false
+  options.setLeaveGuard?.(() => {
+    if (leaving || !hasDraft()) return true
+    if (!window.confirm('Выйти из меню без сохранения? Изменения в незавершённых формах будут потеряны.')) return false
+    // The click and the native navigate event are part of the same transition.
+    leaving = true
+    window.setTimeout(() => { leaving = false }, 0)
+    return true
+  })
+  const beforeUnload = (event: BeforeUnloadEvent) => {
+    if (leaving || !hasDraft()) return
+    event.preventDefault()
+    event.returnValue = ''
+  }
+  window.addEventListener('beforeunload', beforeUnload)
+  disposables.push(() => window.removeEventListener('beforeunload', beforeUnload))
   const preventSubmittedMenuForm = (event: Event) => {
+    submitting = event
     if (!(event.target instanceof HTMLFormElement) ||
         !isSubmittedMenuForm(captureActiveMenuInteraction(event.target))) return
     event.preventDefault()
@@ -2756,6 +2937,8 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
     refs.categories.removeEventListener('submit', preventSubmittedMenuForm, true)
     refs.categories.removeEventListener('input', updateSubmittedMenuForms)
     pendingMenuMutations.length = 0
+    pendingStock.clear()
+    creatingItems.clear()
   })
   const recordUserInteraction = () => {
     if (disposed || programmaticRestoreDepth > 0) return
@@ -2821,7 +3004,10 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
     if (shiftSummary) {
       disposables.push(
         on(shiftSummary, 'click', () => {
-          if (!shiftRefs.details.open) refs.editingDetails.open = false
+          if (!shiftRefs.details.open) {
+            clearMenuSuccess()
+            refs.editingDetails.open = false
+          }
         })
       )
     }
@@ -2922,7 +3108,7 @@ export function renderVenueMenuScreen(options: VenueMenuOptions) {
   refs.createCategoryButton.disabled = !canManage
   refs.createCategoryButton.title = canManage ? '' : 'Недостаточно прав'
 
-  void loadMenu({ rebaseDraft: false })
+  void loadMenu()
 
   return () => {
     disposed = true

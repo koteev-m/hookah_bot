@@ -170,7 +170,7 @@ function renderTableRow(
       append(actions, send)
     }
     if (table.isActive) {
-      const copy = el('button', { className: 'button-small button-secondary', text: 'Скопировать ссылку для NFC' })
+      const copy = el('button', { className: 'button-small button-secondary', text: 'Скопировать ссылку для NFC и браузера' })
       copy.addEventListener('click', () => onCopyLink(row))
       append(actions, copy)
     }
@@ -435,14 +435,14 @@ export function renderVenueTablesScreen(options: VenueTablesOptions) {
     }
     try {
       await navigator.clipboard.writeText(url)
-      nfcStatus.textContent = `Ссылка на стол №${table.tableNumber} скопирована. Запишите её на NFC-метку как URL.`
+      nfcStatus.textContent = `Ссылка на стол №${table.tableNumber} скопирована. Откройте в браузере или запишите как URL на NFC-метку.`
     } catch {
       if (disposed || !row.isConnected) return
       const field = el('input', { className: 'venue-input' })
       field.readOnly = true
       field.value = url
-      field.setAttribute('aria-label', `Ссылка для NFC-метки стола №${table.tableNumber}`)
-      nfcStatus.textContent = 'Нет доступа к буферу обмена. Скопируйте ссылку вручную и запишите на NFC-метку как URL.'
+      field.setAttribute('aria-label', `Ссылка для браузера и NFC-метки стола №${table.tableNumber}`)
+      nfcStatus.textContent = 'Нет доступа к буферу обмена. Скопируйте ссылку стола вручную. Она подходит для браузера и NFC.'
       nfcStatus.append(field)
       field.focus()
       field.select()

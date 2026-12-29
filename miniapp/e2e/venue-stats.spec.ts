@@ -996,3 +996,108 @@ test('stats overview panel background late context and denied navigation clear p
   await expect(page.locator('.stats-content')).toHaveCount(0)
   expect(api.mutations()).toBe(0)
 })
+
+test('statistics return restores custom period, service and table only within the same venue', async ({ page }) => {
+  const api = await fixture(page, { shell: true })
+  await ready(page)
+  await custom(page, '2026-11-04', '2026-11-06')
+  await ready(page)
+  await page.locator('#stats-section').selectOption('service')
+  await page.locator('#stats-service-kind').selectOption('orders')
+  await page.locator('#stats-table').selectOption('2')
+  await ready(page)
+  await expect.poll(() => api.requests.at(-1)?.searchParams.get('tableId')).toBe('2')
+  await page.evaluate(() => { location.hash = '#/more' })
+  await page.getByRole('link', { name: 'Статистика', exact: true }).click()
+  await ready(page)
+  await expect(page.locator('#stats-section')).toHaveValue('service')
+  await expect(page.locator('#stats-service-kind')).toHaveValue('orders')
+  await expect(page.locator('#stats-table')).toHaveValue('2')
+  await expect(page.getByLabel('Начало периода')).toHaveValue('2026-11-04')
+  await expect(page.getByLabel('Окончание периода (включительно)')).toHaveValue('2026-11-06')
+  expect(api.requests.at(-1)?.searchParams.get('tableId')).toBe('2')
+  expect(api.requests.at(-1)?.searchParams.get('to')).toBe('2026-11-07')
+  await page.locator('.venue-select').selectOption('2')
+  await ready(page)
+  await expect(page.locator('.stats-venue-name')).toHaveText('Заведение 2')
+  await expect(page.locator('#stats-section')).toHaveValue('overview')
+  await expect(page.locator('[data-period="7d"]')).toHaveAttribute('aria-pressed', 'true')
+  expect(api.requests.at(-1)?.searchParams.has('tableId')).toBe(false)
+})
+
+test('explicit period from a fresh link takes priority over a previous visit to the same report', async ({ page }) => {
+  const api = await fixture(page, { shell: true })
+  await ready(page)
+  const visit = async () => {
+    await page.evaluate(() => { location.hash = '#/stats?from=2026-11-11&to=2026-11-19' })
+    await expect.poll(() => api.requests.at(-1)?.searchParams.get('from')).toBe('2026-11-11')
+    await ready(page)
+    await expect(page.getByLabel('Начало периода')).toHaveValue('2026-11-11')
+    expect(api.requests.at(-1)?.searchParams.get('to')).toBe('2026-11-20')
+  }
+  await visit()
+  await page.locator('[data-period="30d"]').click()
+  await ready(page)
+  await expect(page.locator('[data-period="30d"]')).toHaveAttribute('aria-pressed', 'true')
+  await page.evaluate(() => { location.hash = '#/more' })
+  await expect(page.getByRole('link', { name: 'Статистика', exact: true })).toBeVisible()
+  await visit()
+})
+
+test('statistics return keeps the table in sync with a new period during a slow table read', async ({ page }) => {
+  const api = await fixture(page, { shell: true })
+  await ready(page)
+  await page.locator('#stats-section').selectOption('service')
+  await page.locator('#stats-service-kind').selectOption('orders')
+  await page.locator('#stats-table').selectOption('2')
+  await ready(page)
+  await expect.poll(() => api.requests.at(-1)?.searchParams.get('tableId')).toBe('2')
+  await page.evaluate(() => { location.hash = '#/more' })
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  const count = api.requests.length
+  await page.route(url => url.pathname === '/api/venue/tables', async route => {
+    await hold
+    return route.fallback()
+  }, { times: 1 })
+  await page.getByRole('link', { name: 'Статистика', exact: true }).click()
+  await expect(page.locator('#stats-table')).toBeDisabled()
+  await page.locator('[data-period="30d"]').click()
+  release()
+  await ready(page)
+  await expect(page.locator('#stats-table')).toHaveValue('2')
+  await expect(page.locator('[data-period="30d"]')).toHaveAttribute('aria-pressed', 'true')
+  // The timezone anchor is a separate `seatings` read. All subsequent order reads must be scoped.
+  const reads = api.requests.slice(count).filter(r => r.searchParams.get('section') === 'orders')
+  expect(reads.length).toBeGreaterThan(0)
+  expect(reads.every(r => r.searchParams.get('tableId') === '2')).toBe(true)
+})
+
+test('statistics return bounds a stalled table read and identifies the fallback scope', async ({ page }) => {
+  await page.clock.install()
+  const api = await fixture(page, { shell: true })
+  await ready(page)
+  await page.locator('#stats-section').selectOption('service')
+  await page.locator('#stats-service-kind').selectOption('orders')
+  await page.locator('#stats-table').selectOption('2')
+  await ready(page)
+  await expect.poll(() => api.requests.at(-1)?.searchParams.get('tableId')).toBe('2')
+  await page.evaluate(() => { location.hash = '#/more' })
+  let release!: () => void
+  const hold = new Promise<void>(resolve => { release = resolve })
+  await page.route(url => url.pathname === '/api/venue/tables', async r => {
+    await hold
+    return r.fallback()
+  }, { times: 1 })
+  const delayed = page.waitForRequest(url => new URL(url.url()).pathname === '/api/venue/tables')
+  await page.getByRole('link', { name: 'Статистика', exact: true }).click()
+  await delayed
+  try {
+    await page.clock.fastForward(13000)
+    await ready(page)
+    await expect(page.getByText(/Фильтр по столу сейчас недоступен. Показаны данные всех столов/)).toBeVisible()
+    await expect(page.locator('#stats-table')).toHaveValue('')
+    expect(api.requests.at(-1)?.searchParams.get('section')).toBe('orders')
+    expect(api.requests.at(-1)?.searchParams.has('tableId')).toBe(false)
+  } finally { release() }
+})

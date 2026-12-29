@@ -1,4 +1,7 @@
 import { registerVenueRecovery } from '../shared/venueRecovery'
+import type { VenueMonitor } from '../shared/venueEventMonitor'
+import { getTelegramContext } from '../shared/telegram'
+import { hasStaffCredential, isStaffForeground, staffSurfaceAccountIsCurrent } from '../shared/api/staffSession'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
@@ -22,9 +25,10 @@ const STATUS_LABELS: Record<OrderQueueItemDto['status'], string> = {
   closed: 'Закрыт'
 }
 
-export type QueuePosition = { mobileOrderId?: number; filter: string; top: number; storageKey: string }
+export type QueuePosition = { cursors?: string[]; mobileOrderId?: number; filter: string; top: number; storageKey: string }
 
 type OrdersScreenOptions = {
+  monitor: Pick<VenueMonitor, 'subscribe'> | null
   position: QueuePosition
   selectedOrderId: number | null
   onSelectedTotal: (amount?: number | null, currency?: string | null) => void
@@ -94,7 +98,7 @@ function buildOrdersDom(root: HTMLDivElement): OrdersRefs {
   status.setAttribute('role', 'status')
   append(header, heading, status)
   const list = el('div', { className: 'venue-orders-list' })
-  const empty = el('p', { className: 'venue-empty', text: 'Очередь пуста.' })
+  const empty = el('p', { className: 'venue-empty' })
   empty.hidden = true
 
   const error = el('div', { className: 'error-card' })
@@ -207,11 +211,61 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
 
   let disposed = false
   let loadAbort: AbortController | null = null
-  let inFlight = false
+  type Read = 'regular' | 'filter' | 'change' | 'recovery'
+  let inFlight: Read | null = null
+  let changedDuringRead = false
   let pollTimer: number | null = null
   let loadSeq = 0
 
-  const canView = access.permissions.includes('ORDER_QUEUE_VIEW')
+  const canView = access.permissions.includes('ORDER_QUEUE_VIEW') && access.duty?.canRead !== false
+  const webApp = getTelegramContext().webApp
+  let telegramActive = webApp?.isActive !== false
+  const foreground = () => hasStaffCredential() ? isStaffForeground()
+    : telegramActive && !document.hidden && navigator.onLine && staffSurfaceAccountIsCurrent()
+  // A valid read grant is independent of personal alert delivery. The monitor alone
+  // decides whether a signal may sound, including for an owner outside the schedule.
+  const monitor = canView ? options.monitor : null
+  let events: 'waiting' | 'stale' | 'partial' | 'ready' | 'hidden' = monitor ? 'waiting' : 'hidden'
+  let visibleBatches = new Set<string>()
+  let missingFromPartial = false
+  let loadedEmpty = false
+  let awaitingNewer = false
+
+  // Only reload the visible keyset page. Older cursors stay in the current access context.
+  const cursors = position.cursors ??= []
+  let next = ''
+  const pages = el('div', { className: 'queue-pages' })
+  const first = el('button', { className: 'button-secondary', text: 'К началу' })
+  const previous = el('button', { className: 'button-secondary', text: 'Новее' })
+  const older = el('button', { className: 'button-secondary', text: 'Раньше' })
+  const number = el('span')
+  pages.setAttribute('role', 'group')
+  pages.setAttribute('aria-label', 'Страницы заказов')
+  for (const b of [first, previous, older]) b.type = 'button'
+  append(pages, first, previous, number, older)
+  refs.list.before(pages)
+  const paintPages = () => {
+    pages.hidden = !cursors.length && !next
+    first.hidden = cursors.length < 2
+    previous.hidden = !cursors.length
+    older.hidden = !next
+    number.textContent = 'Стр. ' + (cursors.length + 1)
+    older.disabled = !!inFlight
+  }
+  paintPages()
+
+  const paintEmpty = () => {
+    refs.empty.hidden = !loadedEmpty || !!inFlight
+    if (refs.empty.hidden) return
+    refs.empty.textContent = cursors.length ? 'На этой странице больше нет заказов. Вернитесь к более новым.'
+      : awaitingNewer ? 'Список изменился во время проверки. Обновите очередь.'
+      : events === 'waiting' ? 'Сверяем очередь с событиями…'
+      : events === 'hidden' ? 'События недоступны. Обновите очередь вручную.'
+      : events === 'partial' ? 'Список событий неполный. Обновите очередь.'
+      : events === 'stale' ? 'События устарели. Обновите очередь после восстановления связи.'
+      : visibleBatches.size && ['all', 'new'].includes(position.filter) ? 'Есть новые позиции в событиях. Обновите очередь.'
+      : position.filter === 'all' ? 'Очередь пуста.' : 'Заказов с этим статусом нет.'
+  }
 
   const setStatus = (text: string, updated = false) => {
     refs.status.textContent = text
@@ -248,17 +302,16 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     const focused = document.activeElement?.closest<HTMLElement>('.venue-order-row')?.dataset.orderId
     const top = refs.list.childElementCount ? refs.list.scrollTop : position.top
     refs.list.replaceChildren()
-    if (!items.length) {
-      refs.empty.hidden = false
-      return
-    }
-    refs.empty.hidden = true
+    loadedEmpty = !items.length
+    paintEmpty()
+    if (!items.length) return
     items.forEach((item) => {
       const row = renderOrderRow(item, position.filter === 'all', (orderId, batchId) => {
         position.mobileOrderId = root.classList.contains('queue-scroll') ? undefined : orderId
         onOpenOrder(orderId, batchId)
       })
       row.dataset.orderId = String(item.orderId)
+      row.dataset.queueBatchId = String(item.batchId)
       const button = row.querySelector('button')!
       if (item.orderId === selectedOrderId) {
         row.classList.add('queue-selected')
@@ -279,21 +332,45 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     }
   }
 
-  const load = async (filterChanged = false) => {
+  const load = async (reason: Read = 'regular', trailing = false): Promise<boolean> => {
     if (!canView) {
       setStatus('Недостаточно прав для просмотра очереди.')
       refs.list.replaceChildren()
       refs.empty.hidden = true
       return false
     }
-    if (inFlight && !filterChanged) return false
-    inFlight = true
+    if (disposed) return false
+    if (reason === 'filter') {
+      options.onSelectedTotal()
+      next = ''
+      paintPages()
+      refs.list.replaceChildren()
+      loadedEmpty = false
+      refs.empty.hidden = true
+    }
+    if (!foreground()) {
+      if (reason === 'filter') {
+        loadAbort?.abort()
+        setStatus('Обновим очередь после восстановления связи.')
+      }
+      return false
+    }
+    if (inFlight && reason === 'regular') return false
+    // Supersede an older poll immediately, but fold a burst during reconciliation
+    // into at most one trailing GET. Continuous traffic must not freeze the workspace.
+    if (reason === 'change' && (inFlight === 'change' || inFlight === 'recovery')) {
+      changedDuringRead = true
+      return false
+    }
+    // During access revalidation only the shell may start a recovery read.
+    if (reason !== 'recovery' && root.closest('[inert]')) return false
+    inFlight = reason
+    paintPages()
+    changedDuringRead = false
+    loadedEmpty = false
+    if (reason !== 'regular') startPolling()
     refs.refreshButton.disabled = true
     refs.refreshButton.setAttribute('aria-busy', 'true')
-    if (filterChanged) {
-      options.onSelectedTotal()
-      refs.list.replaceChildren()
-    }
     refs.empty.hidden = true
     hideError()
     if (!refs.list.childElementCount) setStatus('Загрузка...')
@@ -304,33 +381,44 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     loadAbort = controller
     const seq = ++loadSeq
     const selectedStatus = refs.filter.value
-    let results: OrderQueueItemDto[] = []
 
+    let timedOut = false
+    const timeout = window.setTimeout(() => { timedOut = true; controller.abort() }, 20000)
     const response = await venueGetOrdersQueue(
       backendUrl,
-      { venueId, status: selectedStatus, limit: 50 },
+      { venueId, status: selectedStatus, limit: 50, cursor: cursors.at(-1) },
       deps,
       controller.signal
-    )
+    ).finally(() => window.clearTimeout(timeout))
     if (disposed || loadSeq !== seq) return false
-    inFlight = false
+    inFlight = null
+    paintPages()
     refs.refreshButton.disabled = false
     refs.refreshButton.removeAttribute('aria-busy')
     loadAbort = null
+    if (!response.ok && [401, 403].includes(response.error.status)) {
+      options.onDenied(response.error)
+      return false
+    }
+    if (!foreground() || selectedStatus !== refs.filter.value || (reason !== 'recovery' && root.closest('[inert]'))) return false
+    if (timedOut) {
+      setStatus('Не удалось обновить очередь за 20 секунд. Повторите запрос.')
+      return false
+    }
+    if (changedDuringRead && !trailing) return load(reason, true)
     if (!response.ok && response.error.code === REQUEST_ABORTED_CODE) return false
-    if (!response.ok) {
-      if ([401, 403].includes(response.error.status)) {
-        options.onDenied(response.error)
-        return false
-      }
-      showError(response.error)
+    if (!response.ok || !Array.isArray(response.data?.items)) {
+      showError(response.ok ? { status: 0, message: 'Не удалось прочитать очередь.' } : response.error)
       setStatus(refs.list.childElementCount ? 'Очередь не обновлена' : '')
       return false
     }
-    results = dedupeByOrderId(sortByCreatedAt(response.data.items))
-
-    renderOrders(results)
-    setStatus(`Время устройства · Обновлено ${new Date().toLocaleTimeString('ru-RU')}`, true)
+    awaitingNewer = changedDuringRead
+    const cursor = response.data.nextCursor
+    next = typeof cursor === 'string' && !cursors.includes(cursor) ? cursor : ''
+    paintPages()
+    renderOrders(dedupeByOrderId(sortByCreatedAt(response.data.items)))
+    if (awaitingNewer) setStatus('Есть более свежие события. Список обновится автоматически.')
+    else setStatus(`Время устройства · Обновлено ${new Date().toLocaleTimeString('ru-RU')}`, true)
     return true
   }
 
@@ -348,22 +436,69 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
     if (refs.list.childElementCount && refs.list.clientHeight > 0) position.top = refs.list.scrollTop
   }))
   disposables.push(on(refs.refreshButton, 'click', () => void load()))
+  const openPage = () => {
+    position.mobileOrderId = undefined
+    position.top = 0
+    void load('filter')
+  }
+  disposables.push(on(first, 'click', () => { cursors.length = 0; openPage() }))
+  disposables.push(on(previous, 'click', () => { cursors.pop(); openPage() }))
+  disposables.push(on(older, 'click', () => {
+    if (!next || inFlight) return
+    cursors.push(next)
+    openPage()
+  }))
   disposables.push(on(refs.filter, 'change', () => {
     position.filter = refs.filter.value
     try { sessionStorage.setItem(position.storageKey, position.filter) } catch { /* Memory only. */ }
-    position.mobileOrderId = undefined
-    position.top = 0
-    void load(true)
+    cursors.length = 0
+    openPage()
   }))
-  options.registerRefresh(() => {
-    if (disposed) return
-    if (refs.list.childElementCount) position.top = refs.list.scrollTop
-    void load(true)
-  })
-  disposables.push(registerVenueRecovery(async () => { if (inFlight) { loadAbort?.abort(); inFlight = false }; return load() }))
+  options.registerRefresh(() => { void load('change') })
+  disposables.push(registerVenueRecovery(() => load('recovery')))
 
+  // Legacy Telegram sessions have no managed staff lifecycle.
+  if (!hasStaffCredential()) {
+    const activate = () => { telegramActive = true }
+    const deactivate = () => { telegramActive = false }
+    webApp?.onEvent?.('activated', activate)
+    webApp?.onEvent?.('deactivated', deactivate)
+    disposables.push(() => {
+      webApp?.offEvent?.('activated', activate)
+      webApp?.offEvent?.('deactivated', deactivate)
+    })
+  }
+
+  // subscribe() immediately supplies the venue monitor's current snapshot.
+  // Seed the comparison before the initial queue GET; never poll or signal the monitor here.
+  let mounted = false
+  if (monitor) disposables.push(monitor.subscribe((snapshot, stale) => {
+    const resumed = events === 'stale'
+    if (stale || !snapshot) {
+      events = stale ? 'stale' : 'waiting'
+    } else if (snapshot.venueId !== venueId || !snapshot.permissions?.includes('ORDER_QUEUE_VIEW') ||
+        snapshot.duty?.canRead === false) {
+      events = 'hidden'
+    } else {
+      // Both wire versions carry batch:<id>, even when batchId or tableId is absent.
+      const next = new Set(snapshot.attention
+        .filter(event => ['ORDER_CREATED', 'BATCH_ADDED', 'ORDER_SEND_UNKNOWN'].includes(event.kind))
+        .map(event => event.id))
+      const added = [...next].some(id => !visibleBatches.has(id))
+      const missing = missingFromPartial || [...visibleBatches].some(id => !next.has(id))
+      missingFromPartial = !snapshot.attentionComplete && missing
+      events = snapshot.attentionComplete ? 'ready' : 'partial'
+      visibleBatches = next
+      if (mounted && (added || (missing && snapshot.attentionComplete) || (resumed && !hasStaffCredential()))) {
+        void load('change')
+      }
+    }
+    paintEmpty()
+  }))
+
+  mounted = true
   void load()
-  startPolling()
+  if (canView) startPolling()
 
   return () => {
     if (refs.list.childElementCount && refs.list.clientHeight > 0) position.top = refs.list.scrollTop

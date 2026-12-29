@@ -269,8 +269,13 @@ Deployment/runbook source of truth:
 - Exact production deploy, rollback and backup commands remain `needs verification` unless a future operations task confirms them.
 
 ## Core surfaces
+- Web is the primary venue workspace on desktop, tablet and phone. Staff use `web.html`.
+  See the [venue entry map](VENUE_OPERATIONS.md#куда-перешли-функции) and
+  [report scopes](VENUE_OPERATIONS.md#что-означают-цифры). The venue owner can
+  run everyday operations directly. The manager and staff start with operational
+  work. Venue access checks and the separate Platform Mode remain unchanged.
 - Telegram Bot (chat): QR entrypoint, navigation, fallback ordering, booking fallback, staff-call fallback and notifications
-- Telegram Mini App (WebApp): main UI (Guest/Venue/Platform modes)
+- Telegram Mini App (WebApp) retains Guest, Venue and Platform modes and the shared venue workspace.
 - Optional staff group chat per venue for operational notifications and live order activity-card shortcuts (venue creates it; platform stores chat_id and live message ids where needed)
 
 ## Roles (RBAC)

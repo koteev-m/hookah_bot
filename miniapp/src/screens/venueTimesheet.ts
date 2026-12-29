@@ -118,7 +118,7 @@ function history(entry: TimeEntry, zone: string) {
     const previous = h.previousAbsent ? 'Невыход' : h.previousStart && h.previousEnd ? interval(h.previousStart, h.previousEnd, zone) : ''
     timeline.append(append(el('li'), el('strong', { text: event[h.kind] + (label ? ' · ' + label : '') }),
       previous && h.kind !== 'STOP' ? text('До изменения · ' + previous) : null,
-      text(h.actor + ' · ' + dutyTime(h.at, zone)), h.reason ? el('span', { text: h.reason }) : null))
+      text(h.actor + ' · Запись внесена ' + dutyTime(h.at, zone)), h.reason ? el('span', { text: h.reason }) : null))
   }
   return timeline
 }
@@ -325,7 +325,7 @@ export function timesheet(d: DutyDetails, userId: number, owner: boolean, submit
   const news = el('details', { className: 'duty-facts' })
   if (notices.length) {
     news.append(el('summary', { text: 'Изменения графика и табеля' }),
-      ...notices.map(n => append(el('div'), el('strong', { text: dutyTime(n.at, zone) }), text(n.message))))
+      ...notices.map(n => append(el('div'), el('strong', { text: 'Уведомление от ' + dutyTime(n.at, zone) }), text(n.message))))
   } else news.hidden = true
   const metrics = el('div', { className: 'duty-metrics' })
   const row = (r: TimeEntry) => {

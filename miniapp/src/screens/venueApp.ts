@@ -49,16 +49,23 @@ import { hallOrderContextKeys, hallWorkspaceBack, hallWorkspaceHref } from './ve
 import { renderVenueHall } from './venueHall'
 import { renderVenueTablesScreen } from './venueTables'
 
+import { initialScreen, startChoice } from './venueStart'
+import { navIcon, railBrand, railGroup } from './venueNavigation'
+import { renderVenueOverview } from './venueOverview'
+import { venueContextCards } from './venueContextCards'
+import './venueWorkspace.css'
+
 export type VenueAppOptions = {
   root: HTMLDivElement | null
   backendUrl: string
   onAccountChanged?: () => void
   registerModeExitGuard?: (guard: () => boolean) => void
   modeControls?: HTMLElement
-  browser?: { name: string; finish: (target?: 'security') => void; switchAccount: () => void }
+  browser?: { name: string; startScope?: string; finish: (target?: 'security') => void; switchAccount: () => void }
 }
 
 type RouteName =
+  | 'overview'
   | 'dashboard'
   | 'more'
   | 'ownership'
@@ -113,7 +120,7 @@ type Route = {
   showLoyalty?: boolean
 }
 
-type NavRouteName = Exclude<RouteName, 'assistant' | 'order' | 'more' | 'accounting' | 'hall-settings' | 'seating-rules'>
+type NavRouteName = Exclude<RouteName, 'assistant' | 'order' | 'more' | 'hall-settings' | 'seating-rules'>
 
 type VenueShellRefs = {
   app: HTMLDivElement
@@ -140,13 +147,6 @@ type VenueShellRefs = {
   errorDetails: HTMLDivElement
 }
 
-function ensureDefaultHash() {
-  const hash = window.location.hash
-  if (!hash || hash === '#' || hash === '#/') {
-    window.location.hash = '#/dashboard'
-  }
-}
-
 function resolveRoute(): Route {
   const rawHash = window.location.hash.replace(/^#/, '')
   const cleaned = rawHash.startsWith('/') ? rawHash.slice(1) : rawHash
@@ -159,6 +159,7 @@ function resolveRoute(): Route {
   if (
     !route ||
     ![
+      'overview',
       'dashboard',
       'more',
       'ownership',
@@ -277,7 +278,9 @@ function buildVenueShell(root: HTMLDivElement, modeControls?: HTMLElement): Venu
   nav.hidden = true
   nav.setAttribute('aria-label', 'Разделы заведения')
   const navButtons = {
-    dashboard: el('button', { className: 'nav-button', text: 'Главная' }) as HTMLButtonElement,
+    overview: el('button', { className: 'nav-button', text: 'Обзор' }) as HTMLButtonElement,
+    accounting: el('button', { className: 'nav-button', text: 'Учёт смены' }) as HTMLButtonElement,
+    dashboard: el('button', { className: 'nav-button', text: 'Сегодня' }) as HTMLButtonElement,
     ownership: el('button', { className: 'nav-button', text: 'Мои заведения' }) as HTMLButtonElement,
     orders: el('button', { className: 'nav-button', text: 'Заказы' }) as HTMLButtonElement,
     bookings: el('button', { className: 'nav-button', text: 'Брони' }) as HTMLButtonElement,
@@ -289,11 +292,11 @@ function buildVenueShell(root: HTMLDivElement, modeControls?: HTMLElement): Venu
       text: 'Предпросмотр для гостя'
     }) as HTMLButtonElement,
     promotions: el('button', { className: 'nav-button', text: 'Акции' }) as HTMLButtonElement,
-    menu: el('button', { className: 'nav-button', text: 'Заказное меню' }) as HTMLButtonElement,
+    menu: el('button', { className: 'nav-button', text: 'Меню и цены' }) as HTMLButtonElement,
     hall: el('button', { className: 'nav-button', text: 'Зал' }) as HTMLButtonElement,
     tables: el('button', { className: 'nav-button', text: 'Столы и QR' }) as HTMLButtonElement,
     'my-profile': el('button', { className: 'nav-button', text: 'Моя карточка' }) as HTMLButtonElement,
-    staff: el('button', { className: 'nav-button', text: 'Персонал' }) as HTMLButtonElement,
+    staff: el('button', { className: 'nav-button', text: 'Команда' }) as HTMLButtonElement,
     shifts: el('button', { className: 'nav-button', text: 'График смен' }) as HTMLButtonElement,
     stats: el('button', { className: 'nav-button', text: 'Статистика' }) as HTMLButtonElement,
     feedback: el('button', { className: 'nav-button', text: 'Отзывы' }) as HTMLButtonElement,
@@ -323,7 +326,9 @@ function buildVenueShell(root: HTMLDivElement, modeControls?: HTMLElement): Venu
       title: 'Работа смены',
       buttons: [
         navButtons.ownership,
+        navButtons.overview,
         navButtons.dashboard,
+        navButtons.accounting,
         navButtons.orders,
         navButtons.bookings,
         navButtons.hall,
@@ -371,7 +376,7 @@ function buildVenueShell(root: HTMLDivElement, modeControls?: HTMLElement): Venu
   homeEventBadge.hidden = true
   homeEventBadge.setAttribute('aria-hidden', 'true')
   navButtons.dashboard.append(homeEventBadge)
-  const moreButton = el('button', { className: 'nav-button', text: 'Ещё' })
+  const moreButton = el('button', { className: 'nav-button', text: 'Разделы' })
   moreButton.dataset.navRoute = 'more'
   const moreUnreadBadge = el('span', { className: 'nav-unread-badge' })
   moreUnreadBadge.hidden = true
@@ -445,9 +450,9 @@ function venueRoleLabel(role: VenueAccessDto['role']) {
     case 'OWNER':
       return 'владелец'
     case 'MANAGER':
-      return 'менеджер'
+      return 'управляющий'
     case 'STAFF':
-      return 'персонал'
+      return 'сотрудник'
     default:
       return role
   }
@@ -484,12 +489,21 @@ function venueStatusLabel(status?: string | null): string | null {
 export function mountVenueApp(options: VenueAppOptions) {
   const { root, backendUrl } = options
   if (!root) return () => undefined
-  ensureDefaultHash()
+  // Resolve an empty entry only after /me has selected and authorised the venue.
+  const defaultEntry = () => !location.hash || location.hash === '#' || location.hash === '#/' ||
+    location.hash.startsWith('#tgWebApp')
+  let startPending = defaultEntry()
+  let overviewHash = '#/overview'
+  let overviewPosition = 0
+  const overviewTarget = () => overviewHash
+  const startForSelection = () => '#/' + initialScreen(selectedAccess(), options.browser?.startScope)
   const isDebug = isDebugEnabled()
   let sameAccount = captureTelegramAccount()
   const refs = buildVenueShell(root, options.modeControls)
   const desktop = window.matchMedia('(min-width: 1100px)')
-  const shortcuts = [refs.navButtons.hall, refs.navButtons.calls, refs.navButtons.messages]
+  const brand = railBrand()
+  const serviceGroup = railGroup('Обслуживание')
+  const manageGroup = railGroup('Управление')
   const managedWork = hasStaffRecord()
   const accountMenu = el('details', { className: 'work-account' })
   const accountName = el('summary')
@@ -546,6 +560,13 @@ export function mountVenueApp(options: VenueAppOptions) {
   let unsubscribeEvents: (() => void) | undefined
   let eventSummary: { badge: string; description: string } | null = null
   let eventMonitorKey = ''
+  let publicationPending: number | undefined
+  const showPublication = (venue: VenueAccessDto, status: string | null) => {
+    venue.venueStatus = status
+    const option = refs.venueSelect.selectedOptions[0]
+    if (option?.value === String(venue.venueId)) option.text = venueSelectorLabel(venue)
+    updateAccessState()
+  }
   let deniedEventScope = ''
   let contextEpoch = 0
   const revokedContexts = new Set<string>()
@@ -614,6 +635,20 @@ export function mountVenueApp(options: VenueAppOptions) {
       })
       eventMonitor.setCompact(true)
       unsubscribeEvents = eventMonitor.subscribe((snapshot, stale) => {
+        if (!stale && snapshot?.venueStatus && publicationPending === snapshot.venueId &&
+            selectedVenueId === snapshot.venueId && eventMonitorKey === key && sameAccount()) {
+          const venue = selectedAccess()
+          publicationPending = undefined
+          if (venue) {
+            showPublication(venue, snapshot.venueStatus)
+            // The unknown-state dashboard has no operational controls. Remount
+            // that screen only, after the monitor has finished notifying listeners.
+            const route = currentRoute
+            if (route.name === 'dashboard') queueMicrotask(() => {
+              if (!disposed && currentRoute === route && selectedAccess() === venue && sameAccount()) render()
+            })
+          }
+        }
         if (snapshot?.duty && !stale && eventMonitorKey === key && access.venueId === selectedVenueId &&
           dutyKey(snapshot.duty) === dutyKey(access.duty)) {
           access.duty = snapshot.duty
@@ -647,6 +682,7 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
   let canLeaveScreen: ((url?: string) => boolean) | null = null
   let renderedUrl = window.location.href
+  let approvedMenuExit: string | undefined
   type SettingsDraft = {
     key: string
     venueId: number
@@ -770,7 +806,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (badge) { badge.hidden = count === 0; badge.textContent = count > 99 ? '99+' : String(count) }
     refs.moreUnreadBadge.hidden = count === 0
     refs.moreUnreadBadge.textContent = count > 99 ? '99+' : String(count)
-    refs.moreButton.setAttribute('aria-label', 'Ещё')
+    refs.moreButton.setAttribute('aria-label', 'Разделы')
     if (count > 0) refs.moreButton.setAttribute('aria-description', `Непрочитанных сообщений: ${count}`)
     else refs.moreButton.removeAttribute('aria-description')
     refs.messagesUnreadBadge.hidden = count === 0
@@ -800,16 +836,10 @@ export function mountVenueApp(options: VenueAppOptions) {
     const place = options.browser ? 'Работа на сайте' : 'Работа в Mini App'
     accountName.textContent = accountMenu.hidden ? '' : [actor, place].join(' · ')
     refs.ownerNav.hidden = !hasVenue
+    refs.app.dataset.venueRole = currentRole ?? ''
     refs.ownerPortfolio.hidden = !hasVenue
-    refs.navSections.forEach((section) => {
-      const actions = section.element.querySelector<HTMLElement>('.venue-nav-section-actions')!
-      append(actions, ...section.buttons)
-    })
-    if (hasVenue) {
-      refs.ownerPortfolio.appendChild(refs.navButtons.ownership)
-      append(refs.ownerNav, refs.navButtons.dashboard, refs.navButtons.bookings, refs.navButtons.orders,
-        ...(desktop.matches ? shortcuts : []), refs.moreButton)
-    }
+    if (hasVenue) refs.ownerPortfolio.appendChild(refs.navButtons.ownership)
+    syncDesktopNav()
     if (selectedVenueId && currentRole) {
       refs.accessState.replaceChildren(el('span', { className: 'venue-role-prefix', text: 'Роль: ' }), venueRoleLabel(currentRole))
       refs.accessState.dataset.homeLocation = [access?.venueCity?.trim(),
@@ -896,7 +926,10 @@ export function mountVenueApp(options: VenueAppOptions) {
       try { sessionStorage.removeItem(position.storageKey) } catch { /* Memory only. */ }
     }
     queuePositions.clear()
+    homePositions.clear()
+    publicationPending = undefined
     currentSettings = null; currentSchedule = null; currentPhotos = null; canLeaveScreen = null
+    overviewHash = '#/overview'; overviewPosition = 0
     accessList = []; selectedVenueId = null; currentUserId = null; currentRole = null; currentPermissions = []
     refs.content.replaceChildren()
     refs.content.inert = false
@@ -1039,7 +1072,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     selectedVenueId = null
     if (requestedVenueId && accessList.some((venue) => venue.venueId === requestedVenueId)) {
       selectedVenueId = requestedVenueId
-    } else if (accessList.length && !(unavailableVenueRequested && accessList.some(venue => venue.duty))) {
+    } else if (accessList.length && !(unavailableVenueRequested && (options.browser || accessList.some(venue => venue.duty)))) {
       selectedVenueId = accessList[0].venueId
     }
     refs.venueSelect.replaceChildren()
@@ -1054,8 +1087,13 @@ export function mountVenueApp(options: VenueAppOptions) {
     refs.venueSelect.hidden = refs.venueSelect.length <= 1
     refs.venueSelect.disabled = refs.venueSelect.length <= 1
     updateAccessFromSelection()
-    if (selectedVenueId) persistSelectedVenue()
+    if (selectedVenueId) {
+      if (startPending && defaultEntry()) history.replaceState(history.state, '', startForSelection())
+      startPending = false
+      persistSelectedVenue()
+    }
     render()
+    notifyRouteChange()
   }
 
   function markRecovery() {
@@ -1260,6 +1298,16 @@ export function mountVenueApp(options: VenueAppOptions) {
     renderedUrl = window.location.href
   }
 
+  // Clear venue-bound UI before loading grants for an explicit switch. A portfolio
+  // shortcut must behave exactly like the header picker, including the personal start.
+  const switchWorkplace = (venueId: number) => {
+    selectedVenueId = venueId
+    startPending = true
+    window.history.replaceState(window.history.state, '', '#/')
+    persistSelectedVenue(true)
+    revalidateVenueAccess()
+  }
+
   const updateAccessFromSelection = () => {
     const selection = parsePositiveInt(refs.venueSelect.value)
     selectedVenueId = selection
@@ -1368,6 +1416,9 @@ export function mountVenueApp(options: VenueAppOptions) {
 
   const updateNavVisibility = () => {
     refs.navButtons.ownership.hidden = !accessList.some((access) => access.role === 'OWNER')
+    refs.navButtons.overview.hidden = !canAccessRoute('overview')
+    refs.navButtons.accounting.hidden = !canAccessRoute('accounting')
+    refs.navButtons.dashboard.hidden = false
     refs.navButtons.orders.hidden = !hasPermission('ORDER_QUEUE_VIEW')
     refs.navButtons.bookings.hidden = !hasPermission('BOOKING_VIEW')
     refs.navButtons.messages.hidden = !hasPermission('SUPPORT_MANAGE')
@@ -1398,6 +1449,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         if (!canAccessRoute(route as RouteName)) button.hidden = true
       }
     }
+    syncDesktopNav()
     refs.navSections.forEach((section) => {
       section.element.hidden = section.buttons.every((button) => button.hidden || !section.element.contains(button))
     })
@@ -1409,6 +1461,8 @@ export function mountVenueApp(options: VenueAppOptions) {
       if (!duty.canRead || !['orders', 'order', 'calls', 'bookings', 'hall', 'menu', 'extensions', 'stats'].includes(route)) return false
     }
     switch (route) {
+      case 'overview':
+        return currentRole === 'OWNER' && duty?.canRead !== false
       case 'more':
         return currentRole !== null
       case 'ownership':
@@ -1500,7 +1554,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       return { hash: route.accountingReturn.hash, label: 'Назад к продаже' }
     }
     if (route.homeVenue != null && route.homeVenue === venueId) {
-      return { hash: '#/dashboard', label: 'Назад к обзору' }
+      return { hash: '#/dashboard', label: 'Назад к событиям' }
     }
     return { hash: canAccessRoute('orders') ? '#/orders' : '#/dashboard' }
   }
@@ -1552,11 +1606,16 @@ export function mountVenueApp(options: VenueAppOptions) {
         onOpenVenue: (venueId) => {
           const access = accessList.find((item) => item.venueId === venueId && item.role === 'OWNER')
           if (!access) return
+          if (access.duty || options.browser || selectedAccess()?.duty) {
+            switchWorkplace(venueId)
+            return
+          }
           selectedVenueId = venueId
           refs.venueSelect.value = String(venueId)
           updateAccessFromSelection()
           persistSelectedVenue(true)
-          navigate('#/dashboard')
+          overviewHash = '#/overview'; overviewPosition = 0
+          navigate(startForSelection())
         },
         onAccessRefresh: loadAccess
       })
@@ -1629,19 +1688,28 @@ export function mountVenueApp(options: VenueAppOptions) {
           }
           append(myVenues, el('summary', { text: 'Мои заведения' }), choices)
         }
-        append(venue, myVenues)
-        append(screenRoot, el('h2', { text: 'Ещё' }), venue)
+        if (myVenues instanceof HTMLAnchorElement || accessList.length > 1) append(venue, myVenues)
+        if (access.role === 'OWNER' && options.browser?.startScope) {
+          const account = currentUserId
+          venue.append(startChoice(access, options.browser.startScope, () =>
+            !disposed && sameAccount() && currentUserId === account && selectedVenueId === venueId && currentRole === 'OWNER'))
+        }
+        append(screenRoot, el('h2', { text: 'Разделы' }), venue.childElementCount ? venue : null)
         const groups: Array<[string, Array<[RouteName, string]>]> = [
-          ['Работа', [
-            ['accounting', 'Учёт смены'], ['menu', 'Стоп-лист и меню'], ['hall', 'Рабочий зал'], ['calls', 'Вызовы персонала'],
-            ['messages', 'Сообщения'], ['extensions', 'Запросы продления'],
-            ['shifts', ownScheduleOnly() ? 'Мои смены' : 'График смен']
+          ['Обслуживание', [
+            ...(currentRole === 'OWNER' ? [['bookings', 'Брони'] as [RouteName, string]] : []),
+            ['calls', 'Вызовы персонала'], ['accounting', 'Учёт смены'],
+            ['messages', 'Сообщения'], ['extensions', 'Запросы продления']
           ]],
-          ['Настройки', [['settings', 'Настройки заведения']]],
+          ['Управление', [
+            ['menu', 'Меню и цены'], ['staff', 'Команда'],
+            ...(!canAccessRoute('staff') ? [['shifts', ownScheduleOnly() ? 'Мои смены' : 'График смен'] as [RouteName, string]] : []),
+            ['settings', 'Настройки заведения']
+          ]],
           ['Результаты', [['assistant', 'Помощник'], ['stats', 'Статистика'], ['feedback', 'Отзывы']]],
           ['Сервис', [
             ['subscription', 'Подписка'], ['support', 'Поддержка'], ['my-profile', 'Мой профиль'],
-            ['guest-preview', 'Предпросмотр гостя'], ['tables', 'Столы и QR'], ['staff', 'Команда'], ['chat', 'Чат персонала']
+            ['guest-preview', 'Предпросмотр гостя'], ['tables', 'Столы и QR'], ['chat', 'Чат персонала']
           ]]
         ]
         for (const [title, items] of groups) {
@@ -1650,6 +1718,7 @@ export function mountVenueApp(options: VenueAppOptions) {
             if (!canAccessRoute(name)) continue
             const link = el('a', { className: 'venue-owner-action', text: label })
             link.href = name === 'settings' ? '#/settings?fromMore=1' : `#/${name}`
+            link.dataset.directoryRoute = name
             if (name === 'messages') link.dataset.ownerMessages = 'true'
             if (name === 'calls') {
               link.append(menuCallBadge)
@@ -1724,7 +1793,36 @@ export function mountVenueApp(options: VenueAppOptions) {
             screenRoot.append(heading, el('p', { className: 'venue-access-help', text: context }), account)
           } else append(screenRoot, heading, account)
         }
+        syncDesktopNav()
         return () => undefined
+      }
+      case 'overview': {
+        const epoch = contextEpoch
+        const query = new URLSearchParams(location.hash.split('?')[1] ?? '')
+        const cards = venueContextCards({
+          access, backendUrl, isDebug, monitor: eventMonitor,
+          current: () => !disposed && contextEpoch === epoch && selectedVenueId === venueId && sameAccount(),
+          disputes: dutyPanel ? () => dutyPanel?.openRecords('disputed') : undefined
+        })
+        const dispose = renderVenueOverview({
+          root: screenRoot, backendUrl, isDebug, venueId, access, query, aside: cards.root,
+          onQuery: q => navigate('#/overview?' + q),
+          onStats: query => navigate('#/stats?' + query),
+          onAccessLost: () => {
+            if (contextEpoch !== epoch || disposed) return
+            if (currentUserId) revokedContexts.add(accessContextKey(currentUserId, access))
+            invalidateVenueContext()
+            void loadAccess()
+          }
+        })
+        const restoreAt = previous.name === 'overview' ? 0 : overviewPosition
+        const watch = new MutationObserver(() => {
+          if (!screenRoot.querySelector('.venue-overview')) return
+          watch.disconnect()
+          if (screenRoot.isConnected) window.scrollTo(0, restoreAt)
+        })
+        watch.observe(screenRoot, { childList: true })
+        return () => { watch.disconnect(); cards.dispose(); dispose() }
       }
       case 'dashboard': {
         if (access.duty?.canRead === false) return () => undefined
@@ -1733,6 +1831,8 @@ export function mountVenueApp(options: VenueAppOptions) {
         homePositions.set(key, position)
         return renderVenueDashboardScreen({
           root: screenRoot, backendUrl, isDebug, venueId, access, canAccessRoute, monitor: eventMonitor, position,
+          current: () => !disposed && sameAccount() && access === selectedAccess() && screenRoot.isConnected,
+          disputes: dutyPanel ? () => dutyPanel?.openRecords('disputed') : undefined,
           refreshFirst: previous.name === 'hall' || previous.name === 'order'
         })
       }
@@ -1742,9 +1842,20 @@ export function mountVenueApp(options: VenueAppOptions) {
         const position = queuePositions.get(key) ?? {
           filter: '', top: 0, storageKey: `hookah:queue-filter:${currentUserId}:${venueId}:${access.role}`
         }
+        if (route.name === 'orders' && new URLSearchParams(location.hash.split('?')[1]).get('status') === 'all') {
+          position.filter = 'all'
+          position.cursors = []
+          position.top = 0
+          position.mobileOrderId = undefined
+          // Consume the one-shot entry filter. Returning from a detail restores this page.
+          const current = new URLSearchParams(location.hash.split('?')[1])
+          current.delete('status')
+          history.replaceState(history.state, '', '#/orders' + (current.size ? '?' + current : ''))
+          renderedUrl = location.href
+        }
         queuePositions.set(key, position)
         return renderVenueOrderWorkspace({
-          root: screenRoot, backendUrl, isDebug, venueId, access, position,
+          root: screenRoot, backendUrl, isDebug, venueId, access, position, monitor: eventMonitor,
           showDetails: route.name === 'order',
           orderId: route.orderId,
           onProcessed: () => eventMonitor?.refreshAfterChange(),
@@ -1811,7 +1922,21 @@ export function mountVenueApp(options: VenueAppOptions) {
             navigate(route.previewOrigin === 'settings' ? `#/settings${route.previewSection ? `/${route.previewSection}` : ''}` : '#/dashboard')
         })
       case 'menu':
-        return renderVenueMenuScreen({ root: screenRoot, backendUrl, isDebug, venueId, access })
+        return renderVenueMenuScreen({ root: screenRoot, backendUrl, isDebug, venueId, access,
+          setLeaveGuard: guard => {
+            approvedMenuExit = undefined
+            canLeaveScreen = url => {
+              if (url && url === approvedMenuExit) return true
+              if (!guard()) return false
+              approvedMenuExit = url
+              // Only bridge the click, navigate and hashchange of this transition.
+              if (url) window.setTimeout(() => {
+                if (approvedMenuExit === url && location.href !== url) approvedMenuExit = undefined
+              }, 0)
+              return true
+            }
+          }
+        })
       case 'promotions':
         if (route.showLoyalty) return renderVenueLoyalty(screenRoot, backendUrl, isDebug, venueId, currentUserId)
         return route.showPlacements
@@ -1983,7 +2108,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         if (!route.settingsSection) {
           const dispose = renderVenueSettingsCatalog(screenRoot, access)
           if (new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('fromMore') === '1') {
-            const back = el('a', { className: 'button-secondary', text: '← Ещё' }); back.href = '#/more'
+            const back = el('a', { className: 'button-secondary', text: '← К разделам' }); back.href = '#/more'
             screenRoot.prepend(back)
           }
           return dispose
@@ -2000,7 +2125,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         if (retained) {
           drafts.delete(key)
           currentSettings = retained
-          retained.state.refreshWorkMode(access.duty)
+          retained.state.resume(access.duty, eventMonitor)
           const workMode = retained.root.querySelector<HTMLElement>('[data-work-mode]')
           if (workMode) {
             workMode.hidden = !access.duty
@@ -2018,9 +2143,8 @@ export function mountVenueApp(options: VenueAppOptions) {
           isDebug,
           venueId,
           access,
-          section: route.settingsSection,
+          section: route.settingsSection, monitor: eventMonitor,
           onOpenAccess: () => dutyPanel?.openSettings(),
-          onOpenRecords: () => dutyPanel?.openRecords(),
           setLeaveGuard: (value) => { guard = value; canLeaveScreen = value },
           setDraftState: (value) => { state = value },
           onDraftChange: updateDraftNotice,
@@ -2036,13 +2160,11 @@ export function mountVenueApp(options: VenueAppOptions) {
           },
           onPublicationStatusChanged: (venueStatus) => {
             if (disposed || selectedVenueId !== venueId) return
-            const index = accessList.findIndex(item => item.venueId === venueId)
-            if (index < 0) return
-            const updated = { ...accessList[index], venueStatus }
-            accessList[index] = updated
-            const option = refs.venueSelect.selectedOptions[0]
-            if (option?.value === String(venueId)) option.text = venueSelectorLabel(updated)
-            updateAccessState()
+            const venue = selectedAccess()
+            if (!venue) return
+            publicationPending = venueStatus == null ? venueId : undefined
+            showPublication(venue, venueStatus)
+            eventMonitor?.publicationChanged(venueStatus)
           },
           onOpenPreview: () => navigate(`#/guest-preview?from=settings${route.settingsSection ? `&section=${route.settingsSection}` : ''}`),
           onStaffModuleSettingsSaved: (settings) => {
@@ -2085,6 +2207,8 @@ export function mountVenueApp(options: VenueAppOptions) {
   const disposables: Array<() => void> = []
   disposables.push(on(refs.moreButton, 'click', () => navigate('#/more')))
   disposables.push(on(refs.backButton, 'click', () => router.back()))
+  disposables.push(on(refs.navButtons.overview, 'click', () => navigate(overviewTarget())))
+  disposables.push(on(refs.navButtons.accounting, 'click', () => navigate('#/accounting')))
   disposables.push(on(refs.navButtons.dashboard, 'click', () => navigate('#/dashboard')))
   disposables.push(on(refs.navButtons.ownership, 'click', () => navigate('#/ownership')))
   disposables.push(on(refs.navButtons.orders, 'click', () => navigate('#/orders')))
@@ -2111,16 +2235,15 @@ export function mountVenueApp(options: VenueAppOptions) {
         refs.venueSelect.value = String(selectedVenueId)
         return
       }
-      if (selectedAccess()?.duty || accessList.find(item => item.venueId === Number(refs.venueSelect.value))?.duty) {
-        selectedVenueId = Number(refs.venueSelect.value)
-        if (window.location.hash !== '#/dashboard') window.history.replaceState(window.history.state, '', '#/dashboard')
-        persistSelectedVenue(true)
-        revalidateVenueAccess()
+      overviewHash = '#/overview'; overviewPosition = 0
+      if (selectedAccess()?.duty || options.browser || accessList.find(item => item.venueId === Number(refs.venueSelect.value))?.duty) {
+        switchWorkplace(Number(refs.venueSelect.value))
         return
       }
       updateAccessFromSelection()
       persistSelectedVenue(true)
       render()
+      notifyRouteChange()
     })
   )
 
@@ -2137,10 +2260,20 @@ export function mountVenueApp(options: VenueAppOptions) {
   }
 
   const router = {
-    getRouteName: () => (currentRoute.name === 'dashboard' ? 'catalog' : currentRoute.name),
+    getRouteName: () => location.hash === startForSelection() ? 'catalog' : currentRoute.name,
     navigate,
     back: () => {
       if (currentSchedule?.controller.back()) return
+      if (currentRoute.name === 'overview') {
+        const q = new URLSearchParams(location.hash.split('?')[1] ?? '')
+        if (q.has('day')) { q.delete('day'); navigate('#/overview?' + q); return }
+        navigate(startForSelection())
+        return
+      }
+      if (currentRoute.name === 'dashboard' && canAccessRoute('overview')) { navigate(overviewTarget()); return }
+      if (currentRoute.name === 'stats' && ownerSectionOrigin === 'overview' && canAccessRoute('overview')) {
+        navigate(overviewTarget()); return
+      }
       if (currentRoute.name === 'settings' && !currentRoute.settingsSection &&
         new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('fromMore') === '1') {
         navigate('#/more')
@@ -2217,28 +2350,64 @@ export function mountVenueApp(options: VenueAppOptions) {
       }
       navigate('#/dashboard')
     },
-    canGoBack: () => currentRoute.name !== 'dashboard',
+    canGoBack: () => currentRoute.name === 'overview' ? location.hash.includes('day=') || startForSelection() !== '#/overview' : '#/' + currentRoute.name !== startForSelection(),
     subscribe: (handler: () => void) => {
       routeListeners.add(handler)
       return () => routeListeners.delete(handler)
     }
   }
 
-  const syncDesktopNav = () => {
+  function syncDesktopNav() {
     if (refs.ownerNav.hidden) return
-    for (const button of shortcuts) {
-      if (desktop.matches === refs.ownerNav.contains(button)) continue
-      if (desktop.matches) refs.ownerNav.insertBefore(button, refs.moreButton)
-      else {
-        const home = refs.navSections.find(section => section.buttons.includes(button))
-        home?.element.querySelector('.venue-nav-section-actions')?.append(button)
+    const b = refs.navButtons
+    const primary = currentRole === 'OWNER' ? [b.overview, b.dashboard, b.hall, b.orders]
+      : [b.dashboard, b.hall, b.orders, b.bookings]
+    const service = [b.hall, b.orders, b.bookings, b.calls, b.messages, b.accounting]
+    const management = [b.menu, canAccessRoute('staff') ? b.staff : b.shifts, b.settings]
+    const visible = desktop.matches ? [b.overview, b.dashboard, ...service, ...management] : primary
+    const activeRoute = currentRoute.name === 'order' ? 'orders'
+      : currentRoute.name === 'shifts' && canAccessRoute('staff') ||
+        currentRoute.name === 'settings' && currentRoute.settingsSection === 'team' ? 'staff'
+      : ['hall-settings', 'seating-rules'].includes(currentRoute.name) ? 'settings'
+      : currentRoute.name
+    const selected = visible.find(item => !item.hidden && item.dataset.navRoute === activeRoute) ?? refs.moreButton
+    const place = (el: HTMLElement, index: number) => {
+      const before = refs.ownerNav.children[index] ?? null
+      if (before !== el) refs.ownerNav.insertBefore(el, before)
+    }
+    const controls = [...visible, refs.moreButton]
+    for (const section of refs.navSections) {
+      for (const button of section.buttons) {
+        if (refs.ownerNav.contains(button) && !visible.includes(button)) {
+          section.element.querySelector('.venue-nav-section-actions')?.append(button)
+        }
       }
     }
-    const direct = desktop.matches && shortcuts.some(button => !button.hidden && button.dataset.active === 'true')
-    for (const parent of [refs.navButtons.dashboard, refs.moreButton]) {
-      if (direct) parent.removeAttribute('aria-current')
-      else if (parent.dataset.active === 'true') parent.setAttribute('aria-current', 'page')
+    serviceGroup.hidden = !desktop.matches || service.every(button => button.hidden)
+    manageGroup.hidden = !desktop.matches || management.every(button => button.hidden)
+    let index = 0
+    if (desktop.matches) place(brand, index++)
+    else { brand.remove(); serviceGroup.remove(); manageGroup.remove() }
+    for (const button of controls) {
+      if (desktop.matches && button === b.hall) place(serviceGroup, index++)
+      if (desktop.matches && button === b.menu) place(manageGroup, index++)
+      place(button, index++)
+      navIcon(button)
+      button.dataset.active = String(button === selected)
+      if (button === selected) button.setAttribute('aria-current', 'page')
+      else button.removeAttribute('aria-current')
     }
+    // Resize in place. The directory can hold an open account menu or a focused preference.
+    refs.content.querySelectorAll<HTMLElement>('.venue-owner-more [data-directory-route]').forEach(link => {
+      const personalSchedule = link.dataset.directoryRoute === 'shifts' && !dutyRoot.hidden &&
+        !!dutyRoot.querySelector('.duty-links a[href="#/shifts"]')
+      link.hidden = personalSchedule || visible.some(button => !button.hidden && button.dataset.navRoute === link.dataset.directoryRoute)
+    })
+    refs.content.querySelectorAll<HTMLElement>('.venue-owner-more .venue-work-links').forEach(group => {
+      if (!group.querySelector('[data-directory-route]')) return
+      group.hidden = !group.querySelector('[data-directory-route]:not([hidden])')
+      if (group.previousElementSibling instanceof HTMLHeadingElement) group.previousElementSibling.hidden = group.hidden
+    })
   }
   desktop.addEventListener('change', syncDesktopNav)
   disposables.push(() => desktop.removeEventListener('change', syncDesktopNav))
@@ -2249,6 +2418,8 @@ export function mountVenueApp(options: VenueAppOptions) {
     if (isStaffMonitorOnly()) { showMonitorOnly(); return }
     const route = resolveRoute()
     const previousRoute = currentRoute
+    if (previousRoute.name === 'overview' && route.name !== 'overview' && !startPending) overviewPosition = window.scrollY
+    if (route.name === 'overview' && canAccessRoute('overview')) overviewHash = location.hash
     currentRoute = route
     refs.app.dataset.route = route.name
     paintHomeEventBadge()
@@ -2260,24 +2431,9 @@ export function mountVenueApp(options: VenueAppOptions) {
     const owner = currentRole !== null
     const routeChanged = previousRoute.name !== route.name || previousRoute.settingsSection !== route.settingsSection ||
       previousRoute.showPlacements !== route.showPlacements || previousRoute.showLoyalty !== route.showLoyalty
-    if (owner && previousRoute.name !== route.name && (['dashboard', 'more', 'settings'].includes(previousRoute.name))) {
+    if (owner && previousRoute.name !== route.name && ['dashboard', 'overview', 'more', 'settings'].includes(previousRoute.name)) {
       ownerSectionOrigin = previousRoute.name === 'settings' && previousRoute.settingsSection ? `settings/${previousRoute.settingsSection}` : previousRoute.name
     }
-    const settingsActive = currentRole !== 'STAFF' && ['settings', 'hall-settings', 'menu', 'tables', 'staff', 'chat', 'promotions', 'guest-preview'].includes(route.name) && !(route.name === 'menu' && ['dashboard', 'more'].includes(ownerSectionOrigin))
-    if (owner && settingsActive) refs.navButtons.settings.setAttribute('aria-current', 'page')
-    if (owner && settingsActive) refs.navButtons.settings.dataset.active = 'true'
-    const workFromMore = ['menu', 'hall', 'calls', 'messages', 'extensions', 'shifts'].includes(route.name) &&
-      ownerSectionOrigin === 'more' && route.homeVenue == null
-    const homeActive = !workFromMore && (['dashboard', 'hall', 'calls', 'messages', 'extensions', 'shifts'].includes(route.name) ||
-      route.name === 'menu' && ownerSectionOrigin === 'dashboard')
-    if (owner && homeActive) {
-      refs.navButtons.dashboard.setAttribute('aria-current', 'page')
-      refs.navButtons.dashboard.dataset.active = 'true'
-    }
-    const moreActive = settingsActive || workFromMore || ['more', 'my-profile', 'ownership', 'accounting', 'assistant', 'stats', 'feedback', 'subscription', 'support'].includes(route.name) || (currentRole === 'STAFF' && ['my-profile', 'tables', 'settings', 'chat'].includes(route.name))
-    refs.moreButton.dataset.active = String(moreActive)
-    if (moreActive) refs.moreButton.setAttribute('aria-current', 'page')
-    else refs.moreButton.removeAttribute('aria-current')
     accountMenu.open = false
     syncDesktopNav()
     refs.backButton.hidden = true
@@ -2315,7 +2471,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         tabs.append(records)
       }
       if (canAccessRoute('settings') && hasPermission('STAFF_MODULE_SETTINGS_MANAGE')) {
-        tab('Настройки', '#/settings/team', route.name === 'settings')
+        tab('Доступ', '#/settings/team', route.name === 'settings')
       }
       refs.content.prepend(tabs)
     }
@@ -2327,18 +2483,18 @@ export function mountVenueApp(options: VenueAppOptions) {
     }
     updateDraftNotice()
     setConversationUnreadCount(conversationUnreadCount)
-    const showOverviewBack = route.homeVenue != null && route.homeVenue === selectedVenueId && route.name !== 'order'
-    const manualBookingBack = showOverviewBack && route.name === 'hall' && canAccessRoute('bookings')
+    const fromToday = route.homeVenue != null && route.homeVenue === selectedVenueId && route.name !== 'order'
+    const manualBookingBack = fromToday && route.name === 'hall' && canAccessRoute('bookings')
       && refs.content.querySelector('.hall-manual-screen') != null
     const workspaceBack = route.name === 'hall' && selectedVenueId != null
       && hallWorkspaceBack(new URLSearchParams(window.location.hash.split('?')[1] ?? ''), selectedVenueId)
     const settlementBack = route.name === 'accounting'
       ? hallSettlementBack(new URLSearchParams(window.location.hash.split('?')[1] ?? '')) : null
-    if (owner && !workspaceBack && !manualBookingBack && (showOverviewBack || route.name === 'bookings' && tableBackTarget(route) ||
-      !['dashboard', 'bookings', 'orders', 'order', 'more', 'ownership', 'guest-preview', 'hall-settings'].includes(route.name) && (route.name !== 'settings' || route.settingsSection))) {
+    if (owner && !workspaceBack && !manualBookingBack && (fromToday || route.name === 'bookings' && tableBackTarget(route) ||
+      !['dashboard', 'overview', 'bookings', 'orders', 'order', 'more', 'ownership', 'guest-preview', 'hall-settings'].includes(route.name) && (route.name !== 'settings' || route.settingsSection))) {
       const back = el('button', { className: 'button-secondary', text: settlementBack?.label ??
         ((route.name === 'bookings' || route.name === 'calls') && tableBackTarget(route) ? '← К столу'
-          : showOverviewBack ? '← К обзору'
+          : fromToday ? '← К событиям'
             : route.name === 'settings' && route.settingsSection && canAccessRoute('settings') ? '← Настройки' : '← Назад') })
       back.addEventListener('click', () => router.back())
       refs.content.prepend(back)
@@ -2357,10 +2513,25 @@ export function mountVenueApp(options: VenueAppOptions) {
   let returning: { source: string; target: string } | null = null
   const onHashChange = () => {
     if (window.location.href === renderedUrl || (returning && navigation?.currentEntry?.key === returning.target)) return
+    // Hash traversal in older engines does not fire beforeunload or a cancellable
+    // navigate. Keep the live editor if the user declines. Do not guess a history delta.
+    if (currentRoute.name === 'menu' && canLeaveScreen && sameAccount() && !logoutInProgress &&
+        !canLeaveScreen(window.location.href)) {
+      history.pushState(null, '', renderedUrl)
+      return
+    }
     // popstate/hashchange are notifications, not cancellation points. Follow the actual URL
     // even for unknown entries or overlapping traversals; retain dirty editors before unmount.
     const venueId = parsePositiveInt(new URLSearchParams(window.location.search).get('venueId'))
     if (venueId !== selectedVenueId) {
+      if (options.browser || accessList.some(item => item.duty)) {
+        // A browser history entry may point at a different or revoked workplace.
+        // Ignore a second hashchange for this traversal. Bind the route only to a fresh /me.
+        renderedUrl = window.location.href
+        startPending = defaultEntry()
+        revalidateVenueAccess()
+        return
+      }
       refs.venueSelect.value = venueId && accessList.some((item) => item.venueId === venueId) ? String(venueId) : ''
       updateAccessFromSelection()
     }
@@ -2384,7 +2555,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     // WebKit advances the history cursor even after a cancelled traverse. Keep the editor
     // mounted and return to the exact entry without rewriting history or guessing a delta.
     const target = next.destination.key
-    if (currentSettings && navigator.vendor === 'Apple Computer, Inc.' && next.navigationType === 'traverse' &&
+    if ((currentSettings || currentRoute.name === 'menu') && navigator.vendor === 'Apple Computer, Inc.' && next.navigationType === 'traverse' &&
       next.canIntercept && source && target && source !== target && navigation?.traverseTo && typeof next.intercept === 'function') {
       const trip = { source, target }
       next.intercept({
@@ -2427,7 +2598,9 @@ export function mountVenueApp(options: VenueAppOptions) {
   const onLinkClick = (event: MouseEvent) => {
     const link = (event.target as Element).closest<HTMLAnchorElement>('a[href^="#"]')
     if (link && isStaffMonitorOnly()) { event.preventDefault(); return }
-    if (link && link.hash !== window.location.hash && canLeaveScreen && !canLeaveScreen(link.href)) event.preventDefault()
+    if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey ||
+      event.altKey || (link.target && link.target !== '_self') || link.hasAttribute('download')) return
+    if (link.hash !== window.location.hash && canLeaveScreen && !canLeaveScreen(link.href)) event.preventDefault()
   }
   root.addEventListener('click', onLinkClick)
   navigation?.addEventListener('navigate', onNavigate)

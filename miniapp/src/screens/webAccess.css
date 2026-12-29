@@ -52,10 +52,17 @@
 .access-period { margin-block: 1rem; }
 .access-period button { flex: 1; padding-inline: .35rem; }
 .web-access .access-period button[aria-pressed=true] { color: var(--app-on-accent); background: var(--app-accent); }
-.access-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
-.access-metrics > div { padding: 1rem; background: var(--app-soft); border-radius: var(--app-control-radius); }
-@media (max-width: 380px) { .access-metrics { grid-template-columns: 1fr; } }
-.access-metrics strong { display: block; margin-top: .4rem; font-size: 1.25rem; }
+.access-metrics { margin-block: .45rem .9rem; }
+.access-metrics > div {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .85rem;
+  padding-block: .75rem; border-bottom: 1px solid var(--app-border);
+}
+.access-metrics small { flex: 1 1 8rem; margin: 0; }
+.access-metrics strong {
+  max-width: 100%; margin-left: auto; font-size: 1.1rem; text-align: right;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.personal-detail > .access-note + button { width: 100%; margin-top: 1rem; }
 @media (max-width: 760px) {
   .access-wide .access-panel { grid-template-columns: minmax(0,1fr); }
   .access-wide .personal-detail { grid-area: auto; }

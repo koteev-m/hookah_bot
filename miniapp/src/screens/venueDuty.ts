@@ -277,11 +277,8 @@ export function mountVenueDuty(options: Options) {
     last = signature
     card.replaceChildren()
     const links = el('div', { className: 'duty-links' })
-    if (access.role !== 'STAFF' && d.canWork) {
-      const team = el('a', { text: 'Команда', className: 'duty-team' })
-      team.href = '#/staff'
-      links.append(shortcut(team, 'team'))
-    }
+    // Team administration has one home. Off-duty and personal users keep their own shortcuts.
+    const personal = access.role === 'STAFF' || !d.canWork
     if (d.mode === 'SHIFT') {
       const plan = dutyPlan(d)
       const copy = append(el('div', { className: 'duty-copy' }), el('h2', { text: dutyStatus(d) }))
@@ -292,13 +289,16 @@ export function mountVenueDuty(options: Options) {
       const period = dutyWindow(d)
       if (period) copy.append(paragraph('Доступ · ' + period))
       if (d.permanent && d.active && d.until && d.zone) copy.append(paragraph('Личные оповещения до ' + dutyTime(d.until, d.zone)))
+      if (d.permanent && !d.active && d.alerts === false) {
+        copy.append(paragraph('Работать можно. Вне окна смены личные оповещения о заказах, вызовах и бронях на паузе.'))
+      }
       if (!d.active && !d.canWork) copy.append(paragraph(plan
         ? 'Доступ откроется автоматически. Время заведения.'
         : access.teamScheduleModuleEnabled === false ? 'График отключён. Обратитесь к владельцу заведения.'
           : 'Ближайшая смена не назначена. За уточнением обратитесь к руководителю.'))
       card.append(copy)
     }
-    if (access.teamScheduleModuleEnabled !== false && access.permissions.some(p => ['STAFF_SCHEDULE_VIEW', 'STAFF_SCHEDULE_VIEW_OWN'].includes(p))) {
+    if (personal && access.teamScheduleModuleEnabled !== false && access.permissions.some(p => ['STAFF_SCHEDULE_VIEW', 'STAFF_SCHEDULE_VIEW_OWN'].includes(p))) {
       const schedule = el('a', { text: access.permissions.includes('STAFF_SCHEDULE_VIEW') ? 'График смен' : 'Мои смены' })
       schedule.href = '#/shifts'
       links.append(shortcut(schedule, 'week', schedule.textContent === 'График смен' ? 'График' : undefined))
@@ -308,17 +308,16 @@ export function mountVenueDuty(options: Options) {
     if (d.latestNotice && d.zone) {
       const update = el('p', { className: 'duty-update' })
       update.setAttribute('role', 'status')
-      update.textContent = d.latestNotice.message + ' · ' + dutyTime(d.latestNotice.at, d.zone)
+      update.textContent = d.latestNotice.message + ' · Уведомление от ' + dutyTime(d.latestNotice.at, d.zone)
       card.append(update)
     }
-    const table = button(d.openDisputes ? 'Табель · Без решения ' + d.openDisputes
-      : d.noticeVersion ? 'Табель и изменения' : 'Табель', () => open('records'))
-    links.append(shortcut(table, 'times'))
-    if (owner) links.append(shortcut(button(modeTitle(d), () => open('settings')), 'key', 'Доступ'))
-    if (access.role !== 'STAFF' && d.canWork) card.append(el('h2', {
-      text: 'Команда и смены', className: 'team-home-title'
-    }))
-    card.append(links)
+    if (personal) {
+      const table = button(d.openDisputes ? 'Табель · Без решения ' + d.openDisputes
+        : d.noticeVersion ? 'Табель и изменения' : 'Табель', () => open('records'))
+      links.append(shortcut(table, 'times'))
+    }
+    if (links.childElementCount) card.append(links)
+    card.hidden = !card.childElementCount
   }
 
   async function request(change?: DutyChange, reconsider?: Duty['mode'], planned = false): Promise<void> {

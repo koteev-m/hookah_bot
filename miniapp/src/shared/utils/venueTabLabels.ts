@@ -1,5 +1,18 @@
 import type { OrderBatchDto, VenueVisitTabDto } from '../api/venueDtos'
 
+// Browser and Mini App checkouts share the same persisted MINIAPP source.
+export function venueOrderSource(source?: string) {
+  switch (source) {
+    case 'MINIAPP': return 'Цифровой заказ'
+    case 'CHAT': return 'Telegram'
+    case 'STAFF': return 'Заказ персонала'
+    case 'MANUAL': return 'Запись совершённой продажи'
+    case 'MIXED': return 'Смешанный заказ'
+    case 'SERVICE_CHARGE': return 'Услуга в счёте'
+    default: return 'Источник не указан'
+  }
+}
+
 // One id can occur in many batches. Only distinct bills need a discriminator.
 function distinctLabels(labels: Map<number, string>) {
   const key = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ')

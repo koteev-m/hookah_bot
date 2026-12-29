@@ -8,6 +8,7 @@ const MAX_RETIRED = 256
 const RETIRED_GRACE_MS = 30000
 const RETIRED_TTL_MS = 86400000
 const REMINDER_MS = 60000
+const STORAGE_SETTLE_MS = 24
 
 type Receipt = { baseline: boolean; sounds: number; soundedAt: number; muted: boolean; desktop: boolean; seenAt: number }
 export type DeliveryLease = { owner: string; expires: number; audio: string[]; desktop: string[] }
@@ -17,6 +18,28 @@ export class VenueLedgerCapacityError extends Error {}
 export class VenueLedgerBusyError extends VenueLedgerCapacityError {}
 
 function validId(id: unknown): id is string { return typeof id === 'string' && /^(batch|call|booking|bookingMessage):[1-9]\d{0,18}$/.test(id) }
+
+// WebKit can grant a Web Lock before this tab receives the previous writer's storage
+// event. Even a silent observer can overwrite a newer receipt. Let pending events run
+// before reading the journal for mutation. Do not wait on a departing/frozen page.
+function settleStorage(signal: AbortSignal) {
+  if (document.hidden || signal.aborted || localStorage.getItem(VENUE_LEDGER_KEY) === null) return
+  return new Promise<void>(resolve => {
+    const timer = window.setTimeout(done, STORAGE_SETTLE_MS)
+    function done() {
+      window.clearTimeout(timer)
+      window.removeEventListener('pagehide', done)
+      document.removeEventListener('visibilitychange', done)
+      document.removeEventListener('freeze', done)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    window.addEventListener('pagehide', done)
+    document.addEventListener('visibilitychange', done)
+    document.addEventListener('freeze', done)
+    signal.addEventListener('abort', done)
+  })
+}
 
 /** Bounded current receipts, not a creation history or a server ACK. Only successful channel
  * attempts advance channel receipts. A silent observer leaves audio pending for another tab.
@@ -79,7 +102,9 @@ export class VenueEventLedger {
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 2000)
     try {
-      return await navigator.locks.request(VENUE_LEDGER_LOCK, { signal: controller.signal }, () => {
+      return await navigator.locks.request(VENUE_LEDGER_LOCK, { signal: controller.signal }, async () => {
+        await settleStorage(controller.signal)
+        if (controller.signal.aborted) throw new VenueLedgerBusyError()
         const value = this.read()
         const result = operation(value, Date.now())
         this.write(value)
