@@ -24,6 +24,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalTime
@@ -133,13 +134,19 @@ class DutyDeliveryTest {
                             0,
                         ),
                         LocalTime.MIDNIGHT, next.updatedAt, OWNER,
-                        f.now, f.day, f.zone, f.audit,
+                        Clock.fixed(f.now, f.zone), f.zone, f.audit,
                     ),
                 ).shift
             expect(STAFF, "Изменён график")
             f.profiles.cancelScheduledShift(
-                f.venue, changed.id, changed.updatedAt, StaffScheduleConfirmationState.SCHEDULED,
-                OWNER, f.now, f.day, f.zone, f.audit,
+                f.venue,
+                changed.id,
+                changed.updatedAt,
+                StaffScheduleConfirmationState.SCHEDULED,
+                OWNER,
+                Clock.fixed(f.now, f.zone),
+                f.zone,
+                f.audit,
             )
             expect(STAFF, "Смена отменена")
 
@@ -147,8 +154,14 @@ class DutyDeliveryTest {
             outbox.dutyDelivery.prepare(f.now)
             f.now = f.now.plusSeconds(1)
             f.profiles.cancelScheduledShift(
-                f.venue, pending.id, pending.updatedAt, StaffScheduleConfirmationState.SCHEDULED,
-                OWNER, f.now, f.day, f.zone, f.audit,
+                f.venue,
+                pending.id,
+                pending.updatedAt,
+                StaffScheduleConfirmationState.SCHEDULED,
+                OWNER,
+                Clock.fixed(f.now, f.zone),
+                f.zone,
+                f.audit,
             )
             expect(STAFF, "Смена отменена")
             f.plan(f.day.plusDays(3))

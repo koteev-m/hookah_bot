@@ -159,12 +159,15 @@ TABLE_BROWSER_VISITS_SCHEMA = 162
 UNIFIED_ACCOUNT_TRANSITION = (BROWSER_ACCESS_SCHEMA, TABLE_BROWSER_VISITS_SCHEMA)
 DUTY_SCHEMA = 163
 DUTY_TRANSITION = (TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA)
-INVENTORY_TRANSITIONS = (UNIFIED_ACCOUNT_TRANSITION, DUTY_TRANSITION)
-BROWSER_SCHEMAS = (BROWSER_ACCESS_SCHEMA, TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA)
+VISIBILITY_SCHEMA = 164
+VISIBILITY_TRANSITION = (DUTY_SCHEMA, VISIBILITY_SCHEMA)
+INVENTORY_TRANSITIONS = (UNIFIED_ACCOUNT_TRANSITION, DUTY_TRANSITION, VISIBILITY_TRANSITION)
+BROWSER_SCHEMAS = (BROWSER_ACCESS_SCHEMA, TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA, VISIBILITY_SCHEMA)
 BROWSER_ACCESS_TRANSITION = (STAFF_SESSIONS_SCHEMA, BROWSER_ACCESS_SCHEMA)
 STAFF_SESSIONS_TRANSITION = (OPERATIONAL_ORDERS_SCHEMA, STAFF_SESSIONS_SCHEMA)
 BRANDING_TRANSITION = (MENU_ITEM_PHOTO_SCHEMA, VENUE_BRANDING_SCHEMA)
 RESTORE_MANIFESTS = {
+    VISIBILITY_SCHEMA: "bc0b77ec5066d5b77f898122b64d44c3341bc712e05027cf5b4613fa7b1882db",
     DUTY_SCHEMA: "88edf98127c3385d21071046321708cb9c55c26be8a600ec08e3dbfb9edf704d",
     TABLE_BROWSER_VISITS_SCHEMA: "f7bab30023fe203dbf2f12dc5da9381c408311b18503c02b9d17ddda64d9ab73",
     UNIFIED_ACCOUNT_SCHEMA: "49391b44d58064ce1e1821849cd1c19e15a244a957471b25de6b8ea0fa1a562c",
@@ -199,6 +202,9 @@ STRICT_TRANSITIONS = {
     DUTY_TRANSITION: StrictTransition(
         "personal-duty-inventory.sql", "personal-duty-pristine.sql", opening_clearance=True,
         source_sql="personal-duty-source.sql"),
+    VISIBILITY_TRANSITION: StrictTransition(
+        "staff-today-inventory.sql", "staff-today-pristine.sql", opening_clearance=True,
+        source_sql="staff-today-source.sql"),
     UNIFIED_ACCOUNT_TRANSITION: StrictTransition(
         "unified-account-inventory.sql", "unified-account-pristine.sql", opening_clearance=True,
         source_sql="unified-account-source.sql"),
@@ -235,6 +241,7 @@ RECOVERY_PRISTINE = {
     # As with tab membership, an archive cannot grant access to a table on a replacement.
     TABLE_BROWSER_VISITS_SCHEMA: ("table_browser_visits",),
     DUTY_SCHEMA: (),  # Preserve schedules, access stops and append-only correction history.
+    VISIBILITY_SCHEMA: (),  # Restore current decisions, never rederive them from historical plans.
 }
 PARTICIPATION_SOURCE = {
     "revision": "59bde4074cbb190582e783ea9c1879cc74bb14c7",
@@ -697,7 +704,7 @@ def plan_schema(document):
         check_web_auth(env, PRODUCTION_WEB_ORIGIN)
     else:
         require(WEB_KEYS.isdisjoint(env), "browser settings require V160")
-    if version in (TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA):
+    if version in (TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA, VISIBILITY_SCHEMA):
         check_providers(env)
     else:
         require(PROVIDER_KEYS.isdisjoint(env), "optional providers require V162")
@@ -733,6 +740,8 @@ def cluster_identity(plan):
 
 def schema_contracts(schema):
     # Each admitted prefix retains all earlier physical contracts, including on restore.
+    if schema == VISIBILITY_SCHEMA:
+        return schema_contracts(DUTY_SCHEMA) + ("staff-today-schema.sql",)
     if schema == DUTY_SCHEMA:
         return schema_contracts(TABLE_BROWSER_VISITS_SCHEMA) + ("personal-duty-schema.sql",)
     if schema == TABLE_BROWSER_VISITS_SCHEMA:

@@ -569,10 +569,19 @@ abstract class StaffPhotoLifecycleContract(private val postgres: Boolean) {
             )
             assertNull(f.state(protected).current)
             f.upload(protected)
+            f.sql(
+                "INSERT INTO staff_today_visibility(venue_id,staff_profile_id,visibility_date,is_visible," +
+                    "updated_by_user_id) VALUES(${f.venue},$protected,CURRENT_DATE + 1,TRUE,101)",
+            )
             assertIs<com.hookah.platform.backend.platform.PlatformOwnerRevokeResult.Success>(
-                platform.revokeOwner(f.venue, 102),
+                platform.revokeOwner(f.venue, 102, 101),
             )
             assertNull(f.repo.publicPhoto(f.venue, protected))
+            assertEquals(0, f.count("SELECT COUNT(*) FROM staff_today_visibility WHERE is_visible"))
+            assertIs<com.hookah.platform.backend.platform.PlatformOwnerAssignmentResult.Success>(
+                platform.assignOwner(f.venue, 102, "OWNER", 101),
+            )
+            assertEquals(0, f.count("SELECT COUNT(*) FROM staff_today_visibility WHERE is_visible"))
         }
 
     @Test fun `disabled storage leaves other state usable and cannot fake upload success`() =

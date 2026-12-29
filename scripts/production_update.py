@@ -117,6 +117,7 @@ BROWSER_TRANSITIONS = {
     profile.BROWSER_ACCESS_TRANSITION: BROWSER_INPUTS,
     profile.UNIFIED_ACCOUNT_TRANSITION: BROWSER_INPUTS | {"miniapp/table.html"},
     profile.DUTY_TRANSITION: BROWSER_INPUTS | {"miniapp/table.html"},
+    profile.VISIBILITY_TRANSITION: BROWSER_INPUTS | {"miniapp/table.html"},
 }
 BROWSER_CONTROLLER_PATHS = {
     "deploy/production/media_backup.py", "scripts/simple_staging.py", "scripts/test_simple_staging.py",

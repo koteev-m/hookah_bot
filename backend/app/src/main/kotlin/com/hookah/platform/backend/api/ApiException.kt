@@ -307,16 +307,23 @@ class StaffShiftCanceledConflictException(
 ) : ApiException(
         code = ApiErrorCodes.STAFF_SHIFT_CANCELED_CONFLICT,
         httpStatus = HttpStatusCode.Conflict,
-        message = "Смена на эту дату была отменена. Используйте явное восстановление.",
+        message =
+            if ((details?.get("canRestore") as? JsonPrimitive) == JsonPrimitive(true)) {
+                "Смена отменена. Откройте её в графике и выберите «Восстановить»."
+            } else {
+                (details?.get("restrictionReason") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?: "Отменённую смену нельзя восстановить. Проверьте табель или выберите другую дату."
+            },
         details = details,
     )
 
 class StaffShiftTodayOverrideException(
     details: JsonObject? = null,
+    message: String = "Запись защищена. Проверьте график и табель сотрудника или выберите другую дату.",
 ) : ApiException(
         code = ApiErrorCodes.STAFF_SHIFT_TODAY_OVERRIDE,
         httpStatus = HttpStatusCode.Conflict,
-        message = "Эта смена уже управляется через «Сегодня на смене». Обновите данные.",
+        message = message,
         details = details,
     )
 
@@ -331,10 +338,11 @@ class StaffShiftInvalidIntervalException(
 
 class StaffShiftImmutableException(
     details: JsonObject? = null,
+    message: String = "Эту смену больше нельзя изменить.",
 ) : ApiException(
         code = ApiErrorCodes.STAFF_SHIFT_IMMUTABLE,
         httpStatus = HttpStatusCode.Conflict,
-        message = "Эту смену больше нельзя изменить.",
+        message = message,
         details = details,
     )
 

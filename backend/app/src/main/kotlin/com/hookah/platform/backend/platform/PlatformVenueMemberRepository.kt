@@ -118,6 +118,7 @@ class PlatformVenueMemberRepository(private val dataSource: DataSource?) {
     suspend fun revokeOwner(
         venueId: Long,
         userId: Long,
+        actorUserId: Long,
     ): PlatformOwnerRevokeResult {
         val ds = dataSource ?: return PlatformOwnerRevokeResult.DatabaseError
         return withContext(Dispatchers.IO) {
@@ -146,7 +147,12 @@ class PlatformVenueMemberRepository(private val dataSource: DataSource?) {
                         if (ownersCount <= 1) {
                             return@use rollbackAndReturn(connection) { PlatformOwnerRevokeResult.LastOwner }
                         }
-                        com.hookah.platform.backend.miniapp.venue.retireAssignments(connection, venueId, userId)
+                        com.hookah.platform.backend.miniapp.venue.retireAssignments(
+                            connection,
+                            venueId,
+                            userId,
+                            actorUserId,
+                        )
                         connection.prepareStatement(
                             """
                             DELETE FROM venue_members

@@ -16,13 +16,14 @@ const shift = {
 }
 
 type ScheduleVariant = 'saved' | 'lost' | 'changed' | 'history' | 'stopped' | 'foreign' | 'wrongClock' | 'far' |
-  'free' | 'rejected' | 'unlinked' | 'restore' | 'night' | 'dense' | 'late' | 'hidden'
+  'free' | 'rejected' | 'unlinked' | 'restore' | 'night' | 'dense' | 'late' | 'hidden' | 'manual' | 'occupied' | 'previous' | 'protected'
 
 async function schedule(page: Page, variant: ScheduleVariant) {
   const own = variant === 'history' || variant === 'stopped'
-  const free = ['free', 'rejected', 'unlinked', 'restore', 'night'].includes(variant)
+  const free = ['free', 'rejected', 'unlinked', 'restore', 'night', 'manual', 'occupied', 'previous', 'protected'].includes(variant)
   const planned = free || variant === 'late' || variant === 'hidden' ? {
     ...shift, shiftDate: variant === 'night' ? '2030-01-06' : week,
+    ...(variant === 'manual' ? { canEdit: false, cancelConfirmationState: 'ACTIVE' } : {}),
     startsAt: variant === 'night' ? '18:00' : '12:00', endsAt: variant === 'night' ? '04:00' : '23:30',
     startsAtInstant: variant === 'night' ? '2030-01-06T15:00:00Z' : week + 'T09:00:00Z',
     endsAtInstant: variant === 'night' ? week + 'T01:00:00Z' : week + 'T20:30:00Z',
@@ -83,6 +84,10 @@ async function schedule(page: Page, variant: ScheduleVariant) {
     if (path.startsWith('/api/venue/')) expect(['GET', '/api/venue/1/staff/shifts/batch']).toContain(request.method() === 'GET' ? 'GET' : path)
     if (path === '/api/venue/1/staff/profiles') {
       expect(own).toBe(false)
+      if (variant === 'manual') return json({ profiles: [{ ...profile, todayDate: today, todayShift: {
+        id: 73, staffProfileId: profile.id, shiftDate: today, updatedAt: profile.updatedAt, startsAt: null, endsAt: null,
+        status: 'active', isGuestVisible: true, manuallyMarkedActive: true
+      } }] })
       return json({ profiles: [variant === 'hidden' ? { ...profile, disabledAt: week + 'T08:00:00Z' }
         : variant === 'unlinked' ? { ...profile, linkedUserId: null, linkageClass: 'DISPLAY_ONLY' } : profile] })
     }
@@ -92,6 +97,11 @@ async function schedule(page: Page, variant: ScheduleVariant) {
         staffProfileId: profile.id, expectedProfileUpdatedAt: profile.updatedAt, shiftDate: planned.shiftDate,
         startsAt: planned.startsAt, endsAt: planned.endsAt, operation: 'CREATE'
       }])
+      if (variant === 'previous' || variant === 'occupied') return route.fulfill({ status: 409, json: {
+        error: { code: 'STAFF_SHIFT_IMMUTABLE', message: 'Эту смену больше нельзя изменить.', details: {
+          status: 'ACTIVE', startsAt: variant === 'previous' ? null : '12:00', endsAt: variant === 'previous' ? null : '23:30'
+        } }
+      } })
       if (variant === 'lost') return route.abort()
       if (variant === 'rejected') return route.fulfill({ status: 409, json: {
         error: { code: 'STAFF_SHIFT_INVALID_INTERVAL', message: 'Смена уже закончилась.' }
@@ -107,14 +117,15 @@ async function schedule(page: Page, variant: ScheduleVariant) {
       if (visible && writes) readbacks++
       const row = own ? { ...shift, opensWindow: variant !== 'stopped', computedStatus: 'completed', colleagues: [] }
         : variant === 'changed' ? { ...shift, endsAt: '07:30', endsAtInstant: date + 'T04:30:00Z' } : planned
-      const shifts = variant === 'restore' && visible
-        ? [{ ...row, computedStatus: 'canceled', storedStatus: 'canceled', restoreAllowed: true }]
+      const shifts = (variant === 'restore' || variant === 'protected') && visible
+        ? [{ ...row, computedStatus: 'canceled', storedStatus: 'canceled', restoreAllowed: variant === 'restore',
+          restrictionReason: variant === 'protected' ? 'Рабочий доступ прекращён. Проверьте табель.' : null }]
         : variant === 'dense' && from <= week && week <= to
           ? Array.from({ length: 9 }, (_, i) => ({
               ...row, shiftDate: week, id: 100 + i, staffProfileId: 100 + i,
               displayName: i === 1 ? 'Александра Константинопольская-Северская' : 'Антон ' + i
             }))
-          : variant === 'foreign' || (visible && (own || (writes && variant !== 'rejected'))) ? [row] : []
+          : variant === 'foreign' || (visible && (own || (writes && !['rejected', 'previous'].includes(variant)))) ? [row] : []
       return json({
         venueId: variant === 'foreign' ? 2 : 1, venueName: 'Тестовый зал',
         venueToday: today, serverNow, timezone: zone, from, to, shifts,
@@ -157,6 +168,8 @@ for (const outcome of ['saved', 'lost', 'changed'] as const) {
       await expect(screen.locator('.venue-schedule-error')).toContainText(
         outcome === 'lost' ? 'Результат операции не подтверждён' : 'График изменился после записи')
       await expect(screen.locator('.venue-schedule-receipt')).toHaveCount(0)
+      await expect(screen.locator('.venue-schedule-error')).toContainText('Перед повторной отправкой сверьте график')
+      await expect(screen.locator('.venue-schedule-error')).not.toContainText('Запрос на запись не повторялся')
       if (outcome === 'changed') await expect(day.locator('.venue-schedule-shift')).toContainText('07:10–07:30')
     }
     expect(api.writes()).toBe(1)
@@ -314,3 +327,59 @@ test('a saved plan outside the ledger horizon explains when the personal entry b
   await expect(receipt).toContainText('Запись появится в табеле 08.01.2030')
   await expect(receipt.getByRole('button', { name: 'Смена в табеле' })).toHaveCount(0)
 })
+
+for (const variant of ['manual', 'occupied', 'previous'] as const) {
+  test('Today and schedule creation · ' + variant, async ({ page }) => {
+    const { api, form, check, review, save, screen } = await newDraft(page, variant)
+    await form.getByRole('button', { name: '12:00–23:30', exact: true }).click()
+    await check.click()
+    if (variant === 'manual') await expect(review).not.toContainText('время смены после сохранения изменить нельзя')
+    expect(api.writes()).toBe(0)
+    await save.click()
+    if (variant === 'manual') {
+      await expect(screen.locator('.venue-schedule-receipt')).toContainText('Смена сохранена')
+      await expect(screen.locator('.venue-schedule-shift')).not.toContainText('Ручной показ')
+      await expect(screen.locator('.venue-schedule-shift').getByRole('button', { name: 'Редактировать' })).toHaveCount(0)
+      await screen.locator('.venue-schedule-shift').getByRole('button', { name: 'Отменить', exact: true }).click()
+      await expect(review).toContainText('Ручной показ гостям не изменится.')
+      await expect(review).not.toContainText('исчезнет из')
+    } else {
+      const error = screen.locator('.venue-schedule-error')
+      await expect(error).toContainText(variant === 'previous' ? 'запись без времени' : 'Смена уже идёт')
+      await expect(error).not.toContainText('больше нельзя изменить')
+      await expect(save).toBeDisabled()
+      await error.getByRole('button', { name: 'Вернуться к форме' }).click()
+      await expect(form.getByLabel('Выбрать Илья')).toBeChecked()
+      await expect(form.getByLabel('Начало', { exact: true })).toHaveValue('12:00')
+      await expect(form.getByLabel('Окончание', { exact: true })).toHaveValue('23:30')
+    }
+    expect(api.writes()).toBe(1)
+  })
+}
+
+test('blocked canceled plan offers no restore and gives the server reason', async ({ page }) => {
+  const { api, form, check } = await newDraft(page, 'protected')
+  await expect(form).toContainText('Рабочий доступ прекращён. Проверьте табель.')
+  await expect(form.getByRole('button', { name: /Восстановить/ })).toHaveCount(0)
+  await expect(form).not.toContainText('Укажите начало в будущем')
+  await check.click()
+  await expect(form.getByRole('alert')).toContainText('Рабочий доступ прекращён. Проверьте табель.')
+  expect(api.writes()).toBe(0)
+})
+
+for (const canRestore of [false, true]) {
+  test('late canceled conflict offers restoration only when permitted · ' + canRestore, async ({ page }) => {
+    const { form, check, save, screen } = await newDraft(page, 'free')
+    await form.getByRole('button', { name: '12:00–23:30', exact: true }).click()
+    await check.click()
+    await page.route('**/api/venue/1/staff/shifts/batch', route => route.fulfill({ status: 409, json: { error: {
+      code: 'STAFF_SHIFT_CANCELED_CONFLICT', message: 'Используйте явное восстановление.',
+      details: { canRestore, restrictionReason: canRestore ? null : 'Время начала прошло. Проверьте табель.' }
+    } } }))
+    await save.click()
+    const error = screen.locator('.venue-schedule-error')
+    await expect(error).toContainText(canRestore ? 'выберите «Восстановить»' : 'Время начала прошло. Проверьте табель.')
+    await expect(error).not.toContainText('Используйте явное восстановление.')
+    await expect(save).toBeDisabled()
+  })
+}

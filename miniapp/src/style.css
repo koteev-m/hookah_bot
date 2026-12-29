@@ -1912,7 +1912,6 @@ body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])) > .toast {
 .venue-schedule-timezone,
 .venue-schedule-interval,
 .venue-schedule-row-warning,
-.venue-schedule-today-overlay,
 .venue-schedule-active-warning {
   margin: 0;
 }
@@ -2010,7 +2009,6 @@ body:has(.venue-owner-shell > .venue-owner-nav:not([hidden])) > .toast {
 }
 
 .venue-schedule-row-warning,
-.venue-schedule-today-overlay,
 .venue-schedule-active-warning {
   padding: 0.55rem 0.65rem;
   border-radius: 8px;

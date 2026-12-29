@@ -519,6 +519,7 @@ internal fun Route.platformVenueRoutes(
                     platformVenueMemberRepository.revokeOwner(
                         venueId = venueId,
                         userId = revokedUserId,
+                        actorUserId = actorUserId,
                     )
             ) {
                 is PlatformOwnerRevokeResult.Success -> {

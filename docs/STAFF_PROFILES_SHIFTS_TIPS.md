@@ -527,7 +527,7 @@ use Staff Profiles, manual Today Shift, Staff Calls, Orders, Bookings and every 
 today. Phase 1 adds no enable/disable setting: an empty schedule is the disabled/not-used state.
 Venue Mini App remains the source of truth.
 
-Migration verdict: **NO_MIGRATION_EXPECTED**.
+Phase 1 used the original schema. Independent manual display requires PostgreSQL V164 and H2 V165.
 
 Implementation verdict:
 **STAFF OPERATIONS SLICE A / MANAGER PARITY + SHIFT TIME DEFAULTS / DONE / MVP /
@@ -542,9 +542,8 @@ The runtime reuses the existing foundation rather than introducing a second sche
   and H2 migration
   `backend/app/src/main/resources/db/migration/h2/V118__staff_profiles_today_shifts.sql` both define
   `staff_profiles` and `staff_shifts` with parity.
-- The actual constraint is
-  `UNIQUE (staff_profile_id, shift_date)`. It already enforces one shift per profile and venue-local
-  start date. The same-venue composite foreign key prevents assigning another venue's profile.
+- PostgreSQL V164 / H2 V165 separate the manual decision and retain one plan per profile/date.
+  The composite profile foreign keys enforce venue isolation. See Today Shift Compatibility.
 - `shift_date DATE`, `starts_at TIME`, `ends_at TIME`, the four stored status values and
   `updated_at` already exist. Schedule create/update requires both times in application code even
   though legacy Today Shift rows allow null times.
@@ -555,16 +554,8 @@ The runtime reuses the existing foundation rather than introducing a second sche
 - `VenueStaffProfileRepository` has focused bounded list/create/CAS-update/CAS-cancel/CAS-restore
   schedule methods plus one transaction-bound batch path. Schedule CRUD does not use the legacy
   Today upsert as a generic overwrite.
-- Today Shift mutations preserve existing planned date/time fields when the request omits them;
-  schedule update/cancel preserves manual Today Shift visibility and operational flags.
-- Manual Today mutations re-check the actor membership/role, lock and classify the current profile
-  linkage, lock/read the existing Today row when present, write only the existing manual fields and
-  append the existing Today success audit in one JDBC transaction. Denial or audit failure commits
-  neither shift nor audit.
-- Guest `Сегодня работают` reads the same table but requires `is_guest_visible=true`, stored
-  `scheduled|active`, and a published visible profile. It does not require
-  `manually_marked_active`; schedule create explicitly stores `is_guest_visible=false` and
-  `manually_marked_active=false` rather than relying on database defaults.
+- Manual decisions and schedule changes have independent row locks, version tokens and audits.
+  Both recheck role, venue and linkage in the write transaction. An audit failure rolls back the mutation.
 - `STAFF_SHIFT_CREATED`, `STAFF_SHIFT_UPDATED`, `STAFF_SHIFT_CANCELED` and
   `STAFF_SHIFT_RESTORED` use transaction-bound audit writes, so a failed/no-op/stale/denied
   mutation creates no schedule audit. A batch writes one audit row per actual create/restore and
@@ -652,11 +643,8 @@ The runtime reuses the existing foundation rather than introducing a second sche
 - Restore keeps the existing `shift_date`. Its resolved replacement start, whether using the saved
   interval or an explicitly supplied new interval, must also be strictly in the future and inside
   the same 90-day horizon.
-- Ordinary update is allowed only while the existing shift is computed `SCHEDULED` and no manual
-  Today overlay is engaged. A complete row that is invalid under the current venue-zone rules may
-  instead receive one explicit repair update only when its old `shift_date` is after venue-local
-  today, stored state is `scheduled`, both Today flags are false and the replacement resolves to a
-  future valid interval. Every replacement start must remain within the 90-day horizon.
+- A future shift can be edited regardless of a manual decision. An invalid complete future interval
+  can be repaired only under the existing action guard. A replacement must be valid and future.
 - Every list API requires inclusive `from` and `to` local dates. `from <= to` and the requested span
   is at most 31 calendar days.
 - Owner/Manager and Staff may page within `today - 30 days` through `today + 90 days`; dates outside
@@ -684,22 +672,15 @@ remain lowercase to match current conventions.
   and DST/duration rules fails closed for Staff schedule/overlap reads; Owner/Manager receives a safe
   `STAFF_SHIFT_INVALID_INTERVAL` warning with local fields and exact `allowedActions` instead of a
   crash, origin guess or silent reinterpretation.
-- Create: Owner/Manager may assign an eligible interval only to a vacant profile/date slot. It never silently
-  restores a canceled row.
-- Update: Owner/Manager may change only `shiftDate`, `startsAt` and `endsAt` while computed status is
-  `SCHEDULED` and the shared row still has its schedule defaults: stored `scheduled`,
-  `is_guest_visible=false`, `manually_marked_active=false`. The explicit invalid-interval repair
-  follows the same defaults, stale guard and future/horizon validation without inventing a computed
-  lifecycle for the invalid old interval.
-- Active: time editing is forbidden. Owner/Manager may cancel only after an explicit confirmation
-  that the active shift is being ended in the plan.
-- Completed: immutable; no update or cancel.
-- Canceled: a future row with schedule visibility defaults may be restored only through explicit
-  `Восстановить смену`. Restore requires exact `expectedUpdatedAt`, keeps the existing `shiftId` and
-  `shift_date`, changes `canceled -> scheduled`, and either keeps both saved times or replaces both
-  times explicitly. A past canceled row, an invalid/stale token, a Today-overlay row and every
-  non-canceled lifecycle fail closed. On the venue-local current date, the existing manual Today
-  action remains a separate explicit operational override under its current contract.
+- Create requires an available plan slot. A linked profile must still have a venue member.
+  Late assignment conditions above remain in force. A plan never confirms worked hours.
+- Update requires a valid future replacement and the appropriate lifecycle. In shift-controlled
+  access the existing bounded end-only action is retained. It cannot move the original start.
+- Active cancellation requires explicit confirmation. Completed plans cannot be canceled.
+- Restore requires a canceled valid future interval, future replacement on the same date,
+  current authority and the exact version. Reuse the plan id and preserve history.
+  Stop, inconsistent linkage, unresolved legacy origin and worked-time events are protected.
+  A manual display action cannot restore access or an assignment.
 - Invalid complete interval: a row dated after venue-local today may be repaired under the strict
   defaults above or, if not already canceled, canceled; a non-canceled row dated today may only be
   canceled with the invalid-state warning; a past row is immutable. An already-canceled invalid row
@@ -709,38 +690,29 @@ remain lowercase to match current conventions.
 
 ### Today Shift Compatibility
 
-Manual Today Shift remains the sole source of Guest `Сегодня работают` in Phase 1.
+From PostgreSQL V164 and H2 V165, `staff_today_visibility` alone stores explicit choices for
+`(venue_id, visibility_date, staff_profile_id)`. The date follows the venue timezone. The card
+must be published, enabled and visible, and any linked employee must still belong to the venue.
+The team module and guest visibility must both be enabled. Manual selection changes neither
+publication nor hours. Hiding the card suppresses guest display independently. Revocation or
+relinking clears applicable choices. Switching source preserves choices for their original date.
 
-- Schedule create/update never promotes Guest/Today state: create writes `is_guest_visible=false`
-  and `manually_marked_active=false` explicitly, while schedule update preserves the existing Today
-  overlay fields.
-- Restore is available only for a canceled row that still has the schedule defaults
-  `is_guest_visible=false` and `manually_marked_active=false`. It therefore cannot republish a prior
-  Today overlay or erase manual Today state as a side effect. A restored venue-local-today row is
-  still only a planned schedule row; publication remains the separate existing Today action.
-- Reaching the scheduled start time does not publish the profile to Guest and does not change the
-  Guest API/read model.
-- The existing Today Shift route, current Today controls and Guest routes keep their current product
-  contract. There is no schedule-to-Guest sync, worker or hidden conflict resolver.
-- Schedule and Today share a unique profile/date row. A row with a duty subject
-  (`duty_subject_id IS NOT NULL`) rejects a manual Today overwrite, even for a published card.
-  Its staff schedule, access and time records survive hiding the guest card.
-  Only for an unbound row, a manual Today action is the operational override for that date and may
-  replace its stored Today status, including a prior `canceled` value. The schedule admin read model
-  must surface the current manual guest-visibility/override state; it may not pretend schedule and
-  Today are independent records or reconstruct the superseded state from audit.
-- Once that Today overlay is engaged (`is_guest_visible=true`, `manually_marked_active=true` or
-  stored status other than `scheduled`), Schedule date/time update is denied even if the interval is
-  still time-derived `SCHEDULED`. This prevents moving a Guest-visible/active Today overlay to a
-  future date. Explicit Schedule cancel remains available under the lifecycle/confirmation rules.
-- Canceling a venue-local Today row through Schedule preserves its Guest flag but stores `canceled`,
-  so the unchanged Guest query stops returning it. The confirmation summary must say this when the
-  current Today overlay is Guest-visible; a later explicit manual Today action may publish it again.
-- The Today repository path must preserve non-null planned `starts_at`/`ends_at` when the Today
-  request omits them. This is a compatibility guard, not a new Today feature.
-- Current manual audit actions remain separate from the new schedule create/update/cancel audit.
-- Migrating Guest `Сегодня работают` to schedule-derived presence requires a separate future slice,
-  conflict policy, regression coverage and staging smoke.
+The existing `today-shift` endpoint projects display state only. A decision id or version
+cannot address a plan. Clients send `expectedDate`, `expectedUpdatedAt` (null for no decision)
+and `expectedProfileUpdatedAt`. The server locks the venue, checks current membership,
+source, date and profile, then compares the decision version. A duplicate same-state request
+is a no-op. Reject time fields. After a stale date, version conflict or uncertain response, read
+the profile again. Never replay blindly. Existing status-only requests still use server-local
+venue date and current rights. The audit entity is `staff_today_visibility`.
+
+Only a prior visible active explicit manual mark on an eligible card enables the migrated
+decision. Ambiguous, canceled and hidden states do not. No audit lookup reconstructs state.
+Untimed active manual marks and untimed cancellations without subject, stop or ledger history
+retain their original ids and values under `legacy_today_only=true`. The check constraint keeps
+these archive rows untimed. The unique key `(staff_profile_id,shift_date,legacy_today_only)`
+allows one plan and one historical mark. All new plans use false. A protected slot stays occupied.
+The previous runtime cannot write the new model. Use the strict closed transition and restore
+procedure in [STAGING_ORDINARY_RELEASE.md](STAGING_ORDINARY_RELEASE.md).
 
 ### RBAC
 
@@ -783,8 +755,7 @@ venue ownership, profile ownership and lifecycle.
 
 The most compatible resource namespace extends the existing `/staff/shifts/today` collection.
 `PUT` is intentional for schedule update: all three mutable date/time fields are required and
-replace the interval as one unit. The Today wrapper instead preserves planned times when they are
-omitted. Existing Staff Profile `PATCH` remains appropriate for its partial-field contract;
+replace the interval as one unit. The Today route rejects supplied times. Existing Staff Profile `PATCH` remains appropriate for its partial-field contract;
 Schedule does not copy that behavior.
 
 | Method | Route | Access | Contract |
@@ -885,8 +856,8 @@ must compare with a fresh computation and reject on mismatch. `venueId` comes on
 route and is checked against membership. Every shift-by-id repository query/update uses both
 `venue_id` and `id`.
 
-Ordinary create classifies an authorized existing profile/date row without disclosing private
-linkage: canceled returns typed `STAFF_SHIFT_CANCELED_CONFLICT` (`409`) with safe
+A protected incomplete record returns `409 STAFF_SHIFT_TODAY_OVERRIDE`. A canceled plan
+returns `409 STAFF_SHIFT_CANCELED_CONFLICT` with safe
 `existingShiftId`, `staffProfileId`, lifecycle status, `expectedUpdatedAt`, date/time,
 `endsNextDay` and `canRestore`; scheduled returns `STAFF_SHIFT_DATE_CONFLICT` (`409`) with
 `Смена уже запланирована на эту дату.`; active/completed return the current immutable-policy denial.
@@ -894,7 +865,7 @@ Foreign/unauthorized actors receive only the normal scoped denial and no existin
 
 Other expected domain failures include `STAFF_SHIFT_DATE_CONFLICT` (`409`) for a date-changing
 update, invalid/bounded range, past or over-90-day shift,
-`STAFF_SHIFT_TODAY_OVERRIDE` (`409`) for an engaged Today overlay, invalid timezone-resolved
+`STAFF_SHIFT_TODAY_OVERRIDE` (`409`) for protected historical data, invalid timezone-resolved
 interval, immutable lifecycle, `STAFF_SHIFT_CONFIRMATION_STALE` (`409`) when time-derived state
 changed after cancel preview, and `STAFF_SHIFT_STALE` (`409`). Unknown/foreign ids fail safely
 without disclosing another venue.
@@ -906,7 +877,7 @@ without disclosing another venue.
 - Inside one transaction, select the own-venue row, compare the token and normalized desired
   fields, validate lifecycle/horizon, apply `UPDATE ... WHERE venue_id=? AND id=? AND updated_at=?`,
   and append audit through the same connection.
-- Every real Schedule mutation, and every manual Today write touching a complete planned row, must
+- A real write must update only its own version and
   advance `updated_at` to a round-tripped database token different from the previous token. Do not
   assume `CURRENT_TIMESTAMP` precision alone is sufficient across PostgreSQL and H2.
 - A stale token rejects the whole mutation with `409 STAFF_SHIFT_STALE`; no field changes and no
@@ -992,8 +963,11 @@ not authorization: backend revalidates all state. A no-op update produces no fal
   saved interval or use the common interval; individual fields require the separate-time action.
   Confirmation shows exact
   `Будет создано: N` / `Будет восстановлено: N` counts and submits one batch request.
-- An engaged manual Today overlay removes the time-edit action and explains that `Сегодня на смене`
-  already controls this shared row; explicit cancel remains available with its impact summary.
+- Use the server capabilities and restriction reason. Offer restoration only for explicit
+  `canRestore=true` or a positive server restore action. Manual decisions cannot block an edit.
+  A rejected create explains the conflict and offers return to the draft. After a lost response,
+  read the schedule again and ask the user to verify the date before resubmitting. The form does
+  not auto-submit again and cannot guarantee how many attempts reached the server.
 - `STAFF_SHIFT_INVALID_INTERVAL` renders a safe admin warning. A row dated after venue-local today
   with schedule defaults offers repair/cancel; a row dated today offers cancel; a past row is
   read-only. The UI never guesses lifecycle or origin.
@@ -1040,25 +1014,23 @@ Backend/repository/API:
 13. Past start is rejected.
 14. More than 90 days ahead is rejected; list periods are bounded.
 15. One shift per profile/start-date is enforced and create/update races return conflict.
-16. Completed shifts are immutable; canceled shifts are historical rows and only a future
+16. Completed shifts cannot be moved. Canceled shifts remain historical and only a future
     schedule-default row can use the explicit CAS restore action.
-17. Active shift cannot be edited and can be canceled only through the stronger explicit action;
+17. The active start cannot move. Active cancellation needs the stronger explicit action;
     crossing `SCHEDULED -> ACTIVE` after preview forces refresh and reconfirmation.
 18. Stale update/cancel is rejected atomically; two mutations with one token commit exactly one,
-    and a Today write invalidates an open Schedule editor.
+    and a Today write leaves an open Schedule editor valid.
 19. Create/update/cancel/restore writes one safe transaction-bound audit; no-op writes none. Batch
     audit count and action match its created/restored row count.
 20. Staff/colleague DTOs contain no private linkage, Telegram or actor metadata.
-21. Today Shift and Guest `Сегодня работают` remain manual/unchanged; planned times survive Today
-    requests that omit them, schedule rows never auto-publish, an engaged Today overlay blocks
-    Schedule date/time moves, and the documented manual-Today override/cancel interaction is
-    explicit and routed through the existing Today audit path.
+21. Check both orders of assignment and manual selection, independent edits, cancellations,
+    restoration and roll-over. Neither guest projection discloses shift times.
 22. Restore keeps the same `shiftId`, creates no second row, supports saved or new times, advances
     the CAS token and records `STAFF_SHIFT_RESTORED` in the same transaction.
 23. Restore rejects stale, scheduled, active, completed, past canceled, foreign and unauthorized
     requests; an audit failure rolls it back and Guest Today remains unchanged.
-24. Authorized ordinary create returns lifecycle-specific typed conflict details for an occupied
-    safe slot; foreign actors receive no row details.
+24. Create and move to dates with archived active or canceled marks preserve both identities.
+    Protected dates remain unavailable. Foreign actors receive no row details.
 25. Batch creates several profiles with common or per-profile intervals and may mix `CREATE` with
     `RESTORE`.
 26. Duplicate slots, missing/foreign profiles, invalid intervals, oversized requests, scheduled
@@ -1124,7 +1096,7 @@ Mini App:
 The implementation reuses `staff_profiles`, `staff_shifts` and
 `VenueStaffProfileRepository`, with explicit bounded list/create/CAS-update/CAS-cancel/CAS-restore
 and atomic batch methods.
-`upsertTodayShift` remains the focused Today wrapper with preserve-on-omission compatibility, while
+`upsertTodayShift` remains the focused Today wrapper with a separate day decision, while
 schedule lifecycle/horizon logic uses an injected `Clock` for deterministic tests.
 
 ### Validation And Release Evidence
@@ -1466,15 +1438,14 @@ source with no fallback.
 `MANUAL` preserves the current contract:
 
 - exact venue-local date;
-- the existing manual Today mutation and public-row predicate: shift `is_guest_visible=true`,
-  stored `scheduled|active`, and the current exact-date row; do not add a new origin field or make
-  `manually_marked_active` a new Guest-read prerequisite;
+- an explicit `staff_today_visibility.is_visible` decision for that date and profile;
+- current venue membership where linked;
 - published, guest-visible, non-disabled profile;
 - current public `GuestTodayStaffDto` only;
 - planned schedule rows alone never publish a person.
 
 `SCHEDULE` does not use manual Today publication flags as authority and returns only profiles whose
-shared shift row:
+planned interval:
 
 - is valid and not canceled;
 - resolves to lifecycle `ACTIVE` at the injected current instant;

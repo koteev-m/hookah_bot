@@ -172,7 +172,12 @@ class VenueStaffRepository(
                     if (isOwnerLikeRole(oldRole) && ownerLikeCount <= 1) {
                         return@use rollbackAndReturn(connection) { VenueStaffRemoveResult.LastOwner }
                     }
-                    com.hookah.platform.backend.miniapp.venue.retireAssignments(connection, venueId, targetUserId)
+                    com.hookah.platform.backend.miniapp.venue.retireAssignments(
+                        connection,
+                        venueId,
+                        targetUserId,
+                        actorUserId,
+                    )
                     connection.prepareStatement(
                         """
                         DELETE FROM venue_members

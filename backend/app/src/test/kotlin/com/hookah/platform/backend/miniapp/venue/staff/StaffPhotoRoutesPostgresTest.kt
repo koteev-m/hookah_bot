@@ -243,9 +243,9 @@ class StaffPhotoRoutesPostgresTest {
                 val today = LocalDate.now(ZoneId.of("UTC"))
                 f.sql(
                     """
-                    INSERT INTO staff_shifts (venue_id,staff_profile_id,shift_date,status,is_guest_visible,
-                    manually_marked_active,created_by_user_id)
-                    VALUES (${f.venue},${f.linked},'$today','active',TRUE,TRUE,101)
+                    INSERT INTO staff_today_visibility (venue_id,staff_profile_id,visibility_date,
+                    is_visible,updated_by_user_id)
+                    VALUES (${f.venue},${f.linked},'$today',TRUE,101)
                     """.trimIndent(),
                 )
                 val delivered = client.get(guest) { bearerAuth(token(104)) }

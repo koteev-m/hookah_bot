@@ -53,6 +53,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class VenueStaffRoutesTest {
@@ -1998,7 +1999,7 @@ class VenueStaffRoutesTest {
         }
 
     @Test
-    fun `today shift preserves planned times and advances updated at when times are omitted`() =
+    fun `manual choice never returns or rewrites existing plan times`() =
         testApplication {
             val jdbcUrl = buildJdbcUrl("staff-today-preserves-planned-times")
             val config = buildConfig(jdbcUrl)
@@ -2074,9 +2075,19 @@ class VenueStaffRoutesTest {
 
             assertEquals(HttpStatusCode.OK, response.status)
             val shift = json.decodeFromString(StaffShiftResponse.serializer(), response.bodyAsText()).shift
-            assertEquals("09:00", shift.startsAt)
-            assertEquals("17:00", shift.endsAt)
-            assertNotEquals(oldUpdatedAt.toString(), shift.updatedAt)
+            assertNull(shift.startsAt)
+            assertNull(shift.endsAt)
+            assertEquals("active", shift.status)
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { c ->
+                c.createStatement().executeQuery("SELECT * FROM staff_shifts").use { result ->
+                    assertTrue(result.next())
+                    assertEquals("scheduled", result.getString("status"))
+                    assertEquals(LocalTime.of(9, 0), result.getTime("starts_at").toLocalTime())
+                    assertEquals(LocalTime.of(17, 0), result.getTime("ends_at").toLocalTime())
+                    assertEquals(oldUpdatedAt, result.getTimestamp("updated_at").toInstant())
+                    assertFalse(result.next())
+                }
+            }
         }
 
     @Test

@@ -711,6 +711,13 @@ type GuestVisibilitySnapshot = {
   venuePublished: boolean
 }
 
+function manualTodayEnabled(profile: VenueStaffProfileDto): boolean {
+  const today = profile.todayShift
+  return today?.isGuestVisible === true &&
+    (profile.todayDate ? today.shiftDate === profile.todayDate && today.status === 'active'
+      : today.status === 'active' || today.status === 'scheduled')
+}
+
 function formatProfileVisibility(
   profile: VenueStaffProfileDto,
   moduleSettings: VenueStaffModuleSettingsDto | null,
@@ -728,7 +735,9 @@ function formatProfileVisibility(
     } else if (moduleSettings?.todayStaffSource === 'MANUAL') {
       visibility = guestVisibility.profileIds.has(profile.id)
         ? 'Видна гостям · включена вручную'
-        : 'Не видна гостям · показ на сегодня выключен'
+        : manualTodayEnabled(profile)
+          ? 'Не видна гостям · показ включён, но карточки нет в списке'
+          : 'Не видна гостям · показ на сегодня выключен'
     } else if (moduleSettings?.todayStaffSource === 'SCHEDULE') {
       visibility = guestVisibility.profileIds.has(profile.id)
         ? 'Видна гостям · активная смена'
@@ -793,9 +802,7 @@ function renderProfileRow(
   const row = el('div', { className: 'venue-staff-row venue-profile-row' })
   row.dataset.staffProfileId = String(profile.id)
   const info = el('div', { className: 'venue-staff-info' })
-  const manualGuestVisible =
-    profile.todayShift?.isGuestVisible === true &&
-    (profile.todayShift.status === 'active' || profile.todayShift.status === 'scheduled')
+  const manualGuestVisible = manualTodayEnabled(profile)
   const member = linkedMember(profile, staffMembers)
   const duplicate = profile.linkageClass === 'DUPLICATE_LINK_DETECTED'
   const work = el('section', { className: 'venue-profile-work' })
@@ -996,9 +1003,8 @@ function renderProfileRow(
   }
 
   if (canManageShift && moduleSettings?.todayStaffSource === 'MANUAL') {
-    const today = profile.todayShift
-    if (today?.startsAt && today.endsAt && !today.manuallyMarkedActive) {
-      guest.appendChild(el('p', { className: 'field-help', text: 'На сегодня есть запись в графике. Ручная отметка недоступна. Способ показа меняется для всей команды.' }))
+    if (!profile.todayDate && profile.todayShift?.startsAt && profile.todayShift.endsAt) {
+      guest.appendChild(el('p', { className: 'field-help', text: 'Обновите данные, чтобы проверить показ на сегодня.' }))
       return row
     }
     const shiftHelp = el('p', {
@@ -1021,7 +1027,10 @@ function renderProfileRow(
         !manualGuestVisible
       )
     )
-    const manual = append(el('div', { className: 'team-manual' }), shiftHelp, publicationButton)
+    const label = append(el('div'), shiftHelp, el('p', {
+      className: 'field-help', text: 'До конца дня заведения. На смену и доступ не влияет.'
+    }))
+    const manual = append(el('div', { className: 'team-manual' }), label, publicationButton)
     if (published) guest.insertBefore(manual, guest.querySelector('button:not([role])'))
     else guest.append(append(el('details'), el('summary', { text: 'Ручная отметка на сегодня' }), manual))
   }
@@ -1109,6 +1118,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
   let pendingOpenProfileId: number | null = null
   let moduleSettings: VenueStaffModuleSettingsDto | null = null
   const todayMutationProfileIds = new Set<number>()
+  const todayAwaitingReadback = new Set<number>()
   const profileDrafts = new Map<number, ProfileEditorDraft>()
   const createDrafts = new Map<string, ProfileEditorDraft>()
   const mutatingMembers = new Set<number>()
@@ -1701,7 +1711,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
           guestVisibility,
           directoryReady,
           editingProfileId === profile.id,
-          todayMutationProfileIds.has(profile.id),
+          todayMutationProfileIds.has(profile.id) || todayAwaitingReadback.has(profile.id),
           profileDrafts.get(profile.id),
           {
           onAssignShift: options.onAssignShift,
@@ -1912,7 +1922,8 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
           hint('Проверьте время в разделе «График смен».')
         } else if (moduleSettings?.todayStaffSource === 'MANUAL') {
           const row = next.closest('.venue-profile-guest')
-          if (row?.querySelector('[role="switch"]')) hint('Включите показ на сегодня ниже.')
+          if (manualTodayEnabled(profile)) hint('Обновите данные и проверьте статус сотрудника.')
+          else if (row?.querySelector('[role="switch"]')) hint('Включите показ на сегодня ниже.')
           else if (canSettings) action('Настроить показ команды', canSettings)
           else hint('Попросите владельца проверить показ команды на сегодня.')
         }
@@ -1981,6 +1992,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       return
     }
     currentProfiles = result.data.profiles
+    todayAwaitingReadback.clear()
     profilesReadReady = true
     void loadGuestVisibility()
     const existingPanels = new Map(photoPanels)
@@ -2404,6 +2416,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
     showToast('Профиль обновлён')
     profileDrafts.delete(profile.id)
     if (editingProfileId === profile.id) editingProfileId = null
+    todayAwaitingReadback.add(profile.id)
     currentProfiles = currentProfiles.map((current) => current.id === profile.id ? result.data : current)
     const shouldFocus = section === 'profiles' && !isCreateFormOpen && editingProfileId === null
     if (body.linkedUserId !== undefined || body.unlinkUser === true) {
@@ -2445,6 +2458,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       return
     }
     showToast('Карточка опубликована. Проверяем показ гостям.')
+    todayAwaitingReadback.add(profile.id)
     currentProfiles = currentProfiles.map((current) => current.id === profile.id ? result.data : current)
     renderProfiles(currentProfiles)
     void reloadMemberProfiles()
@@ -2466,6 +2480,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       return
     }
     showToast('Карточка скрыта от гостей')
+    todayAwaitingReadback.add(profile.id)
     currentProfiles = currentProfiles.map((current) => current.id === profile.id ? result.data : current)
     renderProfiles(currentProfiles)
     void reloadMemberProfiles()
@@ -2480,25 +2495,44 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       showToast('Недостаточно прав')
       return
     }
-    if (todayMutationProfileIds.has(profile.id) || mutatingProfiles.has(profile.id)) return
+    if (todayMutationProfileIds.has(profile.id) || mutatingProfiles.has(profile.id) || todayAwaitingReadback.has(profile.id)) return
+    pendingTodayPreview = null
     todayMutationProfileIds.add(profile.id)
     profilesReadReady = false
     invalidateGuestVisibility()
     renderProfiles(currentProfiles)
     const result = await venueUpsertTodayStaffShift(
       backendUrl,
-      { venueId, profileId: profile.id, body: { status, isGuestVisible } },
+      { venueId, profileId: profile.id, body: {
+        status, isGuestVisible,
+        ...(profile.todayDate ? {
+          expectedDate: profile.todayDate, expectedProfileUpdatedAt: profile.updatedAt,
+          expectedUpdatedAt: profile.todayShift?.updatedAt ?? null
+        } : {})
+      } },
       deps
     )
     if (disposed) return
     todayMutationProfileIds.delete(profile.id)
-    if (!result.ok) {
-      renderProfiles(currentProfiles)
-      showError(result.error)
+    if (!result.ok && result.error.code === REQUEST_ABORTED_CODE) return
+    const saved = result.ok ? result.data?.shift : null
+    if (!saved || saved.staffProfileId !== profile.id || saved.status !== status || saved.isGuestVisible !== isGuestVisible ||
+        (profile.todayDate && (saved.shiftDate !== profile.todayDate || !saved.updatedAt))) {
+      if (!result.ok && result.error.status > 0 && result.error.status < 500 &&
+          result.error.status !== 408 && result.error.status !== 409) {
+        renderProfiles(currentProfiles)
+        showError(result.error)
+        return
+      }
+      todayAwaitingReadback.add(profile.id)
+      showToast(!result.ok && result.error.status === 409
+        ? 'Данные изменились. Проверьте показ на сегодня.'
+        : 'Результат не подтверждён. Сверьте показ на сегодня перед повторной попыткой.')
+      await Promise.all([loadProfiles(), loadModuleSettings()])
       return
     }
     currentProfiles = currentProfiles.map((current) =>
-      current.id === profile.id ? { ...current, todayShift: result.data.shift } : current
+      current.id === profile.id ? { ...current, todayShift: saved } : current
     )
     renderProfiles(currentProfiles)
     const profileCanBePublic =
@@ -2508,7 +2542,7 @@ export function renderVenueStaffScreen(options: VenueStaffOptions) {
       !profile.disabledAt
     pendingTodayPreview = profileCanBePublic && isGuestVisible ? profile.id : null
     const successMessage = !isGuestVisible
-      ? 'Сотрудник скрыт из блока «Сегодня работают».'
+      ? 'Ручной показ на сегодня выключен. График не изменился.'
       : profileCanBePublic
         ? 'Ручная отметка сохранена. Проверяем показ гостям.'
         : moduleSettings?.guestTeamVisible === false

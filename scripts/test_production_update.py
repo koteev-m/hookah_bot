@@ -231,6 +231,9 @@ class OrdinaryUpdateTest(Fixture):
     def test_duty_resumed_fence(self):
         self.check_resumed_fence("162:163")
 
+    def test_visibility_resumed_fence(self):
+        self.check_resumed_fence("163:164")
+
     def check_resumed_fence(self, transition):
         self.args.strict_transition = transition
         self.args.operator_sha = "c"*40
@@ -251,7 +254,7 @@ class OrdinaryUpdateTest(Fixture):
             self.backup.side_effect = u.Refused("expired outside point")
             with self.assertRaisesRegex(u.Refused, "expired outside point"):
                 op.run()
-            self.staging.assert_called_once_with(self.release, **({"browser": True} if transition in ("158:160", "160:162", "162:163") else {}))
+            self.staging.assert_called_once_with(self.release, **({"browser": True} if transition in ("158:160", "160:162", "162:163", "163:164") else {}))
             fence.assert_not_called()
             self.assertTrue(self.gate.exists())
             self.assertTrue(self.timer)
@@ -280,6 +283,9 @@ class OrdinaryUpdateTest(Fixture):
 
     def test_duty_opening_hold(self):
         self.check_opening_hold("162:163")
+
+    def test_visibility_opening_hold(self):
+        self.check_opening_hold("163:164")
 
     def check_opening_hold(self, transition):
         instance = "reviewed-instance"
@@ -311,10 +317,10 @@ class OrdinaryUpdateTest(Fixture):
             u.handle_request(dict(request, instance="other"), {"receipts": str(receipts)}, args, 0, self.release)
 
     def split_cutover(self, target):
-        source = {163: 162, 162: 160, 160: 158}.get(target, 155)
+        source = {164: 163, 163: 162, 162: 160, 160: 158}.get(target, 155)
         self.args.strict_transition = f"{source}:{target}"
         prefix = {156: "split-bills", 158: "staff-sessions", 160: "browser-access", 162: "unified-account",
-                  163: "personal-duty"}[target]
+                  163: "personal-duty", 164: "staff-today"}[target]
         self.args.operator_sha = "c"*40
         self.args.accept_jvm = None
         op = u.StrictCutover(self.args, u.flags(self.args))
@@ -343,6 +349,9 @@ class OrdinaryUpdateTest(Fixture):
     def test_duty_cold_restore(self):
         self.check_cold_restore(163)
 
+    def test_visibility_cold_restore(self):
+        self.check_cold_restore(164)
+
     def check_cold_restore(self, target):
         op = self.split_cutover(target)
         op.phase("cold-backup")
@@ -362,7 +371,7 @@ class OrdinaryUpdateTest(Fixture):
         query.return_value = "t"
         with self.assertRaisesRegex(u.Refused, "restore did not match"):
             op.run()
-        qualify.assert_called_once_with(self.old, "pg", op.point(), {163: 162, 162: 160, 160: 158}.get(target, 155), online=False)
+        qualify.assert_called_once_with(self.old, "pg", op.point(), {164: 163, 163: 162, 162: 160, 160: 158}.get(target, 155), online=False)
         qualify.side_effect = None
         self.replace(op, "inventory", return_value="changed")
         with self.assertRaisesRegex(u.Refused, "source changed during backup"):
@@ -375,6 +384,9 @@ class OrdinaryUpdateTest(Fixture):
 
     def test_duty_restore_requires_both_inventory_receipts_on_resume(self):
         self.check_restore_inventory(162, 163)
+
+    def test_visibility_restore_requires_both_inventory_receipts_on_resume(self):
+        self.check_restore_inventory(163, 164)
 
     def check_restore_inventory(self, before, after):
         op = self.split_cutover(after)
@@ -419,6 +431,9 @@ class OrdinaryUpdateTest(Fixture):
     def test_duty_closed_acceptance(self):
         self.check_closed_acceptance(163)
 
+    def test_visibility_closed_acceptance(self):
+        self.check_closed_acceptance(164)
+
     def check_closed_acceptance(self, target):
         op = self.split_cutover(target)
         op.record.update(target_id="target", phase="acceptance")
@@ -443,7 +458,7 @@ class OrdinaryUpdateTest(Fixture):
         self.args.accept_jvm = None
         qualify.side_effect = None
         qualify.return_value = dict(pin="target-pin", result="PASS", tools=u.media_backup.recovery_tools(p.ROOT))
-        if target in (162, 163):
+        if target in (162, 163, 164):
             qualify.return_value["inventory_sha256"] = "full"
         self.assertEqual(op.run(), "acceptance")
         self.assertEqual(op.record["target_inventory"], "full")
@@ -472,6 +487,9 @@ class OrdinaryUpdateTest(Fixture):
 
     def test_duty_browser_reacceptance(self):
         self.check_browser_reacceptance(163)
+
+    def test_visibility_browser_reacceptance(self):
+        self.check_browser_reacceptance(164)
 
     def check_browser_reacceptance(self, target):
         op = self.split_cutover(target)
@@ -1093,6 +1111,17 @@ class BoundariesTest(Fixture):
             expected = u.BROWSER_INPUTS | {"miniapp/table.html", "deploy/production/personal-duty-schema.sql"}
             self.assertEqual(set(args[args.index("--")+1:]), {":(literal)" + path for path in expected})
 
+    def test_visibility_release_pins_inputs_and_requires_reviewed_operator(self):
+        with patch.object(subprocess, "run") as runner, patch.object(subprocess, "check_output") as changes:
+            changes.return_value = b"miniapp/table.html\0deploy/production/staff-today-schema.sql\0"
+            runner.return_value.returncode = 0
+            with self.assertRaisesRegex(u.Refused, "reviewed operator"):
+                u.compatible_diff(OLD, NEW, migrating=True, strict_pair=(163, 164))
+            u.compatible_diff(OLD, NEW, NEW, migrating=True, strict_pair=(163, 164))
+            args = runner.call_args.args[0]
+            expected = u.BROWSER_INPUTS | {"miniapp/table.html", "deploy/production/staff-today-schema.sql"}
+            self.assertEqual(set(args[args.index("--")+1:]), {":(literal)" + path for path in expected})
+
     def test_browser_requires_a_different_staging_key_on_the_same_image(self):
         release = {"image": "fixture", "revision": NEW}
         key = u.base64.urlsafe_b64encode(bytes(range(32))).decode().rstrip("=")
@@ -1251,7 +1280,8 @@ class BoundariesTest(Fixture):
         self.replace(u.media_backup, "recovery_tools", return_value="tools")
         runner = self.replace(subprocess, "check_output")
         for transition, kind, schema in (("160:162", "cold-restore", "160"), ("160:162", "target-restore", "162"),
-                                         ("162:163", "cold-restore", "162"), ("162:163", "target-restore", "163")):
+                                         ("162:163", "cold-restore", "162"), ("162:163", "target-restore", "163"),
+                                         ("163:164", "cold-restore", "163"), ("163:164", "target-restore", "164")):
             args.strict_transition = transition
             request = dict(kind=kind, point="full-20261220T122410Z", pin="b"*64)
             fixture = dict(schema=schema, pin=request["pin"], point=request["point"], postgres="pg", source="db")
@@ -1273,7 +1303,7 @@ class BoundariesTest(Fixture):
         self.replace(restore_test, "docker", side_effect=lambda *cmd: "daemon" if cmd[0] == "info" else "")
         restore = self.replace(restore_test, "restore")
         cleanup = self.replace(restore_test, "cleanup", side_effect=lambda journal, daemon: journal.unlink())
-        for version in (160, 162, 163):
+        for version in (160, 162, 163, 164):
             name = f"full-20260312T0000{version-160:02d}Z"
             archive = point(self.root, name, schema=version)
             image, pin = (archive / "postgres-image").read_text(), bp.verified(archive)

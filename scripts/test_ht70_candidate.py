@@ -28,11 +28,13 @@ def encoded(data):
     return json.dumps(data).encode()
 
 
-def jar(modified=False):
+def jar(modified=False, *, schema=163):
     out = io.BytesIO()
     source = ROOT / 'backend/app/src/main/resources'
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
         for sql in (source / 'db/migration/postgresql').glob('*.sql'):
+            if int(sql.name[1:].split('__')[0]) > schema:
+                continue  # The ordinary mechanism is explicitly pinned to the V163 baseline.
             z.writestr(str(sql.relative_to(source)), sql.read_bytes() + (b'\n' if modified else b''))
         z.writestr('application.conf', (source / 'application.conf').read_bytes())
         for name in ('web/BrowserConfig', 'web/IdentityProviders', 'miniapp/guest/BrowserTableVisits',
@@ -325,6 +327,10 @@ class Rehearsal(unittest.TestCase):
             self.refused('BACKEND_IMAGE_NOT_RUNNING')
         s.atomic(self.host.compose_file, {})
         self.refused('COMPOSE_CHANGED')
+
+    def test_new_visibility_schema_is_not_an_ordinary_update(self):
+        with patch.object(self, 'jar', jar(schema=164)):
+            self.refused('STRICT_SQL')
 
     def test_declared_sql_and_inspected_jar_both_required(self):
         with patch.object(self, 'jar', self.modified):

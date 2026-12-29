@@ -20,7 +20,7 @@ import production_host as host
 from production_profile import (BROWSER_ACCESS_SCHEMA, BILLING_CORRECTIONS_SCHEMA, MEDIA_FLAG, MENU_ITEM_PHOTO_SCHEMA,
                                 OPERATIONAL_ORDERS_SCHEMA, PRODUCTION_BUCKET, RESTORABLE_SCHEMAS, SPLIT_BILLS_SCHEMA,
                                 STAFF_SESSIONS_SCHEMA, USER_IDENTITY_SCHEMA, UNIFIED_ACCOUNT_SCHEMA,
-                                TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA, VENUE_BRANDING_SCHEMA,
+                                TABLE_BROWSER_VISITS_SCHEMA, DUTY_SCHEMA, VISIBILITY_SCHEMA, VENUE_BRANDING_SCHEMA,
                                 Refused, check_media, require,
                                 schema_contracts, verified_database)
 
@@ -36,7 +36,7 @@ class MediaInventory:
 
 
 MEDIA_INVENTORIES = {
-    142: MediaInventory("deploy/production/media-inventory.sql", ((rf"staff-photos/{UUID}\.jpg", 2 * 1024**2),
+    142: MediaInventory("deploy/production/media-inventory-through-v163.sql", ((rf"staff-photos/{UUID}\.jpg", 2 * 1024**2),
                                                (rf"venue-info/{UUID}\.(?:jpg|png|pdf)", 10 * 1024**2))),
     MENU_ITEM_PHOTO_SCHEMA: MediaInventory("deploy/production/menu-item-photo-inventory.sql", (),
                                           ("menu_categories", "menu_items", "menu_item_photos", "menu_item_photo_cleanup")),
@@ -51,6 +51,7 @@ MEDIA_INVENTORIES = {
     UNIFIED_ACCOUNT_SCHEMA: MediaInventory(None, ()),
     TABLE_BROWSER_VISITS_SCHEMA: MediaInventory(None, ()),
     DUTY_SCHEMA: MediaInventory(None, ()),
+    VISIBILITY_SCHEMA: MediaInventory("deploy/production/media-inventory.sql", ()),
 }
 
 
@@ -58,7 +59,11 @@ def media_inventories(schema):
     require(schema in RESTORABLE_SCHEMAS, "unknown media inventory schema")
     require(schema <= MENU_ITEM_PHOTO_SCHEMA or schema in MEDIA_INVENTORIES,
             "this schema needs explicit media inventory coverage")
-    return tuple(contract for first, contract in sorted(MEDIA_INVENTORIES.items()) if first <= schema)
+    # V164 supersedes the original staff projection. Keep historical key limits and all other media.
+    first = MEDIA_INVENTORIES[142]
+    base = MediaInventory(MEDIA_INVENTORIES[VISIBILITY_SCHEMA].sql, first.key_limits) if schema >= VISIBILITY_SCHEMA else first
+    return (base, *(contract for version, contract in sorted(MEDIA_INVENTORIES.items())
+                    if 142 < version <= schema and version != VISIBILITY_SCHEMA))
 
 
 def key_limit(key, schema):

@@ -467,8 +467,9 @@ class VenueInfoMediaLifecyclePostgresTest : VenueInfoMediaLifecycleH2Test() {
                 )
                 val profile = f.seed.display
                 f.sql(
-                    "INSERT INTO staff_shifts (venue_id,staff_profile_id,shift_date,status,created_by_user_id) " +
-                        "VALUES (${f.venue},$profile,CURRENT_DATE,'active',101)",
+                    "INSERT INTO staff_today_visibility (venue_id,staff_profile_id,visibility_date,is_visible," +
+                        "updated_by_user_id) " +
+                        "VALUES (${f.venue},$profile,CURRENT_DATE,TRUE,101)",
                 )
                 f.seed.upload()
 
@@ -482,7 +483,7 @@ class VenueInfoMediaLifecyclePostgresTest : VenueInfoMediaLifecycleH2Test() {
                         "venue_settings SET guest_team_visible" to "venue_id=${f.venue}",
                         "venue_settings SET team_schedule_module_enabled" to "venue_id=${f.venue}",
                         "staff_profiles SET is_guest_visible" to "id=$profile",
-                        "staff_shifts SET is_guest_visible" to "staff_profile_id=$profile",
+                        "staff_today_visibility SET is_visible" to "staff_profile_id=$profile",
                     )
                 for ((setting, where) in restrictions) {
                     f.sql("UPDATE $setting=FALSE WHERE $where")

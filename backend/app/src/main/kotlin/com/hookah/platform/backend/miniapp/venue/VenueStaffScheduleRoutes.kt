@@ -17,8 +17,8 @@ import com.hookah.platform.backend.miniapp.venue.staff.VenueStaffScheduledShift
 import com.hookah.platform.backend.miniapp.venue.staff.computeStaffScheduleLifecycle
 import com.hookah.platform.backend.miniapp.venue.staff.hasScheduleDefaults
 import com.hookah.platform.backend.miniapp.venue.staff.invalidStaffScheduleAllowedActions
-import com.hookah.platform.backend.miniapp.venue.staff.isRestorableCanceledShift
 import com.hookah.platform.backend.miniapp.venue.staff.resolveStaffScheduleInterval
+import com.hookah.platform.backend.miniapp.venue.staff.restoreRestriction
 import com.hookah.platform.backend.miniapp.venue.staff.staffScheduleConfirmationState
 import com.hookah.platform.backend.miniapp.venue.staff.validateNewScheduleInterval
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
@@ -107,6 +107,8 @@ data class VenueStaffScheduleShiftDto(
     val storedStatus: String,
     val isGuestVisible: Boolean,
     val manuallyMarkedActive: Boolean,
+    val canEdit: Boolean,
+    val restrictionReason: String? = null,
     val canChangeEnd: Boolean = false,
     val restoreAllowed: Boolean = false,
     val warning: VenueStaffScheduleWarningDto? = null,
@@ -440,8 +442,7 @@ fun Route.venueStaffScheduleRoutes(
                     endsAt = input.endsAt,
                     expectedUpdatedAt = parseExpectedUpdatedAt(request.expectedUpdatedAt),
                     actorUserId = membership.userId,
-                    now = context.now,
-                    venueToday = context.venueToday,
+                    clock = clock,
                     zoneId = context.zoneId,
                     auditLogRepository = auditLogRepository,
                 ) ?: throw NotFoundException()
@@ -507,8 +508,7 @@ fun Route.venueStaffScheduleRoutes(
                     expectedUpdatedAt = parseExpectedUpdatedAt(request.expectedUpdatedAt),
                     expectedConfirmationState = parseConfirmationState(request.expectedConfirmationState),
                     actorUserId = membership.userId,
-                    now = context.now,
-                    venueToday = context.venueToday,
+                    clock = clock,
                     zoneId = context.zoneId,
                     auditLogRepository = auditLogRepository,
                 ) ?: throw NotFoundException()
@@ -706,8 +706,16 @@ private fun VenueStaffScheduledShift.toAdminDto(context: StaffScheduleRequestCon
                 )
             }
         }
+    val reason =
+        when {
+            !context.access.canApprove -> "Сейчас доступен только просмотр графика."
+            context.access.actorRole == VenueRole.MANAGER && profile.linkedUserId == context.access.userId ->
+                "Изменить ваш график может другой управляющий или владелец."
+            lifecycle == StaffScheduleLifecycle.CANCELED -> restoreRestriction(now, today, context.zoneId)
+            else -> restriction
+        }
     val invalidActions =
-        if (resolution.state == StaffScheduleIntervalState.INVALID) {
+        if (reason == null && resolution.state == StaffScheduleIntervalState.INVALID) {
             invalidStaffScheduleAllowedActions(shift, today)
         } else {
             emptySet()
@@ -732,18 +740,24 @@ private fun VenueStaffScheduledShift.toAdminDto(context: StaffScheduleRequestCon
                 resolution.state == StaffScheduleIntervalState.INVALID &&
                     StaffScheduleAllowedAction.CANCEL in invalidActions ->
                     StaffScheduleConfirmationState.INVALID_INTERVAL.name
-                lifecycle != null -> staffScheduleConfirmationState(lifecycle)?.name
+                reason == null && lifecycle != null -> staffScheduleConfirmationState(lifecycle)?.name
                 else -> null
             },
         updatedAt = shift.updatedAt.toString(),
         storedStatus = shift.status,
-        isGuestVisible = shift.isGuestVisible,
+        isGuestVisible = false,
+        canEdit =
+            reason == null && (
+                lifecycle == StaffScheduleLifecycle.SCHEDULED && shift.hasScheduleDefaults() ||
+                    StaffScheduleAllowedAction.UPDATE in invalidActions
+            ),
+        restrictionReason = reason,
         manuallyMarkedActive = shift.manuallyMarkedActive,
         canChangeEnd =
-            shifted && shift.hasScheduleDefaults() && interval != null &&
+            reason == null && shifted && shift.hasScheduleDefaults() && interval != null &&
                 now >= interval.startsAt &&
                 now < interval.endsAt.plusSeconds(after * 60L),
-        restoreAllowed = shift.isRestorableCanceledShift(now, today, context.zoneId),
+        restoreAllowed = lifecycle == StaffScheduleLifecycle.CANCELED && reason == null,
         warning =
             if (resolution.state == StaffScheduleIntervalState.INVALID) {
                 VenueStaffScheduleWarningDto(
@@ -845,7 +859,7 @@ private fun ApplicationCall.requireScheduleShiftId(): Long {
     return shiftId
 }
 
-private fun parseExpectedUpdatedAt(raw: String): Instant =
+internal fun parseExpectedUpdatedAt(raw: String): Instant =
     runCatching { Instant.parse(raw.trim()) }
         .getOrElse { throw InvalidInputException("expectedUpdatedAt must be an ISO-8601 instant") }
 

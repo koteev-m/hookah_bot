@@ -599,7 +599,18 @@ function warningAllows(shift: VenueStaffScheduleAdminShiftDto, action: string): 
   return shift.warning?.allowedActions.some((item) => item.toUpperCase() === action) === true
 }
 
+const restoreUnavailable = 'Восстановление недоступно. Проверьте табель или выберите другую дату.'
+
+function canceledConflictCopy(error: ApiErrorInfo): string {
+  const details = error.details as { canRestore?: boolean; restrictionReason?: unknown } | null
+  if (details?.canRestore === true) return 'Обновите график и выберите «Восстановить» у отменённой смены.'
+  return typeof details?.restrictionReason === 'string' && details.restrictionReason.trim()
+    ? details.restrictionReason.trim()
+    : restoreUnavailable
+}
+
 function canEditShift(shift: VenueStaffScheduleAdminShiftDto): boolean {
+  if (shift.canEdit != null) return shift.canEdit === true
   if (shift.warning) return warningAllows(shift, 'UPDATE') || warningAllows(shift, 'REPAIR')
   return (
     shift.computedStatus?.toLowerCase() === 'scheduled' &&
@@ -899,6 +910,17 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
   }
 
   const showMutationError = (error: ApiErrorInfo) => {
+    const denied = (error.details as { canRestore?: boolean } | null)?.canRestore === false
+    if (restoringShift && (denied || error.code === ApiErrorCodes.STAFF_SHIFT_IMMUTABLE ||
+        error.code === ApiErrorCodes.STAFF_SHIFT_STALE || error.code === ApiErrorCodes.STAFF_SHIFT_CONFIRMATION_STALE ||
+        error.code === ApiErrorCodes.STAFF_SHIFT_TODAY_OVERRIDE || error.status === 403 || error.status === 404)) {
+      const id = restoringShift.id
+      const restrictionReason = denied ? canceledConflictCopy(error) : 'Обновите график и проверьте доступные действия.'
+      adminShifts = adminShifts.map(shift => shift.id === id ? { ...shift, restoreAllowed: false, restrictionReason } : shift)
+      resetEditor()
+      options.navigatePanel?.('#/shifts', true)
+      renderWeek()
+    }
     if (
       error.code === ApiErrorCodes.STAFF_SHIFT_STALE ||
       error.code === ApiErrorCodes.STAFF_SHIFT_CONFIRMATION_STALE
@@ -913,15 +935,15 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       },
       [ApiErrorCodes.STAFF_SHIFT_CANCELED_CONFLICT]: {
         title: 'Смена была отменена',
-        message: 'Обновите график и выберите явное восстановление отменённой смены.'
+        message: canceledConflictCopy(error)
       },
       [ApiErrorCodes.STAFF_SHIFT_DATE_CONFLICT]: {
         title: 'Смена уже существует',
         message: 'У этого сотрудника уже есть смена с такой датой начала. Обновите график.'
       },
       [ApiErrorCodes.STAFF_SHIFT_TODAY_OVERRIDE]: {
-        title: '«Сегодня на смене» управляет записью',
-        message: '«Сегодня на смене» уже управляет этой записью. Время смены изменить нельзя.'
+        title: 'Изменение смены недоступно',
+        message: 'Обновите график и проверьте запись в табеле сотрудника.'
       },
       [ApiErrorCodes.STAFF_SHIFT_INVALID_INTERVAL]: {
         title: 'Проверьте время смены',
@@ -929,10 +951,13 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       },
       [ApiErrorCodes.STAFF_SHIFT_IMMUTABLE]: {
         title: 'Смену нельзя изменить',
-        message: error.message?.trim() || 'Эта смена уже завершена или отменена.'
+        message: (error.details as { status?: string } | null)?.status === 'CANCELED'
+          ? canceledConflictCopy(error)
+          : error.message?.trim() || 'Проверьте план смены и фактическое время в табеле.'
       }
     }
     const copy = error.code ? messages[error.code] : undefined
+    if (refs.admin) refs.admin.confirmButton.disabled = true
     if (!copy) {
       showError(error, () => void load())
       return
@@ -1018,7 +1043,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     const admin = refs.admin
     if (!admin) return
     const existing = existingShiftFor(assignment.staffProfileId, admin.dateInput.value)
-    const previousExistingId = assignment.existingShift?.id ?? null
+    const previous = assignment.existingShift
     assignment.existingShift = existing
     if (!existing) {
       if (assignment.timeSource === 'RESTORE_SAVED') {
@@ -1033,7 +1058,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
 
     const status = (existing.computedStatus ?? existing.storedStatus).toLowerCase()
     if (status === 'canceled') {
-      if (resetChoice || previousExistingId !== existing.id) {
+      if (resetChoice || previous?.id !== existing.id || previous.updatedAt !== existing.updatedAt || !existing.restoreAllowed) {
         assignment.startsAt = existing.startsAt
         assignment.endsAt = existing.endsAt
         assignment.timeSource = 'RESTORE_SAVED'
@@ -1043,7 +1068,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       }
       assignment.conflict = existing.restoreAllowed
         ? null
-        : 'Эту отменённую смену нельзя восстановить.'
+        : existing.restrictionReason?.trim() || restoreUnavailable
       return
     }
 
@@ -1204,7 +1229,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
             renderSelectedAssignments()
           })
           row.appendChild(restore)
-        } else if (assignment.operation === 'RESTORE') {
+        } else if (existing.restoreAllowed && assignment.operation === 'RESTORE') {
           row.appendChild(el('p', { className: 'venue-schedule-assignment-ready', text: `Будет восстановлена · ${formatInterval(assignment.startsAt, assignment.endsAt, endsNextDay(assignment.startsAt, assignment.endsAt))}` }))
           const savedTime = assignment.timeSource === 'RESTORE_SAVED'
           const chooseTime = el('button', { className: 'button-tertiary button-small', text: savedTime ? 'Использовать общее время' : 'Вернуть прежнее время' }) as HTMLButtonElement
@@ -1336,23 +1361,12 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       })
       main.appendChild(warning)
     }
-    const storedStatus = shift.storedStatus.toLowerCase()
-    if (
-      shift.isGuestVisible ||
-      shift.manuallyMarkedActive ||
-      storedStatus === 'active' ||
-      storedStatus === 'completed'
-    ) {
-      main.appendChild(
-        el('p', {
-          className: 'venue-schedule-today-overlay',
-          text: '«Сегодня на смене» управляет общей записью. Время нельзя переносить из графика.'
-        })
-      )
-    }
-
     const actions = el('div', { className: 'venue-schedule-shift-actions' })
     const editable = canManage && (!restricted || profiles.some(profile => profile.id === shift.staffProfileId))
+    const blockedRestore = shift.computedStatus === 'canceled' && !canRestoreShift(shift)
+    if (editable && !shift.warning && (shift.restrictionReason || blockedRestore)) {
+      main.appendChild(el('p', { className: 'field-help', text: shift.restrictionReason || restoreUnavailable }))
+    }
     if (editable && canRestoreShift(shift)) {
       const restoreButton = el('button', {
         className: 'button-secondary button-small',
@@ -1808,7 +1822,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     refs.error.dataset.severity = 'warn'
     refs.errorTitle.textContent = reply ? 'График изменился после записи' : 'Результат операции не подтверждён'
     refs.errorMessage.textContent = (reply ? '' : 'Изменение могло сохраниться. ') +
-      `Сверьте график на ${formatDate(date)}. Запрос на запись не повторялся.`
+      `Перед повторной отправкой сверьте график на ${formatDate(date)}.`
     for (const draft of check.expected) refs.errorMessage.appendChild(el('span', {
       className: 'venue-schedule-check',
       text: profileNameFor(draft.staffProfileId) + ' · ' + formatInterval(draft.startsAt, draft.endsAt, endsNextDay(draft.startsAt, draft.endsAt))
@@ -2044,7 +2058,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
 
   function openEditForm(shift: VenueStaffScheduleAdminShiftDto) {
     const admin = refs.admin
-    if (!admin || !canManage || mutationPending) return
+    if (!admin || !canManage || mutationPending || (!canEditShift(shift) && !shift.canChangeEnd)) return
     if (!discardEditor()) return
     hideError()
     resetEditor()
@@ -2121,7 +2135,8 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     for (const button of Array.from(admin.presets.querySelectorAll('button'))) {
       button.setAttribute('aria-pressed', String(button.textContent === plan.startsAt + '–' + plan.endsAt))
     }
-    admin.overnightHint.hidden = individualTimes
+    admin.overnightHint.hidden = individualTimes || !!single?.conflict
+    if (single?.conflict) return
     admin.overnightHint.textContent = 'Если окончание не позже начала, смена завершится на следующий день.'
     if (!timezone || !parseIsoDate(plan.shiftDate) || !plan.startsAt || !plan.endsAt || individualTimes) return
     const { start, end, duration } = intervalPreview(plan, timezone)
@@ -2282,7 +2297,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
         showDraftIssue(`${name} · Выберите «Восстановить» или уберите сотрудника.`)
         return null
       }
-      if (assignment.operation === 'RESTORE' && !assignment.existingShift?.updatedAt) {
+      if (assignment.operation === 'RESTORE' && (!assignment.existingShift?.restoreAllowed || !assignment.existingShift.updatedAt)) {
         showDraftIssue(`${name} · Обновите данные отменённой смены.`)
         return null
       }
@@ -2438,7 +2453,7 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
 
   function openCancelConfirmation(shift: VenueStaffScheduleAdminShiftDto) {
     const admin = refs.admin
-    if (!admin || !canManage || mutationPending) return
+    if (!admin || !canManage || mutationPending || !canCancelShift(shift)) return
     const state = confirmationStateFor(shift)
     if (!state) return
     if (!discardEditor()) return
@@ -2469,13 +2484,11 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
         })
       )
     }
-    if (shift.isGuestVisible) {
-      summary.appendChild(
-        el('p', {
-          className: 'venue-schedule-active-warning',
-          text: 'Сотрудник перестанет отображаться в «Сегодня работают», пока «Сегодня на смене» не будет отмечено снова.'
-        })
-      )
+    if (shift.shiftDate === venueToday || state === 'ACTIVE') {
+      summary.appendChild(el('p', {
+        className: 'venue-order-sub',
+        text: 'Ручной показ гостям не изменится. При показе по графику эта смена учитываться не будет.'
+      }))
     }
     admin.confirmationSummary.replaceChildren(summary)
     admin.confirmButton.textContent = 'Отменить смену'
@@ -2483,6 +2496,32 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
     admin.confirmationCard.hidden = false
     showPanel('confirm')
     focusPanel(admin.confirmationTitle)
+  }
+
+  const assignmentError = (error: ApiErrorInfo) => {
+    const details = error.details && typeof error.details === 'object' ? error.details as Record<string, unknown> : {}
+    switch (error.code) {
+      case ApiErrorCodes.STAFF_SHIFT_IMMUTABLE:
+        if (details.status === 'CANCELED') return canceledConflictCopy(error)
+        if (details.startsAt === null && details.endsAt === null) {
+          return 'На эту дату есть запись без времени. Проверьте график и табель или выберите другую дату.'
+        }
+        if (details.startsAt && details.endsAt && details.status === 'ACTIVE') {
+          return 'Смена уже идёт. Откройте её в графике или выберите другую дату.'
+        }
+        if (details.startsAt && details.endsAt && details.status === 'COMPLETED') {
+          return 'Смена на эту дату завершена. Проверьте табель или выберите другую дату.'
+        }
+        return 'На эту дату уже есть запись. Проверьте график сотрудника или выберите другую дату.'
+      case ApiErrorCodes.STAFF_SHIFT_TODAY_OVERRIDE:
+        return 'На эту дату уже есть запись с данными о смене. Проверьте график и табель сотрудника или выберите другую дату.'
+      case ApiErrorCodes.STAFF_SHIFT_CANCELED_CONFLICT:
+        return canceledConflictCopy(error)
+      case ApiErrorCodes.STAFF_SHIFT_DATE_CONFLICT:
+        return 'График изменился. На эту дату уже назначена смена. Проверьте её в графике или выберите другую дату.'
+      default:
+        return error.message?.trim() || 'Проверьте сотрудника, дату и время смены и повторите попытку.'
+    }
   }
 
   const showBatchMutationError = (error: ApiErrorInfo) => {
@@ -2495,11 +2534,9 @@ export function renderVenueStaffScheduleScreen(options: VenueStaffScheduleOption
       error.code === ApiErrorCodes.STAFF_SHIFT_CONFIRMATION_STALE
     const single = bulkAssignments.size === 1
     refs.errorTitle.textContent = stale ? 'График изменился' : single ? 'Смена не сохранена' : 'Смены не созданы'
-    refs.errorMessage.textContent =
-      error.message?.trim() ||
-      (error.code === ApiErrorCodes.STAFF_SHIFT_CANCELED_CONFLICT
-        ? 'Одна из смен была отменена. Выберите её явное восстановление.'
-        : single ? 'Проверьте сотрудника и интервал ещё раз.' : 'Пакет отклонён целиком. Проверьте сотрудников и интервалы ещё раз.')
+    const profileId = (error.details as { staffProfileId?: number } | null)?.staffProfileId
+    const name = !single && profileId && bulkAssignments.has(profileId) ? profileNameFor(profileId) : ''
+    refs.errorMessage.textContent = (name ? name + ' · ' : '') + assignmentError(error)
     renderErrorActions(refs.errorActions, stale ? [{
       label: 'Обновить график',
       kind: 'primary',

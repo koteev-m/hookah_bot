@@ -700,17 +700,45 @@ class ProductionProfileTest(unittest.TestCase):
         for table in ("browser_accounts", "browser_passkeys", "browser_identities"):
             self.assertNotIn(table, sql)
 
+    def test_visibility_image_requires_both_visibility_writer_and_previous_handlers(self):
+        config = (p.ROOT / "backend/app/src/main/resources/application.conf").read_bytes()
+        classes = ("web/BrowserConfig", "web/IdentityProviders", "miniapp/guest/BrowserTableVisits",
+                   "miniapp/venue/DutyAccess", "miniapp/venue/PersonalDuties", "telegram/db/DutyDelivery",
+                   "miniapp/venue/staff/StaffTodayVisibilityKt", "miniapp/venue/staff/VenueStaffProfileRepository")
+        for omit in (*classes, "config", None):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as jar:
+                jar.writestr("application.conf", config if omit != "config" else config + b"\n")
+                for name in classes:
+                    if name != omit:
+                        jar.writestr("com/hookah/platform/backend/" + name + ".class", b"fixture")
+            with self.subTest(omit=omit), zipfile.ZipFile(data) as jar:
+                self.assertEqual(p.browser_image(jar, 164), omit is None)
+
     def test_duty_transition_pins_exact_history_physical_schema_and_browser_configuration(self):
         import simple_staging as staging
         old = self.unified_pair(WEB_SMS_RU_API_ID="fixture")
+        self.check_staff_transition(old, p.DUTY_TRANSITION, (staging.DUTY_SOURCE, staging.DUTY_TARGET),
+                                    staging.DUTY_MANIFESTS, "personal-duty")
+
+    def test_visibility_transition_keeps_duty_and_requires_pinned_visibility_state(self):
+        import simple_staging as staging
+        old = self.unified_pair(WEB_SMS_RU_API_ID="fixture")
+        duty = self.check_staff_transition(old, p.DUTY_TRANSITION, (staging.DUTY_SOURCE, staging.DUTY_TARGET),
+                                           staging.DUTY_MANIFESTS, "personal-duty")
+        self.check_staff_transition(duty, p.VISIBILITY_TRANSITION, (staging.VISIBILITY_SOURCE, staging.VISIBILITY_TARGET),
+                                    staging.VISIBILITY_MANIFESTS, "staff-today")
+
+    def check_staff_transition(self, old, pair, staging_pair, manifests, name):
+        source, target = pair
         next_doc = json.loads(old.read_bytes())
         previous = p.release_identity(next_doc)
         service = next_doc["services"]["backend"]
-        service["image"] = previous["image"].replace("4"*64, "5"*64)
-        service["environment"]["APP_VERSION"] = "5"*40
-        next_doc.update({"x-hookah-schema": 163, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[163],
+        service["image"] = previous["image"].split("@")[0] + "@sha256:" + str(target - 158)*64
+        service["environment"]["APP_VERSION"] = str(target - 158)*40
+        next_doc.update({"x-hookah-schema": target, "x-hookah-sql-manifest": p.RESTORE_MANIFESTS[target],
                          "x-hookah-transition": {"from": previous, "to": p.release_identity(next_doc)}})
-        new = self.folder / "duty"
+        new = self.folder / name
         new.write_text(json.dumps(next_doc))
         p.confirm_transition(old, new.read_bytes(), offline=True)
         with self.assertRaisesRegex(p.Refused, "offline cutover"):
@@ -720,18 +748,18 @@ class ProductionProfileTest(unittest.TestCase):
             del changed["services"]["backend"]["environment"][field]
             with self.assertRaises(p.Refused):
                 p.confirm_transition(old, json.dumps(changed), offline=True)
-        for pair in ((160, 163), (161, 163), (163, 162), (163, 163)):
+        for invalid in ((160, target), (source-1, target), (target, source), (target, target)):
             with self.assertRaises(p.Refused):
-                p.strict_transition(*pair)
-        self.assertEqual(p.DUTY_TRANSITION, (staging.DUTY_SOURCE, staging.DUTY_TARGET))
-        self.assertEqual(tuple(p.RESTORE_MANIFESTS[n] for n in p.DUTY_TRANSITION), staging.DUTY_MANIFESTS)
-        self.assertEqual(p.schema_contracts(163), p.schema_contracts(162) + ("personal-duty-schema.sql",))
-        self.assertEqual(p.recovery_admission_sql(163), p.recovery_admission_sql(162))
-        rows = p.source_manifest(restore_schema=163)
-        self.assertEqual(rows[:-1], p.source_manifest(restore_schema=162))
+                p.strict_transition(*invalid)
+        self.assertEqual(pair, staging_pair)
+        self.assertEqual(tuple(p.RESTORE_MANIFESTS[n] for n in pair), manifests)
+        self.assertEqual(p.schema_contracts(target), p.schema_contracts(source) + (f"{name}-schema.sql",))
+        self.assertEqual(p.recovery_admission_sql(target), p.recovery_admission_sql(source))
+        rows = p.source_manifest(restore_schema=target)
+        self.assertEqual(rows[:-1], p.source_manifest(restore_schema=source))
         history = [dict(row, success=True) for row in p.history_for(rows)]
-        contract = p.strict_transition(162, 163)
-        for n, extra in ((162, contract.source_sql), (163, contract.pristine_sql)):
+        contract = p.strict_transition(source, target)
+        for n, extra in ((source, contract.source_sql), (target, contract.pristine_sql)):
             with self.subTest(prefix=n), patch.object(p, "cluster_identity", return_value={"container": "pg"}), \
                     patch.object(p, "pg_query") as query:
                 proof = [json.dumps(history[:n])] + ["t"] * len(p.schema_contracts(n))
@@ -749,12 +777,13 @@ class ProductionProfileTest(unittest.TestCase):
                     p.database_identity(new, old, before_start=True)
                 query.side_effect = proof
                 with self.assertRaisesRegex(p.Refused, "Flyway"):
-                    p.database_identity(old if n == 163 else new)
+                    p.database_identity(old if n == target else new)
                 query.side_effect = proof
-                p.database_identity(new if n == 163 else old)
-                if n == 163:
+                p.database_identity(new if n == target else old)
+                if n == target:
                     query.side_effect = proof
-                    p.database_identity(new, old)  # existing staff time records are valid after opening
+                    p.database_identity(new, old)
+        return new
 
     def test_cumulative_staff_sessions_exact_pair_interrupted_history_and_restore(self):
         source = json.loads(p.render(self.values, self.release))

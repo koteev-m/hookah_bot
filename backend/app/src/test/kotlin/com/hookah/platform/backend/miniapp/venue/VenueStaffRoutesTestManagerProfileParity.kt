@@ -676,19 +676,26 @@ class VenueStaffRoutesTestManagerProfileParity {
             val displayResponse = mutateTodayShift(client, venueId, displayOnly.id, managerToken)
             assertEquals(HttpStatusCode.OK, displayResponse.status, displayResponse.bodyAsText())
             val displayState = fetchTodayShiftState(jdbcUrl, venueId, displayOnly.id, today)
-            assertEquals("active", displayState.status)
-            assertTrue(displayState.isGuestVisible)
-            assertTrue(displayState.manuallyMarkedActive)
+            assertEquals("scheduled", displayState.status)
+            assertFalse(displayState.isGuestVisible)
+            assertFalse(displayState.manuallyMarkedActive)
             assertEquals(LocalTime.of(9, 15), displayState.startsAt)
             assertEquals(LocalTime.of(18, 45), displayState.endsAt)
             assertEquals(today, displayState.shiftDate)
 
             val staffResponse = mutateTodayShift(client, venueId, staffLinked.id, managerToken)
             assertEquals(HttpStatusCode.OK, staffResponse.status, staffResponse.bodyAsText())
-            val staffState = fetchTodayShiftState(jdbcUrl, venueId, staffLinked.id, today)
-            assertEquals("active", staffState.status)
-            assertTrue(staffState.isGuestVisible)
-            assertTrue(staffState.manuallyMarkedActive)
+            DriverManager.getConnection(jdbcUrl, "sa", "").use { c ->
+                c.createStatement().executeQuery("SELECT COUNT(*) FROM staff_today_visibility WHERE is_visible").use {
+                    assertTrue(it.next())
+                    assertEquals(2, it.getInt(1))
+                }
+                val query = "SELECT COUNT(*) FROM staff_shifts WHERE staff_profile_id=${staffLinked.id}"
+                c.createStatement().executeQuery(query).use {
+                    assertTrue(it.next())
+                    assertEquals(0, it.getInt(1))
+                }
+            }
 
             assertEquals(
                 setOf("Ручная карточка", "Test User"),
@@ -831,7 +838,7 @@ class VenueStaffRoutesTestManagerProfileParity {
                 )
             assertEquals(HttpStatusCode.OK, ownerResponse.status, ownerResponse.bodyAsText())
             val ownerState = fetchTodayShiftState(jdbcUrl, venueId, protectedManagerProfile, today)
-            assertEquals("active", ownerState.status)
+            assertEquals("scheduled", ownerState.status)
             assertEquals(LocalTime.of(10, 0), ownerState.startsAt)
             assertEquals(LocalTime.of(19, 0), ownerState.endsAt)
             assertEquals(1, countTodaySuccessAudits(jdbcUrl))
@@ -882,7 +889,7 @@ class VenueStaffRoutesTestManagerProfileParity {
                         """
                         ALTER TABLE audit_log
                         ADD CONSTRAINT reject_staff_today_audit
-                        CHECK (entity_type <> 'staff_shift')
+                        CHECK (entity_type <> 'staff_today_visibility')
                         """.trimIndent(),
                     )
                 }
@@ -1370,7 +1377,7 @@ class VenueStaffRoutesTestManagerProfileParity {
                 """
                 SELECT COUNT(*)
                 FROM audit_log
-                WHERE entity_type = 'staff_shift'
+                WHERE entity_type = 'staff_today_visibility'
                   AND action LIKE 'staff_shift_marked_%'
                 """.trimIndent(),
             ).use { statement ->

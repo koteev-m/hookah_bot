@@ -51,7 +51,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
-import java.time.Instant
+import java.time.Clock
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
@@ -160,6 +160,7 @@ data class VenueStaffProfileDto(
     val createdAt: String,
     val updatedAt: String,
     val todayShift: VenueStaffShiftDto? = null,
+    val todayDate: String? = null,
 )
 
 @Serializable
@@ -212,6 +213,9 @@ data class VenueStaffProfileUpdateRequest(
 @Serializable
 data class VenueStaffShiftUpsertRequest(
     val status: String = STAFF_SHIFT_STATUS_ACTIVE,
+    val expectedDate: String? = null,
+    val expectedProfileUpdatedAt: String? = null,
+    val expectedUpdatedAt: String? = null,
     val startsAt: String? = null,
     val endsAt: String? = null,
     val isGuestVisible: Boolean? = null,
@@ -239,6 +243,7 @@ internal fun Route.venueStaffRoutes(
     staffModuleGuard: VenueStaffModuleGuard,
     abuseProtection: MiniAppAbuseProtection,
     telegramBotUsername: String? = null,
+    clock: Clock = Clock.systemUTC(),
 ) {
     val logger = LoggerFactory.getLogger("VenueStaffRoutes")
     val requestJson = Json { ignoreUnknownKeys = true }
@@ -460,7 +465,7 @@ internal fun Route.venueStaffRoutes(
             val venueId = call.requireVenueId()
             val requesterRole = resolveVenueRole(venueAccessRepository, userId, venueId)
             staffModuleGuard.requireEnabledAfterAccessCheck(venueId)
-            val today = resolveVenueToday(venueSettingsRepository, venueId)
+            val today = resolveVenueToday(venueSettingsRepository, venueId, clock)
             val profiles =
                 venueStaffProfileRepository.listProfiles(
                     venueId = venueId,
@@ -469,7 +474,8 @@ internal fun Route.venueStaffRoutes(
                     requesterUserId = userId,
                     requesterRole = requesterRole,
                 )
-            call.respond(VenueStaffProfilesResponse(profiles = profiles.map { it.toDto() }))
+            val cards = profiles.map { it.toDto().copy(todayDate = today.toString()) }
+            call.respond(VenueStaffProfilesResponse(profiles = cards))
         }
 
         post("/{venueId}/staff/profiles") {
@@ -606,7 +612,7 @@ internal fun Route.venueStaffRoutes(
             val venueId = call.requireVenueId()
             val requesterRole = resolveVenueRole(venueAccessRepository, userId, venueId)
             staffModuleGuard.requireEnabledAfterAccessCheck(venueId)
-            val today = resolveVenueToday(venueSettingsRepository, venueId)
+            val today = resolveVenueToday(venueSettingsRepository, venueId, clock)
             val profiles =
                 venueStaffProfileRepository.listProfiles(
                     venueId = venueId,
@@ -634,11 +640,19 @@ internal fun Route.venueStaffRoutes(
             if (requesterRole == VenueRole.MANAGER && status == STAFF_SHIFT_STATUS_SCHEDULED) {
                 throw ForbiddenException()
             }
+            val today = resolveVenueToday(venueSettingsRepository, venueId, clock)
+            if (request.expectedDate != null && request.expectedDate != today.toString()) {
+                throw com.hookah.platform.backend.api.StaffShiftStaleException()
+            }
             val result =
                 venueStaffProfileRepository.upsertTodayShift(
                     venueId = venueId,
                     staffProfileId = profileId,
-                    shiftDate = resolveVenueToday(venueSettingsRepository, venueId),
+                    shiftDate = today,
+                    clock = clock,
+                    checkVersion = request.expectedDate != null || request.expectedUpdatedAt != null,
+                    expected = request.expectedUpdatedAt?.let(::parseExpectedUpdatedAt),
+                    expectedProfileUpdatedAt = request.expectedProfileUpdatedAt?.let(::parseExpectedUpdatedAt),
                     actorUserId = userId,
                     actorRole = requesterRole,
                     input =
@@ -946,9 +960,10 @@ private fun StaffTodayShiftMutationResult.requireTodayShiftMutationSuccess(): Ve
 private suspend fun resolveVenueToday(
     venueSettingsRepository: VenueSettingsRepository,
     venueId: Long,
+    clock: Clock,
 ): LocalDate {
     val zoneId = venueSettingsRepository.resolveZoneId(venueId)
-    return LocalDateTime.ofInstant(Instant.now(), zoneId).toLocalDate()
+    return LocalDateTime.ofInstant(clock.instant(), zoneId).toLocalDate()
 }
 
 private fun io.ktor.server.application.ApplicationCall.requireProfileId(): Long =
