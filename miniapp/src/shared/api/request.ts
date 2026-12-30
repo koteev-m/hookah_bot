@@ -17,6 +17,7 @@ export type RequestDependencies = {
   getAccessToken: typeof getAccessToken
   clearSession: typeof clearSession
   authScope?: AuthScope
+  onOrderRevision?: (revision: string) => void
 }
 
 export type BinaryResponse = {
@@ -64,11 +65,11 @@ async function fetchWithSession(
   if (isBrowserEntry() && backendUrl !== location.origin) return aborted()
   const send = () => fetch(`${backendUrl}${path}`, { ...init, redirect: 'error' })
   let response = await send()
-  if (!current()) { await response.body?.cancel(); return aborted() }
+  if (!current() || init?.signal?.aborted) { await response.body?.cancel(); return aborted() }
   if (response.status === 401 && credential?.staffSessionId && ['GET', 'HEAD'].includes(method)) {
     const originalSession = credential.staffSessionId
     await response.body?.cancel()
-    if (!current()) return aborted()
+    if (!current() || init?.signal?.aborted) return aborted()
     deps.clearSession(credential.token, scope)
     const fresh = await deps.getAccessToken(scope)
     if (!fresh.ok) return fresh
@@ -78,7 +79,7 @@ async function fetchWithSession(
     credential = fresh.data
     init = withCredential(init, credential)
     response = await send()
-    if (!current()) { await response.body?.cancel(); return aborted() }
+    if (!current() || init?.signal?.aborted) { await response.body?.cancel(); return aborted() }
   }
   if (scope === 'venue' && credential && response.status === 403) {
     const denial = await response.clone().json().catch(() => null) as ApiErrorEnvelope | null
@@ -118,6 +119,8 @@ export async function requestApi<T>(
       if (response.ok) {
         const data = (maxResponseBytes ? await boundedJson(response, maxResponseBytes) : await response.json()) as T
         if (!current()) throw new DOMException('Context changed', 'AbortError')
+        const revision = response.headers.get('X-Order-Revision')
+        if (revision) deps.onOrderRevision?.(revision)
         return { ok: true, data }
       }
 

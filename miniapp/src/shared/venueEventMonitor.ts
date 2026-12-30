@@ -1,3 +1,5 @@
+import { watchOrderChanges } from './api/orderChanges'
+import { isStaffMonitorOnly } from './api/staffSession'
 import { clearSession, getAccessToken } from './api/auth'
 import { dutyKey } from './api/venueDuty'
 import { venueGetDashboard, type AttentionEvent, type DashboardSnapshot } from './api/venueDashboardApi'
@@ -14,10 +16,75 @@ export type VenueMonitor = {
   setCompact: (compact: boolean) => void
   refresh: () => void
   refreshAfterChange: () => void
+  stopOrderWait: () => void
   publicationChanged: (status: string | null) => void
   eventOrigin: () => string
   reopenEvents: () => void
   dispose: () => void
+}
+
+// Foreground loads may supersede one another. External notices must never cancel
+// one of them or keep an editor permanently locked while other tables change.
+export function serviceReads<Args extends unknown[], Result>(read: (...args: Args) => Promise<Result>) {
+  let readers = 0
+  let resumeAt = 0
+  let queued: (() => void) | undefined
+  let timer: number | undefined
+  let disposed = false
+  function flush() {
+    if (disposed || readers || !queued || timer !== undefined) return
+    const remaining = resumeAt - performance.now()
+    if (remaining > 0) {
+      timer = window.setTimeout(() => { timer = undefined; flush() }, Math.ceil(remaining))
+      return
+    }
+    const run = queued
+    queued = undefined
+    if (!document.hidden && getTelegramContext().webApp?.isActive !== false) run()
+  }
+  async function load(...args: Args) {
+    readers++
+    try {
+      return await read(...args)
+    } finally {
+      readers--
+      resumeAt = performance.now() + 450
+      flush()
+    }
+  }
+  const background = (refresh: () => void) => () => {
+    if (disposed) return
+    queued = refresh
+    flush()
+  }
+  function dispose() {
+    disposed = true
+    queued = undefined
+    window.clearTimeout(timer)
+  }
+  return { load, background, dispose }
+}
+
+// Reuse the authenticated monitor on the active screen. A fresh periodic snapshot
+// also reconciles missed signals, including when another process handled a write.
+export function onServiceChange(monitor: Pick<VenueMonitor, 'subscribe'> | null | undefined, read: () => void) {
+  if (!monitor) return () => {}
+  let seeded = false
+  let revision: string | undefined
+  let at = 0
+  let interrupted = false
+  return monitor.subscribe((next, stale) => {
+    if (stale || !next) interrupted = true
+    if (!next || stale || next.duty?.canRead === false || !next.permissions.includes('ORDER_QUEUE_VIEW')) return
+    const now = performance.now()
+    const reconcile = (interrupted && (seeded || !!next.orderRevision)) ||
+      (seeded && (next.orderRevision !== revision || now - at >= POLL_MS - 500))
+    if (!seeded || reconcile) at = now
+    seeded = true
+    revision = next.orderRevision
+    interrupted = false
+    if (reconcile) read()
+  })
 }
 
 // One owner in a document, even if the shell is mounted twice. Cross-window sound reservations
@@ -422,6 +489,14 @@ export function mountVenueEventMonitor(options: {
   }
   // Only a mutation invalidates an in-flight snapshot. Manual checks request one more
   // read without dropping events or cancelling delivery from a successful response.
+  let stopChanges: (() => void) | undefined
+  let dashboardOnly = false
+  const canWait = () => pollingAllowed() && !dashboardOnly && !isStaffMonitorOnly()
+  const stopOrderWait = () => {
+    dashboardOnly = true
+    stopChanges?.()
+    stopChanges = undefined
+  }
   let refreshPending = false
   let recheckRequested = false
   const clearSnapshot = () => { snapshot = null; muted = []; recent.textContent = ''; paintList(); notify() }
@@ -474,6 +549,12 @@ export function mountVenueEventMonitor(options: {
         // Publish the validated snapshot once. An open queue must not wait for another tab's
         // delivery lease or for playback to finish. Muting and receipts stay in the monitor.
         snapshot = next; uncertain = false; lastSuccess = Date.now()
+        if (!stopChanges && next.orderRevision && canWait()) {
+          stopChanges = watchOrderChanges({
+            backendUrl, scope: { venueId: access.venueId }, deps: { isDebug, getAccessToken, clearSession },
+            revision: next.orderRevision, current: canWait, reconcile: recheck
+          })
+        }
         paintList()
         notify()
         if (!isCurrentPoll() || refreshPending) return
@@ -560,6 +641,7 @@ export function mountVenueEventMonitor(options: {
   const dispose = () => {
     if (disposed) return
     disposed = true; interruptAudio(true); window.clearTimeout(timer); controller?.abort()
+    stopChanges?.()
     pendingLeases.forEach(lease => { void ledger.release(lease).catch(() => undefined) })
     snapshot = null; notify()
     document.removeEventListener('visibilitychange', lifecycle)
@@ -579,6 +661,7 @@ export function mountVenueEventMonitor(options: {
       else listener(snapshot, uncertain)
       return () => { listeners.delete(listener) }
     },
+    stopOrderWait,
     setCompact(value) { compact = value; paintHeading() },
     eventOrigin: () => eventOrigin,
     reopenEvents: () => { if (!disposed && !denied && !dialog.open) dialog.showModal() },

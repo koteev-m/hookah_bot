@@ -69,6 +69,33 @@ internal suspend fun setBuffer(
 
 class SeatingFixRegressionTest {
     @Test
+    fun venueHoursAndOverrideKeepTheirLocalDateAndTimeAcrossSessionZones() =
+        runBlocking<Unit> {
+            h2Seating().use { ds ->
+                val (venue) = seedSeating(ds)
+                ds.connection.use { c ->
+                    c.write(
+                        """
+                        INSERT INTO venue_booking_hours_overrides(venue_id, service_date, opens_at, closes_at, is_closed)
+                        VALUES (?, DATE '2030-01-08', TIME '12:00:00', TIME '03:00:00', FALSE)
+                        """.trimIndent(),
+                        venue,
+                    )
+                    val zone = seatingZone(c, venue)
+                    for (session in listOf("UTC", "Europe/Moscow")) {
+                        c.createStatement().use { it.execute("SET TIME ZONE '$session'") }
+                        val ordinary = serviceWindow(c, venue, Instant.parse("2030-01-07T20:00:00Z"), zone)
+                        val special = serviceWindow(c, venue, Instant.parse("2030-01-08T20:00:00Z"), zone)
+                        assertEquals(Instant.parse("2030-01-07T07:00:00Z"), ordinary.start)
+                        assertEquals(Instant.parse("2030-01-07T23:00:00Z"), ordinary.end)
+                        assertEquals(Instant.parse("2030-01-08T09:00:00Z"), special.start)
+                        assertEquals(Instant.parse("2030-01-09T00:00:00Z"), special.end)
+                    }
+                }
+            }
+        }
+
+    @Test
     fun `actual early on-time and late release retains snapshot preparation for every writer`() =
         runBlocking<Unit> {
             h2Seating().use { ds ->
@@ -512,8 +539,14 @@ class SeatingFixRegressionTest {
                         cmd("ASSIGN_BOOKING").copy(id = live.id, revision = 0, tableId = tables[1]),
                     )
                 }
-                val shifted = fullRow(ds, "bookings", live.id)
-                assertTrue(shifted["agreed_end_at"]!!.contains("22:00:00")) // 01:00 venue time, next day.
+                val agreedEnd =
+                    ds.connection.use { c ->
+                        c.rows("SELECT agreed_end_at FROM bookings WHERE id = ?", live.id) {
+                            it.instant("agreed_end_at")
+                        }.single()
+                    }
+                // 01:00 on the next venue day, regardless of the database session's display offset.
+                assertEquals(Instant.parse("2030-01-07T22:00:00Z"), agreedEnd)
             }
         }
 

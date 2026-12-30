@@ -301,7 +301,20 @@
 .guest-shell :is(.menu-item, .guest-venue-promotion, .venue-textarea) { background: var(--guest-surface); color: var(--guest-text); border-color: var(--guest-border); }
 .guest-shell :is(.menu-item-price, .venue-order-sub, .venue-empty) { color: var(--guest-muted); }
 .guest-shell .error-card { color: var(--guest-text); background: var(--guest-surface); border-color: var(--guest-danger); }
-body:has(.guest-shell) .toast { bottom: calc(4.5rem + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)) + var(--tg-content-safe-area-inset-bottom, 0px)); max-width: calc(100vw - 1.5rem); }
+/* A sent order shares the existing visit status line, away from the next actions. */
+.guest-shell .table-status:has(> .toast[data-visible="true"]) > .guest-visit-state { display: none; }
+.guest-shell .table-status > .toast {
+  margin: 0 0 .25rem;
+  padding: 0;
+  border: 0;
+  max-width: 100%;
+  background: transparent;
+  color: var(--guest-text);
+  font-size: .8125rem;
+  font-weight: 700;
+  line-height: 1.45;
+  text-align: left;
+}
 
 .home-entry > p { padding-inline: 1rem; color: var(--guest-text); background: var(--guest-bg); }
 .home-entry:has(.guest-shell) { display: flex; flex-direction: column; min-height: 100dvh; color: var(--guest-text); background: var(--guest-bg); }

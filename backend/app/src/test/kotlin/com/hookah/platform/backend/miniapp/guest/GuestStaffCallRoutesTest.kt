@@ -3,6 +3,7 @@ package com.hookah.platform.backend.miniapp.guest
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import com.hookah.platform.backend.api.ApiErrorCodes
+import com.hookah.platform.backend.miniapp.OrderChanges
 import com.hookah.platform.backend.miniapp.guest.api.StaffCallRequest
 import com.hookah.platform.backend.miniapp.guest.api.StaffCallResponse
 import com.hookah.platform.backend.miniapp.guest.db.GuestVenueRepository
@@ -47,6 +48,7 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -61,6 +63,7 @@ import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -314,6 +317,10 @@ class GuestStaffCallRoutesTest {
             val tabs: com.hookah.platform.backend.miniapp.guest.db.GuestTabsRepository = mockk()
             val transaction: java.sql.Connection = mockk()
             val orders: OrdersRepository = mockk()
+            val changes = OrderChanges()
+            val before = changes.staffRevision(10)
+            val unrelated = changes.staffRevision(11)
+            every { orders.changes } returns changes
             coEvery { orders.findSafelyLinkableStaffCallOrderId(transaction, 10L, 55L, TELEGRAM_USER_ID) } returns null
             coEvery {
                 tabs.withActiveOrdinarySession<Any?>(any(), TELEGRAM_USER_ID, null, 0L, "staff-token", null, any())
@@ -442,6 +449,8 @@ class GuestStaffCallRoutesTest {
                 }
 
             assertEquals(HttpStatusCode.OK, response.status)
+            assertNotEquals(before, changes.staffRevision(10))
+            assertEquals(unrelated, changes.staffRevision(11))
             coVerify {
                 staffChatNotifier.notifyStaffCallNow(
                     match<StaffCallNotification> {
@@ -479,6 +488,10 @@ class GuestStaffCallRoutesTest {
             } coAnswers { arg<(java.sql.Connection) -> Any?>(6).invoke(transaction) }
             val staffChatNotifier: StaffChatNotifier = mockk()
             val ordersRepository: OrdersRepository = mockk()
+            val changes = OrderChanges()
+            val before = changes.staffRevision(10)
+            val unrelated = changes.staffRevision(11)
+            every { ordersRepository.changes } returns changes
             val rateLimiter =
                 object : RateLimiter {
                     override fun tryAcquire(
@@ -612,6 +625,8 @@ class GuestStaffCallRoutesTest {
                 }
 
             assertEquals(HttpStatusCode.OK, response.status)
+            assertNotEquals(before, changes.staffRevision(10))
+            assertEquals(unrelated, changes.staffRevision(11))
             coVerify {
                 staffCallRepository.createGuestStaffCall(
                     connection = transaction,

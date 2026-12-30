@@ -1,3 +1,4 @@
+import { watchOrderChanges } from '../shared/api/orderChanges'
 import { guestEndTableSession, guestGetStaffCallStatus, guestStaffCall } from '../shared/api/guestApi'
 import { scopedApiDeps, type VisitAccess } from '../shared/api/guestAccess'
 import { append, el } from '../shared/ui/dom'
@@ -129,13 +130,37 @@ export function visitService(
     finish, outcome)
   append(panel, el('h2', { text: 'Вызов персонала' }), history, reason, comment, send, message)
   append(root, panel, saveVisit(key, access, signal), leave)
+  let stopChanges: (() => void) | undefined
+  let latestRead = 0
+  let sentCallId: number | undefined
+  const fallback = window.setInterval(() => {
+    if (!document.hidden && navigator.onLine && !reason.disabled) void status()
+  }, 15000)
+  signal.addEventListener('abort', () => { window.clearInterval(fallback); stopChanges?.() }, { once: true })
   async function status() {
+    if (signal.aborted || reason.disabled) return
+    const read = ++latestRead
     send.disabled = true
-    const result = await guestGetStaffCallStatus(location.origin, context, deps, signal)
-    if (signal.aborted) return
+    let capability: string | undefined
+    const result = await guestGetStaffCallStatus(location.origin, context, {
+      ...deps, onOrderRevision: value => { capability = value }
+    }, signal)
+    if (signal.aborted || read !== latestRead || reason.disabled) return
+    if (result.ok && capability && !stopChanges) {
+      stopChanges = watchOrderChanges({
+        backendUrl: location.origin, scope: context, revision: capability,
+        deps, current: () => !signal.aborted, reconcile: () => void status()
+      })
+    }
     if (!result.ok) {
-      history.textContent = 'Не удалось проверить вызовы. Вернитесь в меню и откройте раздел снова.'
+      history.textContent = [400, 403].includes(result.error.status)
+        ? 'Не удалось проверить вызовы. Откройте страницу стола заново. Перед повторным вызовом уточните статус у сотрудника.'
+        : 'Не удалось проверить вызовы. Вернитесь в меню и откройте раздел снова.'
       return
+    }
+    if (sentCallId && !result.data.items.some(item => item.staffCallId === sentCallId && item.status === 'NEW')) {
+      message.textContent = ''
+      sentCallId = undefined
     }
     history.replaceChildren(...result.data.items.slice(0, 3).map(item =>
       el('p', { text: item.reasonLabel + ' · ' + item.statusLabel })))
@@ -150,6 +175,7 @@ export function visitService(
     if (signal.aborted) return
     reason.disabled = false
     message.textContent = result.ok ? 'Вызов отправлен сотруднику.' : 'Проверьте состояние вызова перед повтором.'
+    sentCallId = result.ok ? result.data.staffCallId : undefined
     if (result.ok) comment.value = ''
     void status()
   }

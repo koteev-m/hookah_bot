@@ -4,6 +4,7 @@ import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.miniapp.OrderChanges
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.TransactionalAuditLogWriter
@@ -33,6 +34,7 @@ class AccountingRepository(
     private val dataSource: DataSource?,
     private val audit: TransactionalAuditLogWriter = AuditLogRepository(dataSource),
     private val clock: Clock = Clock.systemUTC(),
+    private val changes: OrderChanges? = null,
 ) {
     private val orders = VenueOrdersRepository(dataSource)
     private val loyalty = LoyaltyRepository(dataSource, audit)
@@ -163,7 +165,7 @@ class AccountingRepository(
                 }
                 val shift = header(c, venueId, replay.shiftId)
                 if (shift.status == "CLOSED" && role == "STAFF") throw ForbiddenException()
-                return@transaction report(c, venueId, shift).copy(createdSaleId = replay.createdSaleId)
+                return@transaction report(c, venueId, shift).copy(createdSaleId = replay.createdSaleId) to false
             }
             val shift =
                 if (command.action == "OPEN") {
@@ -199,7 +201,16 @@ class AccountingRepository(
                 shift.id,
                 createdSaleId,
             )
-            report(c, venueId, header(c, venueId, shift.id)).copy(createdSaleId = createdSaleId)
+            report(c, venueId, header(c, venueId, shift.id)).copy(createdSaleId = createdSaleId) to true
+        }.let { (result, written) ->
+            val order = command.saleId?.takeIf { it.startsWith("order:") }?.substringAfter(':')?.toLongOrNull()
+            if (written && order != null) {
+                val table = result.sales.firstOrNull { it.id == command.saleId }?.tableId
+                changes?.committed(venueId, table, order)
+            } else if (written && command.action == "CLOSE") {
+                changes?.staffCommitted(venueId)
+            }
+            result
         }
 
     private data class CommandReceipt(

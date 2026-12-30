@@ -12,10 +12,10 @@ import { parsePositiveInt } from '../shared/parse'
 import { tableEventKeys, hallWorkspaceBack, hallWorkspaceHref, readHallWorkspace } from './venueHallWorkspace'
 import { bookingVisitHref } from './venueBookingQueue'
 import { renderVenueStaffOrder } from './venueStaffOrder'
-import { renderVenueVisitBills, type ServicePaymentReceipt } from './venueVisitBills'
+import { renderVenueVisitBills, type ServicePaymentReceipt, type VisitBillDraft } from './venueVisitBills'
 import { renderTableOrder } from './venueTableOrder'
 import { getTelegramContext } from '../shared/telegram'
-import type { VenueMonitor } from '../shared/venueEventMonitor'
+import { onServiceChange, serviceReads, type VenueMonitor } from '../shared/venueEventMonitor'
 import type { DashboardSnapshot } from '../shared/api/venueDashboardApi'
 import { currentTableOrder, newPositions, tableSend } from '../shared/venueTableEvents'
 import './venueTableService.css'
@@ -103,6 +103,12 @@ export function renderVenueHall(options: Options) {
   let busy = false
   let disposeStaffOrder: (() => void) | null = null
   let disposeVisitBills: (() => void) | null = null
+  const billDrafts = new Map<string, VisitBillDraft>()
+  const billReads = new Set<() => void>()
+  let postingBill = false
+  let tableEnded = false
+  const reads = serviceReads(readHall)
+  const load = reads.load
   let loadVersion = 0
   let planDispose = () => undefined as void
   let view: 'list' | 'plan' = query.get('view') === 'plan' ? 'plan' : 'list'
@@ -395,11 +401,17 @@ export function renderVenueHall(options: Options) {
       hall.bookings.filter(item => item.tableId === tableId)
     ])
   }
-  async function load(background = false, recovery = false) {
-    if (busy || finishing || !currentActor()) return false
+  // Opening a table also creates the collapsed «Ещё по этому столу» form.
+  // Only an actual edit (or an operation awaiting confirmation) owns the view.
+  const editing = () => Boolean(draft.form && (workspace?.work !== 'table' || draft.form !== 'operation' ||
+    draft.attempt || draft.conflict || Object.keys(draft.values).length ||
+    content.querySelector('.venue-work-table-actions[open]')))
+  async function readHall(background = false, recovery = false) {
+    if (busy || finishing || postingBill || !currentActor()) return false
+    if (background && (editing() || tableEnded || content.querySelector('.venue-guest-confirmation[open]'))) return false
     const version = ++loadVersion
     const result = await hallRead(backendUrl, venueId, controller.signal)
-    if (!currentActor() || version !== loadVersion) return false
+    if (!currentActor() || version !== loadVersion || postingBill) return false
     if (!result.ok) {
       status.textContent = result.error.message ?? 'Не удалось обновить. Черновик сохранён.'
       if (result.error.status === 401 || result.error.status === 403) { revokeAccess() }
@@ -414,10 +426,30 @@ export function renderVenueHall(options: Options) {
       state = result.data
       return true
     }
+    if (background && workspace?.work === 'table' && state) {
+      if (editing() || tableEnded || content.querySelector('.venue-guest-confirmation[open]')) return false
+      const table = (hall: HallState) => hall.tables.find(t => t.id === workspace.tableId)
+      const previous = table(state)?.seating
+      const next = table(result.data)?.seating
+      if (previous && (previous.visitId !== next?.visitId || previous.tableSessionId !== next.tableSessionId)) {
+        // Never attach an open checkout to the next party at the same physical table.
+        tableEnded = true
+        disposeVisitBills?.()
+        billDrafts.clear()
+        state = result.data
+        content.replaceChildren(el('p', { text: 'Обслуживание за этим столом изменилось. Вернитесь в зал и выберите актуальную посадку.' }))
+        return true
+      }
+      if (workspaceSnapshot(state) === workspaceSnapshot(result.data) && billReads.size) {
+        state = result.data
+        billReads.forEach(read => read())
+        return true
+      }
+    }
     if (background) {
       // The monitor updates badges in place. A stale event must not replace an unchanged
       // hall and detach the focused visit (including between render and the focus frame).
-      if (draft.form || !orders || JSON.stringify(result.data) === JSON.stringify(state)) return
+      if (editing() || (!workspace && (!orders || JSON.stringify(result.data) === JSON.stringify(state)))) return
       if (content.querySelector('.order-send-highlight:focus')) bookingFocused = false
     }
     state = result.data
@@ -1597,6 +1629,8 @@ export function renderVenueHall(options: Options) {
     status.replaceChildren()
     serviceMessage = ''
     if (draft.form === 'operation') { draft = { values: {} }; persist() }
+    tableEnded = true
+    billDrafts.clear()
     const card = el('section', { className: 'table-receipt' })
     card.dataset.workTable = String(table.id)
     const badge = el('span', { className: 'service-check', text: '✓' })
@@ -1686,8 +1720,11 @@ export function renderVenueHall(options: Options) {
         (work.activeOrderIds.length === 0 || work.activeOrderIds[0] === orderId)))
       cleanups.push(renderVenueVisitBills(card, { backendUrl, venueId, userId, visitId: visit?.id ?? null,
         tableSessionId: session, orderId, activeOrderId, tableId: table.id, tableNumber: table.number,
+        billDrafts, billReads, revoked: revokeAccess,
+        posting: value => { postingBill = value; if (value) ++loadVersion },
         closedOrderIds: work?.closedOrderIds ?? (visit?.latestClosedOrderId ? [visit.latestClosedOrderId] : []),
         hallContext: orderContext(visit, table).toString(),
+        currentShiftOnly: access.role === 'STAFF',
         canReadAccounting: ['OWNER', 'MANAGER', 'STAFF'].includes(access.role) && canRead,
         setSeparateCheckout: separate => { legacy.hidden = separate },
         showOrder: display,
@@ -2179,6 +2216,10 @@ export function renderVenueHall(options: Options) {
     else if (draft.form === 'rules') rulesForm()
   }
   const watchHall = mode === 'work' && !workspace && !focusedAction && access.permissions.includes('ORDER_QUEUE_VIEW')
+  const watchTable = workspace?.work === 'table' && access.permissions.includes('ORDER_QUEUE_VIEW')
+  const stopUpdates = onServiceChange(watchHall || watchTable ? options.monitor : null, reads.background(() => {
+    if (state && !editing() && !root.closest('[inert]')) void load(true)
+  }))
   const unsubscribe = watchHall ? options.monitor?.subscribe((snapshot, stale) => {
     if (!currentActor()) return
     orders = !stale && snapshot?.venueId === venueId ? snapshot : null
@@ -2186,7 +2227,7 @@ export function renderVenueHall(options: Options) {
     const hall = state
     // A first submission can create an order after the hall was opened. Re-read the
     // visit before attributing that order, without disturbing a seating/booking form.
-    if (!draft.form && loadVersion > 0 && orders?.attention.some(event => {
+    if (!orders?.orderRevision && !draft.form && loadVersion > 0 && orders?.attention.some(event => {
       if (!tableSend(event)) return false
       if (!hall) return true
       const table = hall.tables.find(item => item.id === event.tableId)
@@ -2200,6 +2241,8 @@ export function renderVenueHall(options: Options) {
     if (focusedAction === 'new') root.classList.remove('hall-manual-screen')
     disposed = true
     unsubscribe?.()
+    stopUpdates()
+    reads.dispose()
     if (workspace) root.classList.remove('venue-hall-workspace')
     disposeStaffOrder?.()
     disposeVisitBills?.()

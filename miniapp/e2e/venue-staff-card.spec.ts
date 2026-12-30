@@ -233,6 +233,30 @@ test('manual guest visibility is independent of the planned shift and card publi
     '/api/venue/1/staff/profiles/21/today-shift', '/api/venue/1/staff/profiles/21/hide'])
 })
 
+test('manual visibility feedback fits the employee card mid-scroll at 320px', async ({ page, browserName }) => {
+  const { card, manualRequests } = await employee(page)
+  await page.setViewportSize({ width: 320, height: 498 })
+  await card.getByRole('button', { name: 'Опубликовать для гостей' }).click()
+  await expect(card).toContainText('Не видна гостям · показ на сегодня выключен')
+  const panel = card.locator('.venue-profile-guest')
+  const toggle = panel.getByRole('switch')
+  // The preview may finish while the top of this nested grid has scrolled off screen.
+  await page.route('**/api/venue/1/guest-preview', async route => {
+    await panel.evaluate(node => window.scrollBy(0, node.getBoundingClientRect().top + 28))
+    await route.fallback()
+  }, { times: 1 })
+  await toggle.click()
+  const notice = page.getByRole('status').filter({ hasText: 'Сотрудник отображается' })
+  await expect(notice).toBeVisible()
+  if (process.env.DUTY_EVIDENCE) await page.screenshot({ path: process.env.DUTY_EVIDENCE + '/today-' + browserName + '.png' })
+  await expect(notice).toBeInViewport({ ratio: 1 })
+  await expect(toggle).toBeChecked()
+  await expect(toggle).toBeInViewport({ ratio: 1 })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true)
+  await toggle.click({ trial: true })
+  expect(manualRequests).toHaveLength(1)
+})
+
 for (const outcome of ['lost', 'changed', 'midnight'] as const) {
   test('manual Today re-reads without replay after ' + outcome, async ({ page }) => {
     const { card, manualRequests } = await employee(page, false, outcome)

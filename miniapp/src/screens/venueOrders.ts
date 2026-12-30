@@ -227,6 +227,7 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
   const monitor = canView ? options.monitor : null
   let events: 'waiting' | 'stale' | 'partial' | 'ready' | 'hidden' = monitor ? 'waiting' : 'hidden'
   let visibleBatches = new Set<string>()
+  let orderRevision: string | undefined
   let missingFromPartial = false
   let loadedEmpty = false
   let awaitingNewer = false
@@ -489,7 +490,9 @@ export function renderVenueOrdersScreen(options: OrdersScreenOptions) {
       missingFromPartial = !snapshot.attentionComplete && missing
       events = snapshot.attentionComplete ? 'ready' : 'partial'
       visibleBatches = next
-      if (mounted && (added || (missing && snapshot.attentionComplete) || (resumed && !hasStaffCredential()))) {
+      const changed = !!snapshot.orderRevision && snapshot.orderRevision !== orderRevision
+      orderRevision = snapshot.orderRevision
+      if (mounted && (changed || added || (missing && snapshot.attentionComplete) || (resumed && !hasStaffCredential()))) {
         void load('change')
       }
     }

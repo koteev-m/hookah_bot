@@ -456,9 +456,8 @@ class SeatingReviewFixPostgresTest {
                     val results =
                         controlledRace(ds, "R1 $action closeFirst=$closeFirst", { sql ->
                             if (closeFirst) {
-                                sql.startsWith(
-                                    "SELECT status, updated_at FROM orders",
-                                )
+                                sql == "SELECT status, updated_at, table_id FROM orders " +
+                                    "WHERE id = ? AND venue_id = ? FOR UPDATE"
                             } else {
                                 sql.contains("FROM orders WHERE table_session_id")
                             }

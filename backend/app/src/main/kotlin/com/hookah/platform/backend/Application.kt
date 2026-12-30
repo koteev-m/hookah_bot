@@ -47,6 +47,7 @@ import com.hookah.platform.backend.db.DbConfig
 import com.hookah.platform.backend.identity.UserId
 import com.hookah.platform.backend.maintenance.StagingMaintenancePolicy
 import com.hookah.platform.backend.metrics.AppMetrics
+import com.hookah.platform.backend.miniapp.RecheckOrderReader
 import com.hookah.platform.backend.miniapp.auth.miniAppAuthRoutes
 import com.hookah.platform.backend.miniapp.guest.BookingExpiryWorker
 import com.hookah.platform.backend.miniapp.guest.BookingExpiryWorkerConfig
@@ -85,6 +86,7 @@ import com.hookah.platform.backend.miniapp.guest.guestVenueInfoMediaRoutes
 import com.hookah.platform.backend.miniapp.guest.guestVenueRoutes
 import com.hookah.platform.backend.miniapp.guest.guestVisitRoutes
 import com.hookah.platform.backend.miniapp.guest.publicTableRoutes
+import com.hookah.platform.backend.miniapp.recheckOrderReader
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseProtection
 import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
@@ -119,6 +121,8 @@ import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
 import com.hookah.platform.backend.miniapp.venue.orders.venueOrderRoutes
 import com.hookah.platform.backend.miniapp.venue.promotions.placementRoutes
 import com.hookah.platform.backend.miniapp.venue.promotions.venuePromotionRoutes
+import com.hookah.platform.backend.miniapp.venue.requireUserId
+import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import com.hookah.platform.backend.miniapp.venue.seating.HallPlanService
 import com.hookah.platform.backend.miniapp.venue.seating.SeatingRepository
 import com.hookah.platform.backend.miniapp.venue.seating.guestSeatingRoutes
@@ -239,6 +243,7 @@ import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.ApplicationCallPipeline
 import io.ktor.server.application.ApplicationStarted
+import io.ktor.server.application.ApplicationStopPreparing
 import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.call
@@ -382,6 +387,7 @@ internal data class ModuleOverrides(
 private val staffDashboardPath = Regex("/api/venue/[1-9][0-9]*/dashboard")
 
 private class TelegramTrafficPolicySessionGuardConfig {
+    lateinit var sessionClock: Clock
     lateinit var duties: PersonalDuties
     lateinit var visits: BrowserTableVisits
     lateinit var users: UserRepository
@@ -398,8 +404,12 @@ private val TelegramTrafficPolicySessionGuard =
     ) {
         val trafficPolicy = pluginConfig.trafficPolicy
         val maintenancePolicy = pluginConfig.maintenancePolicy
-        on(AuthenticationChecked) { call ->
-            val payload = call.principal<JWTPrincipal>()?.payload ?: return@on
+
+        suspend fun checkReader(
+            call: ApplicationCall,
+            principal: JWTPrincipal,
+        ) {
+            val payload = principal.payload
             val actorId = UserId(payload.subject?.toLongOrNull() ?: throw UnauthorizedException())
             val scope = payload.getClaim("scope").asString()
 
@@ -465,6 +475,21 @@ private val TelegramTrafficPolicySessionGuard =
                 else -> throw UnauthorizedException()
             }
             pluginConfig.duties.authorize(call, actorId.value)
+        }
+
+        on(AuthenticationChecked) { call ->
+            val principal = call.principal<JWTPrincipal>() ?: return@on
+            checkReader(call, principal)
+            if (call.request.path().endsWith("/order-changes")) {
+                call.attributes.put(
+                    recheckOrderReader,
+                    RecheckOrderReader {
+                        val expires = principal.payload.expiresAt?.toInstant() ?: throw UnauthorizedException()
+                        if (!expires.isAfter(pluginConfig.sessionClock.instant())) throw UnauthorizedException()
+                        checkReader(call, principal)
+                    },
+                )
+            }
         }
     }
 
@@ -726,12 +751,13 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             visitRepository,
             visitFeedbackRepository,
             loyaltyRepository,
+            changes = ordersRepository.changes,
         )
     val venueSettingsRepository = VenueSettingsRepository(dataSource)
     val venueStatsRepository = VenueStatsRepository(dataSource)
     val venueMenuRepository = VenueMenuRepository(dataSource)
     val venueTableRepository = VenueTableRepository(dataSource)
-    val staffCallRepository = StaffCallRepository(dataSource)
+    val staffCallRepository = StaffCallRepository(dataSource, changes = ordersRepository.changes)
     val tableSessionRepository = TableSessionRepository(dataSource, analyticsEventRepository)
     val shiftExtensionRepository = ShiftExtensionRepository(dataSource)
     val tableTokenRepository = TableTokenRepository(dataSource)
@@ -948,7 +974,12 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                 !stagingMaintenancePolicy.active &&
                     (overrides.venueBrandingEnabled ?: (System.getenv("VENUE_BRANDING_ENABLED") == "true")),
         )
-    val seatingRepository = SeatingRepository(dataSource, clock = overrides.seatingClock ?: Clock.systemUTC())
+    val seatingRepository =
+        SeatingRepository(
+            dataSource,
+            clock = overrides.seatingClock ?: Clock.systemUTC(),
+            changes = ordersRepository.changes,
+        )
     val hallPlanService = HallPlanService(seatingRepository, infoMediaStorage)
     val guestTodayStaffResolver = GuestTodayStaffResolver(venueStaffProfileRepository, staffPhotoRepository)
     val guestVenueReadService =
@@ -1324,6 +1355,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             }
         }
     }
+    monitor.subscribe(ApplicationStopPreparing) { ordersRepository.changes.stopWaiting() }
     monitor.subscribe(ApplicationStopping) {
         logger.info("Application stopping, closing resources")
         databaseWriterScope.cancel()
@@ -1390,6 +1422,9 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
         allowHeader(HttpHeaders.Authorization)
         allowHeader("Idempotency-Key")
         allowHeader("X-Staff-Foreground")
+        allowHeader("X-Visit-Table")
+        allowHeader("X-Order-Revision")
+        exposeHeader("X-Order-Revision")
         allowHeader("X-Media-Request-Id")
         allowHeader("X-Media-Previous-Id")
         allowHeader("X-Media-Revision")
@@ -1688,6 +1723,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
 
         authenticate("miniapp-session") {
             install(TelegramTrafficPolicySessionGuard) {
+                sessionClock = tokenClock
                 this.duties = personalDuties
                 this.visits = visits
                 users = userRepository
@@ -1927,7 +1963,10 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     auditLogRepository = auditLogRepository,
                 )
                 venueAssistantRoutes(venueAccessRepository, aiAssistantService)
-                venueDashboardRoutes(dashboard)
+                venueDashboardRoutes(dashboard, ordersRepository.changes)
+                get("/venue/{venueId}/order-changes") {
+                    ordersRepository.changes.respond(call, call.requireUserId(), call.requireVenueId())
+                }
                 seatingRoutes(
                     seatingRepository,
                     hallPlanService,
@@ -1993,7 +2032,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     outboxEnqueuer = telegramOutboxEnqueuer,
                     auditLogRepository = auditLogRepository,
                 )
-                accountingRoutes(AccountingRepository(dataSource))
+                accountingRoutes(AccountingRepository(dataSource, changes = ordersRepository.changes))
                 kpiRoutes(kpiRepository, platformConfig)
                 venueStatsRoutes(
                     venueAccessRepository = venueAccessRepository,

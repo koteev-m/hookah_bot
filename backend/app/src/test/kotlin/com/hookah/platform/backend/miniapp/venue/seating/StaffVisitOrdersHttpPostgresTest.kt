@@ -74,7 +74,7 @@ class StaffVisitOrdersHttpPostgresTest {
                         orders.submitStaffVisitOrder(
                             c, venue, visit, STAFF, "same-key", listOf(OrderBatchItemInput(itemId = item, qty = 1)),
                             AuditLogRepository(ds), workflow, tabId = null, openTableBillForSession = null,
-                        ) { _, batch ->
+                        ) { _, batch, _ ->
                             if (failHandoff) {
                                 val status =
                                     c.rows("SELECT status FROM order_batches WHERE id=?", batch) { it.getString(1) }

@@ -21,6 +21,7 @@ import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.MENU_ITEM_DELETE_BLOCKED_BY_FIXED_REWARD_MESSAGE
 import com.hookah.platform.backend.api.MenuItemDeleteBlockedByFixedRewardException
 import com.hookah.platform.backend.api.OrderBatchRejection
+import com.hookah.platform.backend.miniapp.OrderChanges
 import com.hookah.platform.backend.miniapp.guest.db.BookingRecord
 import com.hookah.platform.backend.miniapp.guest.db.BookingReminderScheduleResult
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
@@ -340,6 +341,7 @@ class TelegramBotRouterTableTokenTest {
     private val chatContextRepository: ChatContextRepository = mockk()
     private val dialogStateRepository: DialogStateRepository = mockk()
     private val ordersRepository: OrdersRepository = mockk()
+    private val orderChanges = OrderChanges()
     private val staffCallRepository: StaffCallRepository = mockk()
     private val staffChatLinkCodeRepository: StaffChatLinkCodeRepository = mockk()
     private val guestBookingRepository: GuestBookingRepository = mockk(relaxed = true)
@@ -702,6 +704,7 @@ class TelegramBotRouterTableTokenTest {
 
     @BeforeEach
     fun setup() {
+        every { ordersRepository.changes } returns orderChanges
         venueAccessRepository.stubFreeBotDuty()
         coEvery {
             outboxEnqueuer.enqueueSendMessage(
@@ -21373,6 +21376,7 @@ class TelegramBotRouterTableTokenTest {
                         venueId = 10L,
                         venueName = "Тестовая кальянная",
                         status = "ACTIVE",
+                        batchStatuses = listOf("ACCEPTED"),
                         tabType = "SHARED",
                         items =
                             listOf(
@@ -21412,6 +21416,50 @@ class TelegramBotRouterTableTokenTest {
                             text.contains("Счёт: Общий") &&
                             text.contains("• Премиум кальян ×1") &&
                             text.contains("• Облепиховый чай ×1")
+                    },
+                    any(),
+                )
+            }
+        }
+
+    @Test
+    fun `my command distinguishes several permitted bills from a single shared bill`() =
+        runBlocking {
+            coEvery { guestBookingRepository.listActiveByUser(userId = 200, limit = 5) } returns emptyList()
+            coEvery { ordersRepository.listActiveOrderSummariesForUser(userId = 200, limit = 5) } returns
+                listOf(
+                    UserActiveOrderSummary(
+                        orderId = 4L,
+                        venueId = 10L,
+                        venueName = "Тестовая кальянная",
+                        status = "ACTIVE",
+                        tabType = "SHARED",
+                        batchStatuses = listOf("DELIVERED", "ACCEPTED"),
+                        visibleBillCount = 2,
+                        items = listOf(UserActiveOrderItemSummary(itemId = 101L, itemName = "Чай", qty = 3)),
+                    ),
+                )
+
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_005,
+                    message =
+                        Message(
+                            messageId = 20_005,
+                            chat = Chat(id = 100, type = "private"),
+                            fromUser = User(id = 200),
+                            text = "/my",
+                        ),
+                ),
+            )
+            coVerify {
+                outboxEnqueuer.enqueueSendMessage(
+                    100,
+                    match { text ->
+                        text.contains("Сводка по доступным счетам · 2") &&
+                            !text.contains("Счёт: Общий") &&
+                            text.contains("Статус: Частично выдан") &&
+                            text.contains("Всего по доступным счетам")
                     },
                     any(),
                 )
@@ -34839,6 +34887,7 @@ class TelegramBotRouterTableTokenTest {
                     batches =
                         listOf(
                             OrderBatchDetails(
+                                status = "ACCEPTED",
                                 batchId = 901L,
                                 comment = null,
                                 items =
@@ -34932,6 +34981,7 @@ class TelegramBotRouterTableTokenTest {
                     batches =
                         listOf(
                             OrderBatchDetails(
+                                status = "ACCEPTED",
                                 batchId = 901L,
                                 comment = null,
                                 items =
@@ -34943,6 +34993,7 @@ class TelegramBotRouterTableTokenTest {
                                     ),
                             ),
                             OrderBatchDetails(
+                                status = "ACCEPTED",
                                 batchId = 902L,
                                 comment = "Без льда",
                                 items =
@@ -35104,6 +35155,7 @@ class TelegramBotRouterTableTokenTest {
                     batches =
                         listOf(
                             OrderBatchDetails(
+                                status = "ACCEPTED",
                                 batchId = 901L,
                                 comment = null,
                                 items =
@@ -38657,6 +38709,8 @@ class TelegramBotRouterTableTokenTest {
                     analyticsChannel = AnalyticsChannel.TELEGRAM,
                 )
             } returns CreatedOrderBatch(900L, 901L, false)
+            val before = orderChanges.staffRevision(context.venueId)
+            val otherVenue = orderChanges.staffRevision(21)
             router.process(
                 TelegramUpdate(
                     updateId = 201,
@@ -38670,6 +38724,8 @@ class TelegramBotRouterTableTokenTest {
                 ),
             )
 
+            assertTrue(before != orderChanges.staffRevision(context.venueId))
+            assertEquals(otherVenue, orderChanges.staffRevision(21))
             coVerify {
                 ordersRepository.createGuestOrderBatch(
                     tableId = 11L, venueId = 10L, tableSessionId = 55L, userId = 200L,

@@ -1,6 +1,7 @@
+import { onServiceChange, serviceReads, type VenueMonitor } from '../shared/venueEventMonitor'
 import { registerVenueRecovery } from '../shared/venueRecovery'
 import { staffBatches, venueOrderSource } from '../shared/utils/venueTabLabels'
-import { changeBatch, confirmReward, renderBatchActions, REJECT_REASONS, type BatchAction, type BatchActions } from './venueBatchActions'
+import { changeBatch, confirmReward, keepRejectionDrafts, renderBatchActions, REJECT_REASONS, type BatchAction, type BatchActions } from './venueBatchActions'
 import { hallOrderContextKeys } from './venueHallWorkspace'
 import { parsePositiveInt } from '../shared/parse'
 import { browserActor } from '../shared/api/webDevice'
@@ -65,6 +66,7 @@ type OrderDetailOptions = {
   access: VenueAccessDto
   onBack: () => void
   onDenied: (error: ApiErrorInfo, guidance?: string) => void
+  monitor?: VenueMonitor | null
   onProcessed?: () => void
   onTotal?: (amount: number, currency: string) => void
   refreshCompanion?: () => void
@@ -717,6 +719,9 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
   }
 
   const startAction = () => {
+    ++loadSeq
+    loadAbort?.abort()
+    loadAbort = null
     hideError()
     isUpdating = true
     refs.batches.inert = true
@@ -1003,7 +1008,9 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     }
   }
 
-  const load = async () => {
+  let rendered = ''
+  let loyaltyState = ''
+  const readOrder = async (background = false): Promise<boolean> => {
     if (!orderId) {
       refs.title.textContent = 'Заказ не найден'
       refs.meta.textContent = ''
@@ -1014,14 +1021,14 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       updateRefreshState()
       return false
     }
-    hideError()
+    if (!background) hideError()
     if (loadAbort) {
       loadAbort.abort()
     }
     const controller = new AbortController()
     loadAbort = controller
     const seq = ++loadSeq
-    isLoading = true
+    isLoading = !background
     updateRefreshState()
     const result = await venueGetOrderDetail(backendUrl, { venueId, orderId }, deps, controller.signal)
     if (disposed || loadSeq !== seq || (browserActor() ?? getTelegramContext().telegramUserId) !== actorScope) return false
@@ -1029,6 +1036,7 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
     isLoading = false
     updateRefreshState()
     if (!result.ok && result.error.code === REQUEST_ABORTED_CODE) return false
+    if (background && (isUpdating || !isCurrentOrderContext())) return false
     if (!result.ok) {
       showError(result.error)
       return false
@@ -1047,6 +1055,15 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       return false
     }
     lastSuccessfulRefreshAt = new Date()
+    const snapshot = JSON.stringify(order)
+    if (background && rendered === snapshot && !refs.batches.inert) {
+      updateRefreshState()
+      return true
+    }
+    rendered = snapshot
+    const top = window.scrollY
+    const paneTop = root.scrollTop
+    const restore = background ? keepRejectionDrafts(refs.batches) : undefined
     refs.batches.inert = false
     refs.actions.inert = false
     updateRefreshState()
@@ -1089,7 +1106,9 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
       }
     )
     renderBill(refs.bill, order)
-    renderLoyalty(order)
+    const loyalty = JSON.stringify([order.loyaltyRewards, order.loyaltyExpenses, order.loyaltyUnits, order.loyaltyHistory])
+    if (!background || loyalty !== loyaltyState) renderLoyalty(order)
+    loyaltyState = loyalty
     renderManagementNotice()
     renderBatches(
       refs.batches,
@@ -1133,10 +1152,20 @@ export function renderVenueOrderDetailScreen(options: OrderDetailOptions) {
         refs.batches.prepend(notice)
       }
     }
+    if (background) {
+      restore?.()
+      root.scrollTop = paneTop
+      window.scrollTo(window.scrollX, top)
+    }
     return true
   }
 
+  const reads = serviceReads(readOrder)
+  const load = reads.load
   const disposables: Array<() => void> = []
+  disposables.push(onServiceChange(options.monitor, reads.background(() => {
+    if (!isUpdating && isCurrentOrderContext() && !root.closest('[inert]')) void load(true)
+  })), reads.dispose)
   disposables.push(on(refs.refreshButton, 'click', () => {
     options.refreshCompanion?.()
     void load()

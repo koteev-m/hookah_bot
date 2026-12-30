@@ -14,6 +14,7 @@ import java.sql.Timestamp
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 
 internal val tableBookingReserves =
@@ -150,6 +151,14 @@ internal fun serviceWindow(
     serviceWindowOrNull(c, venue, start, zone)
         ?: conflict("Настройте расписание бронирования или выберите время в рабочем интервале заведения.")
 
+// SQL DATE and TIME here are venue calendar values. No conversion via a JVM or JDBC session zone.
+private fun ResultSet.serviceHours() =
+    Triple(
+        getObject("opens_at", LocalTime::class.java),
+        getObject("closes_at", LocalTime::class.java),
+        getBoolean("is_closed"),
+    )
+
 private fun serviceWindowOrNull(
     c: Connection,
     venue: Long,
@@ -165,17 +174,15 @@ private fun serviceWindowOrNull(
                 service_date = ?
                 """.trimIndent(),
                 venue,
-                java.sql.Date.valueOf(date),
-            ) { Triple(it.getTime(1).toLocalTime(), it.getTime(2).toLocalTime(), it.getBoolean(3)) }.singleOrNull()
+                date,
+            ) { it.serviceHours() }.singleOrNull()
         val hours =
             override ?: c.rows(
                 """
                 SELECT opens_at, closes_at, is_closed FROM venue_booking_hours WHERE venue_id = ? AND weekday = ?
                 """.trimIndent(),
                 venue, date.dayOfWeek.value,
-            ) { rs ->
-                Triple(rs.getTime(1).toLocalTime(), rs.getTime(2).toLocalTime(), rs.getBoolean(3))
-            }.singleOrNull() ?: continue
+            ) { it.serviceHours() }.singleOrNull() ?: continue
         if (hours.third) continue
         val (opens, closes) = hours
         val a = date.atTime(opens).atZone(zone).toInstant()

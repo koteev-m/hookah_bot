@@ -34,6 +34,7 @@ import { onGuestBookingResume } from '../shared/guestBookingScope'
 import { openBotChat } from '../shared/telegramActions'
 import { extractTableTokenFromScannedText, tableTokenQueryParamKeys } from '../shared/validation/tableToken'
 import { append, el, on } from '../shared/ui/dom'
+import { showToast } from '../shared/ui/toast'
 import { renderCatalogScreen } from './catalog'
 import { renderCartScreen } from './cart'
 import type { GuestProfileDraft } from './guestProfile'
@@ -209,7 +210,7 @@ function renderRouteContent(
   backendUrl: string,
   isDebug: boolean,
   onOpenVenue: (venueId: number) => void,
-  onNavigateOrder: () => void,
+  onNavigateOrder: (message?: string) => void,
   onNavigateMenu: (venueId: number | null, focusHeading?: boolean) => void,
   onNavigateCatalog: () => void,
   onBack: () => void,
@@ -1241,8 +1242,13 @@ function mountGuestScreens(options: GuestAppOptions) {
       backendUrl,
       isDebug,
       openVenueCard,
-      () => {
+      message => {
         navigate('#/order')
+        if (message) {
+          showToast(message, { inline: refs.statusCard })
+          // Enter the new receipt at its confirmation, even from the end of a long cart.
+          window.scrollTo({ top: 0, behavior: 'instant' })
+        }
       },
       openMenu,
       openCatalog,

@@ -638,14 +638,13 @@ export async function guestGetActiveOrder(
     return invalidPositiveIdResult('tabId')
   }
   const search = new URLSearchParams({
-    tableToken: normalizedToken,
     tableSessionId: String(tableSessionId),
     tabId: String(tabId)
   })
   return requestApi<ActiveOrderResponse>(
     backendUrl,
     `/api/guest/order/active?${search.toString()}`,
-    { signal },
+    { signal, cache: 'no-store', headers: { 'X-Visit-Table': normalizedToken } },
     deps
   )
 }
@@ -779,13 +778,12 @@ export async function guestGetStaffCallStatus(
     return invalidPositiveIdResult('tableSessionId')
   }
   const search = new URLSearchParams({
-    tableToken: normalizedToken,
     tableSessionId: String(params.tableSessionId)
   })
   return requestApi<StaffCallStatusResponse>(
     backendUrl,
     `/api/guest/staff-call/status?${search.toString()}`,
-    { signal },
+    { signal, cache: 'no-store', headers: { 'X-Visit-Table': normalizedToken } },
     deps
   )
 }

@@ -2,6 +2,7 @@ package com.hookah.platform.backend.miniapp.venue.seating
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.miniapp.OrderChanges
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
 import com.hookah.platform.backend.miniapp.guest.db.pendingQrWork
@@ -40,6 +41,7 @@ class SeatingRepository(
     private val dataSource: DataSource?,
     private val audit: TransactionalAuditLogWriter = AuditLogRepository(dataSource),
     private val clock: Clock = Clock.systemUTC(),
+    private val changes: OrderChanges? = null,
     private val checkpoint: (String, Connection) -> Unit = { _, _ -> },
 ) {
     internal suspend fun <T> transaction(block: (Connection) -> T): T =
@@ -445,51 +447,60 @@ class SeatingRepository(
                 c.rows("SELECT id FROM bookings WHERE id = ? AND venue_id = ? FOR UPDATE", id, venue) { it.getLong(1) }
             }
             checkpoint("LOCKED", c)
-            idempotent(c, venue, actor, command) {
-                val result =
-                    when (command.action) {
-                        "HALL" -> saveHall(c, venue, command)
-                        "TABLE" -> saveTable(c, venue, command)
-                        "RULES" -> saveRules(c, venue, rules, command)
-                        "MANUAL_BOOKING" -> createBooking(c, venue, null, actor, command, rules)
-                        "ASSIGN_BOOKING", "ASSIGN_BOOKING_TABLE" ->
-                            assignBooking(c, venue, actor, command, rules, bookingTimeChanged)
-                        "ARRIVE" -> arrive(c, venue, command)
-                        "ARRIVE_WALK_IN" -> arriveWalkIn(c, venue, command)
-                        "LEAVE_VISIT" -> leaveUnseated(c, venue, command)
-                        "SEAT" -> {
-                            // Legacy arrival has no client version. Resolve it under the same booking lock;
-                            // keep its original payload stable for exact replay of an already committed arrival.
-                            val arrival =
-                                if (legacyBookingArrival) {
-                                    val booking =
-                                        bookings(c, venue).singleOrNull { it.id == command.bookingId }
-                                            ?: throw NotFoundException()
-                                    command.copy(revision = booking.revision)
-                                } else {
-                                    command
-                                }
-                            seat(c, venue, actor, arrival, rules)
+            var affected: Set<Long>? = null
+            val outcome =
+                idempotent(c, venue, actor, command) {
+                    val tables = mutableSetOf<Long>()
+                    val result =
+                        when (command.action) {
+                            "HALL" -> saveHall(c, venue, command)
+                            "TABLE" -> saveTable(c, venue, command).also { tables += it.id }
+                            "RULES" -> saveRules(c, venue, rules, command)
+                            "MANUAL_BOOKING" -> createBooking(c, venue, null, actor, command, rules)
+                            "ASSIGN_BOOKING", "ASSIGN_BOOKING_TABLE" ->
+                                assignBooking(c, venue, actor, command, rules, bookingTimeChanged)
+                            "ARRIVE" -> arrive(c, venue, command)
+                            "ARRIVE_WALK_IN" -> arriveWalkIn(c, venue, command)
+                            "LEAVE_VISIT" -> leaveUnseated(c, venue, command)
+                            "SEAT" -> {
+                                // Legacy arrival has no client version. Resolve it under the same booking lock;
+                                // keep its original payload stable for exact replay of an already committed arrival.
+                                val arrival =
+                                    if (legacyBookingArrival) {
+                                        val booking =
+                                            bookings(c, venue).singleOrNull { it.id == command.bookingId }
+                                                ?: throw NotFoundException()
+                                        command.copy(revision = booking.revision)
+                                    } else {
+                                        command
+                                    }
+                                seat(c, venue, actor, arrival, rules, tables)
+                            }
+                            "EXTEND" -> extend(c, venue, command, rules)
+                            "MOVE" -> move(c, venue, actor, command, rules, tables)
+                            "PARTY_SIZE" -> changePartySize(c, venue, command)
+                            "END_QR" -> endQr(c, venue, command, tables)
+                            "RELEASE" -> release(c, venue, command, tables)
+                            "PLAN" -> savePlan(c, venue, command)
+                            else -> invalid("Неизвестная операция.")
                         }
-                        "EXTEND" -> extend(c, venue, command, rules)
-                        "MOVE" -> move(c, venue, actor, command, rules)
-                        "PARTY_SIZE" -> changePartySize(c, venue, command)
-                        "END_QR" -> endQr(c, venue, command)
-                        "RELEASE" -> release(c, venue, command)
-                        "PLAN" -> savePlan(c, venue, command)
-                        else -> invalid("Неизвестная операция.")
-                    }
-                audit.appendJson(
-                    c,
-                    actor,
-                    "SEATING_${command.action}",
-                    "venue",
-                    venue,
-                    buildJsonObject { put("id", result.id) },
-                )
-                checkpoint("BEFORE_COMMIT", c)
-                result
-            }
+                    audit.appendJson(
+                        c,
+                        actor,
+                        "SEATING_${command.action}",
+                        "venue",
+                        venue,
+                        buildJsonObject { put("id", result.id) },
+                    )
+                    checkpoint("BEFORE_COMMIT", c)
+                    affected = tables
+                    result
+                }
+            outcome to affected
+        }.let { (result, tables) ->
+            // A replay never enters the command block. An empty set only refreshes staff.
+            if (tables != null) changes?.seatingCommitted(venue, tables)
+            result
         }
 
     suspend fun guestBooking(
@@ -1003,6 +1014,7 @@ class SeatingRepository(
         actor: Long,
         cmd: SeatingCommand,
         rules: SeatingRules,
+        affected: MutableSet<Long>,
     ): SeatingResult {
         cmd.bookingId?.let { id ->
             val currentRevision =
@@ -1232,6 +1244,7 @@ class SeatingRepository(
                 interval.buffer,
                 actor,
             )
+        affected += table
         return SeatingResult(id)
     }
 
@@ -1332,6 +1345,7 @@ class SeatingRepository(
         actor: Long,
         cmd: SeatingCommand,
         rules: SeatingRules,
+        affected: MutableSet<Long>,
     ): SeatingResult {
         val seat = requireSeating(c, venue, cmd)
         val target = cmd.tableId ?: invalid("Выберите новый стол.")
@@ -1407,6 +1421,8 @@ class SeatingRepository(
                 seat.bookingId,
             )
         }
+        affected += seat.tableId
+        affected += target
         return SeatingResult(seat.id, seat.revision + 1)
     }
 
@@ -1442,6 +1458,7 @@ class SeatingRepository(
         c: Connection,
         venue: Long,
         cmd: SeatingCommand,
+        affected: MutableSet<Long>,
     ): SeatingResult {
         val table = cmd.tableId ?: throw NotFoundException()
         val session = cmd.id ?: throw NotFoundException()
@@ -1462,6 +1479,7 @@ class SeatingRepository(
         }
         lockSeatingContext(c, session)
         finishSession(c, venue, session, cmd.expectedSessionId)
+        affected += table
         return SeatingResult(session)
     }
 
@@ -1527,6 +1545,7 @@ class SeatingRepository(
         c: Connection,
         venue: Long,
         cmd: SeatingCommand,
+        affected: MutableSet<Long>,
     ): SeatingResult {
         val seat = requireSeating(c, venue, cmd)
         lockTables(c, venue, listOf(seat.tableId))
@@ -1544,6 +1563,7 @@ class SeatingRepository(
             seat.visitId,
             venue,
         )
+        affected += seat.tableId
         return SeatingResult(seat.id, seat.revision + 1)
     }
 
