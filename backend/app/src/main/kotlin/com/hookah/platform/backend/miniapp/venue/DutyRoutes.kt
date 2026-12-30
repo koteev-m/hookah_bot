@@ -114,6 +114,11 @@ internal class PersonalDuties(
         val read = call.request.httpMethod == HttpMethod.Get
         if (read && resource == "staff/shifts/me") return
         val access = database { DutyAccess.read(it, user, venue, clock.instant()) }
+        if (read && resource == "order-changes") {
+            access.requireOperational(readOnly = true)
+            if (VenuePermission.ORDER_QUEUE_VIEW !in access.permissions()) throw ForbiddenException()
+            return
+        }
         if (access.canWork) return
         if (read && access.canRead && viewReads.matches(resource)) return
         // Keep the preview's denial contract without letting the request reach the content handler.

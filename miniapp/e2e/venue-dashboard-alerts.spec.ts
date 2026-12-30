@@ -948,8 +948,12 @@ test('disposing an old order notice preserves a newer error and its timeout', as
   const notice = page.getByRole('status').filter({ hasText: 'Не удалось сохранить изменения' })
   await page.clock.fastForward(600)
   await expect(notice).toHaveAttribute('data-visible', 'true')
+  await expect(notice).toBeVisible()
   await page.clock.fastForward(3000)
-  await expect(notice).toHaveAttribute('data-visible', 'false')
+  const expired = page.getByRole('status', { includeHidden: true }).filter({ hasText: 'Не удалось сохранить изменения' })
+  await expect(expired).toHaveAttribute('data-visible', 'false')
+  await expect(expired).toBeHidden()
+  await expect(notice).toHaveCount(0)
 })
 
 test('origin ledger enforces byte context and receipt limits without silent rapid-history eviction', async ({ page }, testInfo) => {

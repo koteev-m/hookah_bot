@@ -1,4 +1,4 @@
-import { changeBatch, confirmReward, renderBatchActions, type BatchAction } from './venueBatchActions'
+import { changeBatch, confirmReward, keepRejectionDrafts, renderBatchActions, type BatchAction } from './venueBatchActions'
 import type { OrderBatchDto, OrderDetailDto } from '../shared/api/venueDtos'
 import { seatingDeps, venueDate } from '../shared/api/seating'
 import { append, el } from '../shared/ui/dom'
@@ -15,6 +15,9 @@ type Options = {
 }
 
 export function renderTableOrder(root: HTMLElement, order: OrderDetailDto, options: Options) {
+  const restore = keepRejectionDrafts(root)
+  const first = !root.querySelector('.service-order-head')
+  const historyOpen = root.querySelector('details')?.open
   const details = el('a', { className: 'service-link', text: 'Подробности заказа' })
   details.href = options.url
   const header = append(el('div', { className: 'service-order-head' }),
@@ -93,5 +96,7 @@ export function renderTableOrder(root: HTMLElement, order: OrderDetailDto, optio
     root.append(review)
   }
   if (options.focus && !focus) header.after(el('p', { text: 'Отправка больше не найдена. Проверьте заказ.' }))
-  if (focus) requestAnimationFrame(() => { if (focus?.isConnected) { focus.focus({ preventScroll: true }); focus.scrollIntoView({ block: 'nearest' }) } })
+  restore()
+  if (!first && historyOpen != null) history.open = historyOpen
+  if (first && focus) requestAnimationFrame(() => { if (focus?.isConnected) { focus.focus({ preventScroll: true }); focus.scrollIntoView({ block: 'nearest' }) } })
 }

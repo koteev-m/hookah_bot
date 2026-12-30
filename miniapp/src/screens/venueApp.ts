@@ -1232,6 +1232,7 @@ export function mountVenueApp(options: VenueAppOptions) {
 
 
   function showMonitorOnly() {
+    eventMonitor?.stopOrderWait()
     pendingAssignment = undefined
     teamPosition = undefined
     planningKey = undefined
@@ -1273,6 +1274,7 @@ export function mountVenueApp(options: VenueAppOptions) {
     setStaffRecoveryRequired(true)
     refs.content.inert = true
     const account = captureTelegramAccount()
+    eventMonitor?.stopOrderWait()
     const result = await lockStaffSession()
     if (disposed || !account()) return
     showMonitorOnly()
@@ -1872,7 +1874,7 @@ export function mountVenueApp(options: VenueAppOptions) {
       }
       case 'calls':
         return renderVenueCallsScreen({
-          root: screenRoot, backendUrl, isDebug, venueId, access, sameAccount,
+          root: screenRoot, backendUrl, isDebug, venueId, access, sameAccount, monitor: eventMonitor,
           callId: (route.callVenue ?? route.homeVenue ?? venueId) === venueId ? route.callId : undefined,
           onProcessed: () => eventMonitor?.refreshAfterChange()
         })
@@ -2088,7 +2090,7 @@ export function mountVenueApp(options: VenueAppOptions) {
         return dispose
       }
       case 'accounting':
-        return renderVenueAccountingScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, userId: currentUserId })
+        return renderVenueAccountingScreen({ root: screenRoot, backendUrl, isDebug, venueId, access, userId: currentUserId, monitor: eventMonitor })
       case 'assistant':
       case 'stats': {
         const options = { root: screenRoot, backendUrl, isDebug, venueId, access,

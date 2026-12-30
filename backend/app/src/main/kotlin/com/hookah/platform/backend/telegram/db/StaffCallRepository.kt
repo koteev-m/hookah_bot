@@ -4,6 +4,7 @@ import com.hookah.platform.backend.analytics.AnalyticsChannel
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.miniapp.OrderChanges
 import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
 import com.hookah.platform.backend.miniapp.venue.VenuePermissions
@@ -46,6 +47,7 @@ class StaffCallRepository(
     private val dataSource: DataSource?,
     private val checkpoint: (String, Connection) -> Unit = { _, _ -> },
     clock: Clock? = null,
+    private val changes: OrderChanges? = null,
 ) {
     private val serviceClock = clock ?: Clock.systemUTC()
     private val useDatabaseClock = clock == null
@@ -616,10 +618,12 @@ class StaffCallRepository(
                                     }
                                 }
                             }
+                        val affectedTables = mutableSetOf<Long>()
                         val activeCalls =
                             connection.prepareStatement(
                                 """
                                 SELECT sc.id,
+                                       sc.table_id,
                                        sc.status,
                                        sc.reason,
                                        sc.comment,
@@ -683,6 +687,7 @@ class StaffCallRepository(
                                 statement.executeQuery().use { rs ->
                                     buildList {
                                         while (rs.next()) {
+                                            affectedTables += rs.getLong("table_id")
                                             val fromStatus =
                                                 StaffCallStatus.fromDb(rs.getString("status"))
                                                     ?: StaffCallStatus.NEW
@@ -760,6 +765,7 @@ class StaffCallRepository(
                         }
                         checkpoint("BEFORE_COMMIT", connection)
                         connection.commit()
+                        affectedTables.forEach { changes?.committed(venueId, it, callsOnly = true) }
                         activeCalls
                     } catch (e: SQLException) {
                         runCatching { connection.rollback() }
@@ -1151,10 +1157,11 @@ class StaffCallRepository(
                             } else {
                                 "FOR UPDATE OF sc"
                             }
-                        val current =
+                        val (current, tableId) =
                             connection.prepareStatement(
                                 """
-                                SELECT sc.status,
+                                SELECT sc.table_id,
+                                       sc.status,
                                        sc.reason,
                                        sc.comment,
                                        sc.order_id,
@@ -1201,7 +1208,7 @@ class StaffCallRepository(
                                             ),
                                         tabDisplayLabel = tabDisplayLabel(rs.getString("tab_type")),
                                         guestDisplayName = rs.getString("guest_display_name"),
-                                    )
+                                    ) to rs.getLong("table_id")
                                 }
                             } ?: run {
                                 runCatching { connection.rollback() }
@@ -1234,6 +1241,7 @@ class StaffCallRepository(
                         recordCallTiming(connection, staffCallId, nextStatus, "OPERATOR", channel)
                         checkpoint("BEFORE_COMMIT", connection)
                         connection.commit()
+                        changes?.committed(venueId, tableId, callsOnly = true)
                         current.copy(status = nextStatus, applied = true)
                     } catch (e: SQLException) {
                         runCatching { connection.rollback() }

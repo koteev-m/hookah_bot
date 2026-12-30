@@ -23,6 +23,7 @@ import com.hookah.platform.backend.api.ServiceSuspendedException
 import com.hookah.platform.backend.api.SubscriptionBlockedException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
+import com.hookah.platform.backend.miniapp.OrderChanges
 import com.hookah.platform.backend.miniapp.guest.db.GUEST_TAB_VISIBILITY
 import com.hookah.platform.backend.miniapp.guest.db.SplitBillTabRequest
 import com.hookah.platform.backend.miniapp.guest.db.TableSessionRepository
@@ -418,6 +419,8 @@ private fun giftDecisionCartScope(
             },
     )
 
+private data class VisibleBatch(val id: Long, val tabId: Long?, val tabType: String?, val status: String)
+
 data class UserActiveOrderSummary(
     val orderId: Long,
     val venueId: Long,
@@ -428,6 +431,8 @@ data class UserActiveOrderSummary(
     val displayNumber: Int? = null,
     val displayDate: LocalDate? = null,
     val promotionDiscounts: List<CreatedOrderPromotionDiscount> = emptyList(),
+    val batchStatuses: List<String> = emptyList(),
+    val visibleBillCount: Int = 1,
 )
 
 data class UserActiveOrderItemSummary(
@@ -472,6 +477,8 @@ class OrdersRepository(
     private val giftDecisionScopeTokenService: GiftDecisionScopeTokenService? = null,
     private val guestOrderWriteCheckpoint: (GuestOrderWriteCheckpoint) -> Unit = {},
 ) {
+    internal val changes = OrderChanges()
+
     private val quickOrderDialogs = DialogStateRepository(dataSource, Json)
 
     suspend fun findActiveOrderId(tableSessionId: Long): Long? {
@@ -876,7 +883,7 @@ class OrdersRepository(
                 ds.connection.use { connection ->
                     val visibleBatchesSql =
                         """
-                        SELECT ob.id, ob.order_id, t.type AS tab_type
+                        SELECT ob.id, ob.order_id, ob.tab_id, t.type AS tab_type, ob.status AS batch_status
                         FROM order_batches ob
                         JOIN orders o ON o.id = ob.order_id
                         JOIN table_sessions ts ON ts.id = o.table_session_id
@@ -933,25 +940,30 @@ class OrdersRepository(
                                             it.executeQuery().use { batches ->
                                                 buildList {
                                                     while (batches.next()) {
-                                                        add(batches.getLong("id") to batches.getString("tab_type"))
+                                                        add(
+                                                            VisibleBatch(
+                                                                batches.getLong("id"),
+                                                                batches.longOrNull("tab_id"),
+                                                                batches.getString("tab_type"),
+                                                                batches.getString("batch_status"),
+                                                            ),
+                                                        )
                                                     }
                                                 }
                                             }
                                         }
                                     if (visibleBatches.isEmpty()) continue
-                                    val batchIds = visibleBatches.map { it.first }
+                                    val batchIds = visibleBatches.map { it.id }
+                                    val types = visibleBatches.mapNotNull { it.tabType }.distinct()
                                     add(
                                         UserActiveOrderSummary(
                                             orderId = orderId,
                                             venueId = rs.getLong("venue_id"),
                                             venueName = rs.getString("venue_name"),
                                             status = rs.getString("status"),
-                                            tabType =
-                                                if (visibleBatches.any { it.second == "SHARED" }) {
-                                                    "SHARED"
-                                                } else {
-                                                    visibleBatches.firstNotNullOfOrNull { it.second }
-                                                },
+                                            tabType = types.singleOrNull(),
+                                            batchStatuses = visibleBatches.map { it.status },
+                                            visibleBillCount = visibleBatches.map { it.tabId }.distinct().size,
                                             items = loadOrderItemsSummaryForBatches(connection, batchIds),
                                             displayNumber =
                                                 rs.getInt("display_number").let {
@@ -2163,7 +2175,7 @@ class OrdersRepository(
         workflow: VenueOrdersRepository,
         tabId: Long?,
         openTableBillForSession: Long?,
-        stageBatch: (Long, Long) -> Unit,
+        stageBatch: (Long, Long, Long?) -> Unit,
     ): Pair<Long, Long> {
         if (requestId.length !in 1..64 || requestId.isBlank() ||
             items.size !in 1..100 ||
@@ -2364,7 +2376,7 @@ class OrdersRepository(
             batchId,
             OrderActionActor(actor, role, AnalyticsChannel.MINIAPP),
         )
-        stageBatch(orderId, batchId)
+        stageBatch(orderId, batchId, tableId)
         return orderId to batchId
     }
 

@@ -1,3 +1,4 @@
+import { watchOrderChanges } from '../shared/api/orderChanges'
 import { createGuestTransfers } from './guestBillRequests'
 import { guestAuthor } from './guestBillTransfer'
 import { createTabJoin, joinedTabMessage } from './guestTabJoin'
@@ -6,7 +7,7 @@ import { getCartSnapshot, setCartGiftDecision } from '../shared/state/cartStore'
 import { guestActor } from '../shared/api/guestAccess'
 import { scopedApiDeps } from '../shared/api/guestAccess'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
-import { guestCreateTabInvite, guestGetActiveOrder, guestGetTabs, guestRequestBill } from '../shared/api/guestApi'
+import { guestCreateTabInvite, guestGetActiveOrder, guestGetStaffCallStatus, guestGetTabs, guestRequestBill } from '../shared/api/guestApi'
 import { ApiErrorCodes, type ApiErrorInfo } from '../shared/api/types'
 import type { ActiveOrderDto, BillPaymentMethod, GuestTabDto, GuestTabSharePreview, OrderBatchDto } from '../shared/api/guestDtos'
 import { getItemMeta } from '../shared/state/itemCache'
@@ -283,6 +284,7 @@ function renderOrderBill(container: HTMLElement, order: ActiveOrderDto) {
     order.batches?.some(batch => ['new', 'active'].includes(batch.status.toLowerCase()))
   appendBillRow(bill, pending ? 'Предварительная сумма' : 'К оплате', formatMoney(order.finalPayableTotalMinor, order.currency), true)
   if (pending) bill.appendChild(el('p', { className: 'status', text: 'Включены позиции, которые заведение ещё не подтвердило.' }))
+  else bill.appendChild(el('p', { className: 'status', text: 'Итог по позициям до вычета оплат. Остаток уточните у сотрудника.' }))
   container.appendChild(bill)
 }
 
@@ -419,6 +421,10 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   let billAbort: AbortController | null = null
   let requestedOrderId: number | undefined
   let pollTimer: number | null = null
+  let stopChanges: (() => void) | undefined
+  let billStatus: { stop: () => void; read: () => void } | undefined
+  let waitingForVisit = false
+  let pendingRead = false
   let inFlight = false
   let billRequestInFlight = false
   let billChoiceVisible = false
@@ -437,6 +443,8 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   let lastSuccessfulRefreshAt: Date | null = null
 
   const setMessage = (text: string | null, tone: 'info' | 'success' | 'error' = 'error') => {
+    billStatus?.stop()
+    billStatus = undefined
     refs.message.textContent = text ?? ''
     refs.message.dataset.tone = tone
     refs.message.hidden = !text
@@ -597,7 +605,10 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     }
     if (lastError) {
       showError(lastError)
-      refs.content.appendChild(el('p', { className: 'order-empty', text: 'Не удалось загрузить заказ.' }))
+      const hint = [400, 403].includes(lastError.status)
+        ? 'Откройте страницу стола или Mini App заново. Перед повторной отправкой проверьте заказ у сотрудника.'
+        : 'Не удалось загрузить заказ.'
+      refs.content.appendChild(el('p', { className: 'order-empty', text: hint }))
       return
     }
     if (!currentOrder) {
@@ -706,6 +717,35 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     }
   }
 
+  // The status feed is per guest, not per table. Only follow the exact receipt
+  // returned to this guest, while its message is still on the same bill.
+  const followBillRequest = (id: number, order: ActiveOrderDto, scope: NonNullable<ReturnType<typeof getTableScope>>) => {
+    const controller = new AbortController()
+    let version = 0
+    const current = () => !disposed && !controller.signal.aborted && actor === guestActor() &&
+      currentOrder?.orderId === order.orderId && viewTabId === order.tabId && getTableScope()?.tableSessionId === scope.tableSessionId
+    const deps = scopedApiDeps(isDebug, current)
+    const read = async () => {
+      if (!current()) return
+      const sample = ++version
+      const result = await guestGetStaffCallStatus(backendUrl, scope, deps, controller.signal)
+      if (!current() || sample !== version || !result.ok) return
+      const item = result.data.items.find(call => call.staffCallId === id && call.reason === 'BILL')
+      if (item?.status === 'NEW') return
+      if (item?.status === 'ACK') refs.message.textContent = 'Персонал принял запрос на счёт.'
+      else if (item?.status === 'DONE') setMessage('Запрос на счёт обработан. Оплату уточните у сотрудника.', 'info')
+      else if (item?.status === 'CANCELLED') setMessage('Запрос на счёт отменён.', 'info')
+      else {
+        // A shared request can have another author. Keep the acknowledgement,
+        // without inferring its outcome from this guest's shorter history.
+        billStatus?.stop()
+        billStatus = undefined
+      }
+    }
+    const dispose = watchOrderChanges({ backendUrl, scope, revision: '', deps, current, reconcile: () => void read() })
+    billStatus = { stop: () => { controller.abort(); dispose() }, read }
+  }
+
   const requestBill = async (paymentMethod: BillPaymentMethod) => {
     if (billRequestInFlight || inFlight) {
       return
@@ -743,6 +783,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     }
     billAbort = null
     billRequestInFlight = false
+    if (pendingRead) queueMicrotask(reconcile)
     if (!result.ok) {
       if (result.error.status === 409 && normalizeErrorCode(result.error) === ApiErrorCodes.VISIT_GENERATION_CHANGED) {
         await verifyRejectedBillVisit()
@@ -758,6 +799,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     }
     billChoiceVisible = false
     setMessage(result.data.message || 'Персонал получил запрос на счёт.', 'success')
+    if (stopChanges && result.data.staffCallId) followBillRequest(result.data.staffCallId, order, tableScope)
     renderState()
   }
 
@@ -786,7 +828,22 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     inFlight = false
   }
 
+  const reconcile = () => {
+    if (disposed || actor !== guestActor() || !getTableScope()) return
+    if (billRequestInFlight || accountAction || sharePreview) {
+      pendingRead = true
+      return
+    }
+    pendingRead = false
+    cancelRead()
+    void loadOrder()
+  }
+
   const clearOrder = (keepJoin = false, keepBillResponse = false) => {
+    stopChanges?.()
+    stopChanges = undefined
+    waitingForVisit = false
+    pendingRead = false
     transfers.reset()
     if (!keepJoin) finishJoin = null
     // A late 200 must not restore the bill after its payment request was denied.
@@ -842,7 +899,14 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const deps = () => scopedApiDeps(isDebug, () => !stale())
     const tabsResult = await guestGetTabs(backendUrl, tableScope.tableSessionId, deps(), controller.signal)
     if (stale()) return
-    if (!tabsResult.ok) return failed(tabsResult.error)
+    if (!tabsResult.ok) {
+      const denied = (refreshing || waitingForVisit) && [403, 404, 410].includes(tabsResult.error.status)
+      failed(tabsResult.error)
+      // A closed visit can disappear before the order read. Verify the exact
+      // visit through the existing read-only path, never by re-scanning a QR.
+      if (denied) await verifyRejectedBillVisit('Проверяем, продолжается ли посещение…')
+      return
+    }
 
     const tabs = guestReadableTabs(tabsResult.data.tabs, tableScope.tableSessionId)
     const selectedTab = viewTabId === null ? chooseGuestTab(tabs, tableScope.tableSessionId)
@@ -852,15 +916,35 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     syncPicker(tabs, selectedTab)
     if (!selectedTab) {
       finish()
+      // Payment can close the last bill before RELEASE commits. Continue
+      // observing this visit without selecting a different bill for the guest.
+      if (waitingForVisit && !tabs.length) { renderState(); return }
+      const followVisit = Boolean(stopChanges) && !tabs.length
       clearOrder()
+      if (followVisit) {
+        waitingForVisit = true
+        const current = () => !disposed && actor === guestActor() && waitingForVisit &&
+          tableSnapshot.tableSessionId === tableScope.tableSessionId &&
+          tableSnapshot.tableToken === tableScope.tableToken && tableSnapshot.visitGeneration === tableScope.expectedVisitGeneration
+        stopChanges = watchOrderChanges({
+          backendUrl, scope: tableScope, revision: '', deps: scopedApiDeps(isDebug, current), current, reconcile
+        })
+      }
       const reason = viewTabId !== null ? 'Этот счёт больше недоступен. ' : ''
       setMessage(reason + (tabs.length ? 'Выберите доступный счёт для просмотра.' : 'Нет доступных счетов для просмотра.'), 'info')
       renderState()
       return
     }
+    if (waitingForVisit) {
+      stopChanges?.()
+      stopChanges = undefined
+      waitingForVisit = false
+    }
     viewTabId = selectedTab.id
+    let capability: string | undefined
     const result = await guestGetActiveOrder(
-      backendUrl, tableScope.tableToken, tableScope.tableSessionId, selectedTab.id, deps(), controller.signal
+      backendUrl, tableScope.tableToken, tableScope.tableSessionId, selectedTab.id,
+      { ...deps(), onOrderRevision: value => { capability = value } }, controller.signal
     )
     if (stale()) return
     if (!result.ok) {
@@ -880,6 +964,15 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       return
     }
 
+    if (!stopChanges && capability) {
+      const current = () => !disposed && actor === guestActor() && viewTabId === selectedTab.id &&
+        tableSnapshot.tableSessionId === tableScope.tableSessionId &&
+        tableSnapshot.tableToken === tableScope.tableToken && tableSnapshot.visitGeneration === tableScope.expectedVisitGeneration
+      stopChanges = watchOrderChanges({
+        backendUrl, scope: { ...tableScope, tabId: selectedTab.id }, revision: capability,
+        deps: scopedApiDeps(isDebug, current), current, reconcile
+      })
+    }
     void transfers.reload()
     const label = formatGuestTabLabel(selectedTab, tabs)
     lastSuccessfulRefreshAt = new Date()
@@ -920,9 +1013,10 @@ export function renderOrderScreen(options: OrderScreenOptions) {
       return
     }
     pollTimer = window.setInterval(() => {
-      if (!getTableScope() || inFlight || billRequestInFlight || orderAbort) {
+      if (document.hidden || !navigator.onLine || !getTableScope() || inFlight || billRequestInFlight || orderAbort) {
         return
       }
+      billStatus?.read()
       void loadOrder()
     }, POLL_INTERVAL_MS)
   }
@@ -1003,6 +1097,8 @@ export function renderOrderScreen(options: OrderScreenOptions) {
 
   return () => {
     disposed = true
+    billStatus?.stop()
+    stopChanges?.()
     transfers.reset()
     join.reset()
     accountAction?.abort()

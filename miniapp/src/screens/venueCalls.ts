@@ -1,3 +1,4 @@
+import { onServiceChange, serviceReads, type VenueMonitor } from '../shared/venueEventMonitor'
 import { registerVenueRecovery } from '../shared/venueRecovery'
 import { REQUEST_ABORTED_CODE } from '../shared/api/abort'
 import { scopedApiDeps } from '../shared/api/auth'
@@ -19,6 +20,7 @@ export type VenueCallsOptions = {
   access: VenueAccessDto
   sameAccount: () => boolean
   callId?: number
+  monitor?: VenueMonitor | null
   onProcessed?: () => void
 }
 
@@ -305,6 +307,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   const refs = buildCallsDom(root)
 
   let disposed = false
+  let dismissCallToast: (() => void) | undefined
   let loadAbort: AbortController | null = null
   let actionAbort: AbortController | null = null
   let loadSeq = 0
@@ -372,15 +375,19 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
     const anchor = Array.from(refs.list.querySelectorAll<HTMLElement>('[data-call-id]'))
       .find(row => row.getBoundingClientRect().bottom > 0)
     const top = anchor?.getBoundingClientRect().top
-    const focused = document.activeElement?.closest<HTMLElement>('[data-call-id]')
+    const active = document.activeElement
+    const focused = active?.closest<HTMLElement>('[data-call-id]')
     const visible = items.filter(call => callId ? call.id === callId : call.status === 'NEW' || call.status === 'ACK')
     refs.list.replaceChildren(...visible.map(call => renderCallCard(call, canAct, canReadHistory, processCall)))
     history?.syncExact()
     if (!visible.length) refs.list.appendChild(el('p', { className: 'venue-empty',
       text: callId ? 'Вызов не найден в этом заведении.' : 'Активных вызовов пока нет.' }))
-    if (focused && anchor) {
+    if (focused) {
       const same = refs.list.querySelector<HTMLElement>(`[data-call-id="${focused.dataset.callId}"]`)
-      same?.focus({ preventScroll: true })
+      // Retain keyboard access on refresh. Never turn a pending Enter into a different action.
+      const action = active instanceof HTMLButtonElement && same?.dataset.callStatus === focused.dataset.callStatus
+        ? same?.querySelector('button') : null
+      ;(action ?? same)?.focus({ preventScroll: true })
     }
     if (anchor && top != null && top < 0) {
       const current = refs.list.querySelector<HTMLElement>(`[data-call-id="${anchor.dataset.callId}"]`)
@@ -388,7 +395,9 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
     }
   }
 
-  async function loadCalls(appendPage = false) {
+  const reads = serviceReads(readCalls)
+  const loadCalls = reads.load
+  async function readCalls(appendPage = false): Promise<boolean> {
     if (!current() || actionAbort || (appendPage && (!cursor || loadAbort))) return false
     hideError()
     setStatus('Загрузка…')
@@ -476,7 +485,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
       setStatus('Результат не подтверждён. Обновите вызовы, чтобы проверить статус.')
       return
     }
-    showToast(result.data.applied ? (accepting ? 'Вызов принят' : 'Вызов завершён') : 'Вызов уже обработан')
+    dismissCallToast = showToast(result.data.applied ? (accepting ? 'Вызов принят' : 'Вызов завершён') : 'Вызов уже обработан')
     history?.refresh()
     onProcessed?.()
     void loadCalls()
@@ -485,6 +494,9 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
   const disposables: Array<() => void> = []
   next.onclick = () => void loadCalls(true)
   const refresh = () => { if (current() && !actionAbort) { void loadCalls(); history?.refresh() } }
+  disposables.push(onServiceChange(options.monitor, reads.background(() => {
+    if (current() && !actionAbort && !refs.wrapper.closest('[inert]')) void loadCalls()
+  })), reads.dispose)
   disposables.push(on(refs.refreshButton, 'click', refresh))
   disposables.push(registerVenueRecovery(async () => { const ok = await loadCalls(); if (ok) history?.refresh(); return ok }))
   const resume = () => { if (document.visibilityState === 'visible') refresh() }
@@ -499,6 +511,7 @@ export function renderVenueCallsScreen(options: VenueCallsOptions) {
     disposed = true
     loadAbort?.abort()
     actionAbort?.abort()
+    dismissCallToast?.()
     history?.dispose()
     disposables.forEach((dispose) => dispose())
   }

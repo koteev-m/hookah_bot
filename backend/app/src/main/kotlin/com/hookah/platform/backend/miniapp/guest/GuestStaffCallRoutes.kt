@@ -3,6 +3,8 @@ package com.hookah.platform.backend.miniapp.guest
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
+import com.hookah.platform.backend.miniapp.CHANGE_HEADER
+import com.hookah.platform.backend.miniapp.TABLE_HEADER
 import com.hookah.platform.backend.miniapp.guest.api.StaffCallRequest
 import com.hookah.platform.backend.miniapp.guest.api.StaffCallResponse
 import com.hookah.platform.backend.miniapp.guest.api.StaffCallStatusDto
@@ -33,7 +35,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 
-private const val GUEST_STAFF_CALL_STATUS_LIMIT = 5
+internal const val GUEST_STAFF_CALL_STATUS_LIMIT = 5
 
 fun Route.guestStaffCallRoutes(
     guestRateLimitConfig: GuestRateLimitConfig,
@@ -126,6 +128,7 @@ fun Route.guestStaffCallRoutes(
                         createdByUserId = userId, reason = reason, comment = comment, orderId = linkedOrderId,
                     ) to linkedOrderId
                 }
+            ordersRepository.changes.committed(table.venueId, table.tableId, callsOnly = true)
             staffChatNotifier?.notifyStaffCallNow(
                 StaffCallNotification(
                     venueId = table.venueId,
@@ -152,7 +155,7 @@ fun Route.guestStaffCallRoutes(
         }
 
         get("/status") {
-            val rawToken = call.request.queryParameters["tableToken"]
+            val rawToken = call.request.headers[TABLE_HEADER] ?: call.request.queryParameters["tableToken"]
             val token = validateTableToken(rawToken)
             val tableSessionId =
                 call.request.queryParameters["tableSessionId"]?.toLongOrNull()?.takeIf { it > 0 }
@@ -183,6 +186,7 @@ fun Route.guestStaffCallRoutes(
                     userId = userId,
                     limit = GUEST_STAFF_CALL_STATUS_LIMIT,
                 )
+            call.response.headers.append(CHANGE_HEADER, "supported")
             call.respond(StaffCallStatusResponse(items = calls.map { it.toGuestStatusDto() }))
         }
     }

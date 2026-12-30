@@ -5,6 +5,7 @@ import com.hookah.platform.backend.analytics.AnalyticsEventRepository
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.miniapp.OrderChanges
 import com.hookah.platform.backend.miniapp.guest.db.VisitFeedbackRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
 import com.hookah.platform.backend.miniapp.venue.VenuePermission
@@ -270,6 +271,7 @@ class VenueOrdersRepository(
     private val visitFeedbackRepository: VisitFeedbackRepository? = null,
     private val loyaltyRepository: LoyaltyRepository? = null,
     private val clock: Clock = Clock.systemUTC(),
+    private val changes: OrderChanges? = null,
     private val transitionCheckpoint: (String, Connection) -> Unit = { _, _ -> },
 ) {
     private val logger = LoggerFactory.getLogger(VenueOrdersRepository::class.java)
@@ -1306,6 +1308,7 @@ class VenueOrdersRepository(
                         loyaltyRepository?.reconcileOrder(connection, venueId, orderId, actor.userId)
                         transitionCheckpoint("BEFORE_COMMIT", connection)
                         connection.commit()
+                        changes?.committed(venueId, orderRow.tableId, orderId)
                         OrderStatusUpdateResult(
                             orderId = orderId,
                             status = nextStatus,
@@ -1491,6 +1494,7 @@ class VenueOrdersRepository(
                         )
                         transitionCheckpoint("BEFORE_COMMIT", connection)
                         connection.commit()
+                        changes?.committed(venueId, batchRow.tableId, batchRow.orderId)
                         BatchStatusUpdateResult(
                             orderId = batchRow.orderId,
                             batchId = batchId,
@@ -1605,6 +1609,7 @@ class VenueOrdersRepository(
                         loyaltyRepository?.reconcileOrder(connection, venueId, orderId, actor.userId)
                         transitionCheckpoint("BEFORE_COMMIT", connection)
                         connection.commit()
+                        changes?.committed(venueId, orderRow.tableId, orderId)
                         OrderStatusUpdateResult(
                             orderId = orderId,
                             status = resultingStatus,
@@ -1725,6 +1730,7 @@ class VenueOrdersRepository(
                         loyaltyRepository?.reconcileOrder(connection, venueId, orderId, actor.userId)
                         transitionCheckpoint("BEFORE_COMMIT", connection)
                         connection.commit()
+                        changes?.committed(venueId, orderRow.tableId, orderId)
                         OrderStatusUpdateResult(
                             orderId = orderId,
                             status = resultingStatus,
@@ -1830,6 +1836,7 @@ class VenueOrdersRepository(
                         loyaltyRepository?.reconcileOrder(connection, venueId, orderId, actor.userId)
                         transitionCheckpoint("BEFORE_COMMIT", connection)
                         connection.commit()
+                        changes?.committed(venueId, orderRow.tableId, orderId)
                         OrderStatusUpdateResult(
                             orderId = orderId,
                             status = OrderWorkflowStatus.CLOSED,
@@ -1937,6 +1944,7 @@ class VenueOrdersRepository(
                         loyaltyRepository?.reconcileOrder(connection, venueId, orderId, actor.userId)
                         transitionCheckpoint("BEFORE_COMMIT", connection)
                         connection.commit()
+                        changes?.committed(venueId, orderRow.tableId, orderId)
                         OrderStatusUpdateResult(
                             orderId = orderId,
                             status = resultingStatus,
@@ -2049,6 +2057,7 @@ class VenueOrdersRepository(
                         )
                         loyaltyRepository?.reconcileOrder(connection, venueId, orderId, actor.userId)
                         connection.commit()
+                        changes?.committed(venueId, orderRow.tableId, orderId)
                         true
                     } catch (e: SQLException) {
                         runCatching { connection.rollback() }
@@ -2176,6 +2185,7 @@ class VenueOrdersRepository(
                         )
                         loyaltyRepository?.reconcileOrder(connection, venueId, orderId, actor.userId)
                         connection.commit()
+                        changes?.committed(venueId, orderRow.tableId, orderId)
                         true
                     } catch (e: SQLException) {
                         runCatching { connection.rollback() }
@@ -2300,6 +2310,7 @@ class VenueOrdersRepository(
                         }
                         loyaltyRepository?.reconcileOrder(connection, venueId, orderId, actor.userId)
                         connection.commit()
+                        changes?.committed(venueId, orderRow.tableId, orderId)
                         CancelBatchItemResult(
                             orderId = orderId,
                             batchId = item.batchId,
@@ -2408,6 +2419,7 @@ class VenueOrdersRepository(
                             reasonText = "$discountPercent%",
                         )
                         connection.commit()
+                        changes?.committed(venueId, orderRow.tableId, orderId)
                         true
                     } catch (e: SQLException) {
                         runCatching { connection.rollback() }
@@ -3222,6 +3234,7 @@ class VenueOrdersRepository(
 
     private data class OrderRow(
         val status: String,
+        val tableId: Long?,
         val updatedAt: Instant,
         val batches: List<OrderBatchDetail>,
     )
@@ -3288,6 +3301,7 @@ class VenueOrdersRepository(
 
     private data class BatchRow(
         val orderId: Long,
+        val tableId: Long?,
         val tabId: Long?,
         val orderStatus: String,
         val status: OrderBatchStatus,
@@ -3328,7 +3342,8 @@ class VenueOrdersRepository(
                    ob.tab_id,
                    ob.status AS batch_status,
                    ob.updated_at,
-                   o.status AS order_status
+                   o.status AS order_status,
+                   o.table_id
             FROM order_batches ob
             JOIN orders o ON o.id = ob.order_id
             WHERE ob.id = ?
@@ -3345,6 +3360,7 @@ class VenueOrdersRepository(
                 val status = OrderBatchStatus.fromDb(rs.getString("batch_status")) ?: return@use null
                 BatchRow(
                     orderId = rs.getLong("order_id"),
+                    tableId = (rs.getObject("table_id") as? Number)?.toLong(),
                     tabId = (rs.getObject("tab_id") as? Number)?.toLong(),
                     orderStatus = rs.getString("order_status"),
                     status = status,
@@ -3361,7 +3377,7 @@ class VenueOrdersRepository(
         val order =
             connection.prepareStatement(
                 """
-                SELECT status, updated_at
+                SELECT status, updated_at, table_id
                 FROM orders
                 WHERE id = ? AND venue_id = ?
                 FOR UPDATE
@@ -3371,7 +3387,12 @@ class VenueOrdersRepository(
                 statement.setLong(2, venueId)
                 statement.executeQuery().use { rs ->
                     if (rs.next()) {
-                        rs.getString("status") to rs.getTimestamp("updated_at").toInstant()
+                        OrderRow(
+                            rs.getString("status"),
+                            (rs.getObject("table_id") as? Number)?.toLong(),
+                            rs.getTimestamp("updated_at").toInstant(),
+                            emptyList(),
+                        )
                     } else {
                         null
                     }
@@ -3414,7 +3435,7 @@ class VenueOrdersRepository(
                 }
             }
 
-        return OrderRow(order.first, order.second, batches)
+        return order.copy(batches = batches)
     }
 
     private fun updateLatestBatchStatus(

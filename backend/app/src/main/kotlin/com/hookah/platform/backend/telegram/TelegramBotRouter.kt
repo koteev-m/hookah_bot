@@ -8167,9 +8167,14 @@ class TelegramBotRouter internal constructor(
         buildString {
             append(formatTelegramOrderDisplayLabel(order.orderId, order.displayNumber, order.displayDate, zoneId))
             append("\nКальянная: ${order.venueName}")
-            append("\nСтатус: ${humanizeOrderStatus(order.status)}")
-            humanizeBillType(order.tabType)?.let { billType ->
-                append("\nСчёт: $billType")
+            val progress = guestBatchProgress(order.batchStatuses)
+            append("\nСтатус: ${progress.label}")
+            if (order.visibleBillCount > 1) {
+                append("\nСводка по доступным счетам · ${order.visibleBillCount}")
+            } else {
+                humanizeBillType(order.tabType)?.let { billType ->
+                    append("\nСчёт: $billType")
+                }
             }
             append("\n\nСостав:")
             if (order.items.isEmpty()) {
@@ -8195,8 +8200,15 @@ class TelegramBotRouter internal constructor(
             promoSummary?.forEach { promoText ->
                 append("\n").append(promoText)
             }
-            append("\n\nИтого к оплате: ")
+            append(
+                when {
+                    progress.pending -> "\n\nПредварительная сумма: "
+                    order.visibleBillCount > 1 -> "\n\nВсего по доступным счетам: "
+                    else -> "\n\nИтого к оплате: "
+                },
+            )
             append(formatGuestOrderSummaryTotal(order.items))
+            append("\nСумма по позициям до вычета оплат.")
         }
 
     private fun formatTelegramOrderDisplayLabel(
@@ -8223,7 +8235,8 @@ class TelegramBotRouter internal constructor(
             val items = order.batches.flatMap { batch -> batch.items }
             append("Ваш заказ")
             append("\n")
-            append("Статус: ${humanizeOrderStatus(order.status)}")
+            val progress = guestBatchProgress(order.batches.map { it.status })
+            append("Статус: ${progress.label}")
             if (items.isEmpty()) {
                 append("\n\nПока без позиций.")
             } else {
@@ -8260,8 +8273,9 @@ class TelegramBotRouter internal constructor(
                     append(formatCompactMoney(charge.totalMinor, charge.currency))
                 }
             }
-            append("\n\nИтого к оплате: ")
+            append(if (progress.pending) "\n\nПредварительная сумма: " else "\n\nИтого к оплате: ")
             append(formatGuestActiveOrderTotal(items, order.serviceCharges))
+            append("\nСумма по позициям до вычета оплат.")
         }
 
     private fun buildGuestOrderItemPriceText(
@@ -31555,6 +31569,7 @@ class TelegramBotRouter internal constructor(
             return
         }
         val batch = restored.getOrThrow()
+        if (!batch.idempotencyReplay) ordersRepository.changes.committed(context.table.venueId, context.table.tableId)
         if (checkoutNotifications != null) return
         // A committed batch remains recoverable until its staff notice is durably queued.
         val notification = notifyStaffChatAboutOrderBatch(context, batch, prepared.comment, prepared.items)
@@ -32012,6 +32027,9 @@ class TelegramBotRouter internal constructor(
                 enqueueMessage(chatId, "Не удалось оформить заказ, попробуйте ещё раз.")
                 null
             } else {
+                if (!createdBatch.idempotencyReplay) {
+                    ordersRepository.changes.committed(context.table.venueId, context.table.tableId)
+                }
                 if (checkoutNotifications == null && !createdBatch.idempotencyReplay) {
                     notifyStaffChatAboutOrderBatch(
                         context = context,
@@ -32133,6 +32151,9 @@ class TelegramBotRouter internal constructor(
             if (createdBatch == null) {
                 enqueueMessage(chatId, "Не удалось оформить заказ, попробуйте ещё раз.")
                 return null
+            }
+            if (!createdBatch.idempotencyReplay) {
+                ordersRepository.changes.committed(context.table.venueId, context.table.tableId)
             }
             if (checkoutNotifications == null && !createdBatch.idempotencyReplay) {
                 notifyStaffChatAboutOrderBatch(
@@ -32548,12 +32569,6 @@ class TelegramBotRouter internal constructor(
         }
         return formatPrice(priceMinor, currency)
     }
-
-    private fun humanizeOrderStatus(rawStatus: String): String =
-        when (rawStatus.uppercase(Locale.ROOT)) {
-            "ACTIVE" -> "Принят"
-            else -> "Принят"
-        }
 
     private fun humanizeBillType(rawTabType: String?): String? =
         when (rawTabType?.uppercase(Locale.ROOT)) {
@@ -36130,6 +36145,12 @@ class TelegramBotRouter internal constructor(
             enqueueMessage(chatId, "Доступ к счёту изменился. Откройте QR-код ещё раз.")
             return
         }
+        if (!mutation.idempotencyReplay) {
+            ordersRepository.changes.committed(
+                context.table.venueId,
+                context.table.tableId,
+            )
+        }
         dialogStateRepository.transitionQuickOrderRequest(chatId, requestId, allowCommitted = true)
         enqueueMessage(chatId, "Запрос отправлен, ожидайте подтверждения.")
         if (checkoutNotifications != null || mutation.idempotencyReplay) return
@@ -36296,6 +36317,7 @@ class TelegramBotRouter internal constructor(
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
             }
+        ordersRepository.changes.committed(context.table.venueId, context.table.tableId, callsOnly = true)
         dialogStateRepository.clear(chatId)
         enqueueMessage(
             chatId,
@@ -36368,6 +36390,7 @@ class TelegramBotRouter internal constructor(
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
                 return
             }
+        ordersRepository.changes.committed(context.table.venueId, context.table.tableId, callsOnly = true)
         dialogStateRepository.clear(chatId)
         enqueueMessage(
             chatId,
@@ -37443,3 +37466,24 @@ private data class GroupCommandContext(
     val chatId: Long,
     val userId: Long,
 )
+
+internal data class GuestBatchProgress(val label: String, val pending: Boolean = false)
+
+// Order ACTIVE only means the visit still has an order. Use the viewer's own visible batches.
+internal fun guestBatchProgress(statuses: List<String>): GuestBatchProgress {
+    val ignored = setOf("CLOSED", "REJECTED", "CANCELED", "CANCELLED")
+    val states = statuses.map { it.uppercase(Locale.ROOT) }.toSet() - ignored
+    val pending = states.any { it == "NEW" || it == "ACTIVE" }
+    val cooking = states.any { it == "PREPARING" || it == "COOKING" || it == "DELIVERING" }
+    val label =
+        when {
+            pending && (cooking || "ACCEPTED" in states || "DELIVERED" in states) -> "Частично принят"
+            pending -> "Ожидает подтверждения"
+            states == setOf("DELIVERED") -> "Выдан"
+            "DELIVERED" in states -> "Частично выдан"
+            cooking -> "Готовится"
+            states == setOf("ACCEPTED") -> "Принят"
+            else -> "Нет активных позиций"
+        }
+    return GuestBatchProgress(label, pending)
+}

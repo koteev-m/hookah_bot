@@ -1944,6 +1944,7 @@ async function mockGuestApi(
     bookingCreateError?: { code: string; message: string }
     tableSessionEndResponse?: TableSessionEndResponseFixture
     activeOrder?: ActiveOrderFixtureOptions | null
+    changeCursor?: boolean
     todayStaff?: Array<Record<string, unknown>>
     promotions?: Array<Omit<VenuePromotionFixture, 'status'>>
     visitHistory?: GuestVisitHistoryFixture
@@ -2637,7 +2638,7 @@ async function mockGuestApi(
     const promoDiscountTotal = orderItems.reduce((sum, item) => sum + item.promoDiscountMinor, 0)
     const payableItemsTotal = orderItems.reduce((sum, item) => sum + item.linePayableMinor, 0)
     const serviceChargeTotal = activeOrderServiceCharges.reduce((sum, charge) => sum + charge.totalMinor, 0)
-    await route.fulfill(
+    const activeResponse =
       jsonResponse({
         order: {
           orderId: 900,
@@ -2676,7 +2677,7 @@ async function mockGuestApi(
           ]
         }
       })
-    )
+    await route.fulfill(options.changeCursor ? { ...activeResponse, headers: { 'X-Order-Revision': 'supported' } } : activeResponse)
   })
 
   await page.route('**/api/guest/order/preview', async (route) => {
@@ -4857,6 +4858,7 @@ async function mockVenueStaffCallsApi(
     role?: 'OWNER' | 'MANAGER' | 'STAFF'
     permissions?: string[]
     includeBillRequest?: boolean
+    callCount?: number
   } = {}
 ) {
   const role = options.role ?? 'STAFF'
@@ -4894,6 +4896,9 @@ async function mockVenueStaffCallsApi(
       guestDisplayName: 'Алексей'
     }
   ]
+  for (let i = 1; i < (options.callCount ?? 1); i++) {
+    calls.push({ ...calls[0], id: 901 + i, tableId: 7 + i, tableNumber: 4 + i })
+  }
   if (options.includeBillRequest) {
     calls.push({
       id: 902,
@@ -12589,6 +12594,48 @@ async function openDefaultGuestCart(page: Page) {
   await expect(page.getByRole('button', { name: 'Отправить', exact: true })).toBeEnabled()
 }
 
+for (const [width, height] of [[320, 490], [390, 844]]) {
+  test(`guest order confirmation leaves the next action and navigation clear at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height })
+    await installTelegramWebApp(page, 123456789)
+    const api = await mockGuestApi(page, { addBatchResponseResolver: submittedBatchResponse })
+    await openDefaultGuestCart(page)
+    await page.evaluate(() => document.documentElement.style.setProperty('--tg-safe-area-inset-bottom', '34px'))
+    await page.getByRole('button', { name: 'Отправить', exact: true }).click()
+    const notice = page.locator('.table-status .toast[data-visible="true"]')
+    await expect(notice).toHaveText('Заказ отправлен в заведение')
+    await expect(notice).toBeInViewport()
+    const add = page.getByRole('button', { name: 'Добавить позиции', exact: true })
+    await expect(add).toBeVisible()
+    await add.scrollIntoViewIfNeeded()
+    const note = (await notice.boundingBox())!
+    const action = (await add.boundingBox())!
+    const nav = (await page.locator('.guest-nav').boundingBox())!
+    expect(note.y + note.height).toBeLessThanOrEqual(action.y)
+    expect(note.y + note.height).toBeLessThanOrEqual(nav.y)
+    expect(note.x).toBeGreaterThanOrEqual(0)
+    expect(note.x + note.width).toBeLessThanOrEqual(width)
+    await add.click()
+    expect(api.getAddBatchRequests()).toHaveLength(1)
+    await expect(page).toHaveURL(/#\/venue\/1$/)
+  })
+}
+
+test('guest receipt explains a rejected header read without retrying the order or moving the visit to the URL', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockGuestApi(page, { addBatchResponseResolver: submittedBatchResponse })
+  await openDefaultGuestCart(page)
+  await page.route('**/api/guest/order/active?**', route => {
+    expect(new URL(route.request().url()).searchParams.has('tableToken')).toBe(false)
+    expect(route.request().headers()['x-visit-table']).toBe(tableToken)
+    return route.fulfill(jsonResponse({ code: 'INVALID_INPUT', message: 'Недоступно' }, 400))
+  })
+  await page.getByRole('button', { name: 'Отправить', exact: true }).click()
+  await expect(page.getByText(/Откройте страницу стола или Mini App заново/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Попросить счёт' })).toBeHidden()
+  expect(api.getAddBatchRequests()).toHaveLength(1)
+})
+
 test('guest cart idempotency preserves the key for an exact network retry', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   let attempts = 0
@@ -14862,6 +14909,51 @@ test('guest fallback chat order sends supported quick order payload through Tele
   await expect(page.getByText('Откройте чат с ботом и отправьте заказ там.')).toHaveCount(0)
 })
 
+test('guest call cannot be resubmitted from a rejected status read', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockGuestApi(page)
+  await page.route('**/api/guest/staff-call/status?**', route => {
+    expect(new URL(route.request().url()).searchParams.has('tableToken')).toBe(false)
+    expect(route.request().headers()['x-visit-table']).toBe(tableToken)
+    return route.fulfill(jsonResponse({ code: 'FORBIDDEN', message: 'Недоступно' }, 403))
+  })
+  await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await page.getByRole('button', { name: 'Позвать персонал', exact: true }).first().click()
+  await expect(page.getByText(/Заново откройте Mini App и уточните статус/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Вызвать персонал к столу №4' })).toBeDisabled()
+  expect(api.getStaffCallRequests()).toHaveLength(0)
+})
+
+for (const status of [400, 403]) {
+  test(`a lost call response cannot be retried after status denial ${status}`, async ({ page }) => {
+    await page.clock.install()
+    await installTelegramWebApp(page, 123456789)
+    await mockGuestApi(page)
+    let writes = 0
+    await page.route('**/api/guest/staff-call/status?**', route => route.fulfill(writes
+      ? jsonResponse({ code: status === 403 ? 'FORBIDDEN' : 'INVALID_INPUT' }, status)
+      : jsonResponse({ items: [] })))
+    await page.route('**/api/guest/staff-call', route => {
+      writes++
+      return route.abort('failed')
+    })
+    await page.goto(`?mode=guest&screen=menu&table_token=${tableToken}#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+    await page.getByRole('button', { name: 'Позвать персонал', exact: true }).first().click()
+    const call = page.getByRole('button', { name: 'Вызвать персонал к столу №4' })
+    await call.click()
+    const retry = page.locator('.staff-call-overlay').getByRole('button', { name: 'Повторить' })
+    await expect(retry).toBeVisible()
+    const old = await retry.elementHandle()
+    await page.clock.fastForward(10_100)
+    await expect(call).toBeDisabled()
+    await expect(page.getByText(/Заново откройте Mini App и уточните статус/)).toBeVisible()
+    await old!.evaluate(button => (button as HTMLButtonElement).click())
+    await expect(retry).toHaveCount(0)
+    await expect(call).toBeDisabled()
+    expect(writes).toBe(1)
+  })
+}
+
 test('guest creates staff call from active table and sees lifecycle status', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   const api = await mockGuestApi(page)
@@ -15389,6 +15481,53 @@ test('venue staff accepts and closes staff calls queue', async ({ page }) => {
   await page.locator('.venue-call-card').filter({ hasText: 'Стол №4' }).getByRole('button', { name: 'Завершить вызов' }).click()
   await expect(page.getByText('Активных вызовов пока нет.')).toBeVisible()
   expect(api.getDoneCalls()).toBe(1)
+})
+
+test('venue call keeps keyboard focus and feedback in the middle of the refreshed queue', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 498 })
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockVenueStaffCallsApi(page, { callCount: 15 })
+  await page.goto(`?mode=venue#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await openVenueSection(page, 'Вызовы')
+  const card = page.locator('.venue-call-card[data-call-id="908"]')
+  const accept = card.getByRole('button', { name: 'Принять' })
+  await expect(accept).toBeVisible()
+  await card.evaluate(node => window.scrollBy(0, node.getBoundingClientRect().top - 30))
+  await accept.focus()
+  const refresh = async () => {
+    const response = page.waitForResponse(r => r.request().method() === 'GET' &&
+      new URL(r.url()).pathname === '/api/venue/1/staff-calls')
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await response
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  }
+  await refresh()
+  await expect(accept).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(card).toHaveAttribute('data-call-status', 'ACK')
+  await refresh()
+  const notice = page.locator('.toast[data-visible="true"]')
+  await expect(notice).toHaveText('Вызов принят')
+  await expect(notice).toBeInViewport({ ratio: 1 })
+  const done = card.getByRole('button', { name: 'Завершить вызов' })
+  await expect(done).not.toBeFocused()
+  await expect(done).toBeInViewport({ ratio: 1 })
+  const note = (await notice.boundingBox())!
+  const action = (await done.boundingBox())!
+  expect(note.y + note.height <= action.y || action.y + action.height <= note.y).toBe(true)
+  expect(action.y + action.height).toBeLessThanOrEqual((await page.locator('.venue-owner-nav').boundingBox())!.y)
+  if (process.env.HT_BOOKINGS_SCREENSHOTS) {
+    await page.screenshot({ path: `${process.env.HT_BOOKINGS_SCREENSHOTS}/call-toast-${test.info().project.name}.png` })
+  }
+  expect(api.getAckCalls()).toBe(1)
+  expect(api.getDoneCalls()).toBe(0)
+  await page.locator('.venue-owner-nav [data-nav-route=dashboard]').click()
+  await expect(card).toHaveCount(0)
+  await page.evaluate(() => {
+    window.scrollTo(0, document.documentElement.scrollHeight)
+    window.dispatchEvent(new Event('scroll'))
+  })
+  expect(await notice.count()).toBe(0)
 })
 
 test('venue staff sees bill request context in calls queue', async ({ page }) => {
@@ -25729,6 +25868,35 @@ test('guest bill request payment method posts json from order screen and shows d
   expect(api.getBillRequestRequests()[1].body.paymentMethod).toBe('CASH')
 })
 
+test('an open guest bill follows only its exact call without resending a request', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockGuestApi(page, { restoreContext: buildRestoreContext(), changeCursor: true })
+  let status = 'NEW'
+  await page.route('**/api/guest/order-changes?**', route => {
+    const params = new URL(route.request().url()).searchParams
+    expect(params.has('tableToken')).toBe(false)
+    expect(route.request().headers()['x-visit-table']).toBe(tableToken)
+    expect(params.get('tableSessionId')).toBe('77')
+    const revision = params.has('tabId') ? 'a' : status === 'NEW' ? 'b' : status === 'ACK' ? 'c' : 'd'
+    return route.fulfill(jsonResponse({ revision: revision.repeat(64) }))
+  })
+  await page.route('**/api/guest/staff-call/status?**', route => route.fulfill(jsonResponse({ items: [
+    { staffCallId: 903, status: 'DONE', reason: 'BILL' }, { staffCallId: 902, status, reason: 'BILL' }
+  ] })))
+  await page.goto(`?mode=guest#tgWebAppData=${encodeURIComponent(mockInitData)}`)
+  await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
+  await page.getByRole('button', { name: 'Попросить счёт' }).click()
+  const current = page.waitForResponse('**/api/guest/staff-call/status?**')
+  await page.getByRole('button', { name: 'Наличными' }).click()
+  await current
+  await expect(page.getByText('Персонал получил запрос на счёт.')).toBeVisible()
+  status = 'ACK'
+  await expect(page.getByText('Персонал принял запрос на счёт.')).toBeVisible()
+  status = 'DONE'
+  await expect(page.getByText('Запрос на счёт обработан. Оплату уточните у сотрудника.')).toBeVisible()
+  expect(api.getBillRequestRequests()).toHaveLength(1)
+})
+
 test('guest bill with discount shows useful breakdown and human discount copy', async ({ page }) => {
   await installTelegramWebApp(page, 123456789)
   await mockGuestApi(page, {
@@ -31225,8 +31393,8 @@ test('home switches verified work modes without ending a visit that appeared aft
   await mockVenueShiftExtensionApi(page, { role: 'MANAGER' })
   await mockPlatformBillingApi(page)
   const roles = await mockHomeRoles(page, { role: 'MANAGER', platform: true })
-  const requests: string[] = []
-  page.on('request', request => { requests.push(request.url()) })
+  const requests: { url: URL; token: string }[] = []
+  page.on('request', request => requests.push({ url: new URL(request.url()), token: request.headers()['x-visit-table'] }))
   page.on('dialog', dialog => dialog.accept())
   await page.goto('?mode=home&entry=venue')
   await expect(page.locator('.venue-shell')).toBeVisible()
@@ -31249,12 +31417,10 @@ test('home switches verified work modes without ending a visit that appeared aft
     await expect(page.getByText('Вы за столом №4 · Микс')).toBeVisible()
   }
   expect(api.getTableSessionEndRequests()).toHaveLength(0)
-  const tableResolves = requests.filter(url => new URL(url).pathname === '/api/guest/table/resolve')
-  expect(tableResolves).toHaveLength(0)
-  expect(requests.some(url => {
-    const parsed = new URL(url)
-    return parsed.searchParams.get('tableToken') === tableToken && parsed.searchParams.get('tableSessionId') === '77'
-  })).toBe(true)
+  expect(requests.filter(r => r.url.pathname === '/api/guest/table/resolve')).toHaveLength(0)
+  expect(requests.some(({ url, token }) =>
+    token === tableToken && !url.searchParams.has('tableToken') && url.searchParams.get('tableSessionId') === '77'
+  )).toBe(true)
 })
 
 for (const role of ['OWNER', 'MANAGER', 'STAFF'] as const) {
@@ -34988,7 +35154,8 @@ test('guest navigation review changed QR scopes catalog history, cart and visibl
   api.setTabs([{ id: other.tabId, tableSessionId: other.tableSessionId, ownerUserId: 123456789, type: 'PERSONAL', status: 'ACTIVE' }])
   await page.route('**/api/guest/order/active?**', async route => {
     const params = new URL(route.request().url()).searchParams
-    scopes.push(['tableToken', 'tableSessionId', 'tabId'].map(key => params.get(key)!))
+    expect(params.has('tableToken')).toBe(false)
+    scopes.push([route.request().headers()['x-visit-table'], params.get('tableSessionId')!, params.get('tabId')!])
     await route.fulfill(jsonResponse({ order: { ...first, orderId: 901, displayNumber: 456, tableId: other.tableId,
       tableSessionId: other.tableSessionId, tabId: other.tabId, tableNumber: other.tableNumber } }))
   })
@@ -35136,7 +35303,8 @@ for (const active of [false, true]) {
       await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
       await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
       const scope = new URL((await read).url()).searchParams
-      expect([scope.get('tableToken'), scope.get('tableSessionId'), scope.get('tabId')]).toEqual([tableToken, '77', '88'])
+      expect(scope.has('tableToken')).toBe(false)
+      expect([(await read).request().headers()['x-visit-table'], scope.get('tableSessionId'), scope.get('tabId')]).toEqual([tableToken, '77', '88'])
     }
   })
 }
@@ -35163,7 +35331,8 @@ test('guest navigation stabilization staff screen stops network polling after ca
   const held = new Promise<void>(resolve => { release = resolve })
   await page.route('**/api/guest/staff-call/status?**', async route => {
     const params = new URL(route.request().url()).searchParams
-    const token = params.get('tableToken')
+    expect(params.has('tableToken')).toBe(false)
+    const token = route.request().headers()['x-visit-table']
     statusRequests.push(token + '/' + params.get('tableSessionId'))
     if (token === tableToken) await held
     await route.fulfill(jsonResponse({ items: token === tableToken ? [{
@@ -35182,7 +35351,7 @@ test('guest navigation stabilization staff screen stops network polling after ca
   await expect.poll(() => releasedAResponses).toBeGreaterThan(0)
   const start = statusRequests.length
   const nextPoll = page.waitForResponse(response => response.ok() && response.url().includes('/staff-call/status?') &&
-    new URL(response.url()).searchParams.get('tableToken') === next.tableToken)
+    response.request().headers()['x-visit-table'] === next.tableToken)
   await page.clock.fastForward(20001)
   await nextPoll
   expect(statusRequests.slice(start)).not.toContain(tableToken + '/77')
@@ -35304,7 +35473,7 @@ test('guest navigation reload QR expired scan never resumes the SDK launch table
   await expect(page.getByText('Вы за столом №5 · Микс')).toBeVisible()
   const { order } = await (await original).json()
   await page.route('**/api/guest/order/active?**', route => {
-    const isB = new URL(route.request().url()).searchParams.get('tableToken') === b.tableToken
+    const isB = route.request().headers()['x-visit-table'] === b.tableToken
     return route.fulfill(jsonResponse({ order: isB ? { ...order, orderId: 901, displayNumber: 456,
       tableId: b.tableId, tableSessionId: b.tableSessionId, tabId: b.tabId, tableNumber: b.tableNumber } : order }))
   })
@@ -35314,7 +35483,8 @@ test('guest navigation reload QR expired scan never resumes the SDK launch table
     new URL(r.url()).searchParams.get('tabId') === String(b.tabId))
   await orders.click()
   const params = new URL((await bOrder).url()).searchParams
-  expect([params.get('tableToken'), params.get('tableSessionId')]).toEqual([b.tableToken, '177'])
+  expect(params.has('tableToken')).toBe(false)
+  expect([(await bOrder).request().headers()['x-visit-table'], params.get('tableSessionId')]).toEqual([b.tableToken, '177'])
   await expect(page.getByRole('heading', { name: 'Заказ №456' })).toBeVisible()
   await expect(page.getByText('Счёт: Личный счёт')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toHaveCount(0)
@@ -35490,7 +35660,8 @@ test('guest navigation final reload pins the first server confirmation of expira
   await page.route('**/api/guest/order/active?**', async route => {
     const request = route.request()
     const params = new URL(request.url()).searchParams
-    if (readHeld || params.get('tableToken') !== b.tableToken) return route.fallback()
+    expect(params.has('tableToken')).toBe(false)
+    if (readHeld || request.headers()['x-visit-table'] !== b.tableToken) return route.fallback()
     readHeld = true
     captureRead(params)
     await heldReply
@@ -35616,7 +35787,8 @@ test('guest navigation final reload returns from nested profile to explicitly ch
   const order = page.waitForResponse(r => r.ok() && new URL(r.url()).pathname === '/api/guest/order/active')
   await page.getByRole('button', { name: 'Текущий заказ', exact: true }).click()
   const query = new URL((await order).url()).searchParams
-  expect(['tableToken', 'tableSessionId', 'tabId'].map(key => query.get(key))).toEqual([tableToken, '77', '88'])
+  expect(query.has('tableToken')).toBe(false)
+  expect([(await order).request().headers()['x-visit-table'], query.get('tableSessionId'), query.get('tabId')]).toEqual([tableToken, '77', '88'])
   await expect(page.getByRole('heading', { name: 'Заказ №123' })).toBeVisible()
   await expect(page.getByText('Счёт: Личный счёт')).toBeVisible()
   expect(mutations).toEqual([])

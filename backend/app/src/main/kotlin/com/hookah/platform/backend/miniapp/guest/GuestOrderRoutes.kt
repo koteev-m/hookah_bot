@@ -8,6 +8,9 @@ import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.api.OrderBatchRejection
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.captureFinalOrderBatchOutcome
+import com.hookah.platform.backend.miniapp.CHANGE_HEADER
+import com.hookah.platform.backend.miniapp.TABLE_HEADER
+import com.hookah.platform.backend.miniapp.WatchedBill
 import com.hookah.platform.backend.miniapp.guest.api.ActiveOrderDto
 import com.hookah.platform.backend.miniapp.guest.api.ActiveOrderResponse
 import com.hookah.platform.backend.miniapp.guest.api.ActiveOrderServiceChargeDto
@@ -77,6 +80,8 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.sql.Connection
 import java.time.Instant
 import java.time.ZoneId
@@ -121,8 +126,75 @@ fun Route.guestOrderRoutes(
     guestOrderContextCheckpoint: (GuestOrderContextCheckpoint) -> Unit = {},
     checkoutNotifications: GuestCheckoutNotifications? = null,
 ) {
+    get("/order-changes") {
+        val token = validateTableToken(call.request.headers[TABLE_HEADER])
+        val query = call.request.queryParameters
+        val session =
+            query["tableSessionId"]?.toLongOrNull()?.takeIf { it > 0 }
+                ?: throw InvalidInputException("tableSessionId is required")
+        val tab = parseOptionalPositiveLong(query["tabId"], "tabId")
+        val table = tableTokenResolver(token) ?: throw NotFoundException()
+        val user = call.requireUserId()
+        val changes = ordersRepository.changes
+        val scope = "$user|${table.venueId}|$session|$tab|"
+
+        suspend fun snapshot(checkOnly: Boolean): WatchedBill? {
+            ensureGuestActionAvailable(table.venueId, guestVenueRepository, subscriptionRepository, readOnly = true)
+            requirePlatformGuestTokenAccessIfNeeded(
+                user,
+                platformOwnerUserId,
+                guestTableContextLifecycleRepository,
+                token,
+                table,
+                session,
+                tableSessionConfig.ttl,
+            )
+            val bill =
+                guestOrderTransactionCoordinator.executeAuthorized(
+                    user,
+                    token,
+                    table.venueId,
+                    table.tableId,
+                    session,
+                ) { c, _ ->
+                    call.verifyBrowserGrant(c)
+                    if (tab == null) return@executeAuthorized null
+                    if (checkOnly) {
+                        if (!guestTabsRepository.isTabMember(c, tab, table.venueId, session, user)) {
+                            throw ForbiddenException("Tab access denied")
+                        }
+                        return@executeAuthorized null
+                    }
+                    val own =
+                        guestTabsRepository.listTabsForUser(c, table.venueId, session, user)
+                            .singleOrNull { it.id == tab } ?: throw ForbiddenException("Tab access denied")
+                    val order = ordersRepository.findActiveOrderDetailsForTab(c, session, tab)
+                    // The aggregate order workflow includes other bills. Only watch this bill's batches.
+                    val projection = order?.toDto(table, session, tab)?.copy(status = "")
+                    val value = "$scope${own.canAddItems}|${own.memberCount}|${Json.encodeToString(projection)}"
+                    WatchedBill(changes.revision(value), order?.orderId)
+                }
+            if (checkOnly) return null
+            return bill ?: run {
+                val mine =
+                    staffCallRepository.listByGuestTableSession(
+                        table.venueId, table.tableId, session, user, GUEST_STAFF_CALL_STATUS_LIMIT,
+                    )
+                WatchedBill(changes.revision(scope + mine.joinToString { "${it.id}:${it.status}" }))
+            }
+        }
+        changes.respond(
+            call,
+            user,
+            table.venueId,
+            table.tableId,
+            calls = tab == null,
+            checkScope = { snapshot(checkOnly = true) },
+        ) { checkNotNull(snapshot(checkOnly = false)) }
+    }
+
     get("/order/active") {
-        val rawToken = call.request.queryParameters["tableToken"]
+        val rawToken = call.request.headers[TABLE_HEADER] ?: call.request.queryParameters["tableToken"]
         val token = validateTableToken(rawToken)
         val table = tableTokenResolver(token) ?: throw NotFoundException()
         ensureGuestActionAvailable(table.venueId, guestVenueRepository, subscriptionRepository, readOnly = true)
@@ -206,6 +278,7 @@ fun Route.guestOrderRoutes(
                     activeSessionId to (personalTab.id to activeOrderDetails)
                 }
             }
+        call.response.headers.append(CHANGE_HEADER, "supported")
         val activeOrder = scopedActiveOrder?.second?.second
         call.respond(
             ActiveOrderResponse(
@@ -436,6 +509,7 @@ fun Route.guestOrderRoutes(
             )
         val created = mutation.created
         if (!created.alreadyActive) {
+            ordersRepository.changes.committed(table.venueId, table.tableId, callsOnly = true)
             staffChatNotifier?.notifyBillRequestNow(
                 StaffBillRequestNotification(
                     venueId = table.venueId,
@@ -621,6 +695,13 @@ fun Route.guestOrderRoutes(
                     return@post
                 }
 
+            if (!batch.idempotencyReplay) {
+                ordersRepository.changes.committed(
+                    table.venueId,
+                    table.tableId,
+                    batch.orderId,
+                )
+            }
             if (!batch.idempotencyReplay && checkoutNotifications == null) {
                 notifyStaffChat(
                     notifier = staffChatNotifier,

@@ -1,3 +1,4 @@
+import { watchOrderChanges } from '../shared/api/orderChanges'
 import {
   renderMenuCategory,
   getAvailableItemOptions,
@@ -58,6 +59,7 @@ import {
 import {
   getTableContext,
   subscribe as subscribeTable,
+  verifyRejectedBillVisit,
   type TableContextSnapshot
 } from '../shared/state/tableContext'
 import { append, el, on } from '../shared/ui/dom'
@@ -717,6 +719,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   let favoriteAbort: AbortController | null = null
   let staffAbort: AbortController | null = null
   let staffStatusAbort: AbortController | null = null
+  let stopCallChanges: (() => void) | undefined
   let staffStatusTimer: number | null = null
   let staffStatusLoadedForKey: string | null = null
   let isStaffCalling = false
@@ -725,6 +728,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   let staffComposeOpen = false
   let staffOpenRequested = !readOnlyPreview && options.openStaffCall === true
   let latestStaffCall: StaffCallStatusDto | null = null
+  let rejectedStatusKey: string | undefined
   let messageTimer: number | null = null
   let infoMediaDisposables: Array<() => void> = []
   const clearInfoMedia = () => { infoMediaDisposables.forEach((dispose) => dispose()); infoMediaDisposables = [] }
@@ -1025,6 +1029,8 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   }
 
   const stopStaffStatusPolling = () => {
+    stopCallChanges?.()
+    stopCallChanges = undefined
     staffStatusAbort?.abort()
     staffStatusAbort = null
     staffStatusLoadedForKey = null
@@ -1093,6 +1099,8 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     openStaffCompose()
   }
 
+  const staffStatusRejected = () => rejectedStatusKey !== undefined && rejectedStatusKey === currentStaffStatusParams()?.key
+
   const loadStaffCallStatus = async (silent = true) => {
     if (disposed) return
     const params = currentStaffStatusParams()
@@ -1105,23 +1113,45 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     const controller = new AbortController()
     staffStatusAbort = controller
     const deps = buildApiDeps(isDebug)
+    let capability: string | undefined
     const result = await guestGetStaffCallStatus(
       backendUrl,
       { tableToken: params.tableToken, tableSessionId: params.tableSessionId },
-      deps,
+      { ...deps, onOrderRevision: value => { capability = value } },
       controller.signal
     )
     if (disposed || controller.signal.aborted || staffStatusAbort !== controller) return
     staffStatusAbort = null
     if (currentStaffStatusParams()?.key !== params.key) return
     if (!result.ok) {
+      if ([400, 403].includes(result.error.status)) {
+        rejectedStatusKey = params.key
+        hideStaffError()
+        latestStaffCall = null
+        renderStaffStatusCard()
+        updateStaffButton()
+      }
+      if (stopCallChanges && [403, 404, 410].includes(result.error.status)) {
+        stopStaffStatusPolling()
+        await verifyRejectedBillVisit('Проверяем, продолжается ли посещение…')
+        return
+      }
       if (!silent && result.error.code !== REQUEST_ABORTED_CODE) {
         setMessage('Не удалось обновить статус вызова.')
       }
       handlePendingStaffOpenRequest()
       return
     }
+    if (capability && !stopCallChanges) {
+      stopCallChanges = watchOrderChanges({
+        backendUrl, scope: params, revision: capability, deps,
+        current: () => !disposed && currentStaffStatusParams()?.key === params.key,
+        reconcile: () => void loadStaffCallStatus(true)
+      })
+    }
+    rejectedStatusKey = undefined
     latestStaffCall = result.data.items[0] ?? null
+    updateStaffButton()
     renderStaffStatusCard()
     handlePendingStaffOpenRequest()
   }
@@ -1135,11 +1165,15 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       return
     }
     if (staffStatusLoadedForKey !== params.key) {
+      stopCallChanges?.()
+      stopCallChanges = undefined
       staffStatusLoadedForKey = params.key
       void loadStaffCallStatus(true)
     }
     if (staffStatusTimer == null) {
-      staffStatusTimer = window.setInterval(() => void loadStaffCallStatus(true), STAFF_CALL_STATUS_POLL_MS)
+      staffStatusTimer = window.setInterval(() => {
+        if (!document.hidden && navigator.onLine) void loadStaffCallStatus(true)
+      }, STAFF_CALL_STATUS_POLL_MS)
     }
   }
 
@@ -1149,6 +1183,19 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
     refs.bookingButton.hidden = inTableContext || shouldShowOrderMenu() || !onBookVenue
     refs.bookingButton.disabled = !venueId || inTableContext
     updateQuestionAction()
+  }
+
+  const updateStaffButton = () => {
+    const canStaff = canCallStaff()
+    const staffDisabledReason = !canStaff
+      ? resolveTableHint(tableSnapshot) ?? 'Сначала отсканируйте QR'
+      : staffStatusRejected() ? 'Не удалось проверить вызовы. Заново откройте Mini App и уточните статус у сотрудника.' : null
+    refs.staffButton.textContent = tableSnapshot.tableNumber
+      ? `Вызвать персонал к столу №${tableSnapshot.tableNumber}`
+      : 'Вызвать персонал'
+    refs.staffDisabledReason.textContent = staffDisabledReason ?? ''
+    refs.staffDisabledReason.hidden = !staffDisabledReason
+    refs.staffButton.disabled = isStaffCalling || !!staffDisabledReason || isActiveStaffCallStatus(latestStaffCall?.status)
   }
 
   const updateStaffState = () => {
@@ -1161,13 +1208,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
       latestStaffCall = null
       refs.staffModalOverlay.hidden = true
     }
-    const staffDisabledReason = canStaff ? null : resolveTableHint(tableSnapshot) ?? 'Сначала отсканируйте QR'
-    refs.staffButton.textContent = tableSnapshot.tableNumber
-      ? `Вызвать персонал к столу №${tableSnapshot.tableNumber}`
-      : 'Вызвать персонал'
-    refs.staffDisabledReason.textContent = staffDisabledReason ?? ''
-    refs.staffDisabledReason.hidden = !staffDisabledReason
-    refs.staffButton.disabled = isStaffCalling || !canStaff || isActiveStaffCallStatus(latestStaffCall?.status)
+    updateStaffButton()
     refs.staffModalOverlay.hidden = !staffComposeOpen
     renderStaffStatusCard()
     syncStaffStatusPolling()
@@ -1836,7 +1877,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
   }
 
   const handleStaffCall = async () => {
-    if (isStaffCalling) return
+    if (disposed || isStaffCalling || staffStatusRejected()) return
     setStaffMessage('', 'default')
     hideStaffError()
     if (isActiveStaffCallStatus(latestStaffCall?.status)) {
@@ -1902,7 +1943,7 @@ export function renderGuestVenueScreen(options: VenueScreenOptions) {
         updateStaffState()
         return
       }
-      showStaffError(result.error)
+      if (!staffStatusRejected()) showStaffError(result.error)
       updateStaffState()
       return
     }

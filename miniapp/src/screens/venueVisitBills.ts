@@ -1,6 +1,7 @@
+import { serviceReads } from '../shared/venueEventMonitor'
 import { registerVenueRecovery } from '../shared/venueRecovery'
 import { staffBatches, staffTabs } from '../shared/utils/venueTabLabels'
-import { accountingCommand, accountingReport, linePayable, salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingTabSettlement, type AccountingLine } from '../shared/api/accounting'
+import { accountingCommand, accountingReport, accountingState, linePayable, salePaid, salePayable, type AccountingCommand, type AccountingReport, type AccountingTabSettlement, type AccountingLine } from '../shared/api/accounting'
 import { requestApi } from '../shared/api/request'
 import { seatingDeps } from '../shared/api/seating'
 import { venueCreateVisitTab, venueGetOrderDetail, venueGetVisitTabs } from '../shared/api/venueApi'
@@ -21,9 +22,20 @@ export type ServicePaymentReceipt = {
   remaining: string
 }
 
+export type VisitBillDraft = {
+  drafts: Map<number, PaymentDraft & { basis: string }>
+  corrections: Map<string, { version: number; reason: string }>
+  choice: boolean; paymentTab: number | null; creating: boolean; label: string
+}
+
 type Options = {
+  billDrafts: Map<string, VisitBillDraft>
+  billReads: Set<() => void>
+  posting: (active: boolean) => void
+  revoked: () => void
   backendUrl: string; venueId: number; visitId: number | null; tableSessionId: number; orderId: number | null; userId: number
   canReadAccounting: boolean
+  currentShiftOnly: boolean
   closedOrderIds: number[]; hallContext: string
   tableId: number; tableNumber: number; blockingCall?: { id: number; href: string }; canFinish: boolean
   showOrder: (order: OrderDetailDto | null) => void
@@ -41,25 +53,32 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
   const controller = new AbortController()
   const scope = `hookah:visit-bills:${userId}:${venueId}:${visitId}:${tableSessionId}`
   const key = `${scope}:pending`
+  const draftKey = `${scope}:${orderId}`
+  const retained = options.billDrafts.get(draftKey)
   let pending: Pending | null = null
   try { pending = JSON.parse(sessionStorage.getItem(key) || 'null') as Pending | null } catch { /* Use current screen only. */ }
   let tabs: VenueVisitTabDto[] = []
   let order: OrderDetailDto | null = null
   let report: AccountingReport | null = null
   let loading = false
+  let checking = false
   let tabsAvailable = false
   let accountingAvailable = false
   let busy = false
   let error = ''
-  let paymentTab: number | null = null
+  let paymentTab: number | null = retained?.paymentTab ?? null
   let message = ''
-  let choice = false
+  let choice = retained?.choice ?? false
   const primary = el('div', { className: 'service-primary' })
   const heading = el('h4', { text: 'Счета' })
   const context = () => !controller.signal.aborted && section.isConnected && options.current()
-  let label = ''
-  let creating = false
-  const drafts = new Map<number, PaymentDraft>()
+  let label = retained?.label ?? ''
+  let creating = retained?.creating ?? false
+  const drafts: VisitBillDraft['drafts'] = retained?.drafts ?? new Map()
+  const corrections: VisitBillDraft['corrections'] = retained?.corrections ?? new Map()
+  const reads = serviceReads(readBills)
+  const load = reads.load
+  let unverified = false
   let lastValidPaymentContext: string | null = null
   const section = el('section', { className: 'venue-visit-bills' })
   const cards = el('div', { className: 'venue-visit-bill-cards' })
@@ -96,18 +115,22 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
   }
 
   function paymentContext(): string {
-    return JSON.stringify([tabs, order, report?.sales.find(sale => sale.id === `order:${orderId}`)])
+    return JSON.stringify([tabs, order, report?.status, otherBalance(report)?.id,
+      report?.sales.find(sale => sale.id === `order:${orderId}`)])
   }
 
-  async function load(recovery = false) {
-    if (loading || controller.signal.aborted || (recovery && busy)) return false
-    loading = true
-    const previousContext = recovery && drafts.size ? lastValidPaymentContext : null
-    if (!recovery) drafts.clear()
-    if (canReadAccounting) setSeparateCheckout?.(true)
-    tabsAvailable = false
-    accountingAvailable = false
-    if (!recovery) render()
+  async function readBills(recovery = false): Promise<boolean | undefined> {
+    if (loading || checking || controller.signal.aborted || (recovery && busy)) return false
+    const previousContext = lastValidPaymentContext
+    const background = recovery
+    if (recovery) checking = true
+    else {
+      loading = true
+      if (!retained) drafts.clear()
+      if (canReadAccounting) setSeparateCheckout?.(true)
+      tabsAvailable = accountingAvailable = false
+      render()
+    }
     const signal = controller.signal
     const [tabResult, orderResult] = await Promise.all([
       visitId == null
@@ -116,53 +139,93 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
       orderId == null || !canReadAccounting ? null : venueGetOrderDetail(backendUrl, { venueId, orderId }, seatingDeps, signal)
     ])
     if (signal.aborted) return
-    if (tabResult.ok && Array.isArray(tabResult.data.tabs)) {
-      tabs = staffTabs(tabResult.data.tabs)
-      tabsAvailable = true
-    } else {
-      tabs = []
-      error = (!tabResult.ok && tabResult.error.message) || 'Не удалось получить счета этого посещения.'
+    if ([tabResult, orderResult].some(r => r && !r.ok && [401, 403].includes(r.error.status))) {
+      options.revoked()
+      return false
     }
+    // Only publish a complete snapshot. Navigation and editing may continue
+    // against the last displayed bill while a background read is outstanding.
+    const nextTabs = tabResult.ok && Array.isArray(tabResult.data.tabs) ? staffTabs(tabResult.data.tabs) : null
     // A historical order keeps its original table after MOVE or first seating.
     // The fresh hall supplies its exact id through the still-open visit.
     const detail = orderResult?.ok ? orderResult.data.order : null
     const historical = visitId != null && activeOrderId == null && detail?.status === 'closed'
-    order = detail && detail.venueId === venueId && detail.orderId === orderId &&
+    const nextOrder = detail && detail.venueId === venueId && detail.orderId === orderId &&
       (detail.tableId === options.tableId || historical) ? detail : null
-    if (!recovery) options.showOrder(order ? { ...order, batches: staffBatches(order.batches, tabs) } : null)
-    const shiftId = order?.accountingShiftId
-    report = null
-    if (shiftId != null) {
-      const response = await accountingReport(backendUrl, venueId, shiftId, seatingDeps, signal)
+    if (!background) options.showOrder(nextOrder ? { ...nextOrder, batches: staffBatches(nextOrder.batches, nextTabs ?? []) } : null)
+    const shiftId = nextOrder?.accountingShiftId
+    let nextReport: AccountingReport | null = null
+    // STAFF can read only the current report. Read it in one step so a shift
+    // closing just after the order GET cannot revoke the work session with 403.
+    let pastShift = options.currentShiftOnly && nextOrder?.accountingShiftClosed === true
+    let reportDenied = false
+    if (shiftId != null && !pastShift) {
+      const response = options.currentShiftOnly
+        ? await accountingState(backendUrl, venueId, seatingDeps, signal)
+        : await accountingReport(backendUrl, venueId, shiftId, seatingDeps, signal)
       if (signal.aborted) return
-      if (response.ok && response.data.venueId === venueId && response.data.shiftId === shiftId) {
-        report = response.data
-        accountingAvailable = true
+      if (!response.ok && response.error.status === 401) {
+        options.revoked()
+        return false
       }
+      if (response.ok) {
+        const found = 'current' in response.data ? response.data.current : response.data
+        if (found?.venueId === venueId && found.shiftId === shiftId && (!options.currentShiftOnly || found.status === 'OPEN')) {
+          nextReport = found
+        } else if (options.currentShiftOnly && 'current' in response.data) {
+          pastShift = found === null || (found?.venueId === venueId && (found.shiftId !== shiftId || found.status === 'CLOSED'))
+        }
+      } else if (response.error.status === 403) reportDenied = true
     }
-    const complete = tabsAvailable && (!orderId || !canReadAccounting || orderResult?.ok === true) &&
-      (shiftId == null || accountingAvailable)
+    if (pastShift || reportDenied) {
+      drafts.clear()
+      corrections.clear()
+      paymentTab = null
+      choice = false
+      lastValidPaymentContext = null
+      recovery = false
+    }
+    // A confirmed change of shift is a complete read with no STAFF totals. A denial is not.
+    const complete = nextTabs !== null && (!orderId || !canReadAccounting || nextOrder != null) &&
+      (shiftId == null || nextReport !== null || pastShift)
+    loading = checking = false
     if (recovery && !complete) {
-      loading = false
+      unverified = true
+      cards.inert = primary.inert = true
+      notice.hidden = false
+      notice.textContent = 'Не удалось проверить остаток. Расчёт приостановлен до обновления.'
       return false
     }
-    if (recovery) options.showOrder(order ? { ...order, batches: staffBatches(order.batches, tabs) } : null)
-    if (complete) {
-      const context = paymentContext()
-      if (previousContext !== null && previousContext !== context) {
-        drafts.clear()
-        paymentTab = null
-        error = 'Расчёт изменился. Проверьте актуальный состав и остаток.'
-      }
-      lastValidPaymentContext = context
-    }
-    loading = false
+    tabs = nextTabs ?? []
+    tabsAvailable = nextTabs !== null
+    if (!tabsAvailable) error = (!tabResult.ok && tabResult.error.message) || 'Не удалось получить счета этого посещения.'
+    order = nextOrder
+    report = nextReport
+    accountingAvailable = nextReport !== null
+    const next = paymentContext()
+    if (recovery && !unverified && next === previousContext) return true
+    unverified = false
+    cards.inert = primary.inert = false
+    if (canReadAccounting) setSeparateCheckout?.(true)
+    if (background) options.showOrder(order ? { ...order, batches: staffBatches(order.batches, tabs) } : null)
+    lastValidPaymentContext = complete ? next : null
+    const top = window.scrollY
     render()
+    if (recovery) window.scrollTo(window.scrollX, top)
     return complete
   }
 
+  function canSubmit() {
+    if (checking) {
+      notice.hidden = false
+      notice.textContent = 'Во время сверки действие не отправлено. Проверьте остаток и подтвердите ещё раз.'
+      return false
+    }
+    return !busy && !loading && !unverified && context()
+  }
+
   async function submit(attempt: Pending, follow?: (response: AccountingReport) => Promise<void>) {
-    if (busy || loading || !context()) return
+    if (!canSubmit()) return
     if (attempt.kind === 'create' && visitId == null) return
     if (attempt.kind === 'accounting') {
       // A stored attempt belongs to this venue, visit and session. Replay its original command after navigation.
@@ -181,6 +244,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
     }
     pending = attempt
     busy = true
+    options.posting(true)
     error = ''
     render()
     const response = attempt.kind === 'create'
@@ -188,6 +252,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
       : await accountingCommand(backendUrl, venueId, attempt.body, seatingDeps, controller.signal)
     if (controller.signal.aborted) return
     busy = false
+    options.posting(false)
     if (response.ok) {
       if (attempt.kind === 'accounting' && (!('sales' in response.data) || response.data.venueId !== venueId ||
           response.data.shiftId !== attempt.body.shiftId || !response.data.sales.some(s => s.id === attempt.body.saleId && s.orderId === attempt.orderId))) {
@@ -197,6 +262,9 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
       }
       remember(null)
       pending = null
+      if (attempt.kind === 'accounting' && attempt.body.action === 'VOID_PAYMENT' && attempt.body.paymentId) {
+        corrections.delete(attempt.body.paymentId)
+      }
       if (attempt.kind === 'create') { creating = false; label = '' }
       else if (attempt.body.action !== 'FREEZE_TAB' && attempt.body.tabId != null) drafts.delete(attempt.body.tabId)
       if (follow && 'sales' in response.data && context()) {
@@ -240,7 +308,10 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
     if (pending) controls.append(button('Проверить результат операции', () => { if (pending) void submit(pending) }, false))
     const retry = controls.firstElementChild
     if (retry instanceof HTMLButtonElement) retry.disabled = busy || loading
-    const reload = button('Обновить счета', () => { error = ''; message = ''; paymentTab = null; void load() })
+    const reload = button('Обновить счета', () => {
+      if (checking) { refresh(); return }
+      error = ''; message = ''; paymentTab = null; void load()
+    })
     reload.setAttribute('aria-label', 'Обновить счета')
     reload.textContent = 'Обновить'
     reload.disabled = busy || loading
@@ -324,7 +395,14 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
     }
     const back = () => { paymentTab = null; choice = false; render(); root.scrollIntoView({ block: 'start' }) }
     const canLeave = !blocker && known && (order?.supportsBatchActions === true || order?.status === 'closed')
-    if (paymentTab != null && !due.some(t => t.tabId === paymentTab && ready(t))) paymentTab = null
+    if (paymentTab != null && !due.some(t => t.tabId === paymentTab && ready(t))) {
+      const prior = drafts.get(paymentTab)
+      if (prior) {
+        notice.hidden = false
+        notice.textContent = `Расчёт изменился. Черновик (${draftValue(prior)}) не отправлен. Проверьте актуальные счета.`
+      }
+      paymentTab = null
+    }
     if (order && !pending && !paymentTab && known && !choice) {
       if (due.some(ready)) {
         const start = button('Рассчитать', () => {
@@ -339,7 +417,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
         if (blocker) append(primary, el('p', { text: blocker }), previous && !options.blockingCall ? paymentLink : null)
         else if (canLeave || order.status === 'closed') {
           const done = button('Гости ушли', () => {
-            if (order && context() && window.confirm('Завершить обслуживание и освободить стол? Доступ гостей закроется, история сохранится.')) void options.finish(order)
+            if (order && canSubmit() && window.confirm('Завершить обслуживание и освободить стол? Доступ гостей закроется, история сохранится.')) void options.finish(order)
           }, false)
           primary.append(done)
         } else primary.append(el('p', { text: 'Проверьте завершение в подробностях заказа.' }))
@@ -348,11 +426,13 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
     if (choice && !pending) primary.append(button('Назад к столу', back))
     if (order?.status === 'closed' && !known && !pending && !options.blockingCall && !previous && options.canFinish && !sale?.tabSettlements?.length && !order.hasUnsettledSplitBill) {
       primary.append(button('Гости ушли', () => {
-        if (order && context() && window.confirm('Освободить стол? Проверьте итоговый расчёт в смене. История сохранится.')) void options.finish(order)
+        if (order && canSubmit() && window.confirm('Освободить стол? Проверьте итоговый расчёт в смене. История сохранится.')) void options.finish(order)
       }))
     }
     if (tabs.length && orderId && canReadAccounting && !accountingAvailable && !loading) {
-      cards.append(el('p', { className: 'muted', text: 'Расчётные суммы недоступны. Обновите счета.' }))
+      cards.append(el('p', { className: 'muted', text: options.currentShiftOnly && order?.accountingShiftClosed
+        ? 'Кассовая смена закрыта. Итоги может проверить управляющий или владелец.'
+        : 'Расчётные суммы недоступны. Обновите счета.' }))
     } else if (sale && (incident || hasLegacyLines || hasLegacyPayment)) {
       cards.append(el('p', { className: 'muted', text: 'У заказа есть неразнесённые позиции, оплаты или данные для сверки. Раздельный расчёт недоступен.' }))
     }
@@ -423,7 +503,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
           const record = (body: Partial<AccountingCommand>, leaving: boolean) =>
             void settle(tab.tabId, lines, subtotal, settled, body, leaving && finish)
           if (balance === 0) card.append(button('Закрыть нулевой счёт', () => record({}, false), false))
-          else card.append(paymentEditor(tab.tabId, balance, settled?.version ?? 0, reason, Boolean(other), paymentLink, record))
+          else card.append(paymentEditor(tab.tabId, lines, balance, settled?.version ?? 0, reason, Boolean(other), paymentLink, record))
           card.append(button('Назад к столу', back))
         } else if (choice) {
           actions.append(button('Рассчитать', () => open(tab.tabId)))
@@ -446,9 +526,30 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
             reason.required = true; reason.maxLength = 500; reason.setAttribute('aria-label', 'Причина исправления оплаты')
             const confirm = el('button', { className: 'button-secondary', text: 'Записать исправление' })
             confirm.type = 'submit'
+            const prior = corrections.get(payment.id)
+            const retain = () => corrections.set(payment.id, { version: settled.version, reason: reason.value })
+            if (prior) {
+              details.open = amend.open = true
+              reason.value = prior.reason
+              if (prior.version !== settled.version) {
+                confirm.disabled = true
+                const review = button('Сверил изменения, оставить причину', () => {
+                  retain()
+                  confirm.disabled = false
+                  warning.remove()
+                })
+                const warning = append(el('div'), el('p', { text: 'Счёт изменился. Проверьте запись и сумму.' }), review)
+                form.append(warning)
+              }
+            }
+            reason.oninput = () => {
+              if (confirm.disabled && prior) prior.reason = reason.value
+              else if (reason.value) retain()
+              else corrections.delete(payment.id)
+            }
             form.onsubmit = event => {
               event.preventDefault()
-              if (reason.value.trim()) send({ action: 'VOID_PAYMENT', paymentId: payment.id, reason: reason.value.trim() }, settled.version)
+              if (!confirm.disabled && reason.value.trim()) send({ action: 'VOID_PAYMENT', paymentId: payment.id, reason: reason.value.trim() }, settled.version)
             }
             append(amend, el('summary', { text: 'Исправить запись' }), append(form,
               el('p', { text: 'Это отменит запись оплаты и увеличит остаток. Реальные деньги не возвращаются.' }), reason, confirm))
@@ -480,7 +581,7 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
 
   async function settle(tabId: number, lines: AccountingLine[], subtotal: number, settled: AccountingTabSettlement | undefined,
     body: Partial<AccountingCommand>, leaving: boolean) {
-    if (pending || busy || loading || !orderId || !order || !saleMatches() || !report || !context()) return
+    if (pending || !canSubmit() || !orderId || !order || !saleMatches() || !report) return
     const snapshot = order
     const shiftId = report.shiftId
     const saleId = `order:${orderId}`
@@ -547,21 +648,44 @@ export function renderVenueVisitBills(root: HTMLElement, options: Options) {
     return report?.sales.some(s => s.id === `order:${orderId}` && s.orderId === orderId)
   }
 
-  function paymentEditor(tabId: number, remaining: number, version: number, blocker: string, hasOtherBills: boolean, action: HTMLElement | undefined,
+  function draftValue(draft: PaymentDraft) {
+    return draft.method === 'SPLIT' ? Object.entries(draft.components).filter(([, amount]) => amount)
+      .map(([method, amount]) => `${paymentNames[method]} ${amount} ₽`).join(', ') : `${draft.amount} ₽`
+  }
+
+  function paymentEditor(tabId: number, lines: AccountingLine[], remaining: number, version: number, blocker: string, hasOtherBills: boolean, action: HTMLElement | undefined,
     send: (body: Partial<AccountingCommand>, leaving: boolean) => void) {
+    const basis = JSON.stringify([lines, remaining, version])
     const current = drafts.get(tabId)
-    if (current && current.version !== version) {
-      return append(el('div'), el('p', { text: 'Расчёт изменился. Проверьте остаток перед новой оплатой.' }),
+    if (current && current.basis !== basis) {
+      const review = button('Проверил остаток, сохранить ввод', () => {
+        drafts.set(tabId, { ...current, version, basis, acknowledge: false, leave: false })
+        render()
+      })
+      return append(el('div'), el('p', { text: `Расчёт изменился. Введено ${draftValue(current)}. Сверьте новый остаток перед оплатой.` }), review,
         button('Начать оплату актуального остатка', () => { drafts.delete(tabId); render() }))
     }
     const draft = current ?? {
-      version, method: 'CASH', partial: false, amount: accountingDecimal(remaining), components: {}, acknowledge: false
+      version, basis, method: 'CASH', partial: false, amount: accountingDecimal(remaining), components: {}, acknowledge: false
     }
+    drafts.set(tabId, draft)
     return accountingPaymentEditor({ remaining, draft, inferPartial: true, save: () => { drafts.set(tabId, draft) },
       table: { blocker, hasOtherBills, action, frozen: version > 0 }, submit: send }).form
   }
 
+  const refresh = reads.background(() => {
+    if (context() && !busy && !pending) void load(true)
+  })
   const unregisterRecovery = registerVenueRecovery(() => load(true))
+  options.billReads.add(refresh)
   void load()
-  return () => { unregisterRecovery(); controller.abort() }
+  return () => {
+    if (controller.signal.aborted) return
+    options.billDrafts.set(draftKey, { drafts, corrections, paymentTab, choice, label, creating })
+    reads.dispose()
+    options.billReads.delete(refresh)
+    if (busy) options.posting(false)
+    unregisterRecovery()
+    controller.abort()
+  }
 }

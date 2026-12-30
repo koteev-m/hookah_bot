@@ -33,9 +33,11 @@ import com.hookah.platform.backend.miniapp.venue.orders.OrderDetailResponse
 import com.hookah.platform.backend.miniapp.venue.orders.OrderStatusResponse
 import com.hookah.platform.backend.miniapp.venue.orders.OrdersQueueResponse
 import com.hookah.platform.backend.moduleWithOverrides
+import com.hookah.platform.backend.telegram.db.OrdersRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
@@ -196,11 +198,15 @@ class QrVisitAcceptancePostgresTest {
                     actor: Long = guest,
                     body: String? = null,
                     expected: HttpStatusCode = HttpStatusCode.OK,
+                    tableHeader: Boolean = false,
                 ): String {
                     val jwt = auth.issueToken(actor).token
                     val response =
                         if (body == null) {
-                            client.get("/api/$path") { bearerAuth(jwt) }
+                            client.get("/api/$path") {
+                                bearerAuth(jwt)
+                                if (tableHeader) header("X-Visit-Table", "acceptance-qr")
+                            }
                         } else {
                             client.post("/api/$path") {
                                 bearerAuth(jwt)
@@ -208,7 +214,8 @@ class QrVisitAcceptancePostgresTest {
                                 setBody(body)
                             }
                         }
-                    if (path.endsWith("/hall") || path.contains("/dashboard?")) {
+                    val signal = path.contains("order-changes") && response.status == HttpStatusCode.OK
+                    if (path.endsWith("/hall") || path.contains("/dashboard?") || signal) {
                         assertTrue("no-store" in response.headers["Cache-Control"].orEmpty())
                     }
                     return response.bodyAsText().also { assertEquals(expected, response.status, "$path: $it") }
@@ -352,9 +359,19 @@ class QrVisitAcceptancePostgresTest {
                         request("guest/order/preview", body = Json.encodeToString(groupCart)),
                     ).preview
                 val two = send(groupCart, "shared-qr", groupPreview.pricingFingerprint)
+                val orders = OrdersRepository(ds)
+                val summary = orders.listActiveOrderSummariesForUser(guest, 5).single()
+                assertEquals(2, summary.visibleBillCount)
+                assertEquals(listOf("NEW", "NEW"), summary.batchStatuses)
+                assertEquals(null, summary.tabType)
+                assertTrue(orders.listActiveOrderSummariesForUser(other, 5).isEmpty())
                 assertTrue(one.submitted && two.submitted)
                 assertEquals(one.orderId, two.orderId)
                 assertNotEquals(one.batchId, two.batchId)
+                val staffChanges = "venue/$venue/order-changes"
+                request(staffChanges, guest, expected = HttpStatusCode.Forbidden)
+                val receipt = request(staffChanges, STAFF)
+                assertTrue(receipt.matches(Regex("""\{"revision":"[0-9a-f]{64}"}""")))
                 val dashboard =
                     Json.decodeFromString<VenueDashboardSnapshot>(
                         request("venue/$venue/dashboard?monitoringVersion=3", STAFF),
@@ -391,7 +408,13 @@ class QrVisitAcceptancePostgresTest {
                 assertNotEquals(personal.id, otherTab.id)
                 val restored = Json.decodeFromString<TableRestoreResponse>(request(restore, other))
                 assertEquals(otherTab.id, restored.context?.tabId)
+                val changes = "guest/order-changes?tableSessionId=$session&tabId="
+                val personalChange = request(changes + personal.id, tableHeader = true)
+                assertTrue(personalChange.matches(Regex("""\{"revision":"[0-9a-f]{64}"}""")))
+                assertNotEquals(receipt, personalChange)
+                assertNotEquals(request(changes + shared.id, tableHeader = true), personalChange)
                 for ((index, tab) in listOf(personal, shared).withIndex()) {
+                    request(changes + tab.id, other, expected = HttpStatusCode.Forbidden, tableHeader = true)
                     val path = "guest/order/active?$exact&tabId=${tab.id}"
                     val order = assertNotNull(Json.decodeFromString<ActiveOrderResponse>(request(path)).order)
                     assertEquals(tab.id, order.tabId)
@@ -418,6 +441,8 @@ class QrVisitAcceptancePostgresTest {
                 val retry = Json.decodeFromString<GuestBillRequestResponse>(request(billPath, guest, body))
                 assertTrue(!sent.alreadyActive && retry.alreadyActive)
                 assertEquals(sent.staffCallId, retry.staffCallId)
+                assertNotEquals(receipt, request(staffChanges, STAFF))
+                assertEquals(personalChange, request(changes + personal.id, tableHeader = true))
                 val implicit = "guest/order/active?tableToken=acceptance-qr"
                 assertNull(Json.decodeFromString<ActiveOrderResponse>(request(implicit, other)).order)
                 assertEquals(personal.id, Json.decodeFromString<ActiveOrderResponse>(request(implicit)).order?.tabId)
@@ -441,6 +466,7 @@ class QrVisitAcceptancePostgresTest {
                         request("guest/order/preview", guest, Json.encodeToString(groupCart), HttpStatusCode.Forbidden)
                         val sharedPath = "guest/order/active?$exact&tabId=${shared.id}"
                         request(sharedPath, guest, expected = HttpStatusCode.Forbidden)
+                        request(changes + shared.id, guest, expected = HttpStatusCode.Forbidden, tableHeader = true)
                         assertEquals(personal.id, accounts(guest).single().id)
                         c.write("DELETE FROM tab_member WHERE tab_id=? AND user_id=?", personal.id, guest)
                         assertNull(Json.decodeFromString<ActiveOrderResponse>(request(implicit)).order)

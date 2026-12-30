@@ -3,6 +3,8 @@ package com.hookah.platform.backend.miniapp.venue.dashboard
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.miniapp.CHANGE_HEADER
+import com.hookah.platform.backend.miniapp.OrderChanges
 import com.hookah.platform.backend.miniapp.subscription.GuestAvailabilityDisplay
 import com.hookah.platform.backend.miniapp.subscription.db.loadVenueGuestAvailabilityState
 import com.hookah.platform.backend.miniapp.subscription.resolveGuestAvailabilityDisplay
@@ -372,7 +374,10 @@ private fun <T> Connection.read(
         statement.executeQuery().use { rs -> buildList { while (rs.next()) add(map(rs)) } }
     }
 
-fun Route.venueDashboardRoutes(repository: VenueDashboardRepository) {
+fun Route.venueDashboardRoutes(
+    repository: VenueDashboardRepository,
+    changes: OrderChanges? = null,
+) {
     val json = Json { encodeDefaults = true }
     get("/venue/{venueId}/dashboard") {
         call.response.headers.append(HttpHeaders.CacheControl, "no-store")
@@ -380,6 +385,7 @@ fun Route.venueDashboardRoutes(repository: VenueDashboardRepository) {
         if (requestedVersion != null && requestedVersion !in setOf("2", "3")) {
             throw InvalidInputException("MONITORING_VERSION_UNSUPPORTED")
         }
+        val revision = changes?.staffRevision(call.requireVenueId())
         val body =
             json.encodeToJsonElement(
                 repository.snapshot(
@@ -389,6 +395,7 @@ fun Route.venueDashboardRoutes(repository: VenueDashboardRepository) {
                 ),
             )
         check(body.toString().toByteArray(Charsets.UTF_8).size <= VENUE_DASHBOARD_MAX_BYTES)
+        if (revision != null) call.response.headers.append(CHANGE_HEADER, revision)
         call.respond(body)
     }
 }

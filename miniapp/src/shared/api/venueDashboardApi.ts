@@ -18,6 +18,7 @@ export type AttentionEvent = {
 }
 
 export type DashboardSnapshot = {
+  orderRevision?: string
   duty?: Duty | null
   venueId: number
   userId: number
@@ -45,6 +46,10 @@ export type DashboardSnapshot = {
   refreshedAt: string
 }
 
-export function venueGetDashboard(backendUrl: string, venueId: number, deps: RequestDependencies, signal: AbortSignal) {
-  return requestApi<DashboardSnapshot>(backendUrl, `/api/venue/${venueId}/dashboard?monitoringVersion=3`, { signal, cache: 'no-store' }, deps, 131072)
+export async function venueGetDashboard(backendUrl: string, venueId: number, deps: RequestDependencies, signal: AbortSignal) {
+  let orderRevision: string | undefined
+  const result = await requestApi<DashboardSnapshot>(backendUrl, `/api/venue/${venueId}/dashboard?monitoringVersion=3`,
+    { signal, cache: 'no-store' }, { ...deps, onOrderRevision: value => { orderRevision = value } }, 131072)
+  if (result.ok && orderRevision) result.data.orderRevision = orderRevision
+  return result
 }

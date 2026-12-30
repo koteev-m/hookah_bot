@@ -23,9 +23,10 @@ async function fixture(page: Page, silent = false) {
   } : undefined
   const state = {
     events: [] as AttentionEvent[], rows: [] as OrderQueueItemDto[],
-    queue: [] as string[], monitor: 0, writes: 0, details: 0,
+    queue: [] as string[], monitor: 0, writes: 0, details: 0, itemCount: 1,
+    holdDetails: undefined as Promise<void> | undefined,
     holdQueue: undefined as Promise<void> | undefined, holdMonitor: undefined as Promise<void> | undefined,
-    complete: true, permission: true, status: 200
+    complete: true, permission: true, status: 200, revision: ''
   }
   await page.clock.install()
   await page.addInitScript(() => {
@@ -61,7 +62,8 @@ async function fixture(page: Page, silent = false) {
       await state.holdMonitor
       if (state.status !== 200) return route.fulfill({ status: state.status, json: { error: { code: 'UNAVAILABLE' } } })
       const attention = state.complete ? state.events : Array.from({ length: 256 }, (_, i) => ({ ...call, id: 'call:' + (i + 1), callId: i + 1 }))
-      return route.fulfill({ json: {
+      const headers = state.revision ? { 'X-Order-Revision': state.revision } : undefined
+      return route.fulfill({ headers, json: {
         ...dashboard, duty, permissions, attention, monitoringVersion: attention.some(event => event.batchId) ? 3 : 2,
         attentionComplete: state.complete, attentionTotalAtLeast: state.complete ? attention.length : 257
       } })
@@ -75,13 +77,16 @@ async function fixture(page: Page, silent = false) {
     }
     if (pathname === '/api/venue/orders/1') {
       state.details++
+      await state.holdDetails
       return route.fulfill({ json: { order: {
         ...order(1), venueId: 1, displayNumber: 7, supportsBatchActions: true, timezone: 'Europe/Moscow',
         batches: [{ batchId: 1, tabId: 11, createdAt, updatedAt: createdAt, status: 'new', source: 'MINIAPP',
-          promotionDiscounts: [], items: [{ batchItemId: 21, itemId: 31, name: 'Чай', qty: 1, itemStatus: 'active',
-            currency: 'RUB', lineGrossMinor: 20000, linePayableMinor: 20000, isExcluded: false }] }],
-        bill: { currency: 'RUB', grossTotalMinor: 20000, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
-          finalPayableTotalMinor: 20000, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
+          promotionDiscounts: [], items: Array.from({ length: state.itemCount }, (_, i) => ({
+            batchItemId: 21 + i, itemId: 31 + i, name: i ? `Чай №${i + 1}` : 'Чай', qty: 1, itemStatus: 'active',
+            currency: 'RUB', lineGrossMinor: 20000, linePayableMinor: 20000, isExcluded: false
+          })) }],
+        bill: { currency: 'RUB', grossTotalMinor: 20000 * state.itemCount, manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
+          finalPayableTotalMinor: 20000 * state.itemCount, promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
       } } })
     }
     return route.fulfill({ json: { items: [] } })
@@ -99,6 +104,31 @@ async function fixture(page: Page, silent = false) {
     (window as unknown as { lifecycle: (event: string) => void }).lifecycle(name), name)
   return { state, publish, lifecycle, refresh }
 }
+
+test('invalid discount stays visible midway through one long order batch', async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 320, height: 498 })
+  const { state } = await fixture(page)
+  state.itemCount = 23
+  state.rows = [order(1)]
+  await page.goto('?mode=venue&venueId=1#/order/1?batchId=1')
+  const item = page.locator('.order-batch .order-item').nth(11)
+  const discount = item.getByRole('button', { name: 'Скидка', exact: true })
+  await expect(discount).toBeEnabled()
+  await discount.evaluate(node => node.scrollIntoView({ block: 'center' }))
+  await expect(discount).toBeInViewport({ ratio: 1 })
+  const writes = state.writes
+  page.once('dialog', d => d.accept('101'))
+  await discount.click()
+  const notice = page.getByRole('status').filter({ hasText: 'Введите целое число от 0 до 100' })
+  await expect(notice).toBeVisible()
+  if (process.env.HT_BOOKINGS_SCREENSHOTS) {
+    await page.screenshot({ path: `${process.env.HT_BOOKINGS_SCREENSHOTS}/long-item-${browserName}.png` })
+  }
+  await expect(notice).toBeInViewport({ ratio: 1 })
+  await expect(discount).toBeInViewport({ ratio: 1 })
+  await discount.click({ trial: true })
+  expect(state.writes).toBe(writes)
+})
 
 test('open queue follows first, append, unknown and removed batches without reacting to other events', async ({ page }) => {
   const { state, publish } = await fixture(page)
@@ -360,4 +390,150 @@ test('an open queue does not wait for audio coordination in another tab', async 
   expect(state.monitor).toBe(2)
   expect(state.queue).toHaveLength(2)
   expect(state.writes).toBe(0)
+})
+
+test('post-commit hints reconcile an open queue even when attention is unchanged and ignore duplicates', async ({ page }) => {
+  const { state } = await fixture(page)
+  const old = state.revision = 'a'.repeat(64)
+  const current = 'b'.repeat(64)
+  const consumed: string[] = []
+  const firstRead = barrier()
+  const close = barrier()
+  await page.route('**/api/venue/1/order-changes', async route => {
+    const req = route.request()
+    expect(req.method()).toBe('GET')
+    expect(new URL(req.url()).search).toBe('')
+    expect(req.headers().authorization).toBe('Bearer synthetic')
+    consumed.push(req.headers()['x-order-revision'])
+    const n = consumed.length
+    if (n === 1) await firstRead.wait
+    if (n > 2) await close.wait
+    await route.fulfill({ json: { revision: current } })
+  })
+  try {
+    await page.goto('?mode=venue&venueId=1#/orders')
+    await expect(page.getByText('Очередь пуста.', { exact: true })).toBeVisible()
+    await expect.poll(() => consumed).toEqual([old])
+    state.revision = current
+    state.rows = [{ ...order(1), status: 'accepted' }]
+    firstRead.release()
+    await expect(page.locator('[data-queue-batch-id="1"]')).toBeVisible()
+    const reads = state.queue.length
+    await page.clock.fastForward(850)
+    await expect.poll(() => consumed.length).toBeGreaterThanOrEqual(2)
+    expect(consumed[1]).toBe(current)
+    await page.clock.fastForward(1600)
+    expect(state.queue).toHaveLength(reads)
+    expect(state.writes).toBe(0)
+    expect(consumed.length).toBeLessThanOrEqual(3)
+  } finally { firstRead.release(); close.release() }
+})
+
+test('a lost change response keeps the periodic queue read and teardown rejects a late receipt', async ({ page }) => {
+  const { state } = await fixture(page)
+  state.revision = 'a'.repeat(64)
+  let count = 0
+  const late = barrier()
+  await page.route('**/api/venue/1/order-changes', async route => {
+    if (++count === 1) return route.abort('failed')
+    await late.wait
+    return route.fulfill({ json: { revision: 'b'.repeat(64) } })
+  })
+  try {
+    await page.goto('?mode=venue&venueId=1#/orders')
+    await expect(page.getByText('Очередь пуста.', { exact: true })).toBeVisible()
+    await expect.poll(() => count).toBe(1)
+    state.rows = [order(3)]
+    await page.clock.fastForward(12300)
+    await expect(page.locator('[data-queue-batch-id="3"]')).toBeVisible()
+    await expect.poll(() => count).toBe(2)
+    await page.goto('about:blank')
+    const n = state.queue.length
+    late.release()
+    expect(state.queue).toHaveLength(n)
+    expect(state.writes).toBe(0)
+  } finally { late.release() }
+})
+
+test('an in-flight snapshot still advances the queue during a stream of receipts', async ({ page }) => {
+  const { state } = await fixture(page)
+  state.revision = 'a'.repeat(64)
+  const change = barrier(), slow = barrier(), follow = barrier(), finish = barrier()
+  let reads = 0
+  await page.route('**/api/venue/1/order-changes', async route => {
+    const n = ++reads
+    await (n === 1 ? change.wait : n === 2 ? follow.wait : finish.wait)
+    await route.fulfill({ json: { revision: (n === 1 ? 'b' : 'c').repeat(64) } })
+  })
+  const last = barrier()
+  try {
+    await page.goto('?mode=venue&venueId=1#/orders')
+    await expect(page.getByText('Очередь пуста.', { exact: true })).toBeVisible()
+    await expect.poll(() => reads).toBe(1)
+    const initial = state.monitor
+    state.holdMonitor = slow.wait
+    state.events = [first]
+    state.rows = [order(1)]
+    state.revision = 'b'.repeat(64)
+    change.release()
+    await expect.poll(() => state.monitor).toBe(initial + 1)
+    await page.clock.fastForward(650)
+    await expect.poll(() => reads).toBe(2)
+    state.holdMonitor = last.wait
+    follow.release()
+    await page.clock.fastForward(700)
+    await expect.poll(() => reads).toBe(3)
+    slow.release()
+    await expect.poll(() => state.monitor).toBe(initial + 2)
+    await expect(page.locator('[data-queue-batch-id="1"]')).toBeVisible()
+    state.rows = [order(2)]
+    state.events = [append]
+    state.revision = 'c'.repeat(64)
+    last.release()
+    await expect(page.locator('[data-queue-batch-id="2"]')).toBeVisible()
+    expect(state.writes).toBe(0)
+  } finally {
+    for (const held of [change, slow, follow, last, finish]) held.release()
+  }
+})
+
+test('a sustained stream never aborts initial details or silently discards acceptance', async ({ page }) => {
+  const { state, publish } = await fixture(page)
+  state.rows = [order(1)]
+  state.revision = 'a'.repeat(64)
+  const initial = barrier(), second = barrier(), end = barrier()
+  state.holdDetails = initial.wait
+  await page.route('**/api/venue/1/order-changes', async route => {
+    await end.wait
+    await route.fulfill({ json: { revision: state.revision } })
+  })
+  try {
+    await page.goto('?mode=venue&venueId=1#/order/1?batchId=1')
+    await expect.poll(() => state.details).toBe(1)
+    await expect.poll(() => state.monitor).toBeGreaterThan(0)
+    for (const c of ['b', 'c', 'd']) {
+      state.revision = c.repeat(64)
+      await publish([first])
+      await page.clock.fastForward(550)
+    }
+    expect(state.details).toBe(1)
+    state.holdDetails = second.wait
+    initial.release()
+    const accept = page.getByRole('button', { name: 'Принять позиции', exact: true })
+    await expect(accept).toBeEnabled()
+    await page.clock.fastForward(550)
+    await expect.poll(() => state.details).toBe(2)
+    state.revision = 'e'.repeat(64)
+    await publish([first])
+    expect(state.writes).toBe(0)
+    await accept.click()
+    await expect.poll(() => state.writes).toBe(1)
+    second.release()
+    await page.clock.fastForward(900)
+    expect(state.writes).toBe(1)
+  } finally {
+    initial.release()
+    second.release()
+    end.release()
+  }
 })

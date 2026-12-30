@@ -19,6 +19,29 @@ export type BatchActions = {
   onBatch: (batch: OrderBatchDto, action: BatchAction) => void
 }
 
+// Rebind only the still actionable batch, never its old authorization or handlers.
+export function keepRejectionDrafts(root: HTMLElement) {
+  const drafts = Array.from(root.querySelectorAll<HTMLElement>('[data-reject-batch]:not([hidden])')).map(panel => {
+    const field = panel.querySelector('input')!
+    return { id: panel.dataset.rejectBatch!, reason: panel.querySelector('select')!.value, comment: field.value,
+      focus: panel.contains(document.activeElement), typing: document.activeElement === field,
+      start: field.selectionStart, end: field.selectionEnd }
+  })
+  return () => {
+    for (const draft of drafts) {
+      const panel = root.querySelector<HTMLElement>(`[data-reject-batch="${draft.id}"]`)
+      if (!panel) continue
+      const reason = panel.querySelector('select')!
+      const comment = panel.querySelector('input')!
+      reason.value = draft.reason
+      comment.value = draft.comment
+      panel.dispatchEvent(new Event('restore-rejection'))
+      if (draft.focus) (draft.typing ? comment : reason).focus({ preventScroll: true })
+      if (draft.typing) comment.setSelectionRange(draft.start, draft.end)
+    }
+  }
+}
+
 export function renderBatchActions(card: HTMLElement, batch: OrderBatchDto, label: string, handlers: BatchActions, compact = false) {
   if (!handlers.canUpdate) return
   const fresh = batch.status === 'new'
@@ -41,6 +64,7 @@ export function renderBatchActions(card: HTMLElement, batch: OrderBatchDto, labe
   const reject = el('button', { className: 'button-small button-secondary', text: compact ? 'Отклонить' : 'Отклонить отправку' })
   const panel = el('div')
   panel.hidden = true
+  panel.dataset.rejectBatch = String(batch.batchId)
   reject.setAttribute('aria-expanded', 'false')
   const reason = el('select', { className: 'venue-select' })
   const comment = el('input', { className: 'venue-input' })
@@ -61,6 +85,11 @@ export function renderBatchActions(card: HTMLElement, batch: OrderBatchDto, labe
     if (open) reason.focus()
     else reject.focus()
   }
+  panel.addEventListener('restore-rejection', () => {
+    panel.hidden = false
+    submit.disabled = true
+    reject.setAttribute('aria-expanded', 'true')
+  })
   reject.addEventListener('click', () => toggle(panel.hidden))
   cancel.addEventListener('click', () => toggle(false))
   confirm.addEventListener('click', () => handlers.onBatch(batch, {

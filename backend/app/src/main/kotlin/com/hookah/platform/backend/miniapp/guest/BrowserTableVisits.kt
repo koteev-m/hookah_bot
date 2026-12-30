@@ -7,6 +7,7 @@ import com.hookah.platform.backend.api.SubscriptionBlockedException
 import com.hookah.platform.backend.api.UnauthorizedException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.identity.UserId
+import com.hookah.platform.backend.miniapp.TABLE_HEADER
 import com.hookah.platform.backend.miniapp.guest.api.TableResolveResponse
 import com.hookah.platform.backend.miniapp.guest.db.GuestOrderTransactionCoordinator
 import com.hookah.platform.backend.miniapp.guest.db.GuestTabsRepository
@@ -50,7 +51,7 @@ import java.util.HexFormat
 private const val CODE_SECONDS = 300L
 private val digits = SecureRandom()
 private val granted = AttributeKey<BrowserGrant>("confirmed-browser-visit")
-private val reads = setOf("tabs", "staff-call/status", "order/active")
+private val reads = setOf("tabs", "staff-call/status", "order/active", "order-changes")
 private val commands =
     setOf(
         "order/preview", "order/add-batch", "order/bill-request", "staff-call", "table/session/end",
@@ -458,7 +459,8 @@ internal class BrowserTableVisits(
             if (action == "tabs") {
                 call.checkBrowserSeat(query["table_session_id"]?.toLongOrNull())
             } else {
-                call.checkBrowserSeat(query["tableSessionId"]?.toLongOrNull(), query["tableToken"] ?: "")
+                val token = call.request.headers[TABLE_HEADER] ?: query["tableToken"]
+                call.checkBrowserSeat(query["tableSessionId"]?.toLongOrNull(), token ?: "")
             }
         }
         call.response.header("Cache-Control", "private, no-store")

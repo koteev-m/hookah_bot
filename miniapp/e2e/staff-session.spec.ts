@@ -6,7 +6,7 @@ const owner = dashboard.userId
 const staffSessionId = '40000000-0000-4000-8000-000000000001'
 const start = '2030-03-17T17:46:40Z'
 
-async function installSession(page: Page, dark = false) {
+async function installSession(page: Page, dark = false, withSignals = false) {
   let now = originTime
   let issuedAt = originTime
   let workToken = 'work-0'
@@ -125,7 +125,8 @@ async function installSession(page: Page, dark = false) {
     if (p === '/api/venue/1/dashboard') {
       polls++
       const attention = arrived && !accepted ? [event] : []
-      return route.fulfill({ json: { ...dashboard, attention, attentionTotalAtLeast: attention.length,
+      const headers = withSignals ? { 'X-Order-Revision': 'a'.repeat(64) } : undefined
+      return route.fulfill({ headers, json: { ...dashboard, attention, attentionTotalAtLeast: attention.length,
         occupiedTables: arrived ? 1 : 0, activeOrders: arrived ? 1 : 0, activeTables: 1 } })
     }
     if (p === '/api/venue/1/hall') return route.fulfill({ json: {
@@ -329,6 +330,41 @@ test('monitor-only keeps incoming events alive, blocks commands and retries logo
   await expect.poll(() => api.observed.some(r => r.path === '/api/venue/me' && r.token === 'Bearer general-'+owner)).toBe(true)
   await expect(page.getByText('Сессия истекла',{exact:true})).toHaveCount(0)
   expect(api.writes()).toBe(0)
+})
+
+test('locking into monitor-only cancels the work wait and keeps only dashboard polls', async ({ page }) => {
+  const api = await installSession(page, false, true)
+  let waits = 0
+  let release!: () => void
+  const locked = new Promise<void>(resolve => { release = resolve })
+  await page.addInitScript(() => {
+    const send = window.fetch.bind(window)
+    window.fetch = (url, init) => {
+      if (String(url).endsWith('/order-changes')) init?.signal?.addEventListener('abort', () => {
+        document.documentElement.dataset.waitStopped = 'yes'
+      })
+      return send(url, init)
+    }
+  })
+  await page.route('**/api/venue/1/order-changes', async route => {
+    waits++
+    await locked
+    await route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
+  })
+  try {
+    await page.goto('?mode=home&entry=venue&visit=restore&venueId=1#/dashboard')
+    await expect.poll(() => waits).toBe(1)
+    await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('button', { name: 'Разделы', exact: true }).click()
+    await page.getByRole('button', { name: 'Показывать только события', exact: true }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-wait-stopped', 'yes')
+    release()
+    api.arrive()
+    await api.advance(19)
+    await expect(page.getByText(/Режим наблюдения. События продолжают/)).toBeVisible()
+    await expect(page.locator('.venue-alert-launcher')).toHaveAttribute('aria-description', /Требуют внимания: 1/)
+    expect(waits).toBe(1)
+    expect(api.writes()).toBe(0)
+  } finally { release() }
 })
 
 test('a changed Telegram account cannot send the previous staff screen command', async ({ page }) => {

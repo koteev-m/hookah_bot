@@ -77,6 +77,8 @@ fun Route.venueOrderRoutes(
                 val venueId = call.requireVenueId()
                 val visitId = call.parameters["visitId"]?.toLongOrNull() ?: throw NotFoundException()
                 val payload = call.receive<StaffOrderSubmission>()
+                var created = false
+                var atTable: Long? = null
                 val (orderId, batchId) =
                     seating.transaction { connection ->
                         staffOrders.submitStaffVisitOrder(
@@ -90,10 +92,13 @@ fun Route.venueOrderRoutes(
                             venueOrdersRepository,
                             payload.tabId,
                             payload.openTableBillForSession,
-                        ) { order, batch ->
+                        ) { order, batch, table ->
+                            created = true
+                            atTable = table
                             checkoutNotifications?.stageStaff(connection, venueId, order, batch, liveCard = true)
                         }
                     }
+                if (created) staffOrders.changes.committed(venueId, atTable, orderId)
                 call.respond(StaffOrderReceipt(orderId, batchId))
             }
         }

@@ -10,7 +10,7 @@ test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'unresolved call', 'two bills', 'one ready', 'late batch', 'lost payment',
   'lost release', 'moved', 'same names', 'staff first', 'staff draft before QR', 'split cash card', 'split cash transfer', 'split card transfer',
   'split three', 'split previous', 'split partial', 'split retry', 'split invalid', 'split edited elsewhere', 'split late order', 'split recover session',
-  'prior balance', 'late balance', 'other visit', 'staff catalog phone', 'staff catalog 360', 'staff catalog narrow', 'staff catalog wide', 'staff catalog late tabs', 'other partially paid', 'card beside empty bill'] as const) test(
+  'prior balance', 'late balance', 'staff closed shift', 'staff closed report', 'sustained reads', 'other visit', 'staff catalog phone', 'staff catalog 360', 'staff catalog narrow', 'staff catalog wide', 'staff catalog late tabs', 'other partially paid', 'card beside empty bill'] as const) test(
   scenario === 'accounts' ? 'opens visit bills, creates an anonymous bill and settles only the selected bill'
     : `HT-SPLIT-BILLS-001 table checkout · ${scenario}`, async ({ page }, info) => {
   const tabs: VenueVisitTabDto[] = [
@@ -115,8 +115,9 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   }
   const prior = scenario === 'prior balance' || scenario === 'late balance'
   if (prior) visit.latestClosedOrderId = 65
+  let repaid = false
   const previousSale = () => {
-    const corrected = scenario !== 'late balance' || payments.length > 0
+    const corrected = !repaid && (scenario !== 'late balance' || payments.length > 0)
     return {
       ...accounting.created.sales[0], id: 'order:65', orderId: 65, tableId: 12, orderClosed: true,
       source: 'MINIAPP', issue: null, version: corrected ? 3 : 2,
@@ -127,6 +128,13 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
         closed: !corrected, version: corrected ? 3 : 2, lineIds: ['line:65'] }]
     }
   }
+  const staffView = scenario === 'staff closed shift' || scenario === 'staff closed report'
+  let closedShift = false
+  let historicalReads = 0
+  const live = scenario === 'accounts' || scenario === 'prior balance' || scenario === 'sustained reads' || staffView
+  let signal = 0
+  let advance: (() => void) | undefined
+  const push = () => { signal++; advance?.() }
   const report = () => ({
     ...accounting.created, shiftId: 11, sales: [{
       ...accounting.created.sales[0], id: 'order:71', orderId: 71, displayNumber: 1, tableId: 12,
@@ -155,7 +163,7 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       const now = Math.floor(Date.now() / 1000)
       return route.fulfill({ json: {
         token: 'synthetic', user: { telegramUserId: dashboard.userId }, expiresAtEpochSeconds: now + 3600,
-        ...(scenario === 'split recover session' ? { staffSessionSupported: true, staffSession: {
+        ...(scenario === 'split recover session' || staffView ? { staffSessionSupported: true, staffSession: {
           token: 'synthetic-work', userId: dashboard.userId, sessionId: '50000000-0000-4000-8000-000000000001',
           expiresAtEpochSeconds: now + 600, absoluteExpiresAtEpochSeconds: now + 86400,
           refreshToken: request.postDataJSON().staffInitialProof, monitorOnly: false
@@ -165,9 +173,16 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     if (pathname === '/api/platform/me') return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN' } } })
     if (pathname === '/api/guest/table/restore') return route.fulfill({ json: { visitProtocol: 1, context: null } })
     if (pathname === '/api/venue/me') return route.fulfill({ json: { userId: dashboard.userId, venues: [
-      { venueId: 1, venueName: 'Микс', venueCity: 'Москва', role: 'OWNER', venueStatus: 'PUBLISHED', permissions: dashboard.permissions }
+      { venueId: 1, venueName: 'Микс', venueCity: 'Москва', role: staffView ? 'STAFF' : 'OWNER', venueStatus: 'PUBLISHED', permissions: dashboard.permissions }
     ] } })
-    if (pathname === '/api/venue/1/dashboard') return route.fulfill({ json: { ...dashboard, attention: [], attentionTotalAtLeast: 0, activeOrders: 1, occupiedTables: 1 } })
+    if (pathname === '/api/venue/1/order-changes' && live) {
+      if (request.headers()['x-order-revision'] === String(signal).repeat(64)) {
+        await new Promise<void>(resolve => { advance = resolve })
+      }
+      return route.fulfill({ json: { revision: String(signal).repeat(64) } })
+    }
+    const headers = live ? { 'X-Order-Revision': String(signal).repeat(64) } : undefined
+    if (pathname === '/api/venue/1/dashboard') return route.fulfill({ headers, json: { ...dashboard, role: staffView ? 'STAFF' : dashboard.role, attention: [], attentionTotalAtLeast: 0, activeOrders: 1, occupiedTables: 1 } })
     if (pathname === '/api/venue/1/hall') return route.fulfill({ json: {
       venueId: 1, timezone: 'Europe/Moscow', rules: { usePlan: false, guestTableChoice: false },
       halls: [{ id: 2, name: 'Основной зал', active: true }],
@@ -252,12 +267,17 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
     } } })
     if (pathname === '/api/venue/orders/71') return route.fulfill({ json: { order: {
       orderId: 71, venueId: 1, tableId: orderTableId, tableNumber: orderTableId ? '104' : null, tableLabel: orderTableId ? '104' : null, displayNumber: 1,
-      accountingShiftId: 11, supportsBatchActions: true, status: visit.activeOrderId == null ? 'closed' : batches[0].status, createdAt: seating.startedAt, updatedAt: seating.startedAt,
+      accountingShiftId: 11, accountingShiftClosed: closedShift, supportsBatchActions: true, status: visit.activeOrderId == null ? 'closed' : batches[0].status, createdAt: seating.startedAt, updatedAt: seating.startedAt,
       batches: legacyOrder ? batches.map(batch => ({ ...batch, tabId: null })) : batches,
       bill: { currency: 'RUB', grossTotalMinor: lines.reduce((sum, line) => sum + line.unitPriceMinor, 0), manualDiscountTotalMinor: 0, promoDiscountTotalMinor: 0,
         loyaltyDiscountTotalMinor: 0, finalPayableTotalMinor: lines.reduce((sum, line) => sum + line.unitPriceMinor, 0), promoDiscounts: [], loyaltyDiscounts: [], excludedItems: [] }
     } } })
+    if (staffView && pathname === '/api/venue/1/accounting') {
+      await initialAccounting
+      return route.fulfill({ json: { current: closedShift ? null : report(), history: [] } })
+    }
     if (pathname === '/api/venue/1/accounting/11') {
+      historicalReads++
       await initialAccounting
       if (failRecoveryRead) {
         failRecoveryRead = false
@@ -341,6 +361,71 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await expect(page.getByRole('link', { name: 'Подробности заказа' })).toBeVisible()
   await expect(legacyCheckout).toBeHidden()
   releaseInitialAccounting()
+  if (staffView) {
+    await expect(bills).toContainText('1 200 ₽')
+    visit.activeOrderId = null
+    visit.latestClosedOrderId = 71
+    closedShift = true
+    financeReadable = false
+    push()
+    await expect(bills).toContainText('Кассовая смена закрыта.')
+    await expect(bills).not.toContainText('1 200 ₽')
+    const direct = scenario === 'staff closed report'
+    if (direct) await page.evaluate(() => { location.hash = '#/accounting?av=1&shift=11' })
+    const message = page.getByText(direct ? /Эта смена недоступна/ : /Кассовая смена закрыта\./).first()
+    await expect(message).toBeVisible()
+    const notice = page.locator('.venue-staff-session-notice')
+    await page.evaluate(() => (window as any).staffRecoveryEvent('deactivated'))
+    await expect(notice).toBeVisible()
+    const fresh = page.waitForResponse(response =>
+      new URL(response.url()).pathname === (direct ? '/api/venue/1/accounting' : '/api/venue/orders/71'))
+    await page.evaluate(() => (window as any).staffRecoveryEvent('activated'))
+    expect((await fresh).ok()).toBe(true)
+    await expect(notice).toBeHidden()
+    await expect(message).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Записать оплату' })).toHaveCount(0)
+    await expect(page.locator('.venue-owner-nav')).toBeVisible()
+    expect(historicalReads).toBe(0)
+    expect(commands).toEqual([])
+    return
+  }
+  if (scenario === 'sustained reads') {
+    const checkout = bills.getByRole('button', { name: 'Рассчитать', exact: true })
+    await expect(checkout).toBeEnabled()
+    await checkout.click()
+    await bills.getByRole('radio', { name: 'Гости остаются' }).check()
+    const pay = bills.getByRole('button', { name: 'Записать оплату', exact: true })
+    await expect(pay).toBeEnabled()
+    let resume!: () => void
+    const hold = new Promise<void>(resolve => { resume = resolve })
+    let active = 0
+    await page.route('**/api/venue/1/accounting/11', async route => {
+      ++active
+      await hold
+      await route.fallback()
+    }, { times: 1 })
+    try {
+      push()
+      await expect.poll(() => active).toBe(1)
+      const hall = page.waitForResponse(r => new URL(r.url()).pathname === '/api/venue/1/hall')
+      push()
+      await hall
+      await pay.click()
+      await expect(bills).toContainText('действие не отправлено')
+      expect(commands).toHaveLength(0)
+    } finally {
+      failRecoveryRead = true
+      resume()
+    }
+    await expect(bills).toContainText('Расчёт приостановлен до обновления.')
+    await expect(bills).not.toContainText('Расчёт приостановлен до обновления.')
+    await expect(pay).toBeEnabled()
+    expect(commands).toHaveLength(0)
+    await pay.click()
+    await expect.poll(() => commands.map(c => c.action)).toEqual(['FREEZE_TAB', 'PAY'])
+    expect(payments).toHaveLength(1)
+    return
+  }
   if (catalog) {
     const select = page.getByRole('combobox', { name: 'Счёт для отправки' })
     const add = page.getByRole('link', { name: 'Добавить позиции', exact: true })
@@ -625,6 +710,17 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
       if (scenario === 'prior balance') {
         await expect(leave).toBeDisabled()
         await expect(shared).toContainText('другой заказ с незавершённым расчётом')
+        // Only the previous order for this visit changes. A different tab's
+        // payment can unblock leaving and a correction can block it again.
+        repaid = true
+        push()
+        await expect(leave).toBeEnabled()
+        await expect(shared).not.toContainText('другой заказ с незавершённым расчётом')
+        repaid = false
+        push()
+        await expect(leave).toBeDisabled()
+        await expect(shared).toContainText('другой заказ с незавершённым расчётом')
+        expect(commands).toEqual([])
         await shared.getByRole('button', { name: 'Записать оплату', exact: true }).click()
       } else {
         await expect(leave).toBeChecked()
@@ -903,6 +999,10 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   await expect(bills).toContainText('Раздельный расчёт недоступен.')
   await expect(legacyCheckout).toHaveAttribute('href', /#\/orders\/71\?.*&settlement=1$/)
   await expect(legacyCheckout).toBeVisible()
+  const checked = page.waitForResponse(r => new URL(r.url()).pathname === '/api/venue/1/accounting/11')
+  push()
+  await checked
+  await expect(legacyCheckout).toBeVisible()
   legacyOrder = false
   // An approved extension remains payable even when the only item submission was rejected.
   batches[0].status = 'closed'
@@ -914,9 +1014,29 @@ for (const scenario of ['accounts', 'departure', 'stay', 'release conflict', 'un
   const checkout = bills.getByRole('button', { name: 'Рассчитать', exact: true })
   const more = bills.getByRole('button', { name: 'Другая сумма' })
   await expect(checkout).toBeEnabled()
-  await checkout.click()
+  // A background read may overlap a click, including when the resulting bill is unchanged.
+  let resume!: () => void
+  const held = new Promise<void>(resolve => { resume = resolve })
+  await page.route('**/api/venue/visits/42/tabs?venueId=1', async route => {
+    await held
+    await route.fallback()
+  }, { times: 1 })
+  const tabsRead = page.waitForRequest('**/api/venue/visits/42/tabs?venueId=1')
+  const reconciled = page.waitForResponse(r => new URL(r.url()).pathname === '/api/venue/1/accounting/11')
+  try {
+    push()
+    await tabsRead
+    await checkout.click()
+    const pay = personal.getByRole('button', { name: 'Записать оплату' })
+    await expect(pay).toBeEnabled()
+    await pay.click()
+    await expect(bills).toContainText('действие не отправлено')
+    expect(commands).toHaveLength(0)
+  } finally { resume() }
+  await reconciled
   await expect(personal.getByRole('button', { name: 'Записать оплату' })).toBeEnabled()
   await personal.getByRole('button', { name: 'Назад к столу' }).click()
+  await expect(checkout).toBeEnabled()
   expect(commands).toHaveLength(0)
   batches[0].status = 'delivered'
   lines[0].source = 'MINIAPP'

@@ -1932,7 +1932,7 @@ export function renderCartScreen(options: CartScreenOptions) {
           {
             label: 'Проверить активный заказ',
             kind: 'secondary',
-            onClick: onNavigateOrder
+            onClick: () => onNavigateOrder()
           }
         ])
         updateSubmitState()
@@ -1984,11 +1984,7 @@ export function renderCartScreen(options: CartScreenOptions) {
     }
     updateSubmitState()
     const message = wasRecalculated ? 'Условия акции изменились. Итог корзины пересчитан.' : 'Заказ отправлен в заведение'
-    if (isTableBrowser()) onNavigateOrder(message)
-    else {
-      showToast(message)
-      onNavigateOrder()
-    }
+    onNavigateOrder(message)
   }
 
   const handleChatOrder = () => {

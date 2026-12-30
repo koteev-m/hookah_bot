@@ -1,3 +1,4 @@
+import { onServiceChange, serviceReads, type VenueMonitor } from '../shared/venueEventMonitor'
 import { venueOrderSource } from '../shared/utils/venueTabLabels'
 import { registerVenueRecovery } from '../shared/venueRecovery'
 import { hallOrderContextKeys } from './venueHallWorkspace'
@@ -15,7 +16,7 @@ import { getTelegramContext } from '../shared/telegram'
 import { append, el } from '../shared/ui/dom'
 import { formatPrice } from '../shared/ui/price'
 
-type Options = { root: HTMLDivElement | null; backendUrl: string; isDebug: boolean; venueId: number; access: VenueAccessDto; userId?: number | null }
+type Options = { monitor?: VenueMonitor | null; root: HTMLDivElement | null; backendUrl: string; isDebug: boolean; venueId: number; access: VenueAccessDto; userId?: number | null }
 type Draft = { version?: number; tableId: string; lines: LineDraft[]; reason: string; updatedAt?: number; revision?: string; amount?: string; confirmationSource?: string }
 type StoredCopy = { key: string; value: string }
 type StoredDraft = { draft: Draft; key: string; copies: StoredCopy[] }
@@ -217,6 +218,7 @@ export function renderVenueAccountingScreen(options: Options) {
       (editor?.showError ?? showError)(new Error('Операция не отправлена: не удалось сохранить данные для безопасного повтора. Оставьте форму открытой, освободите место в хранилище браузера и повторите сохранение.'))
       return
     }
+    ++loadVersion
     saving = true; error.hidden = true
     const disabled = Array.from(content.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>('button,input,select')).map(node => ({ node, before: node.disabled }))
     disabled.forEach(({ node }) => { node.disabled = true }); editor?.setSaving(true)
@@ -266,7 +268,7 @@ export function renderVenueAccountingScreen(options: Options) {
   const saleCommand = (sale: AccountingSale, action: string, extra: Partial<AccountingCommand> = {}) => submit({ action, shiftId: report!.shiftId, saleId: sale.id, expectedVersion: sale.version, ...extra })
   const reasonAction = (sale: AccountingSale, action: string, title: string, explanation: string, extra: Partial<AccountingCommand> = {}, host: HTMLElement = content) => {
     const previousFocus = document.activeElement
-    const box = el('div', { className: 'card' })
+    const box = el('div', { className: 'card accounting-reason' })
     const reason = el('textarea'); reason.maxLength = 500
     append(box, el('h3', { text: title }), el('p', { text: explanation }), field('Причина', reason), button('Подтвердить', () => {
       if (!reason.value.trim()) { showError(new Error('Укажите причину.')); return }
@@ -673,7 +675,10 @@ export function renderVenueAccountingScreen(options: Options) {
     }
     if (viewState?.scroll !== undefined) window.scrollTo(window.scrollX, viewState.scroll)
   }
-  const load = async () => {
+  const reads = serviceReads(readAccounting)
+  const load = reads.load
+  async function readAccounting(background = false): Promise<boolean> {
+    if (saving || disposed || denied) return false
     const version = ++loadVersion
     if (viewState && content.querySelector('[data-accounting-section=entries]')) { viewState.scroll = window.scrollY; saveView() }
     const state = await accountingState(backendUrl, venueId, deps, abort.signal)
@@ -684,20 +689,42 @@ export function renderVenueAccountingScreen(options: Options) {
       else showError(new Error(report ? 'Не удалось обновить отчёт. Показаны прежние данные; их актуальность не подтверждена. Повторите обновление.' : 'Не удалось загрузить отчёт. Повторно откройте раздел.'))
       return false
     }
-    history = state.data.history
-    nextHistoryBeforeId = state.data.nextHistoryBeforeId ?? null
-    report = state.data.current
-    if (report && !storageRead(pendingKey)) adoptFirstDraft(report.shiftId)
-    if (requestedShift && requestedShift !== report?.shiftId) {
+    let next = state.data.current
+    if (requestedShift && requestedShift !== next?.shiftId) {
+      if (access.role === 'STAFF') {
+        report = null
+        content.replaceChildren(el('p', { text: 'Эта смена недоступна. Уточните итог у управляющего или владельца.' }))
+        return next === null || next?.venueId === venueId
+      }
       const result = await accountingReport(backendUrl, venueId, requestedShift, deps, abort.signal)
       if (disposed || version !== loadVersion) return false
       if (!result.ok) { if ([401, 403].includes(result.error.status)) loseAccess(); showError(result.error); return false }
-      report = result.data
+      next = result.data
     }
+    if (!currentActor()) { loseAccess(); return false }
+    if (background) {
+      // Do not remount an editor for a change on a different table. Keep the
+      // original request/version if this sale is being reconciled or corrected.
+      if (view || saving || storageRead(pendingKey) || content.querySelector('.accounting-close-preview, .accounting-reason')) return false
+      if (content.childElementCount && report?.shiftId === next?.shiftId && report?.status === next?.status &&
+        (selectedSale
+          ? JSON.stringify(next?.sales.find(s => s.id === selectedSale)) === JSON.stringify(report?.sales.find(s => s.id === selectedSale))
+          : report?.reportHash === next?.reportHash)) return true
+    }
+    const top = window.scrollY
+    history = state.data.history
+    nextHistoryBeforeId = state.data.nextHistoryBeforeId ?? null
+    report = next
+    if (report && !storageRead(pendingKey)) adoptFirstDraft(report.shiftId)
     if (!catalogUnavailable) error.hidden = true
     render(); checkCalendar()
+    if (background) window.scrollTo(window.scrollX, top)
     return true
   }
+  const stopUpdates = onServiceChange(options.monitor, reads.background(() => {
+    if (!view && !saving && currentActor() && !content.closest('[inert]') && report?.status !== 'CLOSED' &&
+        !content.querySelector('.accounting-close-preview, .accounting-pending, .accounting-reason')) void load(true)
+  }))
   void Promise.all([venueGetTables(backendUrl, venueId, deps, abort.signal), venueGetMenu(backendUrl, venueId, deps, abort.signal)]).then(([t, m]) => {
     if (disposed) return
     if (t.ok) tables = t.data.tables
@@ -715,6 +742,8 @@ export function renderVenueAccountingScreen(options: Options) {
   webApp?.onEvent?.('activated', checkCalendar); webApp?.onEvent?.('deactivated', pauseCalendar)
   return () => {
     unregisterRecovery()
+    stopUpdates()
+    reads.dispose()
     disposed = true; abort.abort(); window.clearInterval(identityWatch); pauseCalendar()
     document.removeEventListener('visibilitychange', checkCalendar)
     window.removeEventListener('pageshow', checkCalendar); window.removeEventListener('pagehide', pauseCalendar)

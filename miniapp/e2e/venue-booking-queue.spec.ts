@@ -834,9 +834,25 @@ for (const width of [320, 360, 390]) {
       expect(bounds.x).toBeGreaterThanOrEqual(0)
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
       expect(await toast.evaluate(node => getComputedStyle(node).pointerEvents)).toBe('none')
+      expect(await toast.evaluate(node => {
+        const notice = node.getBoundingClientRect()
+        return Array.from(document.querySelectorAll('.venue-content :is(button, a, summary, input, select, textarea)'))
+          .filter(control => {
+            // Chromium can return a layout rectangle for fields inside a closed <details>.
+            if (!control.checkVisibility()) return false
+            const r = control.getBoundingClientRect()
+            return r.width && r.height && r.top < notice.bottom && r.bottom > notice.top &&
+              r.left < notice.right && r.right > notice.left
+          })
+          .map(control => [control.tagName, control.className])
+      })).toEqual([])
     }
     await check()
     await snap(page, `final-toast-${width}`, browserName)
+    const arrived = booking(page, 1).getByRole('button', { name: 'Гости пришли' })
+    const target = (await arrived.boundingBox())!
+    expect(target.y + target.height).toBeLessThanOrEqual((await nav.boundingBox())!.y)
+    await expect(arrived).toBeInViewport({ ratio: 1 })
     const originalHeight = (await toast.boundingBox())!.height
     await toast.evaluate(node => {
       node.textContent = 'Бронь подтверждена. Откройте подробности, чтобы проверить время посещения и назначенный стол.'
@@ -847,6 +863,7 @@ for (const width of [320, 360, 390]) {
       const nav = document.querySelector('.venue-owner-nav')!
       return Math.round(nav.getBoundingClientRect().top - node.getBoundingClientRect().bottom)
     })).toBe(8)
+    await snap(page, `expanded-toast-${width}`, browserName)
     await check()
     expect((await toast.boundingBox())!.height).toBeGreaterThan(originalHeight)
     expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0)
