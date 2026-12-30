@@ -139,8 +139,9 @@ export function visitService(
   signal.addEventListener('abort', () => { window.clearInterval(fallback); stopChanges?.() }, { once: true })
   async function status() {
     if (signal.aborted || reason.disabled) return
+    // Keep the last verified state during a passive read. Disabling between
+    // pointerdown and pointerup would make the browser discard the click.
     const read = ++latestRead
-    send.disabled = true
     let capability: string | undefined
     const result = await guestGetStaffCallStatus(location.origin, context, {
       ...deps, onOrderRevision: value => { capability = value }
@@ -153,6 +154,7 @@ export function visitService(
       })
     }
     if (!result.ok) {
+      send.disabled = true
       history.textContent = [400, 403].includes(result.error.status)
         ? 'Не удалось проверить вызовы. Откройте страницу стола заново. Перед повторным вызовом уточните статус у сотрудника.'
         : 'Не удалось проверить вызовы. Вернитесь в меню и откройте раздел снова.'
@@ -166,10 +168,15 @@ export function visitService(
       el('p', { text: item.reasonLabel + ' · ' + item.statusLabel })))
     send.disabled = result.data.items.some(item => ['NEW', 'ACK'].includes(item.status) && item.reason === reason.value)
   }
-  reason.onchange = () => { void status() }
-  void status()
+  const checkReason = () => {
+    send.disabled = true
+    void status()
+  }
+  reason.onchange = checkReason
+  checkReason()
   send.onclick = async () => {
-    if (send.disabled) return
+    if (signal.aborted || send.disabled) return
+    ++latestRead
     send.disabled = reason.disabled = true
     const result = await guestStaffCall(location.origin, { ...command, reason: reason.value, comment: comment.value.trim() || null }, deps, signal)
     if (signal.aborted) return

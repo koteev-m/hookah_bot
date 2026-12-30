@@ -430,6 +430,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   let billChoiceVisible = false
   let currentOrder: ActiveOrderDto | null = null
   let readable: GuestTabDto[] = []
+  let renderedTabs = readable
   let sharePreview: GuestTabSharePreview | null = null
   let accountAction: AbortController | null = null
   const actor = guestActor()
@@ -539,7 +540,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     refs.sharing.querySelectorAll('button').forEach(button => {
       button.disabled = blocked || inFlight || billRequestInFlight || !!accountAction
     })
-    refs.inviteButton.disabled = blocked || inFlight || billRequestInFlight || reviewing
+    refs.inviteButton.disabled = blocked || frozen || !currentOrder || billRequestInFlight || reviewing
     refs.billChoiceSlot.querySelectorAll('button').forEach(button => {
       button.disabled = inFlight || billRequestInFlight
     })
@@ -565,6 +566,8 @@ export function renderOrderScreen(options: OrderScreenOptions) {
   }
 
   const renderState = () => {
+    // The picker may already have received new tabs when an order read is cancelled.
+    renderedTabs = readable
     refs.content.replaceChildren()
     if (!billChoiceVisible || !currentOrder) refs.billChoiceSlot.replaceChildren()
     updateHint()
@@ -698,7 +701,14 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const scope = getTableScope()
     const tab = currentTab()
     if (!scope || !tab || !actor || tab.ownerUserId !== actor || tab.type !== 'SHARED' || tab.canAddItems === false ||
-        guestActor() !== actor || inFlight || billRequestInFlight || accountAction) return
+        guestActor() !== actor || disposed || currentOrder?.tabId !== tab.id || isClosedOrderStatus(currentOrder.status) ||
+        billRequestInFlight || accountAction || sharePreview) return
+    // An invite targets this exact shared tab. A passive read must not cancel
+    // the press, or land over the action. Reconcile it after the server replies.
+    if (inFlight) {
+      cancelRead()
+      pendingRead = true
+    }
     const controller = new AbortController()
     accountAction = controller
     const current = () => !disposed && accountAction === controller && actor === guestActor()
@@ -710,6 +720,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     if (!current()) return
     accountAction = null
     updateHint()
+    if (pendingRead) reconcile()
     if (result.ok && result.data.tabId === tab.id) {
       setMessage(`Код приглашения: ${result.data.token}. Отправьте его только тем, с кем хотите заказать вместе.`, 'success')
     } else {
@@ -911,7 +922,6 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const tabs = guestReadableTabs(tabsResult.data.tabs, tableScope.tableSessionId)
     const selectedTab = viewTabId === null ? chooseGuestTab(tabs, tableScope.tableSessionId)
       : tabs.find(tab => tab.id === viewTabId) ?? null
-    const priorTabs = readable
     const wasHidden = picker.hidden
     syncPicker(tabs, selectedTab)
     if (!selectedTab) {
@@ -977,7 +987,7 @@ export function renderOrderScreen(options: OrderScreenOptions) {
     const label = formatGuestTabLabel(selectedTab, tabs)
     lastSuccessfulRefreshAt = new Date()
     lastError = null
-    if (refreshing && JSON.stringify(priorTabs) === JSON.stringify(tabs) && wasHidden === picker.hidden && currentAccountLabel === label &&
+    if (refreshing && JSON.stringify(renderedTabs) === JSON.stringify(tabs) && wasHidden === picker.hidden && currentAccountLabel === label &&
         currentAccountType === selectedTab.type && JSON.stringify(currentOrder) === JSON.stringify(activeOrder)) {
       updateHint()
       return
