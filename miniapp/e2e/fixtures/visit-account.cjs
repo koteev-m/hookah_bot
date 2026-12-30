@@ -22,6 +22,11 @@ async function startTLS(upstream, port) {
         response.pipe(res)
       })
       proxy.on('error', () => res.destroy())
+      // A closed browser cannot consume the pending change feed. Do not
+      // keep its upstream GET alive when the disposable HTTPS reader leaves.
+      if (req.method === 'GET') res.once('close', () => {
+        if (!res.writableFinished) proxy.destroy()
+      })
       req.pipe(proxy)
     })
     await new Promise((resolve, reject) => server.once('error', reject).listen(Number(port), '127.0.0.1', resolve))

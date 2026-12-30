@@ -240,6 +240,157 @@ for (const change of ['after check', 'move before check', 'new QR before check']
   await expect(byName(page, 'Сервис')).toBeVisible()
 })
 
+// The first signal follows the initial status snapshot. Hold it at a known
+// point in the gesture, without relying on how fast a particular browser is.
+async function holdRevision(page: Page, status = 200) {
+  let release!: () => void
+  const ready = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/guest/order-changes?*', async route => {
+    await ready
+    await route.fulfill({ status, json: status === 200 ? { revision: '1'.repeat(64) } : {} })
+  })
+  return release
+}
+
+async function enterVisit(page: Page) {
+  await fixture(page)
+  await page.route('**/api/public/table/visit**', route => {
+    if (route.request().url().endsWith('/visit')) return route.fulfill({ json: { key: 'synthetic', code: '000000' } })
+    return route.fulfill({ json: { actor: 123, token: 'synthetic', table: {
+      venueId: 1, venueName: 'Микс', tableId: 30, tableNumber: '105',
+      tableSessionId: 10, tableSessionActive: true, visitGeneration: '0', available: true
+    } } })
+  })
+  await page.goto(path)
+  await byName(page, 'В браузере').click()
+  await page.getByText('Подтвердить визит', { exact: true }).click()
+  await byName(page, 'Получить код для сотрудника').click()
+  await expect(byName(page, 'Сервис')).toBeVisible()
+}
+
+test('public table keeps a verified end across a lost reply, reconciliation and reload', async ({ page }) => {
+  await enterVisit(page)
+  const signal = await holdRevision(page, 401)
+  let ended = 0
+  await page.route('**/api/guest/staff-call/status?*', r =>
+    r.fulfill({ headers: { 'X-Order-Revision': 'supported' }, json: { items: [] } }))
+  await byName(page, 'Сервис').click()
+  await expect(byName(page, 'Вызвать сотрудника')).toBeEnabled()
+  await page.route('**/api/guest/table/session/end', async route => {
+    ended++
+    await route.abort()
+    signal()
+  })
+  await page.route('**/api/public/table/visit/check', r => r.fulfill({ status: 401, json: {} }))
+  await page.getByText('Завершить визит', { exact: true }).click()
+  await byName(page, 'Завершить мой визит').click()
+  const receipt = page.getByText(/Визит завершён/)
+  await expect(receipt).toBeVisible()
+  await page.reload()
+  await expect(receipt).toBeVisible()
+  await expect(byName(page, 'Сервис')).toHaveCount(0)
+  expect(ended).toBe(1)
+  expect(await page.evaluate(() => sessionStorage.getItem('hookah.table.browser.v1'))).toBeNull()
+  await page.unroute('**/api/public/table/visit/check')
+  await byName(page, 'Получить код для сотрудника').click()
+  await expect(byName(page, 'Сервис')).toBeVisible()
+  await expect(receipt).toHaveCount(0)
+  await page.reload()
+  await expect(byName(page, 'Сервис')).toBeVisible()
+  await expect(receipt).toHaveCount(0)
+})
+
+test('public table keeps the press and ignores a pre-call status delivered after NEW', async ({ page }) => {
+  await enterVisit(page)
+  const signal = await holdRevision(page)
+  const call = { staffCallId: 42, reason: 'COME', reasonLabel: 'Консультация', status: 'NEW', statusLabel: 'Ожидает' }
+  let writes = 0
+  let reads = 0
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/guest/staff-call/status?*', async route => {
+    const items = writes ? [call] : []
+    const read = ++reads
+    if (read === 2) await held
+    await route.fulfill({ headers: { 'X-Order-Revision': 'supported', 'X-Test-Read': String(read) }, json: { items } })
+  })
+  await page.route('**/api/guest/staff-call', route => {
+    writes++
+    expect(route.request().postDataJSON().reason).toBe('COME')
+    return route.fulfill({ json: call })
+  })
+  await byName(page, 'Сервис').click()
+  const send = byName(page, 'Вызвать сотрудника')
+  await expect(send).toBeEnabled()
+  await send.hover()
+  await page.mouse.down()
+  signal()
+  await expect.poll(() => reads).toBe(2)
+  await page.mouse.up()
+  const late = page.waitForResponse(r => r.headers()['x-test-read'] === '2')
+  const notice = page.getByText('Вызов отправлен сотруднику.')
+  try {
+    await expect(notice).toBeVisible()
+    await expect(page.getByText('Консультация · Ожидает')).toBeVisible()
+  } finally {
+    release()
+  }
+  await (await late).finished()
+  await expect(send).toBeDisabled()
+  await expect(notice).toBeVisible()
+  expect(writes).toBe(1)
+})
+
+for (const step of ['tabs', 'active']) test(`public table keeps a shared invitation during ${step} refresh`, async ({ page }) => {
+  await enterVisit(page)
+  const signal = await holdRevision(page)
+  const tab = { id: 17, ownerUserId: 123, tableSessionId: 10, type: 'SHARED', status: 'ACTIVE' }
+  let reads = 0
+  let writes = 0
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  let blocked = false
+  async function pause(at: string) {
+    if (step !== at || reads !== 2) return
+    blocked = true
+    await held
+  }
+  await page.route('**/api/guest/tabs?*', async route => {
+    const memberCount = ++reads === 1 ? 1 : 2
+    await pause('tabs')
+    await route.fulfill({ json: { tabs: [{ ...tab, memberCount }] } })
+  })
+  await page.route('**/api/guest/order/active?*', async route => {
+    await pause('active')
+    await route.fulfill({
+      headers: { 'X-Order-Revision': 'supported' },
+      json: { order: { orderId: 1, tabId: 17, venueId: 1, tableId: 30, tableSessionId: 10, status: 'ACTIVE',
+        currency: 'RUB', batches: [], discounts: [], serviceCharges: [], grossTotalMinor: 0, finalPayableTotalMinor: 0 } }
+    })
+  })
+  await page.route('**/api/guest/tabs/transfer-requests', r => r.fulfill({ json: { requests: [] } }))
+  await page.route('**/api/guest/tabs/17/invite', route => {
+    writes++
+    return route.fulfill({ json: { token: '0123', tabId: 17 } })
+  })
+  await byName(page, 'Текущий заказ').click()
+  const invite = byName(page, 'Пригласить')
+  await expect(invite).toBeEnabled()
+  await expect(page.getByText('Участников: 1')).toBeVisible()
+  signal()
+  await expect.poll(() => blocked).toBe(true)
+  try {
+    await expect(invite).toBeEnabled()
+    await invite.click()
+    await expect(page.getByText(/Код приглашения: 0123/)).toBeVisible()
+  } finally {
+    release()
+  }
+  await expect.poll(() => reads).toBeGreaterThan(2)
+  await expect(page.getByText('Участников: 2')).toBeVisible()
+  expect(writes).toBe(1)
+})
+
 test('a browser visit can be attached only after preview and a separate approval on the same device', async ({ page }) => {
   await fixture(page)
   const selected = { venueId: 1, visitId: 7, participantId: 123 }

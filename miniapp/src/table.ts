@@ -47,6 +47,7 @@ function navigate(view: View) {
     return
   }
   if (currentView() === 'menu') menuScroll = window.scrollY
+  clearEndReceipt()
   history.pushState({ tableView: view, tableVisit: ticket?.tag ?? history.state?.tableVisit }, '')
   void refresh()
 }
@@ -112,9 +113,14 @@ let bound = false
 let replacement: string | undefined
 bindBrowserAccess(null)
 
+function clearEndReceipt() {
+  if (history.state?.visitEnded) history.replaceState({ tableView: currentView(), tableVisit: history.state.tableVisit }, '')
+}
+
 function save() {
   if (!pointer || !restored) return
   try {
+    if (ticket || codeRetryAt) clearEndReceipt()
     // History entries share only a local navigation tag, never the capability.
     if (ticket?.tag && history.state?.tableVisit !== ticket.tag) {
       history.replaceState({ ...history.state, tableVisit: ticket.tag }, '')
@@ -165,8 +171,9 @@ function endVisit() {
   activeScreen?.abort()
   discard(true)
   restored = true
-  notice = 'Визит завершён. Для нового заказа подтвердите новую посадку.'
-  history.replaceState({ tableView: 'menu' }, '')
+  // Reconciliation can retire the visit before a reload after a lost response.
+  // Keep only a receipt on this history entry, never the ticket or the old cart.
+  history.replaceState({ tableView: 'menu', visitEnded: true }, '')
   void refresh()
 }
 
@@ -444,16 +451,18 @@ async function refresh() {
         signal.addEventListener('abort', dispose, { once: true })
       }
     } else {
+      const feedback = !ticket && history.state?.visitEnded
+        ? 'Визит завершён. Для нового заказа подтвердите новую посадку.' : notice
       const confirm = access ? undefined : confirmation(token, signal, ticket, value => {
         codeRetryAt = 0
         ticket = { ...value, tag: history.state.tableVisit }
         notice = ''
         save()
         void refresh()
-      }, () => void refresh(), notice, codeRetryAt, until => { codeRetryAt = until; save() })
+      }, () => void refresh(), feedback, codeRetryAt, until => { codeRetryAt = until; save() })
       if (view === 'menu' && confirm) {
         const panel = el('details', { className: 'table-join' })
-        panel.open = !!ticket || !!notice || codeRetryAt > Date.now()
+        panel.open = !!ticket || !!feedback || codeRetryAt > Date.now()
         append(panel, el('summary', { text: 'Подтвердить визит' }), confirm)
         root.append(panel)
       }
