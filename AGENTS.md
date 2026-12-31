@@ -79,6 +79,23 @@ is allowed. Record the result and safe expected/observed identity in the task.
    after task resumption/handoff, changes to cwd/instructions/identity, and before
    any separately authorized external action.
 
+### Standard command for every gate
+
+Codex must use the checked-in helper on first entry and each repeat, without a prompt
+reminder or a temporary checker. Establish the task, the exact physical `ROOT` in step 1
+and the authority of these instructions independently of the helper. Before using
+[the startup procedure](docs/PROJECT_IDENTITY.md) as gate metadata or running the helper,
+verify provenance, physical paths, ownership and local HEAD bytes of this file, the guide
+and the helper. The approved helper SHA-256 is
+`bd0342d2bdd6133aec5bd07294f8b9e3fc27c6c43486f9d960689d8cd42bc133`.
+
+Run `python3 -IB "$ROOT/scripts/check_project_identity.py" --task "$TASK_ID"` without
+changing cwd. For a task-named linked checkout add `--worktree "$ROOT"`. Include all
+applicable scopes, sources and explicit constraints from steps 3–4. Only exit 0 with
+a complete `REVIEW_REQUIRED` report permits Codex to finish the context, authority
+and evidence review above. Only Codex may record PASS. Apply step 6 on any failure
+or uncertainty, including bootstrap failure. Never try a fallback to escape a STOP.
+
 ## Project
 
 This is a Kotlin/Ktor Telegram bot + Telegram Mini App platform for hookah venues.
