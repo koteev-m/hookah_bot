@@ -1831,7 +1831,6 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                         staffChatNotifier = guestStaffChatNotifier,
                         userRepository = userRepository,
                         venueSettingsRepository = venueSettingsRepository,
-                        venueBookingHoursRepository = venueBookingHoursRepository,
                     )
                     guestSupportRoutes(
                         supportThreadRepository = supportThreadRepository,

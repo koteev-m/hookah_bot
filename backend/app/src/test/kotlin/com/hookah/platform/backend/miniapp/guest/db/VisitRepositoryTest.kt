@@ -4,6 +4,7 @@ import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.orders.OrderActionActor
 import com.hookah.platform.backend.miniapp.venue.orders.OrderWorkflowStatus
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
+import com.hookah.platform.backend.test.seedBookingCalendar
 import kotlinx.coroutines.runBlocking
 import org.flywaydb.core.Flyway
 import org.h2.jdbcx.JdbcDataSource
@@ -836,6 +837,7 @@ class VisitRepositoryTest {
                         keys.getLong(1)
                     }
                 }
+            seedBookingCalendar(connection, venueId)
             BaseFixture(venueId = venueId, tableId = tableId, itemId = itemId)
         }
 

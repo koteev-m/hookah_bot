@@ -10872,15 +10872,19 @@ test('guest favorite venues are isolated between accounts', async ({ page }) => 
   await expect(page.locator('.catalog-item .favorite-toggle')).toHaveAttribute('aria-pressed', 'true')
 })
 
-test('guest booking closed date shows human message and keeps selected date', async ({ page }) => {
+for (const [code, message] of [
+  ['VENUE_CLOSED_ON_SELECTED_DATE', 'На выбранную дату заведение не работает: ремонт. Выберите другую дату.'],
+  ['VENUE_SCHEDULE_NOT_CONFIGURED', 'Заведение пока не настроило график бронирования.']
+]) test(`guest booking shows ${code} and keeps the draft for retry`, async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 })
   await installTelegramWebApp(page, 123456789)
   const api = await mockGuestApi(page, {
-    bookingCreateError: {
-      code: 'VENUE_CLOSED_ON_SELECTED_DATE',
-      message: 'На выбранную дату заведение не работает: ремонт. Выберите другую дату.'
-    }
+    bookingCreateError: { code, message }
   })
 
+  await page.route('**/api/guest/venues/1/table-availability?*', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', enabled: false, reason: null, halls: [], tables: []
+  })))
   await page.goto('?mode=guest#/bookings?venueId=1')
   const screen = page.locator('.guest-bookings-screen')
   await expect(page.getByRole('heading', { name: 'Бронирование' })).toBeVisible()
@@ -10888,15 +10892,284 @@ test('guest booking closed date shows human message and keeps selected date', as
   await screen.locator('input[type="time"]').fill('19:00')
   await screen.getByRole('button', { name: 'Отправить заявку' }).click()
 
-  await expect(screen.locator('p.status')).toHaveText(
-    'На выбранную дату заведение не работает: ремонт. Выберите другую дату.'
-  )
+  await expect(screen.locator('p.status')).toHaveText(message)
+  await expect(screen.locator('p.status')).toBeInViewport({ ratio: 1 })
   await expect(screen.locator('p.status')).not.toContainText('schedule')
   await expect(screen.locator('input[type="date"]')).toHaveValue('2030-01-10')
 
+  await expect(screen.locator('input[type="time"]')).toHaveValue('19:00')
+  await expect(page.getByRole('heading', { name: 'Заявка на бронь отправлена' })).toHaveCount(0)
   api.setBookingCreateError(null)
   await screen.getByRole('button', { name: 'Отправить заявку' }).click()
   await expect(page.getByRole('heading', { name: 'Заявка на бронь отправлена' })).toBeVisible()
+})
+
+test('ordinary booking persists one command across lost response and reload until deliberate new request', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 })
+  await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
+  const commands: Array<{ requestId: string; partySize: number; comment: string }> = []
+  const receipts = new Map<string, number>()
+  let enabled = false
+  const bookings: ReturnType<typeof buildGuestBooking>[] = []
+  await mockGuestBookingConversationApi(page, bookings)
+  await page.route('**/api/guest/booking?venueId=1', route => route.fulfill(jsonResponse({ items: bookings })))
+  await page.route('**/api/guest/venues/1/table-availability?*', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', enabled, reason: null, halls: [], tables: []
+  })))
+  await page.route('**/api/guest/booking/create', async route => {
+    const body = route.request().postDataJSON()
+    commands.push(body)
+    if (!receipts.has(body.requestId)) receipts.set(body.requestId, receipts.size + 1)
+    if (receipts.size > bookings.length) bookings.push(buildGuestBooking({
+      bookingId: receipts.get(body.requestId), venueId: 1, partySize: body.partySize, comment: body.comment,
+      scheduledAt: '2030-01-11T19:00:00+03:00', scheduledAtDisplay: '11.01.2030, 19:00', status: 'pending'
+    }))
+    if (commands.length === 1) return route.abort('failed')
+    if (commands.length === 2) return route.fulfill({
+      status: 400, contentType: 'application/json', body: JSON.stringify({ error: { code: 'BAD_SESSION', message: 'Проверьте вход' } })
+    })
+    await route.fulfill(jsonResponse(bookings[receipts.get(body.requestId)! - 1]))
+  })
+  await page.goto('?mode=guest#/bookings?venueId=1')
+  const screen = page.locator('.guest-bookings-screen')
+  const submit = screen.getByRole('button', { name: 'Отправить заявку' })
+  const fill = async () => {
+    await screen.locator('input[type="date"]:visible').fill('2030-01-11')
+    await screen.locator('input[type="time"]:visible').fill('19:00')
+    await screen.locator('input[type="number"]:visible').fill('3')
+    await screen.getByPlaceholder('Например: хотим у окна').fill('У окна')
+  }
+  await fill()
+  await expect(submit).toBeEnabled()
+  await submit.evaluate((b: HTMLButtonElement) => { b.click(); b.click() })
+  await expect(screen.locator('p.status').first()).toContainText('Нет подтверждения')
+  expect(commands).toHaveLength(1)
+  expect(commands[0].requestId).toMatch(/^[a-f0-9-]{36}$/)
+  const recovery = screen.locator('.guest-table-choice')
+  const retry = recovery.getByRole('button', { name: 'Повторить отправку' })
+  const check = recovery.getByRole('button', { name: 'Мои брони' })
+  const restart = recovery.getByRole('button', { name: 'Создать другую заявку' })
+  await expect(recovery.getByRole('button').first()).toHaveText('Повторить отправку')
+  for (const action of [retry, check, restart]) await expect(action).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: test.info().outputPath('lost-viewport.png'), animations: 'disabled' })
+  enabled = true
+  await page.reload()
+  await expect(screen.getByText('Результат пока неизвестен.', { exact: false })).toBeVisible()
+  await expect(screen.getByPlaceholder('Например: хотим у окна')).toBeDisabled()
+  await expect(screen.getByPlaceholder('Например: хотим у окна')).toHaveValue('У окна')
+  await expect(retry).toBeEnabled()
+  await expect(retry).toBeInViewport({ ratio: 1 })
+  await expect(screen.getByText('Результат пока неизвестен.', { exact: false })).toBeInViewport()
+  await expect(screen.getByText('6/500')).toBeVisible()
+  const conversation = screen.getByRole('button', { name: 'Открыть переписку' })
+  await expect(conversation).toHaveCount(1)
+  await page.screenshot({ path: test.info().outputPath('ordinary-reload.png'), fullPage: true })
+  await page.screenshot({ path: test.info().outputPath('reload-viewport.png'), animations: 'disabled' })
+  const listResponse = page.waitForResponse(r => r.url().endsWith('/api/guest/booking?venueId=1'))
+  await check.click()
+  await listResponse
+  await expect(conversation).toBeInViewport()
+  await page.screenshot({ path: test.info().outputPath('list-viewport.png'), animations: 'disabled' })
+  await page.route('**/api/guest/booking?venueId=1', route => route.fulfill({
+    status: 503, contentType: 'application/json', body: JSON.stringify({ error: { message: 'Список временно недоступен' } })
+  }), { times: 1 })
+  await check.click()
+  await expect(screen.getByText('Список временно недоступен')).toBeInViewport()
+  await page.route(url => url.pathname === '/api/guest/support/booking-threads', route => route.abort('failed'), { times: 1 })
+  await check.click()
+  await expect(screen.getByText('Не удалось сверить переписку этой брони.')).toBeVisible()
+  await expect(screen.locator('.guest-booking-title')).toBeInViewport({ ratio: 1 })
+  await expect(conversation).toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('thread-error-viewport.png'), animations: 'disabled' })
+  await restart.click()
+  await expect(recovery.getByRole('alert')).toContainText('могут появиться две брони')
+  await recovery.getByRole('button', { name: 'Вернуться к повтору' }).click()
+  await expect(retry).toBeFocused()
+  expect(commands).toHaveLength(1)
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem
+    Storage.prototype.setItem = function (k, value) {
+      if (k.startsWith('hookah:guest-booking:')) throw new DOMException('Storage full', 'QuotaExceededError')
+      set.call(this, k, value)
+    }
+  })
+  await retry.click()
+  await expect(screen.locator('p.status').first()).toContainText('Проверьте вход')
+  await page.screenshot({ path: test.info().outputPath('auth-viewport.png'), animations: 'disabled' })
+  await retry.click()
+  const success = screen.getByRole('heading', { name: 'Заявка на бронь отправлена' })
+  await expect(success).toBeVisible()
+  expect(commands[1]).toEqual(commands[0])
+  expect(commands[2]).toEqual(commands[0])
+  expect(receipts.size).toBe(1)
+  await expect(screen.getByText('Текущий статус смотрите', { exact: false })).toBeVisible()
+  await expect(conversation).toHaveCount(1)
+  await page.screenshot({ path: test.info().outputPath('ordinary-success.png'), fullPage: true })
+  await page.screenshot({ path: test.info().outputPath('success-viewport.png'), animations: 'disabled' })
+  enabled = false
+  await screen.getByRole('button', { name: 'Создать ещё' }).click()
+  await page.reload()
+  await expect(submit).toBeEnabled()
+  await fill()
+  await submit.click()
+  await expect(success).toBeVisible()
+  expect(commands).toHaveLength(4)
+  expect(commands[3].requestId).not.toEqual(commands[0].requestId)
+  expect({ ...commands[3], requestId: commands[0].requestId }).toEqual(commands[0])
+  expect(receipts.size).toBe(2)
+  await expect(conversation).toHaveCount(2)
+})
+
+test('ordinary booking keeps its key after 401 and only a confirmed new form can replace it', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 })
+  await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
+  const commands: Array<{ requestId: string }> = []
+  await page.route('**/api/guest/booking/create', async route => {
+    commands.push(route.request().postDataJSON())
+    if (commands.length === 1 || commands.length === 3) return route.abort('failed')
+    if (commands.length === 2) return route.fulfill({
+      status: 401, contentType: 'application/json', body: JSON.stringify({ error: { code: 'UNAUTHORIZED' } })
+    })
+    return route.fulfill(jsonResponse(buildGuestBooking({ bookingId: 18, venueId: 1 })))
+  })
+  await page.goto('?mode=guest#/bookings?venueId=1')
+  const screen = page.locator('.guest-bookings-screen')
+  const submit = screen.getByRole('button', { name: 'Отправить заявку' })
+  const retry = screen.getByRole('button', { name: 'Повторить отправку' })
+  const restart = screen.getByRole('button', { name: 'Создать другую заявку' })
+  const confirm = screen.getByRole('button', { name: 'Да, создать другую' })
+  await screen.locator('input[type="date"]').fill('2030-01-11')
+  await submit.click()
+  await expect(retry).toBeInViewport({ ratio: 1 })
+  await retry.click()
+  await expect(screen.locator('p.status').first()).toContainText('Проверьте вход в Telegram')
+  await expect(retry).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: test.info().outputPath('401-viewport.png'), animations: 'disabled' })
+  await page.reload()
+  await expect(retry).toBeEnabled()
+  await expect(retry).toBeInViewport({ ratio: 1 })
+  await retry.click()
+  await expect(screen.locator('p.status').first()).toContainText('Нет подтверждения')
+  await restart.click()
+  await expect(screen.getByRole('alert')).toContainText('Первая заявка могла сохраниться')
+  await expect(confirm).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: test.info().outputPath('warning-viewport.png'), animations: 'disabled' })
+  await page.reload()
+  await expect(confirm).toBeHidden()
+  await expect(retry).toBeEnabled()
+  await restart.click()
+  await confirm.click()
+  await expect(submit).toBeEnabled()
+  await expect(retry).toHaveCount(0)
+  expect(commands).toEqual([commands[0], commands[0], commands[0]])
+  await submit.click()
+  await expect(screen.getByRole('heading', { name: 'Заявка на бронь отправлена' })).toBeVisible()
+  expect(commands).toHaveLength(4)
+  expect(commands[3].requestId).not.toEqual(commands[0].requestId)
+  expect({ ...commands[3], requestId: commands[0].requestId }).toEqual(commands[0])
+})
+
+test('ordinary booking distinguishes a rejected period from a used command key', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
+  const keys: string[] = []
+  await page.route('**/api/guest/booking/create', async route => {
+    keys.push(route.request().postDataJSON().requestId)
+    const error = keys.length === 1
+      ? { code: 'SEATING_CONFLICT', message: 'Весь визит должен помещаться в рабочий интервал заведения.' }
+      : { code: 'SEATING_CONFLICT', message: 'Проверьте результат предыдущей операции.', details: { reason: 'IDEMPOTENCY_PAYLOAD_MISMATCH' } }
+    await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error }) })
+  })
+  await page.goto('?mode=guest#/bookings?venueId=1')
+  const screen = page.locator('.guest-bookings-screen')
+  const submit = screen.getByRole('button', { name: 'Отправить заявку' })
+  const time = screen.locator('input[type="time"]')
+  await screen.locator('input[type="date"]').fill('2030-01-11')
+  await submit.click()
+  await expect(screen.locator('p.status')).toContainText('рабочий интервал')
+  await expect(time).toBeEnabled()
+  await expect(screen.getByText('Создать другую заявку')).toBeHidden()
+  await time.fill('18:00')
+  await submit.click()
+  await expect(screen.locator('p.status')).toContainText('Проверьте результат')
+  await expect(time).toBeDisabled()
+  expect(keys[1]).not.toBe(keys[0])
+  await screen.getByRole('button', { name: 'Повторить отправку' }).click()
+  await expect.poll(() => keys.length).toBe(3)
+  expect(keys[2]).toBe(keys[1])
+})
+
+test('ordinary booking hides a pending form on account switch from favorites without losing the original key', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  const api = await mockGuestApi(page, { isolateFavoriteUsers: true })
+  api.setFavoriteVenueIds(123456789, [1])
+  const keys: string[] = []
+  await page.route('**/api/guest/booking/create', route => {
+    keys.push(route.request().postDataJSON().requestId)
+    if (keys.length === 1) return route.abort('failed')
+    return route.fulfill(jsonResponse(buildGuestBooking({ bookingId: 17, venueId: 1 })))
+  })
+  await page.goto('?mode=guest#/account/favorites')
+  await page.getByRole('button', { name: 'Забронировать', exact: true }).click()
+  const screen = page.locator('.guest-bookings-screen')
+  await screen.locator('input[type="date"]').fill('2030-01-10')
+  await screen.locator('textarea').fill('Особая просьба')
+  await screen.getByRole('button', { name: 'Отправить заявку' }).click()
+  await expect(screen.getByText('Создать другую заявку')).toBeVisible()
+  await screen.getByText('Создать другую заявку').click()
+  await expect(screen.getByText('Да, создать другую')).toBeVisible()
+  await page.evaluate(initData => {
+    const app = (window as any).Telegram.WebApp
+    app.initData = initData
+    app.initDataUnsafe.user.id = 987654321
+    window.dispatchEvent(new Event('focus'))
+  }, otherMockInitData)
+  await expect(page.locator('textarea')).toHaveCount(0)
+  await expect(page.getByText('Создать другую заявку')).toHaveCount(0)
+  await expect(page.getByText('Да, создать другую')).toHaveCount(0)
+  await expect(page.getByText('Повторить отправку')).toHaveCount(0)
+  await expect(page.getByText('Откройте бронь из своего текущего профиля.')).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('switch-viewport.png'), animations: 'disabled' })
+  await page.reload()
+  await expect(screen.locator('textarea')).toHaveValue('Особая просьба')
+  await screen.getByRole('button', { name: 'Повторить отправку' }).click()
+  await expect(screen.getByRole('heading', { name: 'Заявка на бронь отправлена' })).toBeVisible()
+  expect(keys).toEqual([keys[0], keys[0]])
+})
+
+test('ordinary booking account switch while checking tables cannot submit a venue-choice command', async ({ page }) => {
+  await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
+  let switching = false
+  let writes = 0
+  await page.route('**/api/guest/venues/1/table-availability?*', async route => {
+    if (switching) {
+      await page.evaluate(initData => {
+        const app = (window as any).Telegram.WebApp
+        app.initData = initData
+        app.initDataUnsafe.user.id = 987654321
+      }, otherMockInitData)
+    }
+    await route.fulfill(jsonResponse({
+      venueId: 1, timezone: 'Europe/Moscow', enabled: true, reason: null, halls: [], tables: []
+    }))
+  })
+  await page.route('**/api/guest/venues/1/table-bookings', route => {
+    ++writes
+    return route.fulfill(jsonResponse({ id: 501, revision: 0 }))
+  })
+  await page.goto('?mode=guest#/bookings?venueId=1')
+  const screen = page.locator('.guest-bookings-screen')
+  await screen.getByRole('button', { name: 'Стол подберёт заведение' }).click()
+  switching = true
+  const checked = page.waitForResponse(response => response.url().includes('/table-availability?'))
+  await screen.getByRole('button', { name: 'Отправить заявку' }).click()
+  await (await checked).finished()
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(screen).toHaveCount(0)
+  expect(writes).toBe(0)
 })
 
 test('guest booking venue choice sends a pending request without promising a table', async ({ page }) => {
@@ -19039,6 +19312,91 @@ for (const lostResponse of [false, true]) test(`venue booking mobile confirms an
   await expect(row).toContainText('Стол №3')
   await expect(row.getByRole('button', { name: 'Гости пришли' })).toBeVisible()
   expect(api.getConfirmCalls()).toBe(1)
+})
+
+for (const assignFirst of [false, true]) test(`guest-created booking reopens after confirmation and table change, assign first=${assignFirst}`, async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await installTelegramWebApp(page, 123456789)
+  await mockGuestApi(page)
+  await page.goto('?mode=guest#/bookings?venueId=1')
+  const guest = page.locator('.guest-bookings-screen')
+  await guest.locator('input[type="date"]').fill('2030-01-10')
+  await guest.locator('input[type="time"]').fill('21:30')
+  await guest.locator('input[type="number"]').fill('2')
+  const submitted = page.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/api/guest/booking/create'))
+  await guest.getByRole('button', { name: 'Отправить заявку' }).click()
+  const created = await (await submitted).json()
+  const id = created.bookingId as number
+  expect(created.partySize).toBe(2)
+  const end = assignFirst ? null : '2030-01-10T20:30:00Z'
+  const booking = buildVenueBooking({ bookingId: id, tableId: null, partySize: created.partySize })
+  const api = await mockVenueBookingsApi(page, {
+    role: 'OWNER', guestTableChoice: false, bookings: [booking],
+    permissions: ['BOOKING_VIEW', 'BOOKING_MANAGE', 'BOOKING_ARRIVAL_UPDATE', 'BOOKING_MANUAL_CREATE', 'TABLE_VIEW', 'SEATING_OPERATE']
+  })
+  const tables = [30, 40].map((tableId, i) => ({
+    id: tableId, number: i + 3, capacity: null, active: true, state: 'AVAILABLE'
+  }))
+  const assignments: Record<string, unknown>[] = []
+  const revision = () => api.getConfirmCalls() + assignments.length
+  const options: number[] = []
+  await page.route('**/api/venue/1/hall', route => route.fulfill(jsonResponse({
+    venueId: 1, timezone: 'Europe/Moscow', rules: { usePlan: false, guestTableChoice: false },
+    halls: [], tables,
+    bookings: [{
+      id, tableId: booking.tableId, scheduledAt: booking.scheduledAt, agreedEndAt: end, openPeriodAgreed: end === null,
+      partySize: booking.partySize, status: booking.status.toUpperCase(), source: 'GUEST', revision: revision(), displayNumber: booking.displayNumber
+    }]
+  })))
+  await page.route('**/api/venue/1/hall/booking-availability/*', route => {
+    options.push(Number(new URL(route.request().url()).pathname.split('/').at(-1)))
+    return route.fulfill(jsonResponse({ venueId: 1, timezone: 'Europe/Moscow', bookingRevision: revision(), halls: [], tables }))
+  })
+  await page.route('**/api/venue/1/hall/commands', route => {
+    const cmd = route.request().postDataJSON()
+    assignments.push(cmd)
+    booking.tableId = cmd.tableId
+    booking.tableNumber = tables.find(t => t.id === cmd.tableId)!.number
+    return route.fulfill(jsonResponse({ id, revision: revision() }))
+  })
+  await page.goto('?mode=venue&venueId=1#/bookings?queue=requests')
+  const row = page.locator(`[data-booking-id="${id}"]`)
+  await expandVenueBooking(row)
+  const editor = page.locator('.hall-editor')
+  const openAssignment = async (label: string) => {
+    await row.getByRole('link', { name: label, exact: true }).click()
+    await expect(editor.getByRole('heading', { name: 'Назначение стола' })).toBeFocused()
+    await expect(editor).toContainText(end ? 'До 10.01.2030, 23:30' : 'Без фиксированного окончания')
+    await expect(editor).toContainText('гостей: 2')
+    await expect(editor.locator('input')).toHaveCount(0)
+  }
+  const saveTable = async (table: number, label: string) => {
+    await openAssignment(label)
+    await editor.getByLabel('Стол для гостей').selectOption(String(table))
+    await expect(editor.getByText('Вместимость не настроена.', { exact: true })).toBeVisible()
+    await editor.getByRole('button', { name: 'Сохранить назначение' }).click()
+    await expect(row).toHaveAttribute('data-highlighted', 'true')
+  }
+  if (assignFirst) await saveTable(30, 'Назначить стол')
+  const confirmation = page.waitForRequest(r => r.method() === 'POST' && r.url().includes(`/bookings/${id}/confirm?`))
+  await row.getByRole('button', { name: 'Подтвердить бронь', exact: true }).click()
+  expect(new URL((await confirmation).url()).searchParams.has('tableId')).toBe(false)
+  await expect(row.getByRole('button', { name: 'Гости пришли', exact: true })).toBeVisible()
+  await expect(row).toContainText(assignFirst ? 'Стол №3' : 'Без стола')
+  if (!assignFirst) await saveTable(30, 'Назначить стол')
+  await saveTable(40, 'Изменить стол')
+  await page.reload()
+  await expect(row).toContainText('Стол №4')
+  await expandVenueBooking(row)
+  await openAssignment('Изменить стол')
+  await expect(editor).toContainText('Назначен стол №4')
+  await expect(editor.getByLabel('Стол для гостей')).toBeVisible()
+  expect(api.getConfirmCalls()).toBe(1)
+  expect(options).toEqual([id, id, id])
+  expect(assignments).toEqual([
+    { requestId: expect.any(String), action: 'ASSIGN_BOOKING_TABLE', id, revision: assignFirst ? 0 : 1, tableId: 30 },
+    { requestId: expect.any(String), action: 'ASSIGN_BOOKING_TABLE', id, revision: 2, tableId: 40 }
+  ])
 })
 
 test('venue booking mobile queue filters and returns from exact hall arrival', async ({ page, browserName }) => {

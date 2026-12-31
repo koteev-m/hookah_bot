@@ -15,11 +15,11 @@ const snapshot: DashboardSnapshot = { venueId: 1, userId: 7, role: 'OWNER', perm
   attentionComplete: true, attentionTotalAtLeast: 2, attention: [message, pending], activeOrders: 0, callsInWork: 0, bookingsPending: 1,
   occupiedTables: 0, activeTables: 0, unavailableItems: 0, unavailableOptions: 0, accountingOpenedAt: null, staffChatLinked: false,
   venueStatus: 'PUBLISHED', subscriptionStatus: 'TRIAL', refreshedAt: at }
-async function identity(page: Page, token = 'synthetic') {
-  await page.addInitScript(token => {
+async function identity(page: Page, token = 'synthetic', sessionHost?: string) {
+  await page.addInitScript(({ token, sessionHost }) => {
     Object.assign(window, { Telegram: { WebApp: { initDataUnsafe: { user: { id: 7 } }, ready() {}, expand() {}, onEvent() {}, offEvent() {} } } })
-    sessionStorage.setItem(`hookah_session_token:${location.host}:user:7`, JSON.stringify({ token, expiresAtEpochSeconds: 4102444800 }))
-  }, token)
+    sessionStorage.setItem(`hookah_session_token:${sessionHost ?? location.host}:user:7`, JSON.stringify({ token, expiresAtEpochSeconds: 4102444800 }))
+  }, { token, sessionHost })
 }
 async function shell(page: Page) {
   await page.route('**/miniapp/booking-attention-test*', route => route.fulfill({ contentType: 'text/html', body: `
@@ -105,18 +105,30 @@ test('PostgreSQL booking writer dashboard attention click opens exact Messages a
   await expect.poll(() => existsSync(join(directory, 'ready.json')), { timeout: 90000 }).toBe(true)
   const live = JSON.parse(readFileSync(join(directory, 'ready.json'), 'utf8'))
   const methods: string[] = []
-  await identity(page, live.token); await shell(page)
-  await page.route('**/api/**', async route => {
+  // Serve the test shell at Ktor's origin. Only static client modules need the proxy.
+  // Reload/AbortController can now cancel the real GET (notably order-changes) directly,
+  // without a detached route.fetch trying to fulfill a cancelled browser request.
+  const assets = new URL(testInfo.project.use.baseURL!)
+  const backend = new URL(live.base)
+  await page.route(url => url.origin === backend.origin && !url.pathname.startsWith('/api/'), async route => {
     const u = new URL(route.request().url())
-    if (!u.pathname.startsWith('/api/')) return route.fallback()
-    methods.push(route.request().method())
-    const response = await route.fetch({ url: live.base + u.pathname + u.search })
+    const response = await route.fetch({ url: assets.origin + u.pathname + u.search })
     await route.fulfill({ response })
+  })
+  // sessionStorageKey uses the dev build's configured backend host, even on a different page origin.
+  await identity(page, live.token, assets.host); await shell(page)
+  page.on('request', request => {
+    const u = new URL(request.url())
+    if (u.pathname.startsWith('/api/')) {
+      expect(u.origin).toBe(backend.origin)
+      methods.push(request.method())
+    }
   })
   const detail = page.locator('.venue-messages-detail')
   const direct = (status: string) => `#/messages?threadId=${live.targets[status].threadId}`
   try {
-    await page.goto(`booking-attention-test?venueId=${live.venueId}#/dashboard`)
+    await page.goto(`${backend.origin}${assets.pathname}booking-attention-test?venueId=${live.venueId}#/dashboard`)
+    await expect(page.getByRole('button', { name: /^(События и звук\.|Требуют внимания:)/ })).toBeVisible()
     await tasks(page)
     await page.locator(`.venue-alert-list a[href="${direct('SEATED')}"]`).click()
     await expect(page).toHaveURL(new RegExp(`threadId=${live.targets.SEATED.threadId}$`))
@@ -158,9 +170,9 @@ test('PostgreSQL booking writer dashboard attention click opens exact Messages a
     await expect(page.locator(`[data-booking-id="${live.targets.SEATED.bookingId}"]`)).toHaveCount(0)
     expect(methods.every(method => method === 'GET')).toBe(true)
   } finally {
-    // The highlighted booking can render before its last conversation GET finishes.
-    // Drain the proxy before the test context and the live Ktor fixture are disposed.
+    // Stop live requests before releasing Ktor, then drain the static asset proxy.
     try {
+      await page.goto('about:blank')
       await page.unrouteAll({ behavior: 'wait' })
     } finally {
       writeFileSync(join(directory, 'done'), 'browser finished')

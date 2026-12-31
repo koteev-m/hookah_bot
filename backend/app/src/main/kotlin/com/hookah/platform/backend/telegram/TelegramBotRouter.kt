@@ -13,12 +13,16 @@ import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.MenuItemDeleteBlockedByFixedRewardException
 import com.hookah.platform.backend.api.NotFoundException
 import com.hookah.platform.backend.api.OrderIdempotencyPayloadMismatchException
+import com.hookah.platform.backend.api.SeatingConflictException
 import com.hookah.platform.backend.api.ServiceSuspendedException
 import com.hookah.platform.backend.api.ShiftExtensionTermsChangedException
 import com.hookah.platform.backend.api.SubscriptionBlockedException
+import com.hookah.platform.backend.api.VenueBookingOutsideHoursException
+import com.hookah.platform.backend.api.VenueClosedOnSelectedDateException
 import com.hookah.platform.backend.api.VenueInfoMediaConflictException
 import com.hookah.platform.backend.api.VenueInfoMediaInvalidException
 import com.hookah.platform.backend.api.VenueInfoMediaUnavailableException
+import com.hookah.platform.backend.api.VenueScheduleNotConfiguredException
 import com.hookah.platform.backend.api.VenueTimezoneChangeConflictException
 import com.hookah.platform.backend.api.VisitGenerationChangedException
 import com.hookah.platform.backend.api.VisitVersionRequiredException
@@ -822,7 +826,13 @@ class TelegramBotRouter internal constructor(
         val time: String,
         val guestsLabel: String,
         val comment: String? = null,
-    )
+        val requestId: String = "",
+        val previewAt: Instant? = null,
+        val previewZone: ZoneId? = null,
+        val editId: Long? = null,
+    ) {
+        val callback: String get() = "bc:$venueId:$requestId"
+    }
 
     private data class BotBookingEditContext(
         val bookingId: Long,
@@ -1985,7 +1995,20 @@ class TelegramBotRouter internal constructor(
                 promptBotVenueBookingComment(chatId, callbackQuery.from.id, data)
             data?.startsWith("bot_catalog_venue_book_comment_skip:") == true ->
                 confirmBotVenueBookingWithoutComment(chatId, callbackQuery.from.id, data)
-            data == "bot_catalog_venue_book_confirm" -> confirmBotVenueBooking(chatId, callbackQuery.from.id)
+            data?.startsWith("bc:") == true -> {
+                val draft = botBookingPendingConfirmations[chatId]
+                if (draft == null || draft.callback != data) {
+                    answerPastBooking(chatId, callbackQuery, data)
+                    return
+                }
+                val replay = confirmBotVenueBooking(chatId, callbackQuery.from.id, draft)
+                if (replay != null) {
+                    enqueueCallbackAnswer(chatId, callbackQuery.id, replay, showAlert = true)
+                    return
+                }
+            }
+            data == "bot_catalog_venue_book_confirm" ->
+                enqueueMessage(chatId, "Срок подтверждения истёк. Выберите дату и время заново.")
             data == "bot_catalog_venue_book_back_comment" -> backToBotVenueBookingComment(chatId)
             data?.startsWith("bot_catalog_venue_book_more:") == true -> showBotVenueBookingMoreDates(chatId, data)
             data?.startsWith("bot_my_booking_edit:") == true ->
@@ -4170,8 +4193,16 @@ class TelegramBotRouter internal constructor(
         draft: BotBookingDraft,
     ) {
         val venueZoneId = resolveVenueZoneId(draft.venueId)
-        val visitText = buildGuestBookingDraftVisitText(chatId, venue, draft, venueZoneId) ?: return
-        botBookingPendingConfirmations[chatId] = draft
+        val at = bookingDraftInstant(chatId, venue, draft, venueZoneId) ?: return
+        val visitText = formatGuestBookingVisitText(draft.date, at, venueZoneId)
+        val pending =
+            draft.copy(
+                requestId = UUID.randomUUID().toString(),
+                previewAt = at,
+                previewZone = venueZoneId,
+                editId = botBookingEditContexts[chatId]?.bookingId,
+            )
+        botBookingPendingConfirmations[chatId] = pending
         sendBotBookingScreen(
             chatId = chatId,
             venueId = venue.id,
@@ -4181,85 +4212,99 @@ class TelegramBotRouter internal constructor(
                     "👥 Гостей: ${draft.guestsLabel}\n" +
                     "💬 Комментарий: ${draft.comment?.takeIf { it.isNotBlank() } ?: "—"}\n\n" +
                     "Подтвердить бронь?",
-            replyMarkup = TelegramKeyboards.inlineBotVenueBookingConfirmActions(),
+            replyMarkup = TelegramKeyboards.inlineBotVenueBookingConfirmActions(pending.callback),
         )
+    }
+
+    private fun ApiException.isGuestBookingRejection(): Boolean =
+        this is SeatingConflictException || this is VenueScheduleNotConfiguredException ||
+            this is VenueClosedOnSelectedDateException || this is VenueBookingOutsideHoursException
+
+    private suspend fun answerPastBooking(
+        chatId: Long,
+        query: CallbackQuery,
+        data: String,
+    ) {
+        val venueId = data.substringAfter("bc:").substringBefore(':').toLongOrNull()
+        val requestId = data.substringAfterLast(':')
+        val number =
+            try {
+                if (venueId != null && requestId.length == 36 &&
+                    loadCatalogVenueById(chatId, venueId) != null &&
+                    checkSubscription(venueId) == SubscriptionCheckResult.Available
+                ) {
+                    guestBookingRepository.botBookingNumber(venueId, query.from.id, requestId)
+                } else {
+                    null
+                }
+            } catch (_: DatabaseUnavailableException) {
+                enqueueCallbackAnswer(chatId, query.id, "Не удалось проверить результат. Повторите позже.")
+                return
+            }
+        val text =
+            if (number != null) {
+                bookingReplayText(number)
+            } else {
+                "Кнопка устарела. Проверьте раздел «Мои заказы и брони»."
+            }
+        enqueueCallbackAnswer(chatId, query.id, text, showAlert = true)
     }
 
     private suspend fun confirmBotVenueBooking(
         chatId: Long,
         callbackUserId: Long,
-    ) {
-        val draft = botBookingPendingConfirmations[chatId]
-        if (draft == null) {
-            enqueueMessage(chatId, "Срок подтверждения истёк. Выберите дату и время заново.")
-            botBookingEditContexts.remove(chatId)
-            return
-        }
+        draft: BotBookingDraft,
+    ): String? {
         if (draft.userId != callbackUserId) {
             enqueueMessage(chatId, "Недостаточно прав для подтверждения этой брони.")
-            return
+            return null
         }
         val venueZoneId = resolveVenueZoneId(draft.venueId)
-        if (!isBookingDateInAllowedRange(draft.date, venueZoneId)) {
-            enqueueMessage(chatId, "Можно выбрать только ближайшие даты бронирования.")
-            return
-        }
-        val venue = loadCatalogVenueById(chatId, draft.venueId) ?: return
+        val venue = loadCatalogVenueById(chatId, draft.venueId) ?: return null
         when (checkSubscription(draft.venueId)) {
             SubscriptionCheckResult.Available -> Unit
             SubscriptionCheckResult.Blocked -> {
                 enqueueMessage(chatId, subscriptionBlockedMessage)
-                return
+                return null
             }
             SubscriptionCheckResult.DatabaseUnavailable -> {
                 enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                return
+                return null
             }
         }
-        val bookingHours = loadBookingHours(chatId, venue, draft.date) ?: return
-        val timeSlots =
-            buildBookingTimeSlots(
-                date = draft.date,
-                opensAt = bookingHours.opensAt,
-                closesAt = bookingHours.closesAt,
-                isClosed = bookingHours.isClosed,
-            )
-        if (timeSlots.isEmpty()) {
-            enqueueMessage(chatId, "Выбранное время больше недоступно. Выберите время заново.")
-            return
-        }
-        if (draft.time !in timeSlots) {
-            enqueueBookingOutsideHoursMessage(chatId)
-            return
-        }
-        val localTime = runCatching { LocalTime.parse(draft.time, bookingTimeFormatter) }.getOrNull()
-        if (localTime == null) {
-            enqueueMessage(chatId, "Не удалось определить время бронирования. Попробуйте ещё раз.")
-            return
+        // Keep the exact instant shown on the button. A retry may now have no calendar at all.
+        val scheduledAt = checkNotNull(draft.previewAt)
+        if (draft.previewZone != venueZoneId || !isBookingDateInAllowedRange(draft.date, venueZoneId)) {
+            // An ambiguous earlier commit still has its receipt, even if the date is no longer bookable.
+            val number =
+                try {
+                    guestBookingRepository.botBookingNumber(draft.venueId, callbackUserId, draft.requestId)
+                } catch (_: DatabaseUnavailableException) {
+                    return "Не удалось проверить результат. Повторите позже."
+                }
+            if (number != null) return bookingReplayText(number)
+            enqueueMessage(chatId, "Дата или часовой пояс изменились. Проверьте бронь и выберите время заново.")
+            return null
         }
         val editContext = botBookingEditContexts[chatId]
         if (editContext != null && editContext.userId != callbackUserId) {
             enqueueMessage(chatId, "Недостаточно прав для подтверждения этой брони.")
-            return
+            return null
         }
         if (editContext != null && editContext.venueId != draft.venueId) {
             enqueueMessage(chatId, "Не удалось обновить бронь. Попробуйте начать заново.")
             botBookingEditContexts.remove(chatId)
-            return
+            return null
         }
         val partySize = guestsLabelToPartySize(draft.guestsLabel)
-        val scheduledAt =
-            actualBookingLocalDateTime(
-                serviceDate = draft.date,
-                slotTime = localTime,
-                bookingHours = bookingHours,
-            ).atZone(venueZoneId).toInstant()
+        if (editContext?.bookingId != draft.editId || botBookingPendingConfirmations[chatId] !== draft) {
+            enqueueMessage(chatId, "Заявка изменилась. Проверьте её перед подтверждением.")
+            return null
+        }
         val guestVisitText = formatGuestBookingVisitText(draft.date, scheduledAt, venueZoneId)
         val staffVisitText = formatStaffBookingVisitText(draft.date, scheduledAt, venueZoneId)
-        clearBotBookingScreenMessages(chatId)
-        botBookingPendingConfirmations.remove(chatId)
-        botBookingCommentDrafts.remove(chatId)
         if (editContext != null) {
+            if (!botBookingPendingConfirmations.remove(chatId, draft)) return null
             val updatedBooking =
                 try {
                     guestBookingRepository.updateByGuest(
@@ -4272,23 +4317,33 @@ class TelegramBotRouter internal constructor(
                         venueZoneId = venueZoneId,
                         serviceDate = draft.date,
                         expectedReminderId = editContext.reminderId,
+                        botSlot = true,
                     )
-                } catch (e: com.hookah.platform.backend.api.SeatingConflictException) {
-                    botBookingPendingConfirmations[chatId] = draft
+                } catch (e: DatabaseUnavailableException) {
+                    if (botBookingEditContexts[chatId] === editContext) {
+                        botBookingPendingConfirmations.putIfAbsent(chatId, draft)
+                    }
+                    enqueueMessage(chatId, "База недоступна. Проверьте бронь и повторите позже.")
+                    return null
+                } catch (e: ApiException) {
+                    if (!e.isGuestBookingRejection()) throw e
+                    if (botBookingEditContexts[chatId] === editContext) {
+                        botBookingPendingConfirmations.putIfAbsent(chatId, draft)
+                    }
                     enqueueMessage(
                         chatId,
-                        e.message ?: "Стол недоступен на это время. Выберите другое время в Mini App.",
+                        "${e.message} Данные заявки в боте сохранены. Проверьте время и повторите отправку.",
                     )
-                    return
-                } catch (e: DatabaseUnavailableException) {
-                    botBookingEditContexts.remove(chatId)
-                    enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                    return
+                    return null
                 }
-            botBookingEditContexts.remove(chatId)
+            if (botBookingEditContexts.remove(chatId, editContext) &&
+                !botBookingPendingConfirmations.containsKey(chatId) && !botBookingCommentDrafts.containsKey(chatId)
+            ) {
+                clearBotBookingScreenMessages(chatId)
+            }
             if (updatedBooking == null) {
                 enqueueMessage(chatId, "Не удалось обновить бронь. Возможно, она уже неактуальна.")
-                return
+                return null
             }
             enqueueMessage(
                 chatId,
@@ -4321,7 +4376,7 @@ class TelegramBotRouter internal constructor(
                 ),
                 venueZoneId = venueZoneId,
             )
-            return
+            return null
         }
         val createdBooking =
             try {
@@ -4333,20 +4388,24 @@ class TelegramBotRouter internal constructor(
                     comment = draft.comment,
                     venueZoneId = venueZoneId,
                     serviceDate = draft.date,
+                    requestId = draft.requestId,
+                    botSlot = true,
                 )
-            } catch (e: com.hookah.platform.backend.api.SeatingConflictException) {
-                botBookingPendingConfirmations[chatId] = draft
+            } catch (e: DatabaseUnavailableException) {
+                enqueueMessage(chatId, "Результат неизвестен. Повторите подтверждение этой же кнопкой.")
+                return null
+            } catch (e: ApiException) {
+                if (!e.isGuestBookingRejection()) throw e
                 enqueueMessage(
                     chatId,
                     "${e.message} Данные заявки в боте сохранены. Проверьте время и повторите отправку.",
                 )
-                return
-            } catch (e: DatabaseUnavailableException) {
-                botBookingEditContexts.remove(chatId)
-                enqueueMessage(chatId, "База недоступна, попробуйте позже.")
-                return
+                return null
             }
-        botBookingEditContexts.remove(chatId)
+        if (createdBooking.creationReplayed) {
+            botBookingPendingConfirmations.remove(chatId, draft)
+            return bookingReplayText(createdBooking.displayNumber)
+        }
         enqueueMessage(
             chatId,
             "✅ Бронь создана\n" +
@@ -4379,7 +4438,14 @@ class TelegramBotRouter internal constructor(
             ),
             venueZoneId = venueZoneId,
         )
+        if (botBookingPendingConfirmations.remove(chatId, draft)) {
+            clearBotBookingScreenMessages(chatId)
+        }
+        return null
     }
+
+    private fun bookingReplayText(number: Int?): String =
+        "Заявка №$number уже принята. Проверьте её в разделе «Мои заказы и брони»."
 
     private suspend fun backToBotVenueBookingComment(chatId: Long) {
         val draft = botBookingPendingConfirmations[chatId]
@@ -7922,23 +7988,27 @@ class TelegramBotRouter internal constructor(
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): String = LocalDateTime.ofInstant(value, zoneId).format(bookingDateTimeFormatter)
 
-    private suspend fun buildGuestBookingDraftVisitText(
+    private suspend fun bookingDraftInstant(
         chatId: Long,
         venue: CatalogVenueShort,
         draft: BotBookingDraft,
         zoneId: ZoneId,
-    ): String? {
+    ): Instant? {
         val localTime =
             runCatching { LocalTime.parse(draft.time, bookingTimeFormatter) }.getOrNull()
                 ?: return null
         val bookingHours = loadBookingHours(chatId, venue, draft.date) ?: return null
-        val scheduledAt =
-            actualBookingLocalDateTime(
-                serviceDate = draft.date,
-                slotTime = localTime,
-                bookingHours = bookingHours,
-            ).atZone(zoneId).toInstant()
-        return formatGuestBookingVisitText(draft.date, scheduledAt, zoneId)
+        val slots =
+            buildBookingTimeSlots(draft.date, bookingHours.opensAt, bookingHours.closesAt, bookingHours.isClosed)
+        if (draft.time !in slots) {
+            enqueueBookingOutsideHoursMessage(chatId)
+            return null
+        }
+        return actualBookingLocalDateTime(
+            serviceDate = draft.date,
+            slotTime = localTime,
+            bookingHours = bookingHours,
+        ).atZone(zoneId).toInstant()
     }
 
     private fun formatGuestBookingVisitText(

@@ -2,9 +2,6 @@ package com.hookah.platform.backend.miniapp.guest
 
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
-import com.hookah.platform.backend.api.VenueBookingOutsideHoursException
-import com.hookah.platform.backend.api.VenueClosedOnSelectedDateException
-import com.hookah.platform.backend.api.VenueScheduleNotConfiguredException
 import com.hookah.platform.backend.booking.defaultBookingDisplayZoneId
 import com.hookah.platform.backend.booking.formatBookingDisplayLabel
 import com.hookah.platform.backend.miniapp.guest.api.GuestBookingCancelRequest
@@ -21,9 +18,6 @@ import com.hookah.platform.backend.miniapp.guest.db.GuestVenueRepository
 import com.hookah.platform.backend.miniapp.guest.db.UserBookingSummaryRecord
 import com.hookah.platform.backend.miniapp.guest.db.attendanceScheduleVersionEpochSeconds
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
-import com.hookah.platform.backend.miniapp.venue.BookingStartAvailability
-import com.hookah.platform.backend.miniapp.venue.checkBookingStart
-import com.hookah.platform.backend.miniapp.venue.formatScheduleTime
 import com.hookah.platform.backend.miniapp.venue.requireUserId
 import com.hookah.platform.backend.miniapp.venue.requireVenueId
 import com.hookah.platform.backend.miniapp.venue.seating.localInstant
@@ -34,7 +28,6 @@ import com.hookah.platform.backend.telegram.StaffChatNotifier
 import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
 import com.hookah.platform.backend.telegram.buildGuestAttendanceStaffChatText
 import com.hookah.platform.backend.telegram.db.UserRepository
-import com.hookah.platform.backend.telegram.db.VenueBookingHoursRepository
 import com.hookah.platform.backend.telegram.db.VenueRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import io.ktor.http.HttpHeaders
@@ -46,8 +39,6 @@ import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -75,7 +66,6 @@ fun Route.guestBookingRoutes(
     staffChatNotifier: StaffChatNotifier,
     userRepository: UserRepository = UserRepository(null),
     venueSettingsRepository: VenueSettingsRepository = VenueSettingsRepository(null),
-    venueBookingHoursRepository: VenueBookingHoursRepository,
 ) {
     get("/bookings") {
         call.response.header(HttpHeaders.CacheControl, "private, no-store")
@@ -120,19 +110,27 @@ fun Route.guestBookingRoutes(
                     venueId,
                     defaultBookingDisplayZoneId(),
                 )
+            // A keyed local time identifies the command even if the venue changes its timezone.
+            // Resolve it against the locked calendar only for a new booking.
+            val localStart =
+                if (request.requestId != null && request.scheduledAt == null &&
+                    request.scheduledLocalDate != null && request.scheduledLocalTime != null
+                ) {
+                    "${request.scheduledLocalDate}T${request.scheduledLocalTime}"
+                } else {
+                    null
+                }
             val scheduledAt =
-                parseBookingInstant(
-                    request.scheduledAt,
-                    request.scheduledLocalDate,
-                    request.scheduledLocalTime,
-                    venueZoneId,
-                )
-            requireBookingWithinVenueHours(
-                venueBookingHoursRepository = venueBookingHoursRepository,
-                venueId = venueId,
-                scheduledAt = scheduledAt,
-                zoneId = venueZoneId,
-            )
+                if (localStart == null) {
+                    parseBookingInstant(
+                        request.scheduledAt,
+                        request.scheduledLocalDate,
+                        request.scheduledLocalTime,
+                        venueZoneId,
+                    )
+                } else {
+                    null
+                }
             val created =
                 guestBookingRepository.create(
                     venueId = venueId,
@@ -141,27 +139,36 @@ fun Route.guestBookingRoutes(
                     partySize = normalizePartySize(request.partySize),
                     comment = normalizeBookingComment(request.comment),
                     venueZoneId = venueZoneId,
+                    requestId = request.requestId,
+                    localStart = localStart,
                 )
-            staffChatNotifier.notifyBookingNow(
-                venueZoneId = venueZoneId,
-                event =
-                    BookingStaffNotification(
-                        venueId = created.venueId,
-                        bookingId = created.id,
-                        event = BookingStaffNotificationEvent.CREATED,
-                        status = created.status,
-                        scheduledAt = created.scheduledAt,
-                        scheduledAtText = formatBookingInstant(created.scheduledAt, venueZoneId),
-                        partySize = created.partySize,
-                        comment = created.comment,
-                        displayNumber = created.displayNumber,
-                        guestDisplayName = loadGuestDisplayName(userRepository, userId),
-                    ),
-            )
+            if (!created.creationReplayed) {
+                staffChatNotifier.notifyBookingNow(
+                    venueZoneId = venueZoneId,
+                    event =
+                        BookingStaffNotification(
+                            venueId = created.venueId,
+                            bookingId = created.id,
+                            event = BookingStaffNotificationEvent.CREATED,
+                            status = created.status,
+                            scheduledAt = created.scheduledAt,
+                            scheduledAtText = formatBookingInstant(created.scheduledAt, venueZoneId),
+                            partySize = created.partySize,
+                            comment = created.comment,
+                            displayNumber = created.displayNumber,
+                            guestDisplayName = loadGuestDisplayName(userRepository, userId),
+                        ),
+                )
+            }
             call.respond(
                 created.toResponse(
-                    venueName = guestBookingRepository.findVenueName(venueId),
-                    zoneId = venueZoneId,
+                    venueName =
+                        if (request.requestId == null) {
+                            guestBookingRepository.findVenueName(venueId)
+                        } else {
+                            created.creationVenueName
+                        },
+                    zoneId = created.creationZone ?: venueZoneId,
                 ),
             )
         }
@@ -184,12 +191,6 @@ fun Route.guestBookingRoutes(
                     request.scheduledLocalTime,
                     venueZoneId,
                 )
-            requireBookingWithinVenueHours(
-                venueBookingHoursRepository = venueBookingHoursRepository,
-                venueId = venueId,
-                scheduledAt = scheduledAt,
-                zoneId = venueZoneId,
-            )
             val updated =
                 guestBookingRepository.updateByGuest(
                     bookingId = bookingId,
@@ -421,48 +422,6 @@ private fun parseBookingInstant(
     }
     return runCatching { Instant.parse(trimmed) }.getOrElse {
         throw InvalidInputException("scheduledAt must be ISO-8601 instant")
-    }
-}
-
-private suspend fun requireBookingWithinVenueHours(
-    venueBookingHoursRepository: VenueBookingHoursRepository,
-    venueId: Long,
-    scheduledAt: Instant,
-    zoneId: ZoneId,
-) {
-    val check =
-        venueBookingHoursRepository.checkBookingStart(
-            venueId = venueId,
-            scheduledAt = scheduledAt,
-            zoneId = zoneId,
-        )
-    when (check.availability) {
-        BookingStartAvailability.ALLOWED -> Unit
-        BookingStartAvailability.NOT_CONFIGURED -> throw VenueScheduleNotConfiguredException()
-        BookingStartAvailability.CLOSED ->
-            throw VenueClosedOnSelectedDateException(
-                reason = check.hours?.guestNote,
-                details =
-                    buildJsonObject {
-                        check.serviceDate?.let { put("serviceDate", it.toString()) }
-                        check.hours?.guestNote?.let { put("guestNote", it) }
-                    },
-            )
-        BookingStartAvailability.OUTSIDE_HOURS -> {
-            val hours =
-                check.hours
-                    ?: throw VenueScheduleNotConfiguredException()
-            throw VenueBookingOutsideHoursException(
-                opensAt = formatScheduleTime(hours.opensAt),
-                closesAt = formatScheduleTime(hours.closesAt),
-                details =
-                    buildJsonObject {
-                        check.serviceDate?.let { put("serviceDate", it.toString()) }
-                        put("opensAt", formatScheduleTime(hours.opensAt))
-                        put("closesAt", formatScheduleTime(hours.closesAt))
-                    },
-            )
-        }
     }
 }
 

@@ -1,7 +1,12 @@
 package com.hookah.platform.backend.miniapp.venue
 
+import com.hookah.platform.backend.api.VenueBookingOutsideHoursException
+import com.hookah.platform.backend.api.VenueClosedOnSelectedDateException
+import com.hookah.platform.backend.api.VenueScheduleNotConfiguredException
 import com.hookah.platform.backend.telegram.db.VenueBookingHours
 import com.hookah.platform.backend.telegram.db.VenueBookingHoursRepository
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -99,9 +104,16 @@ suspend fun VenueBookingHoursRepository.checkBookingStart(
     scheduledAt: Instant,
     zoneId: ZoneId,
 ): BookingStartCheck {
-    val scheduledLocalDateTime = LocalDateTime.ofInstant(scheduledAt, zoneId)
-    val localDate = scheduledLocalDateTime.toLocalDate()
-    val sameDateHours = findByVenueAndDate(venueId, localDate)
+    return checkBookingStart(LocalDateTime.ofInstant(scheduledAt, zoneId)) { findByVenueAndDate(venueId, it) }
+}
+
+internal inline fun checkBookingStart(
+    scheduledLocalDateTime: LocalDateTime,
+    serviceDate: LocalDate? = null,
+    hours: (LocalDate) -> VenueBookingHours?,
+): BookingStartCheck {
+    val localDate = serviceDate ?: scheduledLocalDateTime.toLocalDate()
+    val sameDateHours = hours(localDate)
     if (sameDateHours?.containsBookingStart(localDate, scheduledLocalDateTime) == true) {
         return BookingStartCheck(
             availability = BookingStartAvailability.ALLOWED,
@@ -110,7 +122,7 @@ suspend fun VenueBookingHoursRepository.checkBookingStart(
         )
     }
     val previousDate = localDate.minusDays(1)
-    val previousDateHours = findByVenueAndDate(venueId, previousDate)
+    val previousDateHours = if (serviceDate == null) hours(previousDate) else null
     if (previousDateHours?.containsBookingStart(previousDate, scheduledLocalDateTime) == true) {
         return BookingStartCheck(
             availability = BookingStartAvailability.ALLOWED,
@@ -163,4 +175,35 @@ fun formatScheduleRange(
     if (isClosed) return "Закрыто"
     if (opensAt == closesAt) return "Круглосуточно"
     return "${formatScheduleTime(opensAt)}-${formatScheduleTime(closesAt)}"
+}
+
+internal fun BookingStartCheck.requireAvailable() {
+    when (availability) {
+        BookingStartAvailability.ALLOWED -> Unit
+        BookingStartAvailability.NOT_CONFIGURED -> throw VenueScheduleNotConfiguredException()
+        BookingStartAvailability.CLOSED ->
+            throw VenueClosedOnSelectedDateException(
+                reason = hours?.guestNote,
+                details =
+                    buildJsonObject {
+                        this@requireAvailable.serviceDate?.let { put("serviceDate", it.toString()) }
+                        this@requireAvailable.hours?.guestNote?.let { put("guestNote", it) }
+                    },
+            )
+        BookingStartAvailability.OUTSIDE_HOURS -> {
+            val hours =
+                this.hours
+                    ?: throw VenueScheduleNotConfiguredException()
+            throw VenueBookingOutsideHoursException(
+                opensAt = formatScheduleTime(hours.opensAt),
+                closesAt = formatScheduleTime(hours.closesAt),
+                details =
+                    buildJsonObject {
+                        this@requireAvailable.serviceDate?.let { put("serviceDate", it.toString()) }
+                        put("opensAt", formatScheduleTime(hours.opensAt))
+                        put("closesAt", formatScheduleTime(hours.closesAt))
+                    },
+            )
+        }
+    }
 }

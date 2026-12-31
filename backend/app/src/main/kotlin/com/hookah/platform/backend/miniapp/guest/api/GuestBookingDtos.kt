@@ -10,6 +10,7 @@ data class GuestBookingCreateRequest(
     val comment: String? = null,
     val scheduledLocalDate: String? = null,
     val scheduledLocalTime: String? = null,
+    val requestId: String? = null,
 )
 
 @Serializable

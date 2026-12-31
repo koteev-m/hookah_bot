@@ -2,6 +2,7 @@ package com.hookah.platform.backend.miniapp.venue.seating
 
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.api.SeatingConflictException
 import com.hookah.platform.backend.miniapp.OrderChanges
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
@@ -36,6 +37,58 @@ internal fun seatingDigest(bytes: ByteArray): String =
     ).digest(bytes).joinToString("") {
         "%02x".format(it)
     }
+
+internal data class StoredOperation<T>(val result: T, val replayed: Boolean)
+
+// The caller holds lockSeatingRules. The mutation and its receipt commit on this connection together.
+internal inline fun <reified T> seatingOperation(
+    c: Connection,
+    venue: Long,
+    actor: Long,
+    requestId: String,
+    payload: String,
+    execute: () -> T,
+): StoredOperation<T> {
+    if (runCatching {
+            UUID.fromString(requestId).toString()
+        }.getOrNull() != requestId
+    ) {
+        invalid("Нужен ключ повторной операции.")
+    }
+    val hash = seatingDigest(payload.toByteArray())
+    val prior =
+        c.rows(
+            """
+            SELECT fingerprint, result_json FROM seating_operations WHERE venue_id = ? AND actor_user_id = ? AND
+            request_id = ?
+            """.trimIndent(),
+            venue,
+            actor,
+            requestId,
+        ) { it.getString(1) to it.getString(2) }.singleOrNull()
+    if (prior != null) {
+        if (hash != prior.first) {
+            throw SeatingConflictException(
+                "Этот ключ уже использован для другого действия. Проверьте результат предыдущей операции.",
+                buildJsonObject { put("reason", "IDEMPOTENCY_PAYLOAD_MISMATCH") },
+            )
+        }
+        return StoredOperation(seatingJson.decodeFromString<T>(prior.second), replayed = true)
+    }
+    val result = execute()
+    c.write(
+        """
+        INSERT INTO seating_operations(venue_id, actor_user_id, request_id, fingerprint, result_json) VALUES
+        (?, ?, ?, ?, ?)
+        """.trimIndent(),
+        venue,
+        actor,
+        requestId,
+        hash,
+        seatingJson.encodeToString(result),
+    )
+    return StoredOperation(result, replayed = false)
+}
 
 class SeatingRepository(
     private val dataSource: DataSource?,
@@ -541,46 +594,8 @@ class SeatingRepository(
         actor: Long,
         command: SeatingCommand,
         execute: () -> SeatingResult,
-    ): SeatingResult {
-        if (runCatching {
-                UUID.fromString(command.requestId).toString()
-            }.getOrNull() != command.requestId
-        ) {
-            invalid("Нужен ключ повторной операции.")
-        }
-        val hash = seatingDigest(seatingJson.encodeToString(command).toByteArray())
-        val prior =
-            c.rows(
-                """
-                SELECT fingerprint, result_json FROM seating_operations WHERE venue_id = ? AND actor_user_id = ? AND
-                request_id = ?
-                """.trimIndent(),
-                venue,
-                actor,
-                command.requestId,
-            ) { it.getString(1) to it.getString(2) }.singleOrNull()
-        if (prior != null) {
-            if (hash != prior.first) {
-                conflict(
-                    "Этот ключ уже использован для другого действия. Проверьте результат предыдущей операции.",
-                )
-            }
-            return seatingJson.decodeFromString(prior.second)
-        }
-        val result = execute()
-        c.write(
-            """
-            INSERT INTO seating_operations(venue_id, actor_user_id, request_id, fingerprint, result_json) VALUES
-            (?, ?, ?, ?, ?)
-            """.trimIndent(),
-            venue,
-            actor,
-            command.requestId,
-            hash,
-            seatingJson.encodeToString(result),
-        )
-        return result
-    }
+    ): SeatingResult =
+        seatingOperation(c, venue, actor, command.requestId, seatingJson.encodeToString(command), execute).result
 
     private fun saveHall(
         c: Connection,
@@ -768,12 +783,13 @@ class SeatingRepository(
         }
         val end = cmd.localEnd?.let { localInstant(it, seatingZone(c, venue)) }
         if (guest != null && end != null) invalid("Гостевой интервал задаётся правилами заведения.")
-        val interval =
-            if (table != null || end != null) {
-                reservationInterval(c, venue, start, rules, end, cmd.shorterVisitAcknowledged)
+        val window =
+            if (guest != null && table == null) {
+                requireGuestStart(c, venue, start, seatingZone(c, venue))
             } else {
-                ordinaryBookingInterval(c, venue, start, rules)
+                null
             }
+        val interval = reservationInterval(c, venue, start, rules, end, cmd.shorterVisitAcknowledged, window)
         if (table != null) {
             lockTables(c, venue, listOf(table))
             availabilityReason(
@@ -900,9 +916,17 @@ class SeatingRepository(
             }
         val interval =
             if (existingOpen && end == null && start == Instant.parse(booking.scheduledAt)) {
-                savedOpenBookingInterval(c, venue, start, appliedRules)
+                savedBookingInterval(c, venue, start, null, true, appliedRules)
             } else {
-                reservationInterval(c, venue, start, appliedRules, end, cmd.shorterVisitAcknowledged)
+                reservationInterval(
+                    c,
+                    venue,
+                    start,
+                    appliedRules,
+                    end,
+                    cmd.shorterVisitAcknowledged,
+                    shiftedAgreement = cmd.localEnd == null,
+                )
             }
         if (existingOpen && end == null && interval.end != null) {
             conflict(
@@ -999,13 +1023,7 @@ class SeatingRepository(
         val start = Instant.parse(booking.scheduledAt)
         val end = booking.agreedEndAt?.let(Instant::parse)
         val snapshot = snapshotRules(c, "bookings", booking.id, rules)
-        if (end == null && booking.openPeriodAgreed) {
-            return savedOpenBookingInterval(c, venue, start, snapshot)
-        }
-        if (end == null) {
-            conflict("У этой записи нет сохранённого окончания. Для гарантии стола уточните условия брони.")
-        }
-        return reservationInterval(c, venue, start, snapshot, end, explicitShort = true)
+        return savedBookingInterval(c, venue, start, end, booking.openPeriodAgreed, snapshot)
     }
 
     private fun seat(
@@ -1095,7 +1113,7 @@ class SeatingRepository(
         }
         val interval =
             if (savedOpenPeriod) {
-                savedOpenBookingInterval(c, venue, now, appliedRules)
+                savedBookingInterval(c, venue, now, null, true, appliedRules)
             } else {
                 agreedInterval(
                     c,

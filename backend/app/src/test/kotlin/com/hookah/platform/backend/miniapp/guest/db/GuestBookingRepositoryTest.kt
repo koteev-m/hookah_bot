@@ -1,5 +1,7 @@
 package com.hookah.platform.backend.miniapp.guest.db
 
+import com.hookah.platform.backend.test.rollingBookingBoundary
+import com.hookah.platform.backend.test.seedBookingCalendar
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -24,10 +26,37 @@ import kotlin.test.fail
 
 class GuestBookingRepositoryTest {
     @Test
+    fun `bot confirmation restores the original receipt for the same user and key on H2`() =
+        runBlocking {
+            val url = migratedJdbcUrl("booking-replay")
+            val fixture = seedVenueAndUser(url)
+            val repository = GuestBookingRepository(dataSource(url))
+            val key = UUID.randomUUID().toString()
+
+            suspend fun send() =
+                repository.create(
+                    fixture.venueId,
+                    fixture.userId,
+                    Instant.parse("2030-01-10T18:00:00Z"),
+                    2,
+                    null,
+                    serviceDate = LocalDate.parse("2030-01-10"),
+                    requestId = key,
+                    botSlot = true,
+                )
+
+            val created = send()
+            assertEquals(created.copy(creationReplayed = true), send())
+            assertEquals(listOf(created.id), repository.listActiveByVenue(fixture.venueId).map { it.id })
+            assertEquals(created.displayNumber, repository.botBookingNumber(fixture.venueId, fixture.userId, key))
+            assertNull(repository.botBookingNumber(fixture.venueId, fixture.userId + 1, key))
+        }
+
+    @Test
     fun `new booking gets default arrival deadline and stays active until deadline`() =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("booking-deadline")
-            val fixture = seedVenueAndUser(jdbcUrl)
+            val fixture = seedVenueAndUser(jdbcUrl, rollingBookingBoundary())
             val repository = GuestBookingRepository(dataSource(jdbcUrl))
             val scheduledAt = Instant.now().minus(Duration.ofMinutes(10))
 
@@ -176,7 +205,7 @@ class GuestBookingRepositoryTest {
     fun `active list retains unresolved overdue obligations until expiry worker applies transition`() =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("booking-active-null-deadline")
-            val fixture = seedVenueAndUser(jdbcUrl)
+            val fixture = seedVenueAndUser(jdbcUrl, rollingBookingBoundary())
             val repository = GuestBookingRepository(dataSource(jdbcUrl))
             repository.updateHoldMinutes(fixture.venueId, 60)
             val activeScheduledAt = Instant.now().minus(Duration.ofMinutes(45))
@@ -199,7 +228,7 @@ class GuestBookingRepositoryTest {
     fun `seated no show and expired are terminal and excluded from active list`() =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("booking-terminal")
-            val fixture = seedVenueAndUser(jdbcUrl)
+            val fixture = seedVenueAndUser(jdbcUrl, rollingBookingBoundary())
             val repository = GuestBookingRepository(dataSource(jdbcUrl))
             val scheduledAt = Instant.now().plus(Duration.ofHours(1))
 
@@ -238,7 +267,7 @@ class GuestBookingRepositoryTest {
     fun `expire overdue bookings expires active statuses only and is idempotent`() =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("booking-expiry-active-statuses")
-            val fixture = seedVenueAndUser(jdbcUrl)
+            val fixture = seedVenueAndUser(jdbcUrl, rollingBookingBoundary())
             val repository = GuestBookingRepository(dataSource(jdbcUrl))
             val now = Instant.now()
             val scheduledAt = now.minus(Duration.ofHours(2))
@@ -295,7 +324,7 @@ class GuestBookingRepositoryTest {
     fun `expire overdue bookings uses arrival deadline before scheduled fallback`() =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("booking-expiry-arrival-deadline")
-            val fixture = seedVenueAndUser(jdbcUrl)
+            val fixture = seedVenueAndUser(jdbcUrl, rollingBookingBoundary())
             val repository = GuestBookingRepository(dataSource(jdbcUrl))
             val now = Instant.now()
             val scheduledPast = now.minus(Duration.ofHours(2))
@@ -328,7 +357,7 @@ class GuestBookingRepositoryTest {
     fun `expire overdue bookings uses hold minutes fallback when arrival deadline is missing`() =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("booking-expiry-null-deadline")
-            val fixture = seedVenueAndUser(jdbcUrl)
+            val fixture = seedVenueAndUser(jdbcUrl, rollingBookingBoundary())
             val repository = GuestBookingRepository(dataSource(jdbcUrl))
             repository.updateHoldMinutes(fixture.venueId, 60)
             val now = Instant.now()
@@ -347,7 +376,7 @@ class GuestBookingRepositoryTest {
     fun `terminal booking cannot transition back through visit actions`() =
         runBlocking {
             val jdbcUrl = migratedJdbcUrl("booking-terminal-guard")
-            val fixture = seedVenueAndUser(jdbcUrl)
+            val fixture = seedVenueAndUser(jdbcUrl, rollingBookingBoundary())
             val repository = GuestBookingRepository(dataSource(jdbcUrl))
             val booking =
                 repository.create(
@@ -811,7 +840,10 @@ class GuestBookingRepositoryTest {
             password = ""
         }
 
-    private fun seedVenueAndUser(jdbcUrl: String): BookingFixture =
+    private fun seedVenueAndUser(
+        jdbcUrl: String,
+        boundary: LocalTime = LocalTime.of(4, 0),
+    ): BookingFixture =
         DriverManager.getConnection(jdbcUrl, "sa", "").use { connection ->
             val venueId =
                 connection.prepareStatement(
@@ -842,6 +874,7 @@ class GuestBookingRepositoryTest {
                 it.setLong(1, venueId)
                 it.executeUpdate()
             }
+            seedBookingCalendar(connection, venueId, boundary)
             BookingFixture(venueId = venueId, userId = userId)
         }
 

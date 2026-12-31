@@ -2,6 +2,8 @@ package com.hookah.platform.backend.miniapp.guest
 
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
+import com.hookah.platform.backend.test.rollingBookingBoundary
+import com.hookah.platform.backend.test.seedBookingCalendar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -99,6 +101,7 @@ class BookingExpiryWorkerTest {
                 statement.setLong(1, userId)
                 statement.executeUpdate()
             }
+            seedBookingCalendar(connection, venueId, rollingBookingBoundary())
             BookingFixture(venueId = venueId, userId = userId)
         }
 

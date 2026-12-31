@@ -6,6 +6,7 @@ import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
 import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.test.PostgresTestEnv
+import com.hookah.platform.backend.test.seedBookingCalendar
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.put
@@ -156,6 +157,10 @@ class BookingReminderSettingsHttpTest {
                 val revision = body.getValue("revision").jsonPrimitive.content
                 assertEquals(HttpStatusCode.Conflict, set(7, false).status)
                 val zone = ZoneId.of("Europe/Moscow")
+                ds.connection.use { c ->
+                    seedBookingCalendar(c, 101)
+                    seedBookingCalendar(c, 102)
+                }
                 val repo = GuestBookingRepository(ds)
                 val at = Instant.parse("2030-05-10T17:00:00Z")
                 val booking = repo.create(101, 11, at, 2, "private-note", zone)

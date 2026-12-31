@@ -5077,6 +5077,8 @@ class TelegramBotRouterTableTokenTest {
                     comment = null,
                     venueZoneId = venueZone,
                     serviceDate = bookingDate,
+                    requestId = any(),
+                    botSlot = true,
                 )
             } returns
                 BookingRecord(
@@ -5113,7 +5115,7 @@ class TelegramBotRouterTableTokenTest {
                             id = "platform-guest-booking-confirm-after-prompt",
                             from = User(id = 999L),
                             message = Message(messageId = 210_007, chat = Chat(id = 100L, type = "private")),
-                            data = "bot_catalog_venue_book_confirm",
+                            data = bookingConfirmationButton(),
                         ),
                 ),
             )
@@ -5127,6 +5129,8 @@ class TelegramBotRouterTableTokenTest {
                     comment = null,
                     venueZoneId = venueZone,
                     serviceDate = bookingDate,
+                    requestId = any(),
+                    botSlot = true,
                 )
             }
         }
@@ -6315,7 +6319,9 @@ class TelegramBotRouterTableTokenTest {
                     now = any(),
                 )
             }
-            coVerify(exactly = 0) { guestBookingRepository.create(any(), any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 0) {
+                guestBookingRepository.create(any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+            }
             coVerify(exactly = 0) {
                 dialogStateRepository.set(100L, DialogState(DialogStateType.QUICK_ORDER_WAIT_TEXT))
             }
@@ -18917,6 +18923,8 @@ class TelegramBotRouterTableTokenTest {
                     comment = null,
                     venueZoneId = venueZone,
                     serviceDate = bookingDate,
+                    requestId = any(),
+                    botSlot = true,
                 )
             } returns
                 BookingRecord(
@@ -18952,7 +18960,7 @@ class TelegramBotRouterTableTokenTest {
                             id = "cb-booking-confirm-overnight",
                             from = User(id = 200L),
                             message = Message(messageId = 20_002_22, chat = Chat(id = 100, type = "private")),
-                            data = "bot_catalog_venue_book_confirm",
+                            data = bookingConfirmationButton(),
                         ),
                 ),
             )
@@ -18966,6 +18974,8 @@ class TelegramBotRouterTableTokenTest {
                     comment = null,
                     venueZoneId = venueZone,
                     serviceDate = bookingDate,
+                    requestId = any(),
+                    botSlot = true,
                 )
             }
             coVerify {
@@ -18980,6 +18990,86 @@ class TelegramBotRouterTableTokenTest {
                     },
                     null,
                 )
+            }
+        }
+
+    @Test
+    fun `booking loses schedule under lock reports refusal and never announces success`() =
+        runBlocking {
+            val bookingDate = LocalDate.now(ZoneId.of("Europe/Moscow")).plusDays(1)
+            val venueZone = ZoneId.of("Europe/Moscow")
+            val expectedScheduledAt =
+                LocalDateTime
+                    .of(bookingDate, LocalTime.of(20, 0))
+                    .atZone(venueZone)
+                    .toInstant()
+            coEvery { venueSettingsRepository.resolveZoneId(10L, any()) } returns venueZone
+            coEvery { subscriptionRepository.getSubscriptionStatus(10L) } returns SubscriptionStatus.ACTIVE
+            coEvery { venueRepository.findCatalogVenueByIdForGuest(10L) } returns
+                CatalogVenueShort(
+                    id = 10L,
+                    name = "Тестовая кальянная",
+                    city = "Москва",
+                    address = "Тверская, 1",
+                )
+            coEvery { venueBookingHoursRepository.findByVenueAndDate(10L, bookingDate) } returns
+                VenueBookingHours(
+                    venueId = 10L,
+                    weekday = bookingDate.dayOfWeek.value,
+                    opensAt = LocalTime.of(14, 0),
+                    closesAt = LocalTime.of(23, 0),
+                )
+            coEvery {
+                guestBookingRepository.create(
+                    10L,
+                    200L,
+                    expectedScheduledAt,
+                    2,
+                    null,
+                    venueZone,
+                    bookingDate,
+                    any(),
+                    botSlot = true,
+                )
+            } throws com.hookah.platform.backend.api.VenueScheduleNotConfiguredException()
+
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_002_23,
+                    callbackQuery =
+                        CallbackQuery(
+                            id = "cb-booking-skip-comment-ordinary",
+                            from = User(id = 200L),
+                            message = Message(messageId = 20_002_23, chat = Chat(id = 100, type = "private")),
+                            data = "bot_catalog_venue_book_comment_skip:10:$bookingDate:20_00:2",
+                        ),
+                ),
+            )
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_002_24,
+                    callbackQuery =
+                        CallbackQuery(
+                            id = "cb-booking-confirm-ordinary",
+                            from = User(id = 200L),
+                            message = Message(messageId = 20_002_24, chat = Chat(id = 100, type = "private")),
+                            data = bookingConfirmationButton(),
+                        ),
+                ),
+            )
+
+            coVerify(exactly = 1) {
+                outboxEnqueuer.enqueueSendMessage(
+                    100,
+                    match {
+                        it.contains("Заведение пока не настроило график бронирования.") && it.contains("сохранены")
+                    },
+                    null,
+                )
+            }
+            coVerify(exactly = 0) {
+                staffChatNotifier.notifyBookingNow(any(), any())
+                outboxEnqueuer.enqueueSendMessage(100, match { it.contains("Бронь создана") }, any())
             }
         }
 
@@ -19018,6 +19108,8 @@ class TelegramBotRouterTableTokenTest {
                     comment = null,
                     venueZoneId = venueZone,
                     serviceDate = bookingDate,
+                    requestId = any(),
+                    botSlot = true,
                 )
             } returns
                 BookingRecord(
@@ -19045,6 +19137,7 @@ class TelegramBotRouterTableTokenTest {
                         ),
                 ),
             )
+            val button = bookingConfirmationButton()
             router.process(
                 TelegramUpdate(
                     updateId = 10_002_24,
@@ -19053,12 +19146,40 @@ class TelegramBotRouterTableTokenTest {
                             id = "cb-booking-confirm-ordinary",
                             from = User(id = 200L),
                             message = Message(messageId = 20_002_24, chat = Chat(id = 100, type = "private")),
-                            data = "bot_catalog_venue_book_confirm",
+                            data = button,
                         ),
                 ),
             )
 
-            coVerify {
+            coEvery { guestBookingRepository.botBookingNumber(10L, 200L, button.substringAfterLast(':')) } returns 2
+            router.process(
+                TelegramUpdate(
+                    updateId = 10_002_27,
+                    callbackQuery =
+                        CallbackQuery(
+                            id = "cb-booking-retry",
+                            from = User(id = 200L),
+                            message = Message(messageId = 20_002_24, chat = Chat(id = 100, type = "private")),
+                            data = button,
+                        ),
+                ),
+            )
+            coVerify(exactly = 1) {
+                guestBookingRepository.create(
+                    10L,
+                    200L,
+                    expectedScheduledAt,
+                    2,
+                    null,
+                    venueZone,
+                    bookingDate,
+                    any(),
+                    botSlot = true,
+                )
+                staffChatNotifier.notifyBookingNow(any(), any())
+                outboxEnqueuer.enqueueAnswerCallbackQuery(100, "cb-booking-retry", match { it.contains("№2") }, true)
+            }
+            coVerify(exactly = 1) {
                 outboxEnqueuer.enqueueSendMessage(
                     100,
                     match {
@@ -19118,6 +19239,8 @@ class TelegramBotRouterTableTokenTest {
                     comment = null,
                     venueZoneId = zoneA,
                     serviceDate = bookingDate,
+                    requestId = any(),
+                    botSlot = true,
                 )
             } answers {
                 BookingRecord(
@@ -19159,7 +19282,7 @@ class TelegramBotRouterTableTokenTest {
                             id = "cb-booking-confirm-zone-a",
                             from = User(id = 200L),
                             message = Message(messageId = 20_002_26, chat = Chat(id = 100, type = "private")),
-                            data = "bot_catalog_venue_book_confirm",
+                            data = bookingConfirmationButton(),
                         ),
                 ),
             )
@@ -19180,6 +19303,8 @@ class TelegramBotRouterTableTokenTest {
                     comment = null,
                     venueZoneId = zoneA,
                     serviceDate = bookingDate,
+                    requestId = any(),
+                    botSlot = true,
                 )
             }
             // PENDING is the authoritative Bot-create reminder outcome: no due_at/status row exists
@@ -21590,6 +21715,49 @@ class TelegramBotRouterTableTokenTest {
                     match { it is InlineKeyboardMarkup },
                 )
             }
+
+            val zone = ZoneId.of("Europe/Moscow")
+            val date = LocalDate.now(zone).plusDays(1)
+            val start = date.atTime(20, 0).atZone(zone).toInstant()
+            coEvery { venueSettingsRepository.resolveZoneId(10L, any()) } returns zone
+            coEvery { subscriptionRepository.getSubscriptionStatus(10L) } returns SubscriptionStatus.ACTIVE
+            coEvery { venueBookingHoursRepository.findByVenueAndDate(10L, date) } returns
+                VenueBookingHours(
+                    venueId = 10L,
+                    weekday = date.dayOfWeek.value,
+                    opensAt = LocalTime.of(18, 0),
+                    closesAt = LocalTime.of(23, 0),
+                )
+            coEvery {
+                guestBookingRepository.updateByGuest(77L, 10L, 200L, start, 2, null, zone, date, null, true)
+            } throws com.hookah.platform.backend.api.VenueScheduleNotConfiguredException()
+
+            suspend fun tap(
+                id: Int,
+                action: String,
+            ) {
+                router.process(
+                    TelegramUpdate(
+                        updateId = id.toLong(),
+                        callbackQuery =
+                            CallbackQuery(
+                                id = "edit-$id",
+                                from = User(id = 200),
+                                message = Message(messageId = 20_004, chat = Chat(id = 100, type = "private")),
+                                data = action,
+                            ),
+                    ),
+                )
+            }
+            tap(10_005, "bot_catalog_venue_book_comment_skip:10:$date:20_00:2")
+            val button = bookingConfirmationButton()
+            tap(10_006, button)
+            tap(10_007, button)
+            coVerify(exactly = 2) {
+                guestBookingRepository.updateByGuest(77L, 10L, 200L, start, 2, null, zone, date, null, true)
+                outboxEnqueuer.enqueueSendMessage(100, match { it.contains("Данные заявки в боте сохранены") }, null)
+            }
+            coVerify(exactly = 0) { staffChatNotifier.notifyBookingNow(any(), any()) }
         }
 
     @Test
@@ -40152,6 +40320,16 @@ class TelegramBotRouterTableTokenTest {
                     ),
             ),
         )
+    }
+
+    private fun bookingConfirmationButton(): String {
+        val buttons = mutableListOf<InlineKeyboardMarkup>()
+        coVerify {
+            outboxEnqueuer.enqueueSendMessage(100, match { it.contains("Подтвердить бронь?") }, capture(buttons))
+        }
+        return checkNotNull(buttons.last().inlineKeyboard.first().single().callbackData).also {
+            assertTrue(it.startsWith("bc:10:") && it.length <= 64)
+        }
     }
 
     private fun captureTableQrReissuePrompts(): List<InlineKeyboardMarkup> {

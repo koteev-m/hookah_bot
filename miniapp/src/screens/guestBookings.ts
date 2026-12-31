@@ -43,6 +43,7 @@ type GuestBookingsOptions = {
 type GuestBookingRefs = {
   formCard: HTMLElement
   successCard: HTMLElement
+  successStatus: HTMLParagraphElement
   successMeta: HTMLParagraphElement
   status: HTMLParagraphElement
   dateInput: HTMLInputElement
@@ -83,6 +84,7 @@ function buildDom(root: HTMLDivElement, venueId: number | null, listOnly: boolea
   const card = el('section', { className: 'card' })
   const title = el('h2', { text: venueId ? 'Бронирование' : 'Мои брони' })
   const status = el('p', { className: 'status', text: '' })
+  status.setAttribute('role', 'status')
 
   const dateLabel = el('p', { className: 'field-label', text: 'Дата' })
   const dateInput = document.createElement('input')
@@ -136,7 +138,8 @@ function buildDom(root: HTMLDivElement, venueId: number | null, listOnly: boolea
   const successCard = el('section', { className: 'card' })
   successCard.hidden = true
   successCard.appendChild(el('h2', { text: 'Заявка на бронь отправлена' }))
-  successCard.appendChild(el('p', { text: 'Статус: ожидает подтверждения' }))
+  const successStatus = el('p')
+  successCard.appendChild(successStatus)
   const successMeta = el('p', { className: 'venue-order-meta' })
   const successActions = el('div', { className: 'button-row order-actions' })
   const successMyBookingsButton = el('button', { text: 'Мои брони' }) as HTMLButtonElement
@@ -159,12 +162,12 @@ function buildDom(root: HTMLDivElement, venueId: number | null, listOnly: boolea
     heading.tabIndex = -1
     status.before(back, heading)
     heading.focus({ preventScroll: true })
-    status.setAttribute('role', 'status')
   }
 
   return {
     formCard: card,
     successCard,
+    successStatus,
     successMeta,
     status,
     dateInput,
@@ -180,6 +183,20 @@ function buildDom(root: HTMLDivElement, venueId: number | null, listOnly: boolea
     list,
     backButton
   }
+}
+
+// Auth and transport failures may occur before the POST, even during a retry.
+function bookingRejected(error: ApiErrorInfo, retry: boolean) {
+  if (error.status === 409 && error.code === 'SEATING_CONFLICT') {
+    const details = error.details as { reason?: string } | null
+    return details?.reason !== 'IDEMPOTENCY_PAYLOAD_MISMATCH'
+  }
+  return error.status === 400 && (
+    error.code === ApiErrorCodes.VENUE_CLOSED_ON_SELECTED_DATE ||
+    error.code === ApiErrorCodes.VENUE_SCHEDULE_NOT_CONFIGURED ||
+    error.code === ApiErrorCodes.VENUE_BOOKING_OUTSIDE_HOURS ||
+    (!retry && error.code === ApiErrorCodes.INVALID_INPUT)
+  )
 }
 
 function renderApiError(status: HTMLParagraphElement, error: ApiErrorInfo, isDebug: boolean) {
@@ -431,9 +448,10 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   if (!root) return () => undefined
 
   const refs = buildDom(root, venueId, listOnly)
-  const tableChoice = venueId && !listOnly ? guestTableChoice(backendUrl, venueId, refs) : null
   const launch = guestBookingScope()
   const sameGuest = () => matchesGuestBookingScope(launch)
+  const tableChoice = venueId && !listOnly ? guestTableChoice(backendUrl, venueId, refs) : null
+  refs.commentCounter.textContent = `${refs.commentInput.value.length}/${MAX_COMMENT_LENGTH}`
   const disposables: Array<() => void> = []
   let disposed = false
   const deps = { isDebug, getAccessToken, clearSession: () => { if (!disposed && sameGuest()) clearSession() } }
@@ -444,11 +462,12 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   let suggestedBookingDate = ''
   let bookingThreadReconciliation = new Map<number, BookingThreadReconciliationState>()
 
-  const setLoading = (loading: boolean) => {
+  const setLoading = (loading: boolean, reading = false) => {
     isLoading = loading
     refs.submitButton.disabled = loading || !venueId
     refs.refreshButton.disabled = loading
-    refs.submitButton.textContent = loading ? 'Отправляем…' : 'Отправить заявку'
+    refs.submitButton.textContent = loading && !reading ? 'Отправляем…' : tableChoice?.retrying() ? 'Повторить отправку' : 'Отправить заявку'
+    tableChoice?.setBusy(loading)
   }
 
   const resetForm = () => {
@@ -479,13 +498,13 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
     })
   }
 
-  const loadBookings = async () => {
+  const loadBookings = async (showList = false) => {
     if (isLoading || openingConversationBookingId !== null || !sameGuest()) return
     if (listOnly && !currentBookings.length) refs.status.textContent = 'Загружаем бронирование…'
     abortController?.abort()
     const controller = new AbortController()
     abortController = controller
-    setLoading(true)
+    setLoading(true, true)
     bookingThreadReconciliation = bookingThreadStates(currentBookings.map((booking) => booking.bookingId), 'LOADING')
     if (currentBookings.length) {
       renderBookings(
@@ -509,6 +528,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       setLoading(false)
       bookingThreadReconciliation = bookingThreadStates(currentBookings.map((booking) => booking.bookingId), 'ERROR')
       renderApiError(refs.status, result.error, isDebug)
+      if (showList) refs.status.scrollIntoView({ block: 'start' })
       if (listOnly && !currentBookings.length) {
         const retry = el('button', { className: 'button-small button-secondary', text: 'Повторить' })
         retry.addEventListener('click', () => void loadBookings())
@@ -552,6 +572,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       () => void loadBookings(),
       bookingId
     )
+    if (showList) refs.list.scrollIntoView({ block: 'start' })
     try {
       const bookingIds = currentBookings.map((booking) => booking.bookingId)
       const reconciled = new Map<number, BookingThreadReconciliationState>()
@@ -668,7 +689,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
     if (tableChoice) {
       setLoading(true)
       const outcome = await tableChoice.submit()
-      if (disposed) return
+      if (disposed || !sameGuest()) return
       setLoading(false)
       if (outcome === 'blocked') return
       if (outcome !== 'ordinary') {
@@ -690,24 +711,39 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
       return
     }
     const comment = refs.commentInput.value.trim()
+    const retry = tableChoice?.retrying()
+    const requestId = tableChoice?.startOrdinary()
+    if (!requestId || !tableChoice) return
     abortController?.abort()
     const controller = new AbortController()
     abortController = controller
     setLoading(true)
     const result = await guestCreateBooking(
       backendUrl,
-      { venueId, scheduledLocalDate, scheduledLocalTime, partySize, comment: comment || null },
+      { venueId, scheduledLocalDate, scheduledLocalTime, partySize, comment: comment || null, requestId },
       deps,
       controller.signal
     )
     if (disposed || abortController !== controller || !sameGuest()) return
     abortController = null
     setLoading(false)
-    if (!result.ok) {
-      renderApiError(refs.status, result.error, isDebug)
+    if (!result.ok || result.data?.venueId !== venueId || !Number.isSafeInteger(result.data.bookingId) ||
+      result.data.bookingId < 1 || !result.data.scheduledAt || !result.data.status) {
+      const rejected = !result.ok && bookingRejected(result.error, Boolean(retry))
+      tableChoice.ordinaryFailed(rejected)
+      if (!result.ok && result.error.status > 0 && result.error.status < 500) {
+        renderApiError(refs.status, result.error, isDebug)
+        if (result.error.status === 401) {
+          refs.status.textContent = 'Проверьте вход в Telegram. Откройте приложение снова в том же профиле и проверьте «Мои брони».'
+        }
+      } else {
+        refs.status.textContent = 'Нет подтверждения от сервера.'
+      }
+      refs.status.scrollIntoView({ block: 'center' })
       return
     }
     showSuccess(result.data)
+    refs.successStatus.textContent = retry ? 'Текущий статус смотрите в разделе «Мои брони».' : 'Статус: ожидает подтверждения'
     resetForm()
     tableChoice?.clear()
     showToast('Заявка на бронь отправлена')
@@ -788,6 +824,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
     setLoading(false)
     if (!result.ok) {
       renderApiError(refs.status, result.error, isDebug)
+      refs.status.scrollIntoView({ block: 'center' })
       return
     }
     showToast('Бронь перенесена')
@@ -796,7 +833,7 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
 
   disposables.push(
     on(refs.submitButton, 'click', () => void submitBooking()),
-    on(refs.refreshButton, 'click', () => void loadBookings()),
+    on(refs.refreshButton, 'click', () => void loadBookings(tableChoice?.retrying())),
     on(refs.backButton, 'click', onBack),
     on(refs.successMyBookingsButton, 'click', () => {
       void loadBookings()
@@ -813,17 +850,17 @@ export function renderGuestBookingsScreen(options: GuestBookingsOptions) {
   )
 
   setLoading(false)
-  if (listOnly) {
-    disposables.push(onGuestBookingResume(() => {
-      if (!sameGuest()) {
-        abortController?.abort()
-        refs.list.replaceChildren()
-        refs.status.textContent = 'Откройте бронь из своего текущего профиля.'
-        return
-      }
-      void loadBookings()
-    }))
-  }
+  disposables.push(onGuestBookingResume(() => {
+    if (disposed) return
+    if (!sameGuest()) {
+      disposed = true
+      abortController?.abort()
+      tableChoice?.dispose()
+      root.replaceChildren(el('p', { text: 'Откройте бронь из своего текущего профиля.' }))
+      return
+    }
+    if (listOnly) void loadBookings()
+  }))
   void loadBookings()
 
   return () => {

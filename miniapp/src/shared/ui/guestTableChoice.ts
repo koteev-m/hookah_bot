@@ -1,11 +1,13 @@
 import { tableAvailability, tableBooking, tableStateLabel, venueDate, type TableAvailability, type SeatingCommand } from '../api/seating'
-import { getTelegramContext } from '../telegram'
+import { guestBookingScope, matchesGuestBookingScope } from '../guestBookingScope'
 import { append, el } from './dom'
 import { renderHallPlan } from './hallPlan'
 
-type Fields = { formCard: HTMLElement; dateInput: HTMLInputElement; timeInput: HTMLInputElement; partySizeInput: HTMLInputElement; commentInput: HTMLTextAreaElement; status: HTMLParagraphElement }
+type Fields = { formCard: HTMLElement; submitButton?: HTMLButtonElement; refreshButton?: HTMLButtonElement; dateInput: HTMLInputElement; timeInput: HTMLInputElement; partySizeInput: HTMLInputElement; commentInput: HTMLTextAreaElement; status: HTMLParagraphElement }
 export function guestTableChoice(base: string, venue: number, fields: Fields) {
-  const actor = getTelegramContext().telegramUserId
+  const launch = guestBookingScope()
+  const actor = launch.telegramUserId
+  const sameGuest = () => matchesGuestBookingScope(launch)
   const key = actor ? `hookah:guest-booking:${actor}:${venue}` : null
   let disposed = false
   let revoked = false
@@ -13,6 +15,9 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
   let selected: number | null = null
   let venueSelects = false
   let availability: TableAvailability | null = null
+  let ordinaryId: string | null = null
+  let sending = false
+  let storageReadable = true
   let attempt: SeatingCommand | null = null
   let planDisposers: Array<() => void> = []
   let loadError = false
@@ -23,15 +28,46 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
   const update = el('button', { text: 'Проверить доступные столы', className: 'button-secondary' }) as HTMLButtonElement; update.type = 'button'
   const conditionLabel = el('label', { className: 'hall-field' }); const conditions = document.createElement('input'); conditions.type = 'checkbox'
   append(conditionLabel, conditions, el('span', { text: 'Условия времени и вместимости понятны' })); conditionLabel.hidden = true
-  append(panel, hint, update, choices, conditionLabel); fields.formCard.append(panel)
+  const { submitButton, refreshButton } = fields
+  const actions = submitButton?.parentElement
+  const recovery = el('div', { className: 'button-row order-actions' })
+  const restart = el('button', { text: 'Создать другую заявку', className: 'button-secondary' })
+  const warning = el('div')
+  const warningText = el('p', { text: 'Первая заявка могла сохраниться. Проверьте «Мои брони». Если отправите другую заявку, у вас могут появиться две брони.' })
+  warningText.setAttribute('role', 'alert')
+  const cancel = el('button', { text: 'Вернуться к повтору' })
+  const confirm = el('button', { text: 'Да, создать другую', className: 'button-secondary' })
+  for (const button of [restart, cancel, confirm]) button.type = 'button'
+  append(warning, warningText, append(el('div', { className: 'button-row order-actions' }), cancel, confirm))
+  const canRestart = () => ordinaryId && !sending && !submitButton?.disabled && !disposed && !revoked && sameGuest()
+  restart.addEventListener('click', () => {
+    if (!canRestart()) return
+    restart.hidden = true
+    warning.hidden = false
+    cancel.focus()
+  })
+  cancel.addEventListener('click', () => {
+    warning.hidden = true
+    restart.hidden = false
+    submitButton?.focus()
+  })
+  confirm.addEventListener('click', () => {
+    if (warning.hidden || !canRestart()) return
+    finishOrdinary()
+    fields.status.textContent = ''
+    fields.dateInput.focus()
+  })
+  append(panel, hint, recovery, restart, warning, update, choices, conditionLabel)
+  fields.formCard.append(panel)
   try {
     const stored = key ? JSON.parse(sessionStorage.getItem(key) ?? 'null') : null
     if (stored) { for (const name of ['dateInput', 'timeInput', 'partySizeInput', 'commentInput'] as const) if (typeof stored[name] === 'string') fields[name].value = stored[name]; selected = stored.selected ?? null; venueSelects = stored.venueSelects === true; attempt = stored.attempt ?? null }
-  } catch { /* Current form remains valid. */ }
+    if (!attempt && typeof stored?.ordinaryId === 'string' && stored.ordinaryId) ordinaryId = stored.ordinaryId
+  } catch { storageReadable = false }
   function persist() {
-    if (!key || revoked) return
-    const data = { dateInput: fields.dateInput.value, timeInput: fields.timeInput.value, partySizeInput: fields.partySizeInput.value, commentInput: fields.commentInput.value, selected, venueSelects, attempt }
-    try { sessionStorage.setItem(key, JSON.stringify(data)) } catch { /* Memory still retains the operation. */ }
+    if (!key || revoked || disposed || !storageReadable || !sameGuest()) return false
+    const data = { dateInput: fields.dateInput.value, timeInput: fields.timeInput.value, partySizeInput: fields.partySizeInput.value, commentInput: fields.commentInput.value, selected, venueSelects, attempt, ordinaryId }
+    try { sessionStorage.setItem(key, JSON.stringify(data)); return true } catch { return false }
   }
   function revokeAccess(message: string) {
     revoked = true; ++version; attempt = null; selected = null; venueSelects = false; availability = null
@@ -41,8 +77,38 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
     hint.textContent = message; fields.status.textContent = message
   }
   function clearPlans() { planDisposers.forEach(d => d()); planDisposers = [] }
+  function finishOrdinary() {
+    sending = false
+    ordinaryId = null
+    lockFields()
+    persist()
+    hint.textContent = 'Заявка без гарантии конкретного стола. Заведение подтвердит условия.'
+    void refresh()
+  }
   function lockFields() {
-    for (const name of ['dateInput', 'timeInput', 'partySizeInput', 'commentInput'] as const) fields[name].disabled = Boolean(attempt)
+    warning.hidden = true
+    restart.hidden = !ordinaryId || sending
+    recovery.hidden = !ordinaryId
+    if (submitButton && refreshButton && actions) {
+      if (ordinaryId && submitButton.parentElement !== recovery) {
+        recovery.append(submitButton, refreshButton)
+        refreshButton.textContent = 'Мои брони'
+      } else if (!ordinaryId && submitButton.parentElement === recovery) {
+        actions.prepend(submitButton, refreshButton)
+        refreshButton.textContent = '🔄 Обновить'
+      }
+    }
+    if (fields.submitButton && !fields.submitButton.disabled) fields.submitButton.textContent = ordinaryId ? 'Повторить отправку' : 'Отправить заявку'
+    if (ordinaryId && fields.status.nextElementSibling !== panel) fields.status.after(panel)
+    if (!ordinaryId && fields.formCard.lastElementChild !== panel) fields.formCard.append(panel)
+    update.hidden = Boolean(ordinaryId)
+    if (ordinaryId) {
+      clearPlans()
+      choices.replaceChildren()
+      conditionLabel.hidden = true
+      hint.textContent = sending ? 'Отправляем заявку…' : 'Результат пока неизвестен. Нажмите «Повторить отправку». Мы отправим те же данные без второй брони.'
+    }
+    for (const name of ['dateInput', 'timeInput', 'partySizeInput', 'commentInput'] as const) fields[name].disabled = Boolean(attempt || ordinaryId)
     if (attempt) hint.textContent = 'Результат отправки ещё не подтверждён. Повторите отправку с прежними данными; новый резерв не создастся.'
   }
   function render() {
@@ -72,10 +138,10 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
     }
   }
   async function refresh() {
-    if (revoked || !fields.dateInput.value || !fields.timeInput.value) return
+    if (ordinaryId || revoked || !sameGuest() || !fields.dateInput.value || !fields.timeInput.value) return
     const token = ++version
     const result = await tableAvailability(base, venue, `${fields.dateInput.value}T${fields.timeInput.value}`, Number(fields.partySizeInput.value), controller.signal)
-    if (disposed || revoked || token !== version) return
+    if (disposed || revoked || !sameGuest() || token !== version) return
     loadError = !result.ok
     if (!result.ok && (result.error.status === 401 || result.error.status === 403)) { revokeAccess(result.error.message ?? 'Доступ недоступен. Откройте заведение заново.'); return }
     if (!result.ok) { hint.textContent = result.error.message ?? 'Не удалось проверить доступность. Повторите проверку; введённые данные сохранены.'; return }
@@ -93,14 +159,46 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
   update.addEventListener('click', () => void refresh())
   lockFields(); void refresh()
   return {
+    setBusy(busy: boolean) {
+      restart.disabled = busy
+      confirm.disabled = busy
+    },
+    retrying() { return Boolean(ordinaryId) },
+    startOrdinary() {
+      if (disposed || revoked || !sameGuest()) return null
+      // Persist once before POST. Losing write access on a retry must never rotate an existing key.
+      if (!ordinaryId) {
+        ordinaryId = globalThis.crypto?.randomUUID?.() ?? null
+        if (!ordinaryId || !persist()) {
+          ordinaryId = null
+          fields.status.textContent = 'Не удалось сохранить заявку для повтора. Проверьте доступ к хранилищу и откройте приложение заново.'
+          return null
+        }
+      }
+      ++version
+      sending = true
+      lockFields()
+      return ordinaryId
+    },
+    ordinaryFailed(rejected: boolean) {
+      if (rejected) return finishOrdinary()
+      sending = false
+      lockFields()
+    },
     async submit(): Promise<'ordinary' | 'addressed' | 'venue-choice' | 'blocked'> {
+      if (disposed || revoked || !sameGuest()) return 'blocked'
+      if (!storageReadable) {
+        fields.status.textContent = 'Не удалось проверить прежнюю заявку. Проверьте «Мои брони» и откройте приложение заново.'
+        return 'blocked'
+      }
+      if (ordinaryId) return 'ordinary'
       const partySize = Number(fields.partySizeInput.value)
       if (!attempt && (!Number.isInteger(partySize) || partySize < 1 || partySize > 30)) {
         fields.status.textContent = 'Количество гостей должно быть от 1 до 30.'
         return 'blocked'
       }
       if (attempt == null) await refresh()
-      if (disposed || revoked) return 'blocked'
+      if (disposed || revoked || !sameGuest()) return 'blocked'
       // A missing legacy endpoint leaves the ordinary server-validated request available; it cannot reserve a table.
       if (!attempt && !availability?.enabled) return 'ordinary'
       if (!attempt && (loadError || availability?.reason || (!venueSelects && (selected == null || !conditions.checked)))) {
@@ -109,7 +207,7 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
       attempt ??= { requestId: crypto.randomUUID(), action: 'GUEST_BOOKING', tableId: selected, localStart: `${fields.dateInput.value}T${fields.timeInput.value}`, partySize, comment: fields.commentInput.value.trim() || null }
       persist(); lockFields()
       const result = await tableBooking(base, venue, attempt)
-      if (disposed || revoked) return 'blocked'
+      if (disposed || revoked || !sameGuest()) return 'blocked'
       if (!result.ok && (result.error.status === 401 || result.error.status === 403)) { revokeAccess(result.error.message ?? 'Доступ недоступен. Откройте заведение заново.'); return 'blocked' }
       if (!result.ok) {
         fields.status.textContent = result.error.message ?? 'Результат неизвестен. Повтор отправки использует прежний ключ.'
@@ -122,7 +220,11 @@ export function guestTableChoice(base: string, venue: number, fields: Fields) {
         : 'Заявка отправлена без гарантии конкретного стола.'
       return addressed ? 'addressed' : 'venue-choice'
     },
-    clear() { attempt = null; selected = null; venueSelects = false; if (key) sessionStorage.removeItem(key) },
+    clear() {
+      attempt = null; selected = null; venueSelects = false
+      finishOrdinary()
+      try { if (key) sessionStorage.removeItem(key) } catch { /* A retained receipt is safe to replay. */ }
+    },
     dispose() { disposed = true; controller.abort(); clearPlans(); listeners.forEach(d => d()) }
   }
 }

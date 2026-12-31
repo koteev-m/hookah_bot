@@ -725,6 +725,7 @@ export type GuestVisitBookingDto = {
 }
 
 export type GuestBookingCreateRequest = {
+  requestId?: string
   venueId: number
   scheduledAt?: string
   scheduledLocalDate?: string

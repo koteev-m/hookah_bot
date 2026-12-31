@@ -3934,14 +3934,14 @@ object TelegramKeyboards {
                 ),
         )
 
-    fun inlineBotVenueBookingConfirmActions(): InlineKeyboardMarkup =
+    fun inlineBotVenueBookingConfirmActions(callback: String): InlineKeyboardMarkup =
         InlineKeyboardMarkup(
             inlineKeyboard =
                 listOf(
                     listOf(
                         InlineKeyboardButton(
                             text = "✅ Подтвердить бронь",
-                            callbackData = "bot_catalog_venue_book_confirm",
+                            callbackData = callback,
                         ),
                     ),
                     listOf(
