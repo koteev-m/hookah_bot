@@ -1,5 +1,6 @@
 package com.hookah.platform.backend.miniapp.venue.seating
 
+import com.hookah.platform.backend.ModuleOverrides
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
@@ -7,22 +8,37 @@ import com.hookah.platform.backend.api.SeatingConflictException
 import com.hookah.platform.backend.miniapp.guest.db.BookingStatus
 import com.hookah.platform.backend.miniapp.guest.db.GuestBookingRepository
 import com.hookah.platform.backend.miniapp.guest.db.VisitRepository
+import com.hookah.platform.backend.miniapp.session.SessionTokenConfig
+import com.hookah.platform.backend.miniapp.session.SessionTokenService
 import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.orders.OrderActionActor
 import com.hookah.platform.backend.miniapp.venue.orders.OrderStatusUpdateResult
 import com.hookah.platform.backend.miniapp.venue.orders.OrderWorkflowStatus
 import com.hookah.platform.backend.miniapp.venue.orders.VenueOrdersRepository
+import com.hookah.platform.backend.moduleWithOverrides
 import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
 import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
 import com.hookah.platform.backend.telegram.db.TelegramOutboxRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
 import com.zaxxer.hikari.HikariDataSource
+import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.sql.Connection
@@ -45,6 +61,167 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SeatingReviewFixPostgresTest {
+    private enum class GuestPeriod(val end: String?) {
+        LIMITED("2030-01-10T19:00:00Z"),
+        FINITE("2030-01-10T23:00:00Z"),
+        OPEN(null),
+        OVERNIGHT("2030-01-09T23:00:00Z"),
+        OVERRIDE_ONLY("2030-01-10T20:00:00Z"),
+        OPEN_SHIFT_CLOSURE("2030-01-10T21:00:00Z"),
+    }
+
+    @Test
+    fun `guest HTTP booking keeps its terms through either assignment order and rejects overlapping changes`() =
+        testApplication {
+            val database = PostgresTestEnv.createDatabase()
+            val config = PostgresTestEnv.buildConfig(database)
+            environment { this.config = config }
+            application { moduleWithOverrides(ModuleOverrides(seatingClock = seatingClock)) }
+            assertEquals(HttpStatusCode.OK, client.get("/health").status)
+            val tokens = SessionTokenService(SessionTokenConfig.from(config, "test"))
+            val guest = tokens.issueToken(1003).token
+            val owner = tokens.issueToken(OWNER).token
+            PostgresTestEnv.createDataSource(database).use { ds ->
+                for (period in GuestPeriod.entries) for (assignFirst in listOf(false, true)) {
+                    val trace = "$period assignFirst=$assignFirst"
+                    val (venue, tables) = seedSeating(ds)
+                    ds.connection.use { c ->
+                        c.write(
+                            "INSERT INTO venue_subscriptions (venue_id, status, paid_start) " +
+                                "VALUES (?, 'ACTIVE', CURRENT_TIMESTAMP) ON CONFLICT (venue_id) DO UPDATE " +
+                                "SET status = 'ACTIVE', trial_end = NULL, paid_start = EXCLUDED.paid_start",
+                            venue,
+                        )
+                        c.write("UPDATE venue_tables SET capacity = NULL WHERE venue_id = ?", venue)
+                        c.write(
+                            "UPDATE venue_seating_rules SET limit_duration = ? WHERE venue_id = ?",
+                            period == GuestPeriod.LIMITED,
+                            venue,
+                        )
+                        if (period == GuestPeriod.OPEN || period == GuestPeriod.OPEN_SHIFT_CLOSURE) {
+                            c.write(
+                                "UPDATE venue_booking_hours SET opens_at = TIME '00:00', closes_at = TIME '00:00' " +
+                                    "WHERE venue_id = ?",
+                                venue,
+                            )
+                        }
+                        if (period == GuestPeriod.OVERRIDE_ONLY) {
+                            c.write("DELETE FROM venue_booking_hours WHERE venue_id = ?", venue)
+                            c.write(
+                                """
+                                INSERT INTO venue_booking_hours_overrides
+                                    (venue_id, service_date, opens_at, closes_at, is_closed)
+                                VALUES (?, DATE '2030-01-10', TIME '18:00', TIME '23:00', FALSE)
+                                """.trimIndent(),
+                                venue,
+                            )
+                        }
+                        if (period == GuestPeriod.OPEN_SHIFT_CLOSURE) {
+                            c.write(
+                                """
+                                INSERT INTO venue_booking_hours_overrides
+                                    (venue_id, service_date, opens_at, closes_at, is_closed)
+                                VALUES (?, DATE '2030-01-11', TIME '00:00', TIME '00:00', TRUE)
+                                """.trimIndent(),
+                                venue,
+                            )
+                        }
+                    }
+
+                    val hall = "/api/venue/$venue/hall"
+                    val time = if (period == GuestPeriod.OVERNIGHT) "01:00" else "20:00"
+
+                    suspend fun create(): Long {
+                        val response =
+                            client.post("/api/guest/booking/create") {
+                                bearerAuth(guest)
+                                contentType(ContentType.Application.Json)
+                                setBody(
+                                    """
+                                    {"venueId":$venue,"scheduledLocalDate":"2030-01-10",
+                                     "scheduledLocalTime":"$time","partySize":2}
+                                    """.trimIndent(),
+                                )
+                            }
+                        assertEquals(HttpStatusCode.OK, response.status, "$trace create")
+                        return Json.parseToJsonElement(response.bodyAsText())
+                            .jsonObject.getValue("bookingId").jsonPrimitive.content.toLong()
+                    }
+
+                    val id = create()
+
+                    fun row() = fullRow(ds, "bookings", id)
+
+                    fun terms() =
+                        row().filterKeys {
+                            it in
+                                setOf(
+                                    "scheduled_at", "display_date", "party_size", "agreed_end_at",
+                                    "open_period_agreed", "duration_minutes", "buffer_minutes",
+                                )
+                        }
+
+                    suspend fun reopen(): TableBookingDto {
+                        val response = client.get(hall) { bearerAuth(owner) }
+                        assertEquals(HttpStatusCode.OK, response.status, "$trace reopen")
+                        return seatingJson.decodeFromString<HallState>(response.bodyAsText())
+                            .bookings.single { it.id == id }
+                    }
+
+                    suspend fun assign(
+                        booking: Long,
+                        table: Long,
+                        expected: HttpStatusCode = HttpStatusCode.OK,
+                    ) {
+                        val available = client.get("$hall/booking-availability/$booking") { bearerAuth(owner) }
+                        assertEquals(HttpStatusCode.OK, available.status, "$trace availability")
+                        val options = seatingJson.decodeFromString<TableAvailability>(available.bodyAsText())
+                        assertEquals(period.end, options.agreedEndAt, trace)
+                        val command =
+                            cmd("ASSIGN_BOOKING_TABLE").copy(
+                                id = booking,
+                                revision = assertNotNull(options.bookingRevision),
+                                tableId = table,
+                            )
+                        val response =
+                            client.post("$hall/commands") {
+                                bearerAuth(owner)
+                                contentType(ContentType.Application.Json)
+                                setBody(seatingJson.encodeToString(command))
+                            }
+                        assertEquals(expected, response.status, "$trace assign")
+                    }
+
+                    val saved = terms()
+                    assertNull(row()["table_id"], trace)
+                    assertEquals("PENDING", row()["status"], trace)
+                    assertEquals(if (period == GuestPeriod.OPEN) "t" else "f", saved["open_period_agreed"], trace)
+                    assertEquals(period.end, reopen().agreedEndAt, trace)
+                    if (assignFirst) assign(id, tables[0])
+                    val confirmed = client.post("/api/venue/bookings/$id/confirm?venueId=$venue") { bearerAuth(owner) }
+                    assertEquals(HttpStatusCode.OK, confirmed.status, trace)
+                    val afterConfirm = reopen()
+                    assertEquals("CONFIRMED", afterConfirm.status, trace)
+                    assertEquals(tables[0].takeIf { assignFirst }, afterConfirm.tableId, trace)
+                    assertEquals(saved, terms(), trace)
+                    if (!assignFirst) assign(id, tables[0])
+                    assign(id, tables[1])
+                    val changed = reopen()
+                    assertEquals(tables[1], changed.tableId, trace)
+                    assertEquals("CONFIRMED", changed.status, trace)
+                    assertEquals(period.end, changed.agreedEndAt, trace)
+                    assertEquals(saved, terms(), trace)
+
+                    assign(create(), tables[2])
+                    val beforeConflict = row()
+                    val effects = sideEffectCounts(ds)
+                    assign(id, tables[2], HttpStatusCode.Conflict)
+                    assertEquals(beforeConflict, row(), trace)
+                    assertEquals(effects, sideEffectCounts(ds), trace)
+                }
+            }
+        }
+
     @Test
     fun `ordinary arrivals coexist with table guarantees and selection confirmation is atomic`() =
         runBlocking<Unit> {

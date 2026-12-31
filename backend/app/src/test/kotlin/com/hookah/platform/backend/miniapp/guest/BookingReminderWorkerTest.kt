@@ -16,6 +16,7 @@ import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
 import com.hookah.platform.backend.telegram.db.TelegramOutboxRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
+import com.hookah.platform.backend.test.seedBookingCalendar
 import io.ktor.server.config.MapApplicationConfig
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -600,6 +601,7 @@ class BookingReminderWorkerTest {
             statement.setLong(2, userId)
             statement.executeUpdate()
         }
+        seedBookingCalendar(connection, venueId)
         return BookingFixture(venueId = venueId, userId = userId)
     }
 

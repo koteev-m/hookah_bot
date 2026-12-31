@@ -4,20 +4,29 @@ import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.booking.defaultBookingDisplayZoneId
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import com.hookah.platform.backend.miniapp.venue.seating.SeatingRepository
+import com.hookah.platform.backend.miniapp.venue.seating.ServiceWindow
 import com.hookah.platform.backend.miniapp.venue.seating.authorizeSeating
 import com.hookah.platform.backend.miniapp.venue.seating.conflict
 import com.hookah.platform.backend.miniapp.venue.seating.hasAgreedOpenPeriod
+import com.hookah.platform.backend.miniapp.venue.seating.localInstant
 import com.hookah.platform.backend.miniapp.venue.seating.lockSeatingRules
-import com.hookah.platform.backend.miniapp.venue.seating.ordinaryBookingInterval
 import com.hookah.platform.backend.miniapp.venue.seating.readSeatingRules
+import com.hookah.platform.backend.miniapp.venue.seating.requireGuestStart
 import com.hookah.platform.backend.miniapp.venue.seating.reservationInterval
 import com.hookah.platform.backend.miniapp.venue.seating.rows
-import com.hookah.platform.backend.miniapp.venue.seating.savedOpenBookingInterval
+import com.hookah.platform.backend.miniapp.venue.seating.savedBookingInterval
+import com.hookah.platform.backend.miniapp.venue.seating.seatingJson
+import com.hookah.platform.backend.miniapp.venue.seating.seatingOperation
 import com.hookah.platform.backend.miniapp.venue.seating.seatingZone
 import com.hookah.platform.backend.telegram.TelegramOutboundClaimScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.sql.ResultSet
 import java.sql.SQLException
@@ -78,6 +87,9 @@ data class BookingRecord(
     val source: String = "GUEST",
     // Only a venue mutation can carry this opt-in across the commit boundary.
     internal val reminderRevision: String? = null,
+    internal val creationReplayed: Boolean = false,
+    internal val creationVenueName: String? = null,
+    internal val creationZone: ZoneId? = null,
 )
 
 data class UserBookingSummaryRecord(
@@ -186,6 +198,21 @@ data class BookingReminderDelivery(
     val displayNumber: Int?,
     val displayDate: LocalDate?,
     val arrivalDeadlineAt: Instant?,
+)
+
+// Keep the original public facts even if staff later move or cancel the booking.
+// A matching request supplies its own comment. Do not duplicate it in the operation log.
+@Serializable
+private data class BookingReceipt(
+    val id: Long,
+    val start: String,
+    val zone: String,
+    val number: Int?,
+    val date: String,
+    val deadline: String,
+    val end: String?,
+    val venueName: String?,
+    val bot: Boolean,
 )
 
 class GuestBookingRepository(
@@ -400,29 +427,34 @@ class GuestBookingRepository(
     suspend fun create(
         venueId: Long,
         userId: Long,
-        scheduledAt: Instant,
+        scheduledAt: Instant?,
         partySize: Int?,
         comment: String?,
         venueZoneId: ZoneId = defaultBookingDisplayZoneId(),
         serviceDate: LocalDate? = null,
+        requestId: String? = null,
+        localStart: String? = null,
+        botSlot: Boolean = false,
     ): BookingRecord {
+        require((scheduledAt == null) != (localStart == null))
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
             return withContext(Dispatchers.IO) {
-                ds.connection.use { connection ->
-                    val initialAutoCommit = connection.autoCommit
-                    connection.autoCommit = false
-                    try {
-                        val seatingRules = lockSeatingRules(connection, venueId)
+                bookingTransaction(ds, venueId) { connection ->
+                    fun insert(): BookingRecord {
+                        val seatingRules = readSeatingRules(connection, venueId)
                         val zone = seatingZone(connection, venueId)
                         if (zone != venueZoneId) {
                             conflict("Часовой пояс заведения изменился. Обновите экран и выберите время снова.")
                         }
-                        val interval = ordinaryBookingInterval(connection, venueId, scheduledAt, seatingRules)
-                        val displayDate = serviceDate ?: interval.date
+                        val start = scheduledAt ?: localInstant(localStart, zone)
+                        val window = requireGuestStart(connection, venueId, start, zone, serviceDate, botSlot)
+                        val interval =
+                            reservationInterval(connection, venueId, start, seatingRules, checkedWindow = window)
+                        val displayDate = window.date
                         val displayNumber = nextDisplayNumber(connection, venueId, displayDate)
                         val holdMinutes = getOrCreateHoldMinutes(connection, venueId)
-                        val arrivalDeadlineAt = bookingDeadline(scheduledAt, holdMinutes)
+                        val arrivalDeadlineAt = bookingDeadline(start, holdMinutes)
                         val bookingId =
                             connection.prepareStatement(
                                 """
@@ -447,7 +479,7 @@ class GuestBookingRepository(
                             ).use { statement ->
                                 statement.setLong(1, venueId)
                                 statement.setLong(2, userId)
-                                statement.setTimestamp(3, Timestamp.from(scheduledAt))
+                                statement.setTimestamp(3, Timestamp.from(start))
                                 if (partySize == null) {
                                     statement.setNull(4, java.sql.Types.INTEGER)
                                 } else {
@@ -466,21 +498,98 @@ class GuestBookingRepository(
                                     if (keys.next()) keys.getLong(1) else throw DatabaseUnavailableException()
                                 }
                             }
-                        val created = loadById(connection, bookingId) ?: throw DatabaseUnavailableException()
-                        connection.commit()
-                        created
-                    } catch (e: Exception) {
-                        runCatching { connection.rollback() }
-                        throw e
-                    } finally {
-                        runCatching { connection.autoCommit = initialAutoCommit }
+                        return loadById(connection, bookingId) ?: throw DatabaseUnavailableException()
                     }
+
+                    if (requestId == null) return@bookingTransaction insert()
+                    val payload =
+                        seatingJson.encodeToString(
+                            listOf(
+                                "ordinary-booking-v1",
+                                botSlot.toString(),
+                                scheduledAt?.toString(),
+                                localStart,
+                                serviceDate?.toString(),
+                                partySize?.toString(),
+                                comment,
+                            ),
+                        )
+                    val operation =
+                        seatingOperation(connection, venueId, userId, requestId, payload) {
+                            val created = insert()
+                            AuditLogRepository(ds).appendJson(
+                                connection,
+                                userId,
+                                "BOOKING_CREATED",
+                                "BOOKING",
+                                created.id,
+                                buildJsonObject { put("venueId", venueId) },
+                            )
+                            BookingReceipt(
+                                created.id,
+                                created.scheduledAt.toString(),
+                                venueZoneId.id,
+                                created.displayNumber,
+                                checkNotNull(created.displayDate).toString(),
+                                checkNotNull(created.arrivalDeadlineAt).toString(),
+                                created.agreedEndAt?.toString(),
+                                findVenueName(connection, venueId),
+                                bot = botSlot,
+                            )
+                        }
+                    val saved = operation.result
+                    BookingRecord(
+                        id = saved.id,
+                        venueId = venueId,
+                        userId = userId,
+                        scheduledAt = Instant.parse(saved.start),
+                        partySize = partySize,
+                        comment = comment,
+                        status = BookingStatus.PENDING,
+                        displayNumber = saved.number,
+                        displayDate = LocalDate.parse(saved.date),
+                        arrivalDeadlineAt = Instant.parse(saved.deadline),
+                        agreedEndAt = saved.end?.let(Instant::parse),
+                        creationReplayed = operation.replayed,
+                        creationVenueName = saved.venueName,
+                        creationZone = ZoneId.of(saved.zone),
+                    )
                 }
             }
         } catch (_: SQLException) {
             throw DatabaseUnavailableException()
         }
     }
+
+    // A delivered Telegram button may outlive its in-memory draft. It can only read its own receipt.
+    internal suspend fun botBookingNumber(
+        venueId: Long,
+        userId: Long,
+        requestId: String,
+    ): Int? =
+        withContext(Dispatchers.IO) {
+            val ds = dataSource ?: throw DatabaseUnavailableException()
+            try {
+                ds.connection.use { c ->
+                    val receipt =
+                        c.rows(
+                            "SELECT result_json FROM seating_operations WHERE venue_id = ? AND actor_user_id = ? " +
+                                "AND request_id = ?",
+                            venueId,
+                            userId,
+                            requestId,
+                        ) { it.getString(1) }.singleOrNull() ?: return@use null
+                    val fields = seatingJson.parseToJsonElement(receipt).jsonObject
+                    if (fields["bot"]?.jsonPrimitive?.booleanOrNull == true) {
+                        seatingJson.decodeFromString<BookingReceipt>(receipt).number
+                    } else {
+                        null
+                    }
+                }
+            } catch (_: SQLException) {
+                throw DatabaseUnavailableException()
+            }
+        }
 
     suspend fun updateByGuest(
         bookingId: Long,
@@ -492,6 +601,7 @@ class GuestBookingRepository(
         venueZoneId: ZoneId = defaultBookingDisplayZoneId(),
         serviceDate: LocalDate? = null,
         expectedReminderId: Long? = null,
+        botSlot: Boolean = false,
     ): BookingRecord? {
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
@@ -513,13 +623,28 @@ class GuestBookingRepository(
                     ) {
                         return@bookingTransaction null
                     }
-                    val guestPartySize =
-                        partySize?.takeIf {
-                            scheduledAt != current.scheduledAt || it > (current.partySize ?: 0)
+                    val zone = seatingZone(connection, venueId)
+                    if (zone != venueZoneId) {
+                        conflict("Часовой пояс заведения изменился. Обновите экран и выберите время снова.")
+                    }
+                    val changedTime = scheduledAt != current.scheduledAt
+                    val window =
+                        if (changedTime) {
+                            requireGuestStart(connection, venueId, scheduledAt, zone, serviceDate, botSlot)
+                        } else {
+                            null
                         }
+                    val displayDate = window?.date ?: current.displayDate ?: bookingDisplayDate(scheduledAt, zone)
+                    val guestPartySize = partySize?.takeIf { changedTime || it > (current.partySize ?: 0) }
                     val agreement =
-                        validateSeatingBookingChange(connection, current, scheduledAt, partySize, guestPartySize)
-                    val displayDate = serviceDate ?: bookingDisplayDate(scheduledAt, venueZoneId)
+                        validateSeatingBookingChange(
+                            connection,
+                            current,
+                            scheduledAt,
+                            partySize,
+                            guestPartySize,
+                            window,
+                        )
                     val displayNumber =
                         if (current.displayDate == displayDate && current.displayNumber != null) {
                             current.displayNumber
@@ -726,6 +851,7 @@ class GuestBookingRepository(
                                 current,
                                 scheduledAt ?: current.scheduledAt,
                                 current.partySize,
+                                venueReschedule = actorUserId != null && nextStatus == BookingStatus.CHANGED,
                             )
                         } else {
                             null
@@ -2004,6 +2130,8 @@ class GuestBookingRepository(
         start: Instant,
         partySize: Int?,
         guestPartySize: Int? = null,
+        window: ServiceWindow? = null,
+        venueReschedule: Boolean = false,
     ): BookingTimeAgreement {
         val rules = readSeatingRules(c, booking.venueId)
         val savedOpen = booking.agreedEndAt == null && hasAgreedOpenPeriod(c, booking.id)
@@ -2020,31 +2148,39 @@ class GuestBookingRepository(
                     bufferMinutes = rs.getInt("buffer_minutes"),
                 )
             }.single()
-        if (booking.tableId == null) {
-            val ordinary = ordinaryBookingInterval(c, booking.venueId, start, snapshot)
-            if (savedOpen) {
-                if (ordinary.end != null || !ordinary.openPeriodAgreed) {
-                    conflict("Для нового времени открытый период недоступен. Выберите круглосуточный интервал.")
-                }
-                return BookingTimeAgreement(null, true)
-            }
-            return BookingTimeAgreement(end ?: ordinary.end, end == null && ordinary.openPeriodAgreed)
+        if (booking.tableId != null) {
+            c.rows(
+                "SELECT id FROM venue_tables WHERE id = ? AND venue_id = ? FOR UPDATE",
+                booking.tableId,
+                booking.venueId,
+            ) { it.getLong(1) }
+            if (end == null && !savedOpen) conflict("У этой записи нет сохранённого окончания.")
         }
-        c.rows(
-            "SELECT id FROM venue_tables WHERE id = ? AND venue_id = ? FOR UPDATE",
-            booking.tableId,
-            booking.venueId,
-        ) { it.getLong(1) }
-        if (end == null && !savedOpen) conflict("У этой записи нет сохранённого окончания.")
         val interval =
-            if (savedOpen && start == booking.scheduledAt) {
-                savedOpenBookingInterval(c, booking.venueId, start, snapshot)
+            if (start == booking.scheduledAt) {
+                savedBookingInterval(c, booking.venueId, start, end, savedOpen, snapshot)
             } else {
-                reservationInterval(c, booking.venueId, start, snapshot, end, explicitShort = true)
+                reservationInterval(
+                    c,
+                    booking.venueId,
+                    start,
+                    snapshot,
+                    end,
+                    explicitShort = true,
+                    checkedWindow = window,
+                    shiftedAgreement = true,
+                )
             }
-        if (end == null && interval.end != null) {
+        if (end == null && !savedOpen && !snapshot.limitDuration) {
+            // An authorized venue reschedule can agree a new open period, never infer a legacy closing.
+            if (!venueReschedule || rules.limitDuration || !interval.openPeriodAgreed) {
+                conflict("У этой записи нет сохранённого окончания. Уточните условия брони у заведения.")
+            }
+        }
+        if (savedOpen && interval.end != null) {
             conflict("Для нового времени открытый период недоступен. Выберите круглосуточный интервал.")
         }
+        if (booking.tableId == null) return BookingTimeAgreement(interval.end, interval.openPeriodAgreed)
         if (partySize == null) conflict("Укажите число гостей для брони конкретного стола.")
         SeatingRepository(
             dataSource,

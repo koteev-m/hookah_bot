@@ -7,6 +7,10 @@ import com.hookah.platform.backend.api.SeatingConflictException
 import com.hookah.platform.backend.miniapp.venue.DutyAccess
 import com.hookah.platform.backend.miniapp.venue.VenueRole
 import com.hookah.platform.backend.miniapp.venue.VenueRoleMapping
+import com.hookah.platform.backend.miniapp.venue.checkBookingStart
+import com.hookah.platform.backend.miniapp.venue.requireAvailable
+import com.hookah.platform.backend.miniapp.venue.toScheduleWindow
+import com.hookah.platform.backend.telegram.db.VenueBookingHours
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Statement
@@ -152,12 +156,70 @@ internal fun serviceWindow(
         ?: conflict("Настройте расписание бронирования или выберите время в рабочем интервале заведения.")
 
 // SQL DATE and TIME here are venue calendar values. No conversion via a JVM or JDBC session zone.
-private fun ResultSet.serviceHours() =
-    Triple(
-        getObject("opens_at", LocalTime::class.java),
-        getObject("closes_at", LocalTime::class.java),
-        getBoolean("is_closed"),
-    )
+private fun effectiveHours(
+    c: Connection,
+    venue: Long,
+    date: LocalDate,
+): VenueBookingHours? {
+    fun ResultSet.hours() =
+        VenueBookingHours(
+            venue,
+            date.dayOfWeek.value,
+            getObject("opens_at", LocalTime::class.java),
+            getObject("closes_at", LocalTime::class.java),
+            getBoolean("is_closed"),
+            getString("guest_note"),
+        )
+    return c.rows(
+        """
+        SELECT opens_at, closes_at, is_closed, guest_note FROM venue_booking_hours_overrides
+        WHERE venue_id = ? AND service_date = ?
+        """.trimIndent(),
+        venue, date,
+    ) { it.hours() }.singleOrNull() ?: c.rows(
+        """
+        SELECT opens_at, closes_at, is_closed, NULL AS guest_note FROM venue_booking_hours
+        WHERE venue_id = ? AND weekday = ?
+        """.trimIndent(),
+        venue, date.dayOfWeek.value,
+    ) { it.hours() }.singleOrNull()
+}
+
+// Called only after lockSeatingRules, on the same connection as the write.
+internal fun requireGuestStart(
+    c: Connection,
+    venue: Long,
+    start: Instant,
+    zone: ZoneId,
+    serviceDate: LocalDate? = null,
+    botSlot: Boolean = false,
+): ServiceWindow {
+    val local = LocalDateTime.ofInstant(start, zone)
+    val check = checkBookingStart(local, serviceDate) { effectiveHours(c, venue, it) }
+    check.requireAvailable()
+    if (botSlot) {
+        // Telegram offers half-hour steps from opening. A new opening may invalidate a previewed slot.
+        val first = checkNotNull(serviceDate).atTime(checkNotNull(check.hours).opensAt)
+        if (java.time.Duration.between(first, local).toMinutes() % 30L != 0L) {
+            conflict("Расписание изменилось. Выберите новое время из списка.")
+        }
+    }
+    // The Bot selects a service date. An overlapping next shift must not replace that agreement.
+    return checkNotNull(check.hours).windowAt(checkNotNull(check.serviceDate), start, zone)
+        ?: conflict("Расписание изменилось. Выберите дату и время заново.")
+}
+
+private fun VenueBookingHours.windowAt(
+    date: LocalDate,
+    start: Instant,
+    zone: ZoneId,
+): ServiceWindow? {
+    val hours = toScheduleWindow(date) ?: return null
+    val first = hours.opensAt.atZone(zone).toInstant()
+    val boundary = hours.closesAt.atZone(zone).toInstant()
+    if (start < first || start >= boundary) return null
+    return ServiceWindow(date, first, boundary.takeUnless { opensAt == closesAt }, boundary)
+}
 
 private fun serviceWindowOrNull(
     c: Connection,
@@ -167,27 +229,7 @@ private fun serviceWindowOrNull(
 ): ServiceWindow? {
     val localDate = start.atZone(zone).toLocalDate()
     for (date in listOf(localDate, localDate.minusDays(1))) {
-        val override =
-            c.rows(
-                """
-                SELECT opens_at, closes_at, is_closed FROM venue_booking_hours_overrides WHERE venue_id = ? AND
-                service_date = ?
-                """.trimIndent(),
-                venue,
-                date,
-            ) { it.serviceHours() }.singleOrNull()
-        val hours =
-            override ?: c.rows(
-                """
-                SELECT opens_at, closes_at, is_closed FROM venue_booking_hours WHERE venue_id = ? AND weekday = ?
-                """.trimIndent(),
-                venue, date.dayOfWeek.value,
-            ) { it.serviceHours() }.singleOrNull() ?: continue
-        if (hours.third) continue
-        val (opens, closes) = hours
-        val a = date.atTime(opens).atZone(zone).toInstant()
-        val b = (if (closes > opens) date else date.plusDays(1)).atTime(closes).atZone(zone).toInstant()
-        if (start >= a && start < b) return ServiceWindow(date, a, if (opens == closes) null else b, b)
+        effectiveHours(c, venue, date)?.windowAt(date, start, zone)?.let { return it }
     }
     return null
 }
@@ -201,39 +243,6 @@ internal data class AgreedInterval(
     val openPeriodAgreed: Boolean = false,
 )
 
-internal fun ordinaryBookingInterval(
-    c: Connection,
-    venue: Long,
-    start: Instant,
-    rules: SeatingRules,
-): AgreedInterval {
-    val configured =
-        c.rows(
-            """
-            SELECT 1 FROM venue_booking_hours WHERE venue_id = ?
-            UNION ALL SELECT 1 FROM venue_booking_hours_overrides WHERE venue_id = ?
-            LIMIT 1
-            """.trimIndent(),
-            venue,
-            venue,
-        ) { it.getInt(1) }.isNotEmpty()
-    val duration = rules.durationMinutes.takeIf { rules.limitDuration }
-    val zone = seatingZone(c, venue)
-    val window = if (configured) serviceWindow(c, venue, start, zone) else null
-    val date = window?.date ?: start.atZone(zone).toLocalDate()
-    val end =
-        duration?.let { start.plusSeconds(it * 60L) }
-            ?: window?.let { it.end ?: continuationEnd(c, venue, it.boundary, zone) }
-    return AgreedInterval(
-        start,
-        end,
-        duration,
-        rules.bufferMinutes,
-        date,
-        openPeriodAgreed = window != null && end == null,
-    )
-}
-
 internal fun reservationInterval(
     c: Connection,
     venue: Long,
@@ -241,18 +250,24 @@ internal fun reservationInterval(
     rules: SeatingRules,
     end: Instant? = null,
     explicitShort: Boolean = false,
+    checkedWindow: ServiceWindow? = null,
+    shiftedAgreement: Boolean = false,
 ): AgreedInterval {
-    // A 24-hour shift need not be followed by another open shift. Check the weekly cycle
-    // before treating a reservation as open-ended.
-    val resolvedEnd =
-        if (end != null || rules.limitDuration) {
-            end
-        } else {
-            val zone = seatingZone(c, venue)
-            val window = serviceWindow(c, venue, start, zone)
-            window.end ?: continuationEnd(c, venue, window.boundary, zone)
+    if (rules.limitDuration || (end != null && !shiftedAgreement)) {
+        return agreedInterval(c, venue, start, end, rules, explicitShort, checkedWindow = checkedWindow)
+    }
+    // The calendar itself proves continuity up to this boundary. The 31-day limit is for explicit ends.
+    val zone = seatingZone(c, venue)
+    val window = checkedWindow ?: serviceWindow(c, venue, start, zone)
+    val closing = window.end ?: continuationEnd(c, venue, window.boundary, zone)
+    if (end != null) {
+        if (end <= start) conflict("Окончание должно быть позже начала.")
+        if (closing != null && end > closing) {
+            conflict("Весь визит должен помещаться в рабочий интервал заведения. Выберите более раннее время.")
         }
-    return agreedInterval(c, venue, start, resolvedEnd, rules, explicitShort, allowOpenEnd = true)
+    }
+    val resolved = end ?: closing
+    return AgreedInterval(start, resolved, null, rules.bufferMinutes, window.date, openPeriodAgreed = resolved == null)
 }
 
 private fun continuationEnd(
@@ -296,9 +311,10 @@ internal fun agreedInterval(
     explicitShort: Boolean = false,
     allowOpenEnd: Boolean = false,
     preserveOpenEnd: Boolean = false,
+    checkedWindow: ServiceWindow? = null,
 ): AgreedInterval {
     val zone = seatingZone(c, venue)
-    val window = serviceWindow(c, venue, start, zone)
+    val window = checkedWindow ?: serviceWindow(c, venue, start, zone)
     val standard = if (rules.limitDuration) start.plusSeconds(rules.durationMinutes * 60L) else window.end
     val resolved = if (preserveOpenEnd) end else end ?: standard
     if (resolved == null && !allowOpenEnd) {
@@ -342,20 +358,28 @@ internal fun agreedInterval(
     )
 }
 
-internal fun savedOpenBookingInterval(
+// Table-only changes and confirmation keep the agreement even if the calendar has changed.
+internal fun savedBookingInterval(
     c: Connection,
     venue: Long,
     start: Instant,
+    end: Instant?,
+    open: Boolean,
     rules: SeatingRules,
-): AgreedInterval =
-    AgreedInterval(
+): AgreedInterval {
+    if (end == null && !open) {
+        conflict("У этой записи нет сохранённого окончания. Для гарантии стола уточните условия брони.")
+    }
+    if (end != null && end <= start) conflict("Окончание должно быть позже начала.")
+    return AgreedInterval(
         start,
-        null,
-        null,
+        end,
+        rules.durationMinutes.takeIf { rules.limitDuration },
         rules.bufferMinutes,
         start.atZone(seatingZone(c, venue)).toLocalDate(),
-        openPeriodAgreed = true,
+        openPeriodAgreed = end == null,
     )
+}
 
 internal fun hasAgreedOpenPeriod(
     c: Connection,

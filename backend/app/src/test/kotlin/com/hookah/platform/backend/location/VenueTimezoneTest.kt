@@ -7,6 +7,7 @@ import com.hookah.platform.backend.platform.PlatformVenueRepository
 import com.hookah.platform.backend.telegram.db.VenueRepository
 import com.hookah.platform.backend.telegram.db.VenueSettingsRepository
 import com.hookah.platform.backend.test.PostgresTestEnv
+import com.hookah.platform.backend.test.seedBookingCalendar
 import kotlinx.coroutines.runBlocking
 import org.flywaydb.core.Flyway
 import org.h2.jdbcx.JdbcDataSource
@@ -137,6 +138,7 @@ class VenueTimezoneTest {
             assertEquals("Калининградская область", resolvedCard?.region)
             assertEquals("Europe/Kaliningrad", settings.find(venueId)?.timezone)
             dataSource.connection.use { c ->
+                seedBookingCalendar(c, venueId)
                 c.createStatement().use { it.executeUpdate("INSERT INTO users (telegram_user_id) VALUES (1)") }
             }
             val booking =

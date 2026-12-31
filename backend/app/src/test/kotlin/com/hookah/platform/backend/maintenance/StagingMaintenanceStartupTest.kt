@@ -13,6 +13,8 @@ import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.subscription.db.SubscriptionRepository
 import com.hookah.platform.backend.module
 import com.hookah.platform.backend.moduleWithOverrides
+import com.hookah.platform.backend.test.rollingBookingBoundary
+import com.hookah.platform.backend.test.seedBookingCalendar
 import io.ktor.server.config.MapApplicationConfig
 import io.ktor.server.testing.testApplication
 import io.mockk.every
@@ -318,6 +320,7 @@ class StagingMaintenanceStartupTest {
         }
 
         val dataSource = writerDataSource(jdbcUrl)
+        dataSource.connection.use { seedBookingCalendar(it, venueId, rollingBookingBoundary()) }
         val bookingRepository = GuestBookingRepository(dataSource)
         val overdueBooking =
             bookingRepository.create(

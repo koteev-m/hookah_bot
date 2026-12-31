@@ -896,6 +896,26 @@ rollback and unrelated-venue progress. F2 checks foreign/ambiguous/offline legac
 F4 checks buffer 10 retained after settings change to 0 or 30. Use the independent review's
 negative evidence as baseline; record any test-harness corrections separately from product fixes.
 
+For HT-BOOKING-001 run `BookingScheduleInterleavingPostgresTest` against real PostgreSQL.
+Queue a calendar writer and a guest request in each order with observed blocking PIDs.
+Check rejection without a booking or successful notification, preservation of saved terms,
+and progress at another venue. In `SeatingReviewFixPostgresTest` exercise six calendars
+in both confirmation/assignment orders. On mobile reload after changing the table and
+verify the period and guest count. Repeat first assignment on a physical Telegram client
+after a separately authorized staging deployment. Browser fixtures cannot close that check.
+
+For ordinary create, queue two requests with the same UUID. Check the identical receipt
+and exactly one booking, display number, audit, operation, staff claim and outbox entry.
+Replay after calendar removal and a timezone change. Verify 409 for a changed payload,
+a new number for a deliberate new command, scoped access and no effects on rollback.
+In both mobile engines lose the first response, reload and retry. Verify the primary
+retry is visible without scrolling. Check «Мои брони», cancel a new request and retry
+after a 401 with the original key. Switch users and check draft isolation. Only an
+explicitly confirmed new form followed by submit may issue another key. Run the PostgreSQL
+booking writer in `venue-booking-attention.spec.ts` with `VENUE_BOOKING_ATTENTION_LIVE_DIR`
+for each engine and verify the unread boundary across reloads. On staging repeat a lost
+reply and a Telegram confirmation button, then inspect «Мои брони» and staff notifications.
+
 Forward migration tests start from PostgreSQL V131 / H2 V132 with existing data; validate the
 new heads V132/V133 and preserved table IDs/QR, nullable unknown capacity/end, bookings/users,
 visits/sessions/orders and closed financial reports. Keep reviewed-tail checks in release
@@ -999,9 +1019,10 @@ checklist is preparation, not authorization to deploy or mutate a live venue.
 6. Try release with an active order: guidance requires normal completion. Complete it normally,
    retain an unpaid amount, then release. Debt and closed report stay unchanged; the next QR
    company gets a new session. Repeat an unknown HTTP result with the same key, not a new action.
-7. Disable duration: finite service reserves until closing, including overnight. Ordinary 24-hour
-   bookings can stay open without a table. The current schema blocks a specific table guarantee
-   without a finite end. Passing the agreed end shows overdue occupancy, never automatic release.
+7. Disable duration and check that finite service reserves until closing, including overnight.
+   For continuous 24/7 service verify a table guarantee with an explicitly agreed open period.
+   A historical booking missing both the end and this flag still needs review. Passing a finite
+   agreed end shows overdue occupancy and never causes automatic release.
    Disable guest choice and confirm and mark arrival for a new unassigned booking. Existing
    bookings/seating remain, and the new arrival creates no physical seating, session, order or tab.
    Reopen/back/reload, switch accounts and

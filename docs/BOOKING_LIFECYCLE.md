@@ -135,6 +135,20 @@ Time policy:
 - Every finite interval must fit effective weekly/date-override hours. Explicit finite intervals
   are bounded to 31 days to keep schedule validation bounded; open-ended physical visits have no
   artificial elapsed-time release. Explicit agreement beyond this API bound requires venue review.
+  A closing found from the calendar can be farther away. Moving that booking keeps its length
+  only if the whole shifted interval fits the new hours.
+- On creation and rescheduling, validate the effective calendar and the whole visit on the
+  writing connection after locking the venue and its seating rules. Include the previous
+  service day for overnight hours. The Bot and the ordinary guest API keep their existing
+  latest-start rule. A missing, closed or shortened interval cannot produce a partial booking
+  or a success notification. This also applies when the venue will select the table.
+- Once saved, a booking keeps its agreement across later calendar edits. Confirmation and
+  table-only assignment use the saved finite end or explicit open agreement and still enforce
+  table conflicts. A party-size edit at the same start keeps the service date, period and
+  buffer. A missing historical end alone never authorizes an open table reservation.
+  When the end, duration and open agreement are all missing, a guest cannot infer terms
+  by moving that booking. An authorized venue reschedule can agree a new open period
+  under continuous hours without a duration limit.
 - Applied duration and buffer are snapshots. Settings changes do not rewrite existing agreements
   or history. Between two commitments the stricter of their buffer snapshots applies once.
   Therefore a 20:00 booking with buffer 10 requires the prior end at or before 19:50.
@@ -262,6 +276,40 @@ Actor rules:
 - Platform Owner does not manage ordinary bookings by default. Platform may intervene only through platform support/audit/lifecycle policy if a future task explicitly adds that path.
 
 ## Guest Booking UX
+
+### Повтор обычной заявки
+
+`POST /api/guest/booking/create` принимает необязательный `requestId` (канонический UUID).
+Один ключ соответствует одной отправке конкретного гостя в конкретном заведении. Проверки
+текущего доступа и доступности заведения действуют и при повторе. В существующем журнале
+`seating_operations` ключ общий с командами посадки. Смена действия, способа задания времени
+(локальное время или абсолютный момент), времени, числа гостей либо нормализованного
+комментария с занятым ключом даёт 409 `SEATING_CONFLICT` с
+`details.reason = IDEMPOTENCY_PAYLOAD_MISMATCH`. Ключ другой заявки позволяет повторить все поля.
+Клиенты без ключа по-прежнему создают независимые заявки при каждом успешном POST.
+
+Под блокировкой заведения и правил посадки сервер сначала проверяет квитанцию.
+Для новой команды проверка календаря, бронь, присвоение номера, аудит `BOOKING_CREATED`
+и квитанция фиксируются вместе. Откат не расходует ключ. Повтор возвращает исходный ответ
+создания, включая местное время и согласованное окончание, даже после смены графика
+или часового пояса. Текущий статус читается в «Мои брони». Повтор не инициирует
+уведомление персоналу. Действующая отправка после фиксации не гарантирует доставку
+при остановке процесса между записью брони и постановкой уведомления в очередь.
+
+Mini App сохраняет UUID и поля перед отправкой в сессии вкладки для гостя и заведения.
+Если результат неизвестен, повтор после перезагрузки сохраняет ключ и данные. Новый
+выбор столов не меняет тип начатой заявки. Успешный ответ завершает отправку.
+После отказа из-за времени гость может исправить форму. При несовпадении параметров
+сохранённой команды или сбое входа ключ сохраняется. Рядом с сообщением доступны
+«Повторить отправку» с исходным ключом и «Мои брони» для обновления списка.
+«Создать другую заявку» предупреждает о возможной второй брони. Отмена сохраняет
+исходный ключ. Подтверждение открывает форму и само по себе ничего не отправляет. Очистка хранилища
+или другая вкладка могут лишить клиента исходного ключа. В боте ключ привязан к кнопке
+подтверждения. Старая кнопка может показать номер принятой заявки тому же пользователю.
+Для новой отправки бот сверяет шаг 30 минут от текущего открытия смены под блокировкой.
+После потери черновика кнопка не создаёт бронь. Отдельного Web-пути создания нет.
+
+### Форма и действия гостя
 
 Entry points:
 - catalog card or venue detail action `Забронировать`;
