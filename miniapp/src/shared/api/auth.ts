@@ -17,7 +17,7 @@ import {
   installStaffCredential, invalidateStaffAccess, shouldStartStaffSession, prepareStaffInitialProof, staffSurfaceAccountIsCurrent, type AccessToken
 } from './staffSession'
 
-export type AuthScope = 'general' | 'venue'
+export type AuthScope = 'general' | 'venue' | 'booking'
 
 export type SessionToken = {
   userId?: number
@@ -343,11 +343,16 @@ export async function getAccessToken(scope: AuthScope = 'general'): Promise<ApiR
   if (!staffSurfaceAccountIsCurrent()) return { ok: false, error: { status: 0, code: ApiErrorCodes.REQUEST_ABORTED } }
   if (isBrowserEntry()) {
     const session = device()
-    if (scope !== 'venue' || !session) return { ok: false, error: { status: 401 } }
-    const work = await getStaffAccessToken()
+    if (!session || scope === 'general' || (scope === 'booking' && session.guestOnly)) {
+      return { ok: false, error: { status: 401 } }
+    }
+    const work = scope === 'venue' ? await getStaffAccessToken() : null
     if (work) return work
     try {
       const current = session.tokenExpiresAt <= nowEpochSeconds() + sessionSafetySkewSeconds ? await resumeDevice() : session
+      if (scope === 'booking' && (current.guestOnly || current.userId !== session.userId || current.deviceId !== session.deviceId)) {
+        return { ok: false, error: { status: 401 } }
+      }
       return { ok: true, data: { token: current.token } }
     } catch (error) {
       const status = error instanceof WebFailure ? error.status : 0

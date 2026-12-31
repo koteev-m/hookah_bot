@@ -153,7 +153,7 @@ private suspend fun ApplicationCall.respondGuestMenuPhoto(
     respondMenuPhoto(photo.file)
 }
 
-private fun normalizeCatalogFilter(
+internal fun normalizeCatalogFilter(
     rawValue: String?,
     fieldName: String,
 ): String? {
@@ -240,7 +240,7 @@ private fun VenueShort.toCatalogDto(
         isFavorite = isFavorite,
     )
 
-private fun VenueShort.displayAddress(): String? = formatVenueDisplayAddress(locationDisplay())
+internal fun VenueShort.displayAddress(): String? = formatVenueDisplayAddress(locationDisplay())
 
 private fun VenueShort.routeUrl(): String = buildYandexVenueRouteUrl(locationDisplay())
 

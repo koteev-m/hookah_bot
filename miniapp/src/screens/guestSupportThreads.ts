@@ -3,6 +3,7 @@ import { normalizeErrorCode } from '../shared/api/errorMapping'
 import {
   guestCreateVenueChat,
   guestCreateSupportThread,
+  guestGetBookingThreadReconciliation,
   guestGetCatalog,
   guestGetSupportThread,
   guestGetSupportThreads,
@@ -21,12 +22,16 @@ import type {
   SupportThreadType
 } from '../shared/api/supportDtos'
 import type { TableContextSnapshot } from '../shared/state/tableContext'
+import { updateConversationFeed, watchBookingConversation } from '../shared/bookingConversationRefresh'
 import { createBookingMessageAttempt } from '../shared/bookingMessageAttempt'
 import {
   bookingThreadError,
   bookingThreadLoading,
   type BookingThreadReconciliationState
 } from '../shared/bookingThreadReconciliation'
+import { onGuestBookingResume } from '../shared/guestBookingScope'
+import { captureTelegramAccount } from '../shared/telegram'
+import { guestCount } from '../shared/ui/guestCount'
 import { bookingDisplayLabel } from '../shared/ui/bookingLabel'
 import { append, el, on } from '../shared/ui/dom'
 import { showToast } from '../shared/ui/toast'
@@ -133,6 +138,13 @@ function threadTitle(thread: SupportThreadDto): string {
   }
   if (thread.contextLabel) return thread.contextLabel
   return thread.title
+}
+
+function threadMeta(thread: SupportThreadDto) {
+  if (!thread.booking) return thread.threadType === 'VENUE_CHAT' ? '' : thread.venueName || 'Обращение в поддержку'
+  // The booking label already contains venue-local time.
+  const party = thread.booking.partySize
+  return [thread.venueName || 'Заведение', party && guestCount(party)].filter(Boolean).join(' · ')
 }
 
 function previewText(thread: SupportThreadDto): string {
@@ -319,6 +331,17 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
     const back = el('button', { className: 'button-secondary button-small', text: 'Назад' })
     back.addEventListener('click', onBack)
     refs.header.prepend(back)
+  }
+  const ownsScreen = captureTelegramAccount()
+  const current = () => {
+    if (disposed) return false
+    if (screenMode !== 'messages' || ownsScreen()) return true
+    disposed = true
+    abortController?.abort()
+    clearThreadDetail()
+    conversationState.drafts.clear()
+    root.replaceChildren(el('p', { text: 'Откройте чаты из своего текущего профиля.' }))
+    return false
   }
   const bookingSendBusyMessage = 'Дождитесь завершения отправки перед обновлением или сменой переписки.'
 
@@ -551,7 +574,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
   }
 
   const loadThreads = async () => {
-    if (showBookingSendBusy()) return
+    if (!current() || showBookingSendBusy()) return
     abortController?.abort()
     const controller = new AbortController()
     abortController = controller
@@ -565,7 +588,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
       filter: initialInventoryPending ? undefined : currentFilter,
       surface: copy.surface
     })
-    if (disposed || abortController !== controller) return
+    if (!current() || abortController !== controller) return
     abortController = null
     refs.refreshButton.disabled = false
     refs.refreshButton.hidden = false
@@ -613,7 +636,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
     threadId: number,
     source: 'initial' | 'selection' | 'refresh' = 'refresh'
   ) => {
-    if (showBookingSendBusy()) return null
+    if (!current() || showBookingSendBusy()) return null
     const inventoryThread = threads.find((thread) => thread.threadId === threadId)
     const canLoadExactInitialTarget = source === 'initial' && initialInventoryPending && initialThreadId === threadId
     if (!inventoryThread && !canLoadExactInitialTarget) {
@@ -644,7 +667,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
       refs.detail.replaceChildren(loading)
     }
     const result = await guestGetSupportThread(backendUrl, threadId, copy.surface, deps, controller.signal)
-    if (disposed || abortController !== controller) return null
+    if (!current() || abortController !== controller) return null
     abortController = null
     if (!result.ok) {
       reconciliationState = bookingThreadError()
@@ -654,6 +677,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
     const exactThread = result.data.thread
     if (
       exactThread.threadId !== threadId ||
+      result.data.messages.some(message => message.threadId !== threadId) ||
       !copy.threadTypes.some((threadType) => threadType === exactThread.threadType) ||
       (exactThread.threadType === 'BOOKING_THREAD' &&
         (!Number.isSafeInteger(exactThread.bookingId) || (exactThread.bookingId ?? 0) <= 0)) ||
@@ -705,12 +729,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
     const closed = isClosedThread(thread)
     const card = el('section', { className: 'card' })
     const title = el('h1', { text: threadTitle(thread) })
-    const meta = el('p', {
-      className: 'venue-order-sub',
-      text: thread.booking
-        ? `${thread.venueName || 'Заведение'} · ${formatDateTime(thread.booking.scheduledAt)}`
-        : thread.threadType === 'VENUE_CHAT' ? '' : thread.venueName || 'Обращение в поддержку'
-    })
+    const meta = el('p', { className: 'venue-order-sub', text: threadMeta(thread) })
     const messagesList = el('div', { className: 'venue-support-messages' })
     renderMessages(messagesList, currentMessages)
     const lifecycleBanner =
@@ -756,7 +775,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
       : undefined
 
     const applyStatusChange = async (action: 'resolve' | 'reopen', button: HTMLButtonElement) => {
-      if (showBookingSendBusy() || lifecyclePending) return
+      if (!current() || showBookingSendBusy() || lifecyclePending) return
       if (action === 'resolve' && !window.confirm('Завершить переписку? Она переместится в «Завершённые».')) return
       lifecyclePending = true
       button.disabled = submitButton.disabled = true
@@ -764,7 +783,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
         action === 'resolve'
           ? await guestResolveSupportThread(backendUrl, thread.threadId, deps, undefined, visit)
           : await guestReopenSupportThread(backendUrl, thread.threadId, deps, undefined, visit)
-      if (detailDisposed) return
+      if (detailDisposed || !current()) return
       lifecyclePending = false
       button.disabled = submitButton.disabled = false
       if (!result.ok) {
@@ -792,7 +811,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
     textarea.addEventListener('input', invalidateDraftAttempt)
 
     submitButton.addEventListener('click', async () => {
-      if (sendController || lifecyclePending || reconciliationState.status !== 'READY_WITH_THREAD') return
+      if (!current() || sendController || lifecyclePending || reconciliationState.status !== 'READY_WITH_THREAD') return
       const text = textarea.value.trim()
       if (!text) {
         status.textContent = 'Введите сообщение.'
@@ -819,7 +838,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
         })
       }
       const result = await guestSendSupportThreadMessage(backendUrl, thread.threadId, payload, deps, controller.signal)
-      if (detailDisposed || sendController !== controller) return
+      if (detailDisposed || !current() || sendController !== controller) return
       sendController = null
       if (bookingMessage) {
         setBookingSendInFlight(null)
@@ -855,7 +874,38 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
       )
     })
 
+    const stop = watchBookingConversation({
+      card, thread,
+      busy: () => !current() || detailDisposed || !!abortController || !!sendController || lifecyclePending ||
+        selectedThreadId !== thread.threadId || reconciliationState.status !== 'READY_WITH_THREAD',
+      messages: () => currentMessages,
+      inventory: (bookingId, signal) => guestGetBookingThreadReconciliation(backendUrl, [bookingId], deps, signal),
+      detail: signal => guestGetSupportThread(backendUrl, thread.threadId, copy.surface, deps, signal),
+      unavailable: () => {
+        clearThreadDetail()
+        threads = []
+        initialInventoryPending = true
+        reconciliationState = bookingThreadError()
+        showReconciliationError('Переписка недоступна. Проверьте вход и обновите переписку.')
+      },
+      update: (next, items) => {
+        detailThread = next
+        reconciliationState = { status: 'READY_WITH_THREAD', thread: next }
+        threads = threads.map(item => item.threadId === next.threadId ? next : item)
+        if (isClosedThread(next) || isResolvedThread(next) !== resolved) {
+          currentFilter = isClosedThread(next) || isResolvedThread(next) ? 'resolved' : 'active'
+          showThreadDetail(next, items)
+          return
+        }
+        title.textContent = threadTitle(next)
+        meta.textContent = threadMeta(next)
+        if (JSON.stringify(currentMessages) === JSON.stringify(items)) return
+        currentMessages = items
+        updateConversationFeed(messagesList, () => renderMessages(messagesList, items))
+      }
+    })
     return () => {
+      stop?.()
       detailDisposed = true
       sendController?.abort()
       sendController = null
@@ -892,6 +942,7 @@ export function renderGuestSupportThreadsScreen(options: GuestSupportThreadsOpti
   }
 
   updateFilterButtons()
+  if (screenMode === 'messages') disposables.push(onGuestBookingResume(current))
   disposables.push(on(refs.refreshButton, 'click', () => void loadThreads()))
   disposables.push(on(refs.activeButton, 'click', () => setFilter('active')))
   disposables.push(on(refs.resolvedButton, 'click', () => setFilter('resolved')))

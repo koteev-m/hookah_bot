@@ -85,6 +85,7 @@ import com.hookah.platform.backend.miniapp.guest.guestTabsRoutes
 import com.hookah.platform.backend.miniapp.guest.guestVenueInfoMediaRoutes
 import com.hookah.platform.backend.miniapp.guest.guestVenueRoutes
 import com.hookah.platform.backend.miniapp.guest.guestVisitRoutes
+import com.hookah.platform.backend.miniapp.guest.publicGuestRoutes
 import com.hookah.platform.backend.miniapp.guest.publicTableRoutes
 import com.hookah.platform.backend.miniapp.recheckOrderReader
 import com.hookah.platform.backend.miniapp.security.MiniAppAbuseProtection
@@ -424,7 +425,7 @@ private val TelegramTrafficPolicySessionGuard =
                 checkAdmission(subject)
                 val actor = pluginConfig.users.telegramIdentity(actorId) ?: throw UnauthorizedException()
                 if (actor.telegramId.value != subject) throw UnauthorizedException()
-            } else if (scope != "staff") {
+            } else if (scope != "staff" && scope != "personal") {
                 checkAdmission(actorId.value)
             }
             val path = call.request.path()
@@ -447,14 +448,11 @@ private val TelegramTrafficPolicySessionGuard =
                     )
                 "personal" -> {
                     val store = pluginConfig.browserStore ?: throw UnauthorizedException()
-                    val personalRead = Regex("/api/venue/[1-9][0-9]*/(stats|staff/shifts/me)")
-                    if (!discovery && !(call.request.httpMethod == HttpMethod.Get && personalRead.matches(path))) {
-                        throw ForbiddenException()
-                    }
-                    store.checkPersonal(
-                        store.config.device(call),
+                    store.authorizePersonalRequest(
+                        call,
                         payload.getClaim("sid").asString() ?: throw UnauthorizedException(),
                         actorId.value,
+                        verifyActor = ::checkAdmission,
                     )
                 }
                 "staff" -> {
@@ -1557,6 +1555,21 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
             subscriptionRepository,
             venuePublicLinkConfig,
             stagingMaintenancePolicy.active,
+            browserOrigin = browserStore?.config?.origin,
+        )
+        publicGuestRoutes(
+            guestVenueRepository,
+            guestMenuRepository,
+            guestVenueReadService,
+            subscriptionRepository,
+            venuePublicLinks,
+            venuePublicLinkConfig,
+            browserStore?.config?.origin,
+            menuItemPhotoService,
+            venueBrandingService,
+            stagingMaintenancePolicy,
+            staffPhotoService,
+            miniAppAbuseProtection,
         )
         get("/health") {
             call.respond(HealthResponse(status = "ok"))
@@ -1747,6 +1760,7 @@ internal fun Application.moduleWithOverrides(overrides: ModuleOverrides) {
                     subscriptionRepository,
                     venuePublicLinkConfig,
                     stagingMaintenancePolicy.active,
+                    browserOrigin = browserStore?.config?.origin,
                 )
                 route("/guest") {
                     guestProfileRoutes(userRepository)

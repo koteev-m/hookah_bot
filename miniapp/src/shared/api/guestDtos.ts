@@ -753,6 +753,7 @@ export type GuestBookingConfirmRequest = {
 }
 
 export type GuestBookingResponse = {
+  openPeriodAgreed?: boolean
   tableId?: number | null
   tableNumber?: number | null
   agreedEndAtDisplay?: string | null

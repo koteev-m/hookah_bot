@@ -606,6 +606,26 @@ class GuestBookingRoutesTest {
             val onlyVenueBooking = venueItems.single().jsonObject
             assertEquals(laterBookingId.toString(), onlyVenueBooking.getValue("bookingId").jsonPrimitive.content)
             assertEquals(HttpStatusCode.Unauthorized, client.get("/api/guest/bookings").status)
+
+            suspend fun exact(token: String) =
+                client.get("/api/guest/bookings?bookingId=$laterBookingId") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $token") }
+                }.let { result ->
+                    assertEquals(HttpStatusCode.OK, result.status)
+                    assertEquals("private, no-store", result.headers[HttpHeaders.CacheControl])
+                    json.parseToJsonElement(result.bodyAsText()).jsonObject.getValue("items").jsonArray
+                }
+            assertEquals(second, exact(guestToken).single())
+            assertEquals(0, exact(foreignGuestToken).size)
+            setBookingStatus(jdbcUrl, laterBookingId, "CANCELED")
+            assertEquals("false", exact(guestToken).single().jsonObject.getValue("canCancel").jsonPrimitive.content)
+            assertEquals(0, exact(foreignGuestToken).size)
+            assertEquals(
+                HttpStatusCode.BadRequest,
+                client.get("/api/guest/bookings?bookingId=0") {
+                    headers { append(HttpHeaders.Authorization, "Bearer $guestToken") }
+                }.status,
+            )
         }
 
     @Test

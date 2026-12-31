@@ -28,6 +28,13 @@ export type BinaryResponse = {
 }
 
 export function authScopeForPath(path: string): AuthScope {
+  if (isBrowserEntry() && path.startsWith('/api/guest/')) {
+    const endpoint = path.split('?')[0].slice('/api/guest/'.length)
+    const booking = /^(?:bookings(?:\/archive)?|booking(?:\/(?:create|update|confirm|cancel))?)$/
+    const seating = /^venues\/[1-9]\d*\/(?:table-availability|table-bookings|hall\/[1-9]\d*\/plans\/[\w-]+)$/
+    const chat = /^support\/(?:booking-threads(?:\/[1-9]\d*)?|threads\/[1-9]\d*(?:\/messages)?)$/
+    if (booking.test(endpoint) || seating.test(endpoint) || chat.test(endpoint)) return 'booking'
+  }
   // The invitation is an entry path for people who do not yet have a venue role.
   return path.startsWith('/api/venue/') && path.split('?')[0] !== '/api/venue/staff/invites/accept' ? 'venue' : 'general'
 }
@@ -96,7 +103,7 @@ async function fetchWithSession(
       return aborted()
     }
   }
-  if (isBrowserEntry() && credential && [401, 403].includes(response.status)) {
+  if (isBrowserEntry() && credential && (response.status === 401 || (response.status === 403 && scope !== 'booking'))) {
     const latest = credential.staffSessionId ? matchesStaffToken(credential.token) : device()?.token === credential.token
     if (current() && latest) reportWebDenial(response.status)
     else { await response.body?.cancel(); return aborted() }

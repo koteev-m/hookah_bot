@@ -3,6 +3,7 @@ package com.hookah.platform.backend.web
 import com.eatthepath.otp.TimeBasedOneTimePasswordGenerator
 import com.hookah.platform.backend.ModuleOverrides
 import com.hookah.platform.backend.api.UnauthorizedException
+import com.hookah.platform.backend.identity.BROWSER_USER_ID_BASE
 import com.hookah.platform.backend.identity.UserId
 import com.hookah.platform.backend.miniapp.auth.buildDataCheckString
 import com.hookah.platform.backend.miniapp.auth.calculateTelegramInitDataHash
@@ -18,8 +19,15 @@ import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.write
 import com.hookah.platform.backend.miniapp.venue.staff.StaffInviteRepository
 import com.hookah.platform.backend.moduleWithOverrides
+import com.hookah.platform.backend.support.SupportAssigneeScope
+import com.hookah.platform.backend.support.SupportMessageSource
+import com.hookah.platform.backend.support.SupportThreadCategory
+import com.hookah.platform.backend.support.SupportThreadCreatedSource
+import com.hookah.platform.backend.support.SupportThreadRepository
+import com.hookah.platform.backend.support.SupportTicketCreateInput
 import com.hookah.platform.backend.telegram.TelegramTrafficPolicy
 import com.hookah.platform.backend.test.PostgresTestEnv
+import com.hookah.platform.backend.test.seedBookingCalendar
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
@@ -138,6 +146,22 @@ private class WebFixture(
             header(HttpHeaders.Cookie, d.cookie)
             header("X-HT-Device", d.id)
             bearerAuth(jwt)
+        }
+
+    suspend fun bookingPost(
+        path: String,
+        actor: Device,
+        body: String = "{}",
+        jwt: String = actor.token,
+    ): HttpResponse =
+        client.post("/api/$path") {
+            header("X-HT-Web", "1")
+            header(HttpHeaders.Origin, ORIGIN)
+            header(HttpHeaders.Cookie, actor.cookie)
+            header("X-HT-Device", actor.id)
+            bearerAuth(jwt)
+            contentType(ContentType.Application.Json)
+            setBody(body)
         }
 
     fun signed(
@@ -288,6 +312,7 @@ private class CodeInbox(private val sms: Boolean = false) {
 
 private fun browserFixture(
     providers: IdentityProviders? = null,
+    allowedSubject: Long? = null,
     block: suspend WebFixture.() -> Unit,
 ) = testApplication {
     val database = PostgresTestEnv.createDatabase()
@@ -297,7 +322,13 @@ private fun browserFixture(
         config =
             PostgresTestEnv.buildConfig(database).apply {
                 put("telegram.token", "synthetic-bot")
-                put("telegram.trafficPolicy", "PRODUCT")
+                if (allowedSubject == null) {
+                    put("telegram.trafficPolicy", "PRODUCT")
+                } else {
+                    put("telegram.trafficPolicy", "ALLOWLIST")
+                    put("telegram.allowedUserIds", allowedSubject.toString())
+                    put("telegram.allowedChatIds", allowedSubject.toString())
+                }
                 put("venue.staffInviteSecretPepper", "test-invite-secret")
                 put("api.browser.origin", ORIGIN)
                 put("cors.allowedHosts", ORIGIN)
@@ -413,6 +444,191 @@ private class Link(private val fixture: WebFixture, val raw: String = fixture.si
 }
 
 class BrowserAccessPostgresTest {
+    @Test
+    fun `linked booking uses the allowed Telegram subject but keeps the browser account as its only owner`() =
+        browserFixture(allowedSubject = 31) {
+            val domainUser = BROWSER_USER_ID_BASE + 31
+            db.connection.use { c ->
+                c.addBrowserAccount(domainUser, opaque())
+                c.write("UPDATE users SET telegram_subject=31 WHERE telegram_user_id=?", domainUser)
+                c.write(
+                    "INSERT INTO venue_subscriptions(venue_id,status,paid_start) VALUES (?,'ACTIVE',CURRENT_TIMESTAMP)",
+                    venue,
+                )
+                seedBookingCalendar(c, venue)
+            }
+            val web = telegram(31)
+            val mini = post("telegram", json("initData" to signed(31))).read()
+            assertEquals(domainUser, web.user)
+            assertEquals("31", web.data.value("telegramUserId"))
+            val date = LocalDate.now(ZoneOffset.UTC).plusDays(1)
+            val booking =
+                client.post("/api/guest/booking/create") {
+                    bearerAuth(mini.value("token"))
+                    contentType(ContentType.Application.Json)
+                    setBody(
+                        """{"venueId":$venue,"partySize":2,"scheduledLocalDate":"$date",""" +
+                            """"scheduledLocalTime":"19:00","requestId":"${UUID.randomUUID()}"}""",
+                    )
+                }.read()
+            val mine = get("guest/bookings", web).read().getValue("items").jsonArray.single().jsonObject
+            assertEquals(booking.value("bookingId"), mine.value("bookingId"))
+            val context = "guest/support/booking-threads/${booking.value("bookingId")}"
+            val thread = bookingPost(context, web).read().getValue("thread").jsonObject.value("threadId")
+            val reply = json("message" to "Please confirm", "clientMessageId" to UUID.randomUUID().toString())
+            val sent = bookingPost("guest/support/threads/$thread/messages", web, reply.toString()).read()
+            assertEquals("true", sent.value("queued"))
+            val message = sent.getValue("message").jsonObject.value("messageId")
+            db.connection.use { c ->
+                val recipient =
+                    c.rows(
+                        "SELECT chat_id FROM telegram_outbox WHERE dedupe_key=?",
+                        "booking-thread-message:$message:guest-ack",
+                    ) { it.getLong(1) }.single()
+                assertEquals(31L, recipient)
+                assertEquals(domainUser, c.rows("SELECT user_id FROM bookings") { it.getLong(1) }.single())
+                c.write("UPDATE users SET telegram_subject=32 WHERE telegram_user_id=?", domainUser)
+            }
+            assertEquals(403, get("guest/bookings", web).status.value)
+        }
+
+    @Test
+    fun `personal booking credentials cannot read or reply to a support ticket even with its own thread id`() =
+        browserFixture {
+            val account = finish(begin("GUEST")).device()
+            val support = SupportThreadRepository(db)
+            val ticket =
+                support.createTicket(
+                    SupportTicketCreateInput(
+                        guestUserId = account.user,
+                        category = SupportThreadCategory.OTHER,
+                        title = "Service",
+                        message = "Private question",
+                        assigneeScope = SupportAssigneeScope.PLATFORM,
+                        createdSource = SupportThreadCreatedSource.GUEST_MINIAPP,
+                        messageSource = SupportMessageSource.GUEST_MINIAPP,
+                    ),
+                )
+            val id = ticket.thread.id
+            val path = "guest/support/threads/$id"
+            val body = json("message" to "Text", "clientMessageId" to UUID.randomUUID().toString())
+            assertEquals(403, get("$path?surface=SUPPORT", account).status.value)
+            assertEquals(404, get("$path?surface=CONVERSATIONS", account).status.value)
+            assertEquals(404, bookingPost("$path/messages", account, body.toString()).status.value)
+            assertEquals(403, bookingPost("$path/resolve", account).status.value)
+            assertEquals(403, bookingPost("$path/reopen", account).status.value)
+            assertEquals(ticket.messages, support.getGuestThread(account.user, id)?.messages)
+        }
+
+    @Test
+    fun `personal booking and its chat work without Telegram and never grant general guest or venue access`() {
+        val inbox = CodeInbox()
+        browserFixture(inbox.providers) {
+            val email = inbox.start(this, "REGISTER")
+            val guest = post("web/identity/finish", inbox.confirmation(email)).device()
+            val bookings = "guest/bookings"
+            val create = "guest/booking/create"
+            val support = "guest/support"
+            val date = LocalDate.now(ZoneOffset.UTC).plusDays(2)
+
+            assertEquals("true", guest.data.value("guestOnly"))
+            assertEquals(403, get(bookings, guest).status.value)
+            assertEquals(403, bookingPost(create, guest).status.value)
+            val strong = finish(begin("GUEST", d = guest), d = guest).device()
+            assertEquals(guest.user, strong.user)
+            assertFalse("telegramUserId" in strong.data)
+            assertEquals("false", strong.data.value("hasVenue"))
+            assertEquals(403, get("venue/me", strong).status.value)
+            assertEquals(403, get("guest/catalog", strong).status.value)
+            assertEquals(403, get("$support/threads?surface=CONVERSATIONS", strong).status.value)
+            assertEquals(403, bookingPost("$support/venue-chats", strong).status.value)
+            assertEquals(403, bookingPost("$support/threads", strong).status.value)
+            val owner = telegram()
+            val work = open(owner).value("token")
+            assertEquals(401, get(bookings, owner, strong.token).status.value)
+            assertEquals(403, get(bookings, owner, work).status.value)
+            db.connection.use { c ->
+                c.write(
+                    "INSERT INTO venue_subscriptions(venue_id,status,paid_start) VALUES (?,'ACTIVE',CURRENT_TIMESTAMP)",
+                    venue,
+                )
+                seedBookingCalendar(c, venue)
+            }
+            val available = "guest/venues/$venue/table-availability?localStart=${date}T19:00&partySize=2"
+            assertEquals(200, get(available, strong).status.value)
+            val body =
+                """{"venueId":$venue,"scheduledLocalDate":"$date","scheduledLocalTime":"19:00",""" +
+                    """"partySize":2,"requestId":"${UUID.randomUUID()}"}"""
+            val created = bookingPost(create, strong, body).read()
+            assertEquals(created, bookingPost(create, strong, body).read())
+            val booking = created.value("bookingId")
+            assertEquals("true", created.value("openPeriodAgreed"))
+            val item = get(bookings, strong).read().getValue("items").jsonArray.single().jsonObject
+            assertEquals(booking, item.value("bookingId"))
+            assertEquals("true", item.value("openPeriodAgreed"))
+            assertTrue(get(bookings, owner).read().getValue("items").jsonArray.isEmpty())
+            val openChat = "$support/booking-threads/$booking"
+            assertEquals(404, bookingPost(openChat, owner).status.value)
+            val detail = bookingPost(openChat, strong).read()
+            val thread = detail.getValue("thread").jsonObject.value("threadId")
+            val chat = "$support/threads/$thread"
+            val lookup = "$support/booking-threads?bookingIds=$booking"
+
+            fun text(value: String) =
+                json("message" to value, "clientMessageId" to UUID.randomUUID().toString()).toString()
+            val message = text("A quiet table")
+            assertEquals(404, get(lookup, owner).status.value)
+            assertEquals(404, get("$chat?surface=CONVERSATIONS", owner).status.value)
+            assertEquals(403, get("$chat?surface=SUPPORT", strong).status.value)
+            assertEquals(404, bookingPost("$chat/messages", owner, message).status.value)
+            assertEquals(403, bookingPost("$chat/resolve", strong).status.value)
+            val venueChat = SupportThreadRepository(db).createOrFindVenueChat(venue, strong.user, "Other conversation")
+            val otherThread = "$support/threads/${venueChat.thread.id}"
+            assertEquals(404, get("$otherThread?surface=CONVERSATIONS", strong).status.value)
+            assertEquals(404, bookingPost("$otherThread/messages", strong, message).status.value)
+            val sent = bookingPost("$chat/messages", strong, message).read()
+            // SupportMessageCreateResponse omits the default false flag on the wire.
+            assertEquals(null, sent["queued"])
+            val repeated = bookingPost("$chat/messages", strong, message).read()
+            assertEquals(sent["message"], repeated["message"])
+            assertEquals(null, repeated["queued"])
+            val response = text("Welcome")
+            val staffChat = "venue/$venue/support/threads/$thread/messages"
+            assertEquals(null, bookingPost(staffChat, owner, response, work).read()["queued"])
+            val viaQueue = "venue/bookings/$booking/message?venueId=$venue"
+            val second = text("Table ready")
+            assertEquals("false", bookingPost(viaQueue, owner, second, work).read().value("queued"))
+
+            suspend fun unread() =
+                get(lookup, strong).read().getValue("items").jsonArray.single().jsonObject
+                    .getValue("thread").jsonObject.value("unreadCount")
+
+            assertEquals("2", unread())
+            val received = get("$chat?surface=CONVERSATIONS", strong).read()
+            assertEquals(
+                listOf("A quiet table", "Welcome", "Table ready"),
+                received.getValue("messages").jsonArray.map { it.jsonObject.value("text") },
+            )
+            assertEquals("0", unread())
+            db.connection.use { c ->
+                assertEquals(
+                    0,
+                    c.rows("SELECT COUNT(*) FROM telegram_outbox WHERE chat_id=?", strong.user) {
+                        it.getInt(1)
+                    }.single(),
+                )
+                assertEquals(
+                    0,
+                    c.rows("SELECT COUNT(*) FROM support_thread_reads WHERE thread_id=?", venueChat.thread.id) {
+                        it.getInt(1)
+                    }.single(),
+                )
+            }
+            post("web/logout", device = strong).read()
+            assertEquals(401, get(bookings, strong).status.value)
+        }
+    }
+
     @Test
     fun `personal display name comes from the authenticated profile only and has no identifier fallback`() =
         browserFixture {

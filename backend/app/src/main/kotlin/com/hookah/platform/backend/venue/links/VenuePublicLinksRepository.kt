@@ -4,6 +4,7 @@ import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.InvalidInputException
 import com.hookah.platform.backend.api.NotFoundException
+import com.hookah.platform.backend.miniapp.subscription.SubscriptionStatus
 import com.hookah.platform.backend.miniapp.venue.AuditLogRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,7 +27,63 @@ data class VenueLinkSettings(
     val telegramUnavailableReason: String? = null,
 )
 
+internal data class PublicCardAddress(
+    val slug: String,
+    val listed: Boolean,
+    val accent: String?,
+    val cropX: Int,
+    val cropY: Int,
+    val logoId: String?,
+    val coverId: String?,
+)
+
 class VenuePublicLinksRepository(private val dataSource: DataSource?, private val platformOwnerId: Long?) {
+    // Resolve links and branding in a batch, including the venue id in the registry join.
+    // The "~" spelling is not an issued address. It is only usable for a listed, slugless venue.
+    internal suspend fun publicCards(ids: List<Long>): Map<Long, PublicCardAddress> {
+        if (ids.isEmpty()) return emptyMap()
+        return transaction { connection ->
+            connection.prepareStatement(
+                """
+                SELECT v.id, v.catalog_listed, v.public_slug, a.slug, s.status AS subscription_status,
+                       b.accent, b.crop_x, b.crop_y, b.logo_id, b.cover_id
+                FROM venues v
+                LEFT JOIN venue_public_addresses a ON a.venue_id = v.id AND a.slug = v.public_slug
+                LEFT JOIN venue_subscriptions s ON s.venue_id = v.id
+                LEFT JOIN venue_branding b ON b.venue_id = v.id
+                WHERE v.status = 'PUBLISHED' AND v.id IN (${ids.joinToString(",") { "?" }})
+                """.trimIndent(),
+            ).use { statement ->
+                ids.forEachIndexed { index, id -> statement.setLong(index + 1, id) }
+                statement.executeQuery().use { rows ->
+                    buildMap {
+                        while (rows.next()) {
+                            val state = rows.getString("subscription_status")
+                            if (state != null && SubscriptionStatus.fromDb(state).isBlockedForGuest()) continue
+                            val id = rows.getLong("id")
+                            val listed = rows.getBoolean("catalog_listed")
+                            val slug =
+                                rows.getString("slug")?.takeIf(VenueSlugs::valid)
+                                    ?: if (listed && rows.getString("public_slug") == null) "~$id" else continue
+                            put(
+                                id,
+                                PublicCardAddress(
+                                    slug,
+                                    listed,
+                                    rows.getString("accent"),
+                                    rows.getInt("crop_x"),
+                                    rows.getInt("crop_y"),
+                                    rows.getString("logo_id"),
+                                    rows.getString("cover_id"),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun resolveSlug(slug: String): Long? {
         if (!VenueSlugs.valid(slug)) return null
         return transaction { connection ->

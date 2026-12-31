@@ -503,7 +503,7 @@ fun Route.venueBookingRoutes(
             call.respond(
                 VenueBookingMessageResponse(
                     bookingId = booking.id,
-                    queued = true,
+                    queued = write.guestNotificationQueued,
                     thread = responseThread.toDto(unreadCountOverride = 0),
                     message = message.toDto(),
                 ),

@@ -29,6 +29,7 @@ data class VenuePublicLinkConfig(
     val mainMiniAppConfigured: Boolean,
     val canResolveSubdomains: Boolean = false,
     private val issueSubdomains: Boolean = false,
+    val appOrigin: String = origin,
 ) {
     fun publicUrl(
         venueId: Long,
@@ -107,6 +108,7 @@ data class VenuePublicLinkConfig(
                 mainMiniAppConfigured,
                 canResolveSubdomains,
                 issueSubdomains,
+                miniAppOrigin,
             )
         }
 
@@ -148,6 +150,7 @@ fun Route.venuePublicEntryRoutes(
     subscriptions: SubscriptionRepository,
     config: VenuePublicLinkConfig?,
     maintenanceActive: Boolean = false,
+    browserOrigin: String? = null,
 ) {
     suspend fun ApplicationCall.entry(resolveVenueId: suspend () -> Long?) {
         response.header("Cache-Control", "no-store")
@@ -158,17 +161,20 @@ fun Route.venuePublicEntryRoutes(
             "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; " +
                 "frame-ancestors 'none'; form-action 'none'",
         )
-        val venue =
+        val entry =
             try {
                 if (maintenanceActive) throw NotFoundException()
                 val id = resolveVenueId() ?: throw NotFoundException()
-                ensureGuestBrowseAvailableReadOnly(id, venues, subscriptions)
+                val venue = ensureGuestBrowseAvailableReadOnly(id, venues, subscriptions)
+                val slug = links.publicCards(listOf(id))[id]?.slug ?: throw NotFoundException()
+                venue to slug
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (error !is NotFoundException && error !is DatabaseUnavailableException) throw error
                 null
             }
-        if (venue == null || config == null) {
+        val site = browserOrigin ?: config?.appOrigin
+        if (entry == null || site == null) {
             respondText(
                 """
                 <!doctype html><html lang="ru"><head><meta charset="utf-8">
@@ -181,23 +187,30 @@ fun Route.venuePublicEntryRoutes(
                 HttpStatusCode.NotFound,
             )
         } else {
+            val (venue, slug) = entry
             val address =
                 venue.formattedAddress?.takeIf(String::isNotBlank)
                     ?: listOfNotNull(venue.city, venue.address).joinToString(", ").ifBlank { "Адрес пока не указан" }
-            val target = html(config.telegramUrl(venue.id))
+            val target = html("$site/miniapp/web.html#/v/$slug")
+            val telegram =
+                config?.let {
+                    val main = html(it.telegramUrl(venue.id))
+                    val bot = html(it.telegramUrl(venue.id, false))
+                    """<p><a href="$main">Открыть в Telegram</a></p>
+                    <p><a href="$bot">Открыть через чат бота</a></p>"""
+                }.orEmpty()
             respondText(
                 """
                 <!doctype html><html lang="ru"><head><meta charset="utf-8">
                 <meta name="viewport" content="width=device-width,initial-scale=1">
-                <meta http-equiv="refresh" content="1;url=$target"><title>${html(venue.name)}</title>
+                <meta http-equiv="refresh" content="0;url=$target"><title>${html(venue.name)}</title>
                 <style>
                 body { font: 18px system-ui; background: #f6f5f2; color: #212121; padding: 24px; }
                 main { max-width: 440px; margin: 12vh auto; } h1 { overflow-wrap: anywhere; }
                 a { display: inline-block; padding: 12px 0; color: #245c52; }
                 </style></head><body><main><h1>${html(venue.name)}</h1><p>${html(address)}</p>
-                <p><a href="$target">Открыть в Telegram</a></p>
-                <p>Если приложение не открылось:
-                <a href="${html(config.telegramUrl(venue.id, false))}">Открыть через чат бота</a></p>
+                <p><a href="$target">Меню и бронирование в браузере</a></p>
+                $telegram
                 </main></body></html>
                 """.trimIndent(),
                 ContentType.Text.Html,
@@ -223,6 +236,7 @@ fun Route.venuePublicLinkApiRoutes(
     subscriptions: SubscriptionRepository,
     config: VenuePublicLinkConfig?,
     maintenanceActive: Boolean = false,
+    browserOrigin: String? = null,
 ) {
     get("/guest/venue-entry/{payload}") {
         call.requireUserId()
@@ -262,7 +276,10 @@ fun Route.venuePublicLinkApiRoutes(
             settings.copy(
                 guestAvailable = reason == null,
                 guestUnavailableReason = reason,
-                url = settings.slug?.let { config?.publicUrl(settings.venueId, it) },
+                url =
+                    settings.slug?.takeIf(VenueSlugs::valid)?.let { slug ->
+                        config?.publicUrl(settings.venueId, slug) ?: browserOrigin?.let { "$it/v/$slug" }
+                    },
                 telegramUrl = config?.directMiniAppUrl(settings.venueId),
                 telegramUnavailableReason = telegramIssue,
             ),

@@ -116,3 +116,11 @@
   .web-access .access-bar { min-height: 2.75rem; }
   .web-access h1 { margin-block: .9rem; }
 }
+
+.access-signup { border-top: none; padding: 0; margin: .6rem 0; }
+.web-access .access-signup summary {
+  background: var(--app-accent); color: var(--app-on-accent); border-radius: var(--app-control-radius);
+  font-weight: 650; text-align: center; padding: .9rem .65rem; cursor: pointer;
+}
+.access-signup[open] summary { margin-bottom: .75rem; }
+.access-signup button { display: block; width: 100%; margin: .45rem 0; }

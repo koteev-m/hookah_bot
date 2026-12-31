@@ -1,7 +1,9 @@
+import { updateConversationFeed, watchBookingConversation } from '../shared/bookingConversationRefresh'
 import { clearSession, getAccessToken } from '../shared/api/auth'
 import { normalizeErrorCode } from '../shared/api/errorMapping'
 import {
   venueEscalateSupportThread,
+  venueGetBookingThreadReconciliation,
   venueGetSupportThread,
   venueGetSupportThreads,
   venueReopenSupportThread,
@@ -174,6 +176,18 @@ function guestDisplay(thread: SupportThreadDto): string {
   return thread.guestDisplayName?.trim() || 'Гость'
 }
 
+function conversationMeta(thread: SupportThreadDto) {
+  const name = guestDisplay(thread)
+  if (thread.booking) {
+    return [
+      name === 'Гость' ? null : name,
+      thread.booking.partySize == null ? null : guestCount(thread.booking.partySize),
+      venueBookingStatusLabel(thread.booking.status)
+    ].filter(Boolean).join(' · ')
+  }
+  return `${name} · ${thread.tableLabel ?? thread.orderDisplayLabel ?? thread.title} · ${thread.assigneeScope === 'PLATFORM' ? 'Передано платформе' : 'В работе заведения'}`
+}
+
 function screenCopy(screenMode: VenueMessagesOptions['screenMode']): VenueMessagesCopy {
   if (screenMode === 'supportTickets') {
     return {
@@ -250,6 +264,9 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
   let detailThread: SupportThreadDto | null = null
   let reconciliationState: BookingThreadReconciliationState = bookingThreadLoading()
   let initialInventoryPending = initialThreadId != null
+  // A status refresh can remount the same conversation after an uncertain write.
+  // The attempt already scopes the key to actor, venue, booking and thread.
+  const messageAttempt = createBookingMessageAttempt()
   let bookingSendInFlightThreadId: number | null = null
   const bookingSendBusyMessage = 'Дождитесь завершения отправки перед обновлением или сменой переписки.'
 
@@ -440,6 +457,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
       !switchingThread && detailThread?.threadId === threadId && detailThread.threadType === 'BOOKING_THREAD'
         ? refs.detail.querySelector<HTMLTextAreaElement>('[data-booking-composer]')?.value ?? ''
         : ''
+    if (switchingThread) messageAttempt.invalidate()
     if (switchingThread && refs.detail.childElementCount > 0) {
       clearThreadDetail()
     }
@@ -491,6 +509,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     const exactThread = result.data.thread
     if (
       exactThread.threadId !== threadId ||
+      result.data.messages.some(message => message.threadId !== threadId) ||
       exactThread.venueId !== venueId ||
       (bookingId != null && (exactThread.threadType !== 'BOOKING_THREAD' || exactThread.bookingId !== bookingId)) ||
       !copy.threadTypes.some((threadType) => threadType === exactThread.threadType) ||
@@ -538,22 +557,13 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
 
   const renderThreadDetail = (thread: SupportThreadDto, messages: SupportMessageDto[], preservedDraft = '') => {
     const bookingMessage = thread.threadType === 'BOOKING_THREAD'
-    const messageAttempt = createBookingMessageAttempt()
     let detailDisposed = false
+    let lifecyclePending = false
     let sendController: AbortController | null = null
     const card = el('section', { className: bookingMessage ? 'card venue-booking-conversation' : 'card' })
     const title = el('h3', { text: supportTitle(thread) })
-    const name = guestDisplay(thread)
-    const meta = el('p', {
-      className: 'venue-order-sub',
-      text: thread.booking
-        ? [
-            name === 'Гость' ? null : name,
-            thread.booking.partySize == null ? null : guestCount(thread.booking.partySize),
-            venueBookingStatusLabel(thread.booking.status)
-          ].filter(Boolean).join(' · ')
-        : `${name} · ${thread.tableLabel ?? thread.orderDisplayLabel ?? thread.title} · ${thread.assigneeScope === 'PLATFORM' ? 'Передано платформе' : 'В работе заведения'}`
-    })
+    const meta = el('p', { className: 'venue-order-sub', text: conversationMeta(thread) })
+    const activity = el('span', { className: 'venue-order-sub', text: statusLabel(thread.status) })
     const resolved = isResolvedThread(thread)
     const closed = isClosedThread(thread)
     const platformScoped = thread.assigneeScope === 'PLATFORM'
@@ -617,14 +627,13 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
       meta.after(bookingLink)
     }
     if (bookingMessage) {
-      if (!closed && !resolved && !platformScoped) title.after(el('span', {
-        className: 'venue-order-sub', text: statusLabel(thread.status)
-      }))
+      if (!closed && !resolved && !platformScoped) title.after(activity)
       if (refs.detail.previousElementSibling === refs.list) refs.list.before(refs.detail)
     } else if (refs.detail.nextElementSibling === refs.list) {
       refs.list.after(refs.detail)
     }
     refs.detail.replaceChildren(card)
+    if (bookingMessage) window.requestAnimationFrame(() => { messagesList.scrollTop = messagesList.scrollHeight })
 
     submitButton.hidden = !canReply || resolved || closed || platformScoped
     textarea.hidden = !canReply || resolved || closed || platformScoped
@@ -633,13 +642,16 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     }
 
     const applyStatusChange = async (action: 'resolve' | 'reopen', button: HTMLButtonElement) => {
-      if (showBookingSendBusy()) return
-      button.disabled = true
+      if (showBookingSendBusy() || lifecyclePending) return
+      lifecyclePending = true
+      button.disabled = submitButton.disabled = true
       const result =
         action === 'resolve'
           ? await venueResolveSupportThread(backendUrl, { venueId, threadId: thread.threadId }, deps)
           : await venueReopenSupportThread(backendUrl, { venueId, threadId: thread.threadId }, deps)
-      button.disabled = false
+      if (detailDisposed) return
+      lifecyclePending = false
+      button.disabled = submitButton.disabled = false
       if (!result.ok) {
         renderApiError(status, result.error, isDebug)
         return
@@ -686,7 +698,7 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
     textarea.addEventListener('input', invalidateDraftAttempt)
 
     submitButton.addEventListener('click', async () => {
-      if (sendController || (bookingMessage && reconciliationState.status !== 'READY_WITH_THREAD')) return
+      if (sendController || lifecyclePending || (bookingMessage && reconciliationState.status !== 'READY_WITH_THREAD')) return
       const text = textarea.value.trim()
       if (!text) {
         status.textContent = 'Введите сообщение гостю.'
@@ -744,8 +756,11 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
       }
       messageAttempt.invalidate()
       textarea.value = ''
-      currentMessages = [...currentMessages, result.data.message]
+      if (!currentMessages.some(item => item.messageId === result.data.message.messageId)) {
+        currentMessages = [...currentMessages, result.data.message]
+      }
       renderMessages(messagesList, currentMessages)
+      if (bookingMessage) messagesList.scrollTop = messagesList.scrollHeight
       status.textContent = 'Сообщение отправлено гостю.'
       showToast('Сообщение отправлено гостю.')
       if (bookingMessage) {
@@ -761,14 +776,53 @@ export function renderVenueMessagesScreen(options: VenueMessagesOptions) {
       }
     })
 
+    const stop = watchBookingConversation({
+      card, thread,
+      busy: () => disposed || detailDisposed || !!abortController || !!sendController || lifecyclePending ||
+        selectedThreadId !== thread.threadId || reconciliationState.status !== 'READY_WITH_THREAD',
+      messages: () => currentMessages,
+      inventory: (bookingId, signal) =>
+        venueGetBookingThreadReconciliation(backendUrl, { venueId, bookingIds: [bookingId] }, deps, signal),
+      detail: signal => venueGetSupportThread(backendUrl, {
+        venueId, threadId: thread.threadId, threadTypes: copy.threadTypes, bookingId: thread.bookingId ?? undefined
+      }, deps, signal),
+      unavailable: () => {
+        clearThreadDetail()
+        threads = []
+        renderThreadList()
+        selectedThreadId = null
+        reconciliationState = bookingThreadError()
+        refs.status.textContent = 'Переписка недоступна. Проверьте доступ и обновите список.'
+      },
+      update: (next, items) => {
+        detailThread = next
+        reconciliationState = { status: 'READY_WITH_THREAD', thread: next }
+        if (isClosedThread(next) || isResolvedThread(next) !== resolved || next.assigneeScope !== thread.assigneeScope) {
+          currentFilter = isClosedThread(next) || isResolvedThread(next) ? 'resolved' : 'active'
+          showThreadDetail(next, items, textarea.value)
+          void loadThreads()
+          return
+        }
+        title.textContent = supportTitle(next)
+        meta.textContent = conversationMeta(next)
+        activity.textContent = statusLabel(next.status)
+        threads = sortConversationThreads(threads.map(item => item.threadId === next.threadId ? next : item))
+        renderThreadList()
+        if (JSON.stringify(currentMessages) !== JSON.stringify(items)) {
+          currentMessages = items
+          updateConversationFeed(messagesList, () => renderMessages(messagesList, items))
+        }
+        onConversationUnreadChanged?.()
+      }
+    })
     return () => {
+      stop?.()
       detailDisposed = true
       sendController?.abort()
       sendController = null
       if (bookingMessage && bookingSendInFlightThreadId === thread.threadId) {
         setBookingSendInFlight(null)
       }
-      messageAttempt.invalidate()
       textarea.removeEventListener('input', invalidateDraftAttempt)
     }
   }

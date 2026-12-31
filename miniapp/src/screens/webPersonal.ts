@@ -42,6 +42,7 @@ export async function renderPersonal(root: HTMLElement, account: Personal, selec
       ? 'Сайт · Вход сохранён на этом устройстве до 90 дней с последнего использования'
       : 'Сайт · Временный вход в этом браузере' }))
   profile.append(el('h2', { text: 'Аккаунт и доступ' }),
+    action('Мои брони', () => { location.hash = '#/bookings' }),
     action(accountControls.security, actions.security),
     el('p', { className: 'access-note', text: 'Настройка ключей, пароля и приложения для кодов.' }),
     action('Принять приглашение', actions.join),

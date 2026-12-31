@@ -1,5 +1,29 @@
 # Guest Communication Model
 
+## Web · HT-WEB-003
+
+В «Моих бронях» полный личный профиль видит непрочитанные сообщения и открывает
+`BOOKING_CHAT` своей брони. Канал использует общий поток и маркеры чтения.
+Повтор после потери ответа сохраняет `clientMessageId` для того же текста после
+обрезки пробелов по краям, включая перезагрузку вкладки Web. Смена статуса в другом клиенте
+не должна сбрасывать неопределённую отправку сотрудника или добавлять второй экземпляр
+уже показанного сообщения. При отсутствии адресата Telegram сообщение сохраняется.
+Флаг `queued` может отсутствовать при значении по умолчанию false.
+
+Ответ нужно проверять на сайте. Открытые экраны используют чтение с паузой в фоне,
+интервалом 1,2 с после успешного чтения и увеличением паузы при ошибках до 15 с.
+При ручном переносе и для дополнительных страниц очереди предусмотрено явное обновление.
+Чтение очереди сверяет переписку без отметки прочтения. На открытом экране
+Web и Mini App сверяют тему по брони. Полная история нужна при открытии,
+отправке и изменениях. Опрос неизменившейся темы не перезаписывает отметку чтения.
+Восстановление соединения и возврат к видимому экрану инициируют проверку.
+Личная сессия Web при возврате должна пройти повторную сверку.
+Служебная группа, `VENUE_CHAT` и поддержка не участвуют в этом маршруте.
+
+HT-WEB-002 должен учитывать идентификаторы брони, темы и сообщения, действующие
+права получателя и доступность подтверждённого канала. Остаётся риск остановки
+сервера после фиксации брони до постановки уведомления. Фоновых обещаний сайт не даёт.
+
 Дата актуализации: 2026-08-30.
 
 Статус: **current product reference**. Этот документ является single source of truth для guest communication routing после smoke-tested Support/Tickets and Venue Chat MVP. Старые audit notes про `Сообщения`, booking support и staff-chat нужно сверять с этой моделью перед будущими задачами Codex. Role/scoping decisions for these flows are governed by `docs/SECURITY_RBAC_MATRIX.md`; Venue operational handling is governed by `docs/VENUE_OPERATIONS.md`; booking lifecycle details are governed by `docs/BOOKING_LIFECYCLE.md`; Telegram fallback and staff-chat behavior is governed by `docs/TELEGRAM_FALLBACK_STAFF_CHAT.md`; validation strategy is governed by `docs/TESTING_QA_SMOKE_STRATEGY.md`; release/deploy operations are governed by `docs/DEPLOYMENT_RUNBOOK.md`.
