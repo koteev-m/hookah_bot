@@ -198,6 +198,7 @@ class VenuePublicLinksRoutesTest {
                     assertEquals(HttpStatusCode.OK, page.status)
                     assertEquals("no-store", page.headers[HttpHeaders.CacheControl])
                     assertTrue(page.bodyAsText().contains("https://t.me/$bot?start=${venuePayload(id)}"))
+                    assertTrue(page.bodyAsText().contains("0;url=https://$stagingHost/miniapp/web.html#/v/new-dym"))
                 }
                 val otherPage = subdomain(otherHost)
                 assertEquals(HttpStatusCode.OK, otherPage.status)
@@ -223,6 +224,7 @@ class VenuePublicLinksRoutesTest {
                         assertEquals(HttpStatusCode.OK, page.status)
                         val body = page.bodyAsText()
                         assertTrue(body.contains("&lt;Дым &amp; Mix&gt;"))
+                        assertTrue(body.contains("0;url=https://$stagingHost/miniapp/web.html#/v/new-dym"))
                         assertTrue(body.contains("Арбат, 1"))
                         assertTrue(body.contains("https://t.me/$bot?start=${venuePayload(id)}"))
                         assertEquals(mainMiniApp, body.contains("https://t.me/$bot?startapp=${venuePayload(id)}"))

@@ -193,7 +193,7 @@ export function mountIdentity(box: HTMLElement, h: Hooks) {
       if (profile.visits?.length) panel.append(historyList('Сохранённые визиты', profile.visits))
       panel.append(historyList('Бронирования', profile.bookings))
       if (profile.guestOnly) {
-        panel.append(info('Вы вошли как гость. Для доступа к работе выйдите и используйте ключ или пароль с кодом.'))
+        panel.append(info('Вы вошли как гость. Для бронирования или работы нужен ключ либо пароль с кодом.'))
         if (profile.canEnroll) {
           if (supportsKey(true)) panel.append(button('Добавить ключ к аккаунту', h.register))
           panel.append(button('Добавить пароль и код', h.registerPassword))
@@ -226,8 +226,8 @@ export function mountIdentity(box: HTMLElement, h: Hooks) {
         methods ? h.recent(() => external(method, false)) : external(method, false)))
     }
     if (!methods) {
-      const more = el('details', { className: 'access-choice' })
-      more.append(el('summary', { text: 'Создать личный аккаунт' }), info('Для нового профиля. Уже заходили через Telegram? Начните с настроек в Mini App.'))
+      const more = el('details', { className: 'access-choice access-signup' })
+      more.append(el('summary', { text: 'Создать личный аккаунт' }), info('Уже бронировали в Telegram? Настройте вход на сайте из Mini App, чтобы сохранить прежние брони.'))
       for (const method of providers) more.append(button('Продолжить · ' + labels[method], () => external(method, true)))
       if (supportsKey(true)) more.append(button('Создать с ключом доступа', h.register))
       more.append(button('Создать с паролем и кодом', h.registerPassword))

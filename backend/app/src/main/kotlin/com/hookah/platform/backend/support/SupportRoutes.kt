@@ -36,7 +36,10 @@ import com.hookah.platform.backend.telegram.TelegramOutboxEnqueuer
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import com.hookah.platform.backend.telegram.db.VenueRepository
 import io.ktor.http.HttpHeaders
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.application.call
+import io.ktor.server.auth.jwt.JWTPrincipal
+import io.ktor.server.auth.principal
 import io.ktor.server.request.receive
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
@@ -230,7 +233,7 @@ fun Route.guestSupportRoutes(
                 supportThreadRepository.getGuestThreadAndMarkRead(
                     userId = userId,
                     threadId = thread.id,
-                    surface = GuestThreadSurface.CONVERSATIONS,
+                    surface = call.conversationReadSurface(),
                 )
                     ?: throw NotFoundException()
             call.respond(detail.toResponse(unreadCountOverride = 0))
@@ -406,7 +409,7 @@ fun Route.guestSupportRoutes(
             call.response.header(HttpHeaders.CacheControl, "no-store")
             val userId = call.requireUserId()
             val threadId = call.parseThreadId()
-            val surface = parseGuestThreadSurface(call.request.queryParameters["surface"])
+            val surface = call.guestThreadReadSurface()
             val detail =
                 getGuestThreadAndMarkRead(
                     userId = userId,
@@ -468,6 +471,9 @@ fun Route.guestSupportRoutes(
             val request = call.receive<SupportMessageCreateRequest>()
             val messageText = normalizeSupportMessage(request.message)
             val detail = supportThreadRepository.getGuestThread(userId, threadId) ?: throw NotFoundException()
+            if (call.isPersonalGuest() && detail.thread.threadType != SupportThreadType.BOOKING_THREAD) {
+                throw NotFoundException()
+            }
             val result =
                 addGuestThreadMessage(
                     userId = userId,
@@ -770,7 +776,7 @@ fun Route.venueSupportRoutes(
                         TelegramOutboxEnqueueOutcome.SKIPPED_TRAFFIC_POLICY -> false
                     }
                 } else {
-                    true
+                    bookingWrite.guestNotificationQueued
                 }
             call.respond(
                 SupportMessageCreateResponse(
@@ -1359,17 +1365,17 @@ private suspend fun addGuestThreadMessage(
                                 dedupeKey = notification.dedupeKey,
                             )
                         ) {
-                            TelegramOutboxEnqueueOutcome.ENQUEUED -> {
-                                bookingMessageStaffChatNotifier.enqueueGuestMessageAlertInTransaction(
-                                    connection = connection,
-                                    thread = notification.thread,
-                                    messageId = notification.message.id,
-                                )
-                                BookingMessageNotificationWriteResult.WRITTEN
-                            }
+                            TelegramOutboxEnqueueOutcome.ENQUEUED -> BookingMessageNotificationWriteResult.WRITTEN
                             TelegramOutboxEnqueueOutcome.SKIPPED_TRAFFIC_POLICY ->
                                 BookingMessageNotificationWriteResult.REJECTED
                         }
+                    },
+                    guestBotNotificationWriter = { connection, write ->
+                        bookingMessageStaffChatNotifier.enqueueGuestMessageAlertInTransaction(
+                            connection = connection,
+                            thread = write.thread,
+                            messageId = write.message.id,
+                        )
                     },
                 ) ?: throw NotFoundException()
             } else {
@@ -1409,7 +1415,7 @@ private suspend fun addGuestThreadMessage(
         return GuestThreadMessageResult(
             thread = refreshedThread,
             message = message,
-            queued = bookingWrite != null,
+            queued = bookingWrite?.guestNotificationQueued == true,
         )
     }
 
@@ -2098,10 +2104,26 @@ private fun parseOptionalThreadTypes(
     return values.map { parseOptionalThreadType(it) ?: throw InvalidInputException("threadType is required") }.toSet()
 }
 
+private fun ApplicationCall.isPersonalGuest(): Boolean =
+    principal<JWTPrincipal>()?.payload?.getClaim("scope")?.asString() == "personal"
+
+private fun ApplicationCall.conversationReadSurface(): GuestThreadSurface =
+    if (isPersonalGuest()) GuestThreadSurface.BOOKING_ONLY else GuestThreadSurface.CONVERSATIONS
+
+private fun ApplicationCall.guestThreadReadSurface(): GuestThreadSurface {
+    val surface = parseGuestThreadSurface(request.queryParameters["surface"])
+    if (!isPersonalGuest()) return surface
+    if (surface != GuestThreadSurface.CONVERSATIONS) throw ForbiddenException()
+    // Enforce the narrower type in the same transaction that advances the read cursor.
+    return GuestThreadSurface.BOOKING_ONLY
+}
+
 private fun parseGuestThreadSurface(value: String?): GuestThreadSurface =
-    value?.trim()?.uppercase()?.let { raw ->
-        runCatching { GuestThreadSurface.valueOf(raw) }.getOrNull()
-    } ?: throw InvalidInputException("surface must be CONVERSATIONS or SUPPORT")
+    when (value?.trim()?.uppercase()) {
+        "CONVERSATIONS" -> GuestThreadSurface.CONVERSATIONS
+        "SUPPORT" -> GuestThreadSurface.SUPPORT
+        else -> throw InvalidInputException("surface must be CONVERSATIONS or SUPPORT")
+    }
 
 private fun parseRequiredAssigneeScope(value: String?): SupportAssigneeScope =
     value?.trim()?.uppercase()?.let { raw ->

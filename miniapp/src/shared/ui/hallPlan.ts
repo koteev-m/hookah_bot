@@ -49,6 +49,10 @@ export function renderHallPlan(root: HTMLElement, options: {
     marker.type = 'button'
     const label = el('span', { text: editor ? String(table.number) : `${table.number}
 ${statusLabel(table)}` })
+    if (options.guest) {
+      const state = el('span', { className: 'hall-marker-state', text: statusLabel(table) })
+      label.replaceChildren(String(table.number), state)
+    }
     label.className = 'hall-marker-label'
     marker.append(label)
     marker.setAttribute('aria-label', `Стол №${table.number}, ${table.capacity ?? 'неизвестно'} мест, ${statusLabel(table)}`)
@@ -177,6 +181,14 @@ ${statusLabel(table)}` })
 
   function showImageError() {
     if (disposed) return
+    if (options.guest) {
+      // The selectable list stays available even if the plan image cannot be delivered.
+      controls.remove()
+      message.setAttribute('role', 'status')
+      message.textContent = 'Схема зала не загрузилась. Выберите стол из списка ниже.'
+      scroll.replaceWith(message)
+      return
+    }
     if (!editor && !options.activity) { img.alt = 'Не удалось загрузить схему. Используйте список или обновите данные.'; return }
     ready = false
     editor?.onReady(false)

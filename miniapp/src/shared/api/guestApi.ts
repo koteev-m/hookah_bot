@@ -214,11 +214,12 @@ export async function guestGetBookings(
 export async function guestGetActiveBookings(
   backendUrl: string,
   deps: RequestDependencies,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  bookingId?: number
 ): Promise<ApiResult<GuestBookingListResponse>> {
   return requestApi<GuestBookingListResponse>(
     backendUrl,
-    '/api/guest/bookings',
+    bookingId ? '/api/guest/bookings?bookingId=' + bookingId : '/api/guest/bookings',
     { signal, cache: 'no-store' },
     deps
   )

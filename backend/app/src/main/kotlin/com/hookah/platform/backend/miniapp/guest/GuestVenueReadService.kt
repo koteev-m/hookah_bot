@@ -72,6 +72,9 @@ class GuestVenueReadService(
         )
     }
 
+    internal suspend fun publicCard(venue: VenueShort): VenueDto =
+        assembleVenue(venue, userId = null, GuestVenueReadVisibility.PUBLISHED_PUBLIC).venue
+
     internal suspend fun getVenueForPrivatePreview(venueId: Long): VenueResponse {
         val venue = guestVenueRepository.findVenueByIdForGuest(venueId) ?: throw NotFoundException()
         if (venue.status !in PRIVATE_PREVIEW_VENUE_STATUSES) {
@@ -113,7 +116,7 @@ class GuestVenueReadService(
         val promotions =
             when (visibility) {
                 GuestVenueReadVisibility.PUBLISHED_PUBLIC ->
-                    venuePromotionRepository.listActivePromotionsForVenue(venue.id)
+                    if (userId == null) emptyList() else venuePromotionRepository.listActivePromotionsForVenue(venue.id)
                 GuestVenueReadVisibility.PRIVATE_DRAFT ->
                     venuePromotionRepository.listActivePromotionsForPrivatePreview(venue.id)
             }
@@ -181,7 +184,7 @@ class GuestVenueReadService(
     }
 
     suspend fun getTodayStaff(venueId: Long): List<GuestTodayStaffDto> {
-        ensureGuestBrowseAvailable(venueId, guestVenueRepository, subscriptionRepository)
+        ensureGuestBrowseAvailableReadOnly(venueId, guestVenueRepository, subscriptionRepository)
         val zoneId = venueSettingsRepository.resolveZoneId(venueId)
         return buildTodayStaff(venueId, clock.instant(), zoneId)
     }

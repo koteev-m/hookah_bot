@@ -90,6 +90,7 @@ data class BookingRecord(
     internal val creationReplayed: Boolean = false,
     internal val creationVenueName: String? = null,
     internal val creationZone: ZoneId? = null,
+    val openPeriodAgreed: Boolean = false,
 )
 
 data class UserBookingSummaryRecord(
@@ -111,6 +112,8 @@ data class UserBookingSummaryRecord(
     val tableNumber: Int? = null,
     val agreedEndAt: Instant? = null,
     val source: String = "GUEST",
+    val openPeriodAgreed: Boolean = false,
+    val canceledByRole: String? = null,
 )
 
 data class ExpireBookingsResult(
@@ -550,6 +553,9 @@ class GuestBookingRepository(
                         displayDate = LocalDate.parse(saved.date),
                         arrivalDeadlineAt = Instant.parse(saved.deadline),
                         agreedEndAt = saved.end?.let(Instant::parse),
+                        // A keyed v1 receipt is written only after reservationInterval agreed the period.
+                        // Legacy rows without a receipt use the explicit database flag instead.
+                        openPeriodAgreed = saved.end == null,
                         creationReplayed = operation.replayed,
                         creationVenueName = saved.venueName,
                         creationZone = ZoneId.of(saved.zone),
@@ -717,7 +723,7 @@ class GuestBookingRepository(
                                b.display_number, b.display_date, b.cancel_reason_text, b.canceled_by_role, b.canceled_by_user_id,
                                b.arrival_deadline_at, b.seated_at, b.no_show_at, b.expired_at,
                                b.last_guest_confirmation_at, b.venue_confirmed_at, b.last_rescheduled_at,
-                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
+                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.open_period_agreed, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
                         FROM bookings b
                         LEFT JOIN users u ON u.telegram_user_id = b.user_id
                         WHERE b.id = ? AND b.venue_id = ?
@@ -751,7 +757,7 @@ class GuestBookingRepository(
                                b.display_number, b.display_date, b.cancel_reason_text, b.canceled_by_role, b.canceled_by_user_id,
                                b.arrival_deadline_at, b.seated_at, b.no_show_at, b.expired_at,
                                b.last_guest_confirmation_at, b.venue_confirmed_at, b.last_rescheduled_at,
-                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
+                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.open_period_agreed, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
                         FROM bookings b
                         LEFT JOIN users u ON u.telegram_user_id = b.user_id
                         WHERE b.id = ? AND b.venue_id = ? AND b.user_id = ?
@@ -1566,7 +1572,7 @@ class GuestBookingRepository(
                                b.display_number, b.display_date, b.cancel_reason_text, b.canceled_by_role, b.canceled_by_user_id,
                                b.arrival_deadline_at, b.seated_at, b.no_show_at, b.expired_at,
                                b.last_guest_confirmation_at, b.venue_confirmed_at, b.last_rescheduled_at,
-                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
+                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.open_period_agreed, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
                         FROM bookings b
                         LEFT JOIN users u ON u.telegram_user_id = b.user_id
                         WHERE b.id = ? AND b.user_id = ?
@@ -1609,7 +1615,7 @@ class GuestBookingRepository(
                                b.display_number, b.display_date, b.cancel_reason_text, b.canceled_by_role, b.canceled_by_user_id,
                                b.arrival_deadline_at, b.seated_at, b.no_show_at, b.expired_at,
                                b.last_guest_confirmation_at, b.venue_confirmed_at, b.last_rescheduled_at,
-                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
+                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.open_period_agreed, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
                         FROM bookings b
                         LEFT JOIN users u ON u.telegram_user_id = b.user_id
                         WHERE b.venue_id = ? AND b.user_id = ?
@@ -1638,8 +1644,20 @@ class GuestBookingRepository(
     suspend fun listActiveByUser(
         userId: Long,
         limit: Int = 20,
+    ): List<UserBookingSummaryRecord> = userSummaries(userId, limit, null)
+
+    suspend fun findOwnSummary(
+        userId: Long,
+        bookingId: Long,
+    ): UserBookingSummaryRecord? = userSummaries(userId, 1, bookingId).singleOrNull()
+
+    private suspend fun userSummaries(
+        userId: Long,
+        limit: Int,
+        bookingId: Long?,
     ): List<UserBookingSummaryRecord> {
         val ds = dataSource ?: throw DatabaseUnavailableException()
+        val filter = if (bookingId == null) "b.status IN ('PENDING', 'CONFIRMED', 'CHANGED')" else "b.id = ?"
         try {
             return withContext(Dispatchers.IO) {
                 ds.connection.use { connection ->
@@ -1651,27 +1669,30 @@ class GuestBookingRepository(
                                b.scheduled_at,
                                b.party_size,
                                b.comment,
-                               b.status,
+                               b.status, b.canceled_by_role,
                                b.display_number,
                                b.display_date,
                                b.arrival_deadline_at,
                                b.last_guest_confirmation_at,
                                b.venue_confirmed_at,
                                b.last_rescheduled_at,
-                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
+                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.open_period_agreed, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
                         FROM bookings b
                         JOIN venues v ON v.id = b.venue_id
                         LEFT JOIN users u ON u.telegram_user_id = b.user_id
                         WHERE b.user_id = ?
-                          AND b.status IN ('PENDING', 'CONFIRMED', 'CHANGED')
+                          AND $filter
                         ORDER BY b.scheduled_at ASC, b.id DESC
+                        LIMIT ?
                         """.trimIndent(),
                     ).use { statement ->
                         statement.setLong(1, userId)
+                        if (bookingId != null) statement.setLong(2, bookingId)
+                        statement.setInt(if (bookingId == null) 2 else 3, limit)
                         statement.executeQuery().use { rs ->
                             buildList {
                                 while (rs.next()) add(rs.toUserBookingSummary())
-                            }.take(limit)
+                            }
                         }
                     }
                 }
@@ -1694,8 +1715,8 @@ class GuestBookingRepository(
                     connection.prepareStatement(
                         """
                         SELECT b.id, b.venue_id, v.name AS venue_name, b.scheduled_at, b.party_size, b.comment,
-                               b.status, b.display_number, b.display_date, b.arrival_deadline_at,
-                               b.last_guest_confirmation_at, b.venue_confirmed_at, b.last_rescheduled_at, COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
+                               b.status, b.canceled_by_role, b.display_number, b.display_date, b.arrival_deadline_at,
+                               b.last_guest_confirmation_at, b.venue_confirmed_at, b.last_rescheduled_at, COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.open_period_agreed, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
                         FROM bookings b
                         JOIN venues v ON v.id = b.venue_id
                         LEFT JOIN users u ON u.telegram_user_id = b.user_id
@@ -1727,6 +1748,7 @@ class GuestBookingRepository(
             id = getLong("id"),
             venueId = getLong("venue_id"),
             venueName = getString("venue_name"),
+            canceledByRole = getString("canceled_by_role"),
             scheduledAt = getTimestamp("scheduled_at").toInstant(),
             partySize = getInt("party_size").let { if (wasNull()) null else it },
             comment = getString("comment"),
@@ -1746,6 +1768,7 @@ class GuestBookingRepository(
             tableNumber = getInt("seating_table_number").let { if (wasNull()) null else it },
             agreedEndAt = getTimestamp("agreed_end_at")?.toInstant(),
             source = getString("booking_source"),
+            openPeriodAgreed = getBoolean("open_period_agreed"),
         )
 
     suspend fun listActiveByVenue(
@@ -1896,7 +1919,7 @@ class GuestBookingRepository(
                                b.display_number, b.display_date, b.cancel_reason_text, b.canceled_by_role, b.canceled_by_user_id,
                                b.arrival_deadline_at, b.seated_at, b.no_show_at, b.expired_at,
                                b.last_guest_confirmation_at, b.venue_confirmed_at, b.last_rescheduled_at,
-                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
+                               COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.open_period_agreed, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
                         FROM bookings b
                         LEFT JOIN users u ON u.telegram_user_id = b.user_id
                         WHERE b.venue_id = ?
@@ -2061,7 +2084,7 @@ class GuestBookingRepository(
                    b.display_number, b.display_date, b.cancel_reason_text, b.canceled_by_role, b.canceled_by_user_id,
                    b.arrival_deadline_at, b.seated_at, b.no_show_at, b.expired_at,
                    b.last_guest_confirmation_at, b.venue_confirmed_at, b.last_rescheduled_at,
-                   COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
+                   COALESCE(b.offline_guest_name, u.guest_display_name) AS guest_display_name, b.table_id, b.agreed_end_at, b.open_period_agreed, b.booking_source, (SELECT t.table_number FROM venue_tables t WHERE t.id = b.table_id) AS seating_table_number
             FROM bookings b
             LEFT JOIN users u ON u.telegram_user_id = b.user_id
             WHERE b.id = ?
@@ -2098,6 +2121,7 @@ class GuestBookingRepository(
             tableId = rs.getLong("table_id").let { if (rs.wasNull()) null else it },
             agreedEndAt = rs.getTimestamp("agreed_end_at")?.toInstant(),
             source = rs.getString("booking_source"),
+            openPeriodAgreed = rs.getBoolean("open_period_agreed"),
         )
     }
 

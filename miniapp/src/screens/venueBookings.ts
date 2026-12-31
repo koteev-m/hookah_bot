@@ -1,3 +1,4 @@
+import { watchActiveBooking } from '../shared/bookingRefresh'
 import { registerVenueRecovery } from '../shared/venueRecovery'
 import { guestCount } from '../shared/ui/guestCount'
 import { hallRead } from '../shared/api/seating'
@@ -666,6 +667,8 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
   let guestTableChoice = false
   let freshCount: number | null = null
   let staleTimer: number | undefined
+  let firstPage = ''
+  let refreshRead: AbortController | undefined
   let loaded = false
   const changeDrafts = new Map<number, ChangeDraft>()
   let bookingThreadReconciliation = new Map<number, BookingThreadReconciliationState>()
@@ -719,6 +722,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
     const controls = [refs.refreshButton, refs.more, ...refs.tabs.values(),
       refs.dateChoice, refs.date, refs.outcome, refs.unread]
     if (loading) focusedFilter = controls.find(control => control === document.activeElement) ?? null
+    if (loading) refreshRead?.abort()
     isLoading = loading
     checkingThreads = false
     syncBookingActions()
@@ -914,6 +918,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
       return false
     }
 
+    firstPage = appendPage ? '' : JSON.stringify(result.data.items)
     guestTableChoice = result.data.guestTableChoice === true
     page = result.data.page ?? null
     venueToday = page?.venueToday ?? venueToday
@@ -1177,6 +1182,42 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
 
   disposables.push(on(refs.refreshButton, 'click', () => void loadBookings()))
   disposables.push(registerVenueRecovery(() => loadBookings()))
+  // Quietly compare the visible first page. Never collapse pagination or a time-change editor.
+  disposables.push(watchActiveBooking(root, async () => {
+    const busy = () => disposed || isLoading || bookingMessageModal || !loaded || !firstPage ||
+      queue.section === 'history' || refs.list.querySelector('details details[open]')
+    if (busy()) return
+    const controller = new AbortController()
+    refreshRead = controller
+    const result = await venueGetBookings(backendUrl, { venueId, queue: { ...queue } }, deps, controller.signal)
+    if (controller.signal.aborted || busy()) return
+    if (!result.ok) {
+      if ([401, 403].includes(result.error.status)) clearDenied()
+      return false
+    }
+    if (JSON.stringify(result.data.items) !== firstPage || result.data.page?.pendingCount !== page?.pendingCount ||
+        (result.data.guestTableChoice === true) !== guestTableChoice) return loadBookings()
+    if (pinned && !result.data.items.some(item => item.bookingId === pinned?.bookingId)) {
+      const exact = await venueGetBookings(backendUrl, { venueId, bookingId: pinned.bookingId }, deps, controller.signal)
+      if (controller.signal.aborted || busy()) return
+      if (!exact.ok || JSON.stringify(exact.data.items[0]) !== JSON.stringify(pinned)) return loadBookings()
+    }
+    // Inventory alone has no thread identity or read markers.
+    if (canManage && bookingThreadReconciliation.size) {
+      for (const ids of bookingThreadReconciliationChunks([...bookingThreadReconciliation.keys()])) {
+        const response = await venueGetBookingThreadReconciliation(backendUrl, { venueId, bookingIds: ids }, deps, controller.signal)
+        if (controller.signal.aborted || busy()) return
+        if (!response.ok) {
+          if ([401, 403].includes(response.error.status)) clearDenied()
+          return false
+        }
+        try {
+          const next = reconcileBookingThreadItems(ids, response.data.items)
+          if (ids.some(id => JSON.stringify(next.get(id)) !== JSON.stringify(bookingThreadReconciliation.get(id)))) return loadBookings()
+        } catch { return loadBookings() }
+      }
+    }
+  }))
   disposables.push(on(refs.more, 'click', () => void loadBookings(true)))
   disposables.push(on(refs.addBooking, 'click', () => saveReturnScroll(null)))
   disposables.push(on(refs.list, 'click', (event) => {
@@ -1225,6 +1266,7 @@ export function renderVenueBookingsScreen(options: VenueBookingsOptions) {
 
   return () => {
     disposed = true
+    refreshRead?.abort()
     window.clearTimeout(staleTimer)
     abortController?.abort()
     bookingMessageModal?.dispose()

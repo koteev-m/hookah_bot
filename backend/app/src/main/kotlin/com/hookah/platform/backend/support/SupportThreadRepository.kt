@@ -4,6 +4,10 @@ import com.hookah.platform.backend.api.BookingMessageIdempotencyPayloadMismatchE
 import com.hookah.platform.backend.api.ConfigException
 import com.hookah.platform.backend.api.DatabaseUnavailableException
 import com.hookah.platform.backend.api.InvalidInputException
+import com.hookah.platform.backend.identity.TelegramIdentity
+import com.hookah.platform.backend.identity.TelegramUserId
+import com.hookah.platform.backend.identity.UserId
+import com.hookah.platform.backend.identity.isBrowserUserId
 import com.hookah.platform.backend.telegram.db.VenueAccessRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -72,6 +76,7 @@ enum class GuestThreadSurface(
     internal val expectedThreadTypes: Set<SupportThreadType>,
 ) {
     CONVERSATIONS(setOf(SupportThreadType.BOOKING_THREAD, SupportThreadType.VENUE_CHAT)),
+    BOOKING_ONLY(setOf(SupportThreadType.BOOKING_THREAD)),
     SUPPORT(setOf(SupportThreadType.SUPPORT_TICKET)),
     ;
 
@@ -219,6 +224,7 @@ data class BookingThreadMessageRecord(
     val thread: SupportThreadRecord,
     val message: SupportMessageRecord,
     val created: Boolean = true,
+    val guestNotificationQueued: Boolean = true,
 )
 
 data class BookingMessageNotificationContext(
@@ -404,7 +410,11 @@ open class SupportThreadRepository(
         require((clientMessageId != null) == (miniAppNotificationKind != null))
         require(miniAppNotificationKind == null || authorUserId != null)
         require(miniAppNotificationKind == null || notificationWriter != null)
-        require(guestBotNotificationWriter == null || source == SupportMessageSource.GUEST_BOT)
+        // The staff radar must not depend on whether the guest has a Telegram account.
+        require(
+            guestBotNotificationWriter == null ||
+                source == SupportMessageSource.GUEST_BOT || source == SupportMessageSource.GUEST_MINIAPP,
+        )
         val ds = dataSource ?: throw DatabaseUnavailableException()
         try {
             return withContext(Dispatchers.IO) {
@@ -490,6 +500,11 @@ open class SupportThreadRepository(
                                     thread = selectBookingThread(connection, booking.id) ?: thread,
                                     message = existing,
                                     created = false,
+                                    guestNotificationQueued =
+                                        !booking.guestUserId.isBrowserUserId() ||
+                                            connection.bookingDeliveryExists(
+                                                checkNotNull(miniAppNotificationKind).dedupeKey(existing.id),
+                                            ),
                                 )
                             }
                         }
@@ -513,18 +528,21 @@ open class SupportThreadRepository(
                                 statusAfterInsert = statusAfterInsert,
                             )
                         bookingConversationCheckpoint(BookingConversationCheckpoint.AFTER_MESSAGE_WRITE)
+                        val recipient =
+                            miniAppNotificationKind?.let { connection.bookingRecipient(booking.guestUserId) }
                         val write =
                             BookingThreadMessageRecord(
                                 thread = selectBookingThread(connection, booking.id) ?: thread,
                                 message = message,
+                                guestNotificationQueued = recipient != null,
                             )
-                        if (miniAppNotificationKind != null) {
+                        if (miniAppNotificationKind != null && recipient != null) {
                             when (
                                 checkNotNull(notificationWriter).invoke(
                                     connection,
                                     BookingMessageNotificationContext(
                                         kind = miniAppNotificationKind,
-                                        recipientChatId = booking.guestUserId,
+                                        recipientChatId = recipient,
                                         thread = write.thread,
                                         message = write.message,
                                     ),
@@ -1502,6 +1520,28 @@ open class SupportThreadRepository(
             }
         }
     }
+
+    // Browser identities do not imply Telegram delivery. A missing binding is not a rejected
+    // send: the in-app message is authoritative. A bound recipient still goes through all policies.
+    private fun Connection.bookingRecipient(guest: Long): Long? {
+        if (!guest.isBrowserUserId()) return guest
+        return prepareStatement("SELECT telegram_subject FROM users WHERE telegram_user_id = ?").use { statement ->
+            statement.setLong(1, guest)
+            statement.executeQuery().use { rows ->
+                if (!rows.next()) throw ConfigException()
+                val subject = rows.getLong(1)
+                if (rows.wasNull()) return null
+                TelegramIdentity.linked(UserId(guest), TelegramUserId(subject))?.telegramId?.value
+                    ?: throw ConfigException()
+            }
+        }
+    }
+
+    private fun Connection.bookingDeliveryExists(key: String): Boolean =
+        prepareStatement("SELECT 1 FROM telegram_outbox WHERE dedupe_key = ?").use { statement ->
+            statement.setString(1, key)
+            statement.executeQuery().use { rows -> rows.next() }
+        }
 
     private fun lockBookingContext(
         connection: Connection,

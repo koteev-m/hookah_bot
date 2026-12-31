@@ -5,6 +5,12 @@ import com.hookah.platform.backend.api.ForbiddenException
 import com.hookah.platform.backend.api.UnauthorizedException
 import com.hookah.platform.backend.miniapp.venue.seating.rows
 import com.hookah.platform.backend.miniapp.venue.seating.write
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.request.httpMethod
+import io.ktor.server.request.path
+import io.ktor.server.response.header
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -87,6 +93,28 @@ internal fun Connection.personal(
     return row
 }
 
+private val personalVenueRead = Regex("/api/venue/[1-9][0-9]*/(stats|staff/shifts/me)")
+private val tableRead =
+    Regex("/api/guest/venues/[1-9][0-9]*/(table-availability|hall/[1-9][0-9]*/plans/[a-f0-9-]{36})")
+private val tableCreate = Regex("/api/guest/venues/[1-9][0-9]*/table-bookings")
+private val bookingAction = Regex("/api/guest/booking/(create|update|confirm|cancel)")
+private val bookingThreadOpen = Regex("/api/guest/support/booking-threads/[1-9][0-9]*")
+private val bookingThreadRead = Regex("/api/guest/support/threads/[1-9][0-9]*")
+private val bookingThreadReply = Regex("/api/guest/support/threads/[1-9][0-9]*/messages")
+
+// Authorize the route only. Booking ownership and the booking-only thread type are checked by the handlers.
+private fun ApplicationCall.personalBookingRequest(path: String): Boolean =
+    when (request.httpMethod) {
+        HttpMethod.Get ->
+            path == "/api/guest/bookings" || path == "/api/guest/bookings/archive" ||
+                path == "/api/guest/booking" || path == "/api/guest/support/booking-threads" ||
+                tableRead.matches(path) || bookingThreadRead.matches(path)
+        HttpMethod.Post ->
+            bookingAction.matches(path) || tableCreate.matches(path) ||
+                bookingThreadOpen.matches(path) || bookingThreadReply.matches(path)
+        else -> false
+    }
+
 internal class BrowserStore(
     private val dataSource: DataSource?,
     val config: BrowserConfig,
@@ -116,15 +144,28 @@ internal class BrowserStore(
             }
         }
 
-    suspend fun checkPersonal(
-        device: BrowserDevice?,
+    suspend fun authorizePersonalRequest(
+        call: ApplicationCall,
         id: String,
         actor: Long,
+        verifyActor: (Long) -> Unit,
     ) {
+        val path = call.request.path()
+        val booking = call.personalBookingRequest(path)
+        val venueRead =
+            call.request.httpMethod == HttpMethod.Get &&
+                (path == "/api/venue/me" || personalVenueRead.matches(path))
+        if (!booking && !venueRead) throw ForbiddenException()
+        val device = config.device(call)
         transaction { c ->
             val session = c.personal(device, now)
             if (session.id != id || session.user != actor) throw UnauthorizedException()
-            c.requireVenueActor(actor)
+            // Match the account's current admission subject without changing the domain owner.
+            verifyActor(if (booking) c.subject(actor) ?: actor else actor)
+            if (venueRead) c.requireVenueActor(actor)
+        }
+        if (booking && call.request.httpMethod == HttpMethod.Post) {
+            call.response.header(HttpHeaders.CacheControl, "private, no-store")
         }
     }
 

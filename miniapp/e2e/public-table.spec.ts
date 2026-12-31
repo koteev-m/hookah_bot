@@ -200,6 +200,35 @@ for (const change of ['after check', 'move before check', 'new QR before check']
     mode = 'confirmed'
     await byName(page, 'Проверить подтверждение').click()
     await expect(byName(page, 'Сервис')).toBeVisible()
+    // A separate public catalogue tab must not inherit table credentials or reset the active visit.
+    const other = await page.context().newPage()
+    const publicReads: string[] = []
+    await other.route('**/api/**', async route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      expect(request.method()).toBe('GET')
+      for (const key of ['x-table-token', 'x-visit-key', 'authorization']) expect(request.headers()[key]).toBeUndefined()
+      const place = { id: 2, slug: 'garden', publicUrl: '/v/garden', name: 'Сад', city: 'Москва' }
+      publicReads.push(url.pathname)
+      if (url.pathname === '/api/public/venues') return route.fulfill({ json: { venues: [place] } })
+      if (url.pathname === '/api/public/venues/garden') return route.fulfill({ json: { venue: place } })
+      expect(url.pathname).toBe('/api/public/venues/garden/menu')
+      return route.fulfill({ json: { venueId: 2, categories: [{ name: 'Чай', items: [
+        { id: 12, name: 'Сенча', currency: 'RUB', priceMinor: 20000, isAvailable: true }
+      ] }] } })
+    })
+    await other.goto('web.html#/guest')
+    await other.locator('.visit-card').click()
+    await expect(other.getByText('Сенча')).toBeVisible()
+    await expect(other.locator('.table-basket')).toHaveCount(0)
+    expect(publicReads).toHaveLength(3)
+    await other.close()
+    await page.bringToFront()
+    await expect(page.getByText('Стол №105')).toBeVisible()
+    await expect(page.getByRole('spinbutton')).toHaveValue('1')
+    await expect(page.getByText('Клюквенный морс', { exact: true })).toBeVisible()
+    await expect(byName(page, 'Сервис')).toBeVisible()
+    expect(starts).toBe(1)
   }
   mode = 'moved'
   state.revoked = change === 'new QR before check'

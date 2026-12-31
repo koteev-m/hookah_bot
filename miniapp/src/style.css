@@ -4952,3 +4952,19 @@ body:has(.guest-menu-item-dialog[open]) { overflow: hidden; }
   font-size: .875rem;
   line-height: 1.4;
 }
+
+.venue-booking-conversation .venue-support-messages {
+  max-height: 50dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.booking-action-error { color: var(--app-danger); }
+.booking-action-error:empty, .guest-bookings-screen .visit-feedback:empty { display: none; }
+.guest-table-choice .hall-marker { container-type: inline-size; }
+.guest-table-choice .hall-marker-state { display: block; }
+.guest-table-choice .hall-marker:disabled .hall-marker-label { text-decoration: line-through; }
+@container (max-width: 72px) {
+  .guest-table-choice .hall-marker-label { white-space: nowrap; }
+  .guest-table-choice .hall-marker-state { display: none; }
+}

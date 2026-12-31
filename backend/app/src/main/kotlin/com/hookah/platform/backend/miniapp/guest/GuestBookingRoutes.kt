@@ -70,21 +70,25 @@ fun Route.guestBookingRoutes(
     get("/bookings") {
         call.response.header(HttpHeaders.CacheControl, "private, no-store")
         val userId = call.requireUserId()
+        val bookingId = call.request.queryParameters["bookingId"]
         val bookings =
-            guestBookingRepository
-                .listActiveByUser(userId = userId, limit = 50)
-                .map { booking ->
-                    val zoneId =
-                        venueSettingsRepository.resolveZoneId(
-                            booking.venueId,
-                            defaultBookingDisplayZoneId(),
-                        )
-                    booking.toResponse(zoneId = zoneId)
-                }
-        call.respond(GuestBookingListResponse(items = bookings))
+            if (bookingId == null) {
+                guestBookingRepository.listActiveByUser(userId = userId, limit = 50)
+            } else {
+                val id =
+                    bookingId.toLongOrNull()?.takeIf { it > 0 } ?: throw InvalidInputException("Invalid booking id")
+                listOfNotNull(guestBookingRepository.findOwnSummary(userId, id))
+            }
+        val zones = venueSettingsRepository.resolveZoneIds(bookings.map { it.venueId }, defaultBookingDisplayZoneId())
+        call.respond(
+            GuestBookingListResponse(
+                items = bookings.map { it.toResponse(zones[it.venueId] ?: defaultBookingDisplayZoneId()) },
+            ),
+        )
     }
 
     get("/bookings/archive") {
+        call.response.header(HttpHeaders.CacheControl, "private, no-store")
         val userId = call.requireUserId()
         val beforeId =
             call.request.queryParameters["beforeId"]?.let {
@@ -472,6 +476,7 @@ private fun BookingRecord.toResponse(
         scheduledAt = formatBookingInstant(scheduledAt, zoneId),
         tableId = tableId, tableNumber = tableNumber, source = source,
         agreedEndAtDisplay = agreedEndAt?.let { displayDateTime(it, zoneId) },
+        openPeriodAgreed = openPeriodAgreed,
         partySize = partySize,
         comment = comment,
         lastGuestConfirmationAt = lastGuestConfirmationAt?.let { formatBookingInstant(it, zoneId) },
@@ -504,6 +509,7 @@ private fun UserBookingSummaryRecord.toResponse(zoneId: ZoneId): GuestBookingRes
         scheduledAt = formatBookingInstant(scheduledAt, zoneId),
         tableId = tableId, tableNumber = tableNumber, source = source,
         agreedEndAtDisplay = agreedEndAt?.let { displayDateTime(it, zoneId) },
+        openPeriodAgreed = openPeriodAgreed,
         partySize = partySize,
         comment = comment,
         lastGuestConfirmationAt = lastGuestConfirmationAt?.let { formatBookingInstant(it, zoneId) },
@@ -517,7 +523,14 @@ private fun UserBookingSummaryRecord.toResponse(zoneId: ZoneId): GuestBookingRes
                 venueZoneId = zoneId,
             ),
         venueName = venueName,
-        statusLabel = humanizeBookingStatus(status),
+        statusLabel =
+            when {
+                status != BookingStatus.CANCELED -> humanizeBookingStatus(status)
+                canceledByRole == "GUEST" -> "Вы отменили бронь"
+                canceledByRole in setOf("MANAGER", "OWNER") ->
+                    if (venueConfirmedAt == null) "Заведение отклонило заявку" else "Заведение отменило визит"
+                else -> humanizeBookingStatus(status)
+            },
         scheduledAtDisplay = displayDateTime(scheduledAt, zoneId),
         scheduledLocalDate = scheduledLocalDate(scheduledAt, zoneId),
         scheduledLocalTime = scheduledLocalTime(scheduledAt, zoneId),

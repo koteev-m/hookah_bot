@@ -11517,7 +11517,7 @@ test('guest booking cancellation respects dismissal and keeps the booking after 
     page.waitForResponse((response) => new URL(response.url()).pathname === '/api/guest/bookings'),
     page.getByRole('button', { name: '🔄 Обновить' }).click()
   ])
-  expect(prompts).toEqual(['Отменить бронь?'])
+  expect(prompts).toEqual(['Отменить бронь? Место освободится. Для нового визита потребуется другая заявка.'])
   expect(requests).toEqual([])
 
   const expectedRequest = [{ method: 'POST', venueId: '1', bookingId: 501 }]
@@ -11532,7 +11532,7 @@ test('guest booking cancellation respects dismissal and keeps the booking after 
   await expect(error).toBeVisible()
   await expect(card).toContainText('Бронь подтверждена заведением')
   await expect(page.getByText('Бронь отменена', { exact: true })).toHaveCount(0)
-  expect(prompts).toEqual(['Отменить бронь?', 'Отменить бронь?'])
+  expect(prompts).toEqual(['Отменить бронь? Место освободится. Для нового визита потребуется другая заявка.', 'Отменить бронь? Место освободится. Для нового визита потребуется другая заявка.'])
   expect(requests).toEqual(expectedRequest)
 })
 

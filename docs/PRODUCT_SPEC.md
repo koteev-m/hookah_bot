@@ -1,5 +1,15 @@
 # Product Spec v1 — Telegram Hookah Platform (Multi-tenant)
 
+## Guest website · HT-WEB-003
+
+The standalone entry in the existing Mini App build offers venue discovery, a public menu,
+personal bookings, account access and a separate staff entry. The host may share an issued
+`/v/<slug>`. Public reads require no login. For a remote reservation use a
+[full personal account](UNIFIED_ACCOUNT.md) and the [existing booking lifecycle](BOOKING_LIFECYCLE.md).
+Staff confirmation of a physical table remains necessary for browser ordering through QR/NFC.
+Browsing or booking cannot establish a visit, change the active venue of an existing visit, move
+a basket or open a bill. A Telegram account is optional.
+
 ## One account across guest and staff channels · HT-WEB-001
 
 The [account and integration contract](UNIFIED_ACCOUNT.md) covers optional guest sign-in,
@@ -466,9 +476,11 @@ SHOULD:
   after edge verification. Both formats use the same backend, venue registry and Telegram bot.
   Existing aliases and path links remain valid on routed hosts. New addresses are DNS labels of
   at most 63 characters and skip reserved service names. See the [activation checklist](VENUE_PUBLIC_LINK_ORIGIN_CHECKLIST.md).
-- The compact public transition exposes name/address only. It opens `startapp=venue_<base36-id>`
+- The compact transition uses the configured browser origin to open the specific venue page.
+  The page keeps an explicit Telegram action. Without a site target the existing fallback remains.
+  Telegram opens `startapp=venue_<base36-id>`
   after platform Main Mini App configuration is confirmed, otherwise `/start venue_<base36-id>`
-  opens a WebApp button. Venue settings have one copy action for a confirmed direct `startapp` link to the selected venue. Copying requires open guest access. These pointers never establish table/session/tab or grant working roles.
+  opens a WebApp button. Venue settings keep separate site and Telegram copy actions when targets are available. Copying requires open guest access. These pointers never establish table/session/tab or grant working roles.
 - Browsing context is user-scoped and distinct from the active visit. Viewing B preserves A's cart,
   tab and order; B's menu remains browse-only without B's valid table context. `Вернуться к посещению`
   explicitly returns to A. Card/menu/Back and reopening the App preserve the browsing selection;

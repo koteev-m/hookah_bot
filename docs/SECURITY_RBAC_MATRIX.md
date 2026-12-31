@@ -2,6 +2,22 @@
 
 <a id="personal-duty"></a>
 
+## Гость сайта · HT-WEB-003
+
+- Отдельные GET `/api/public/venues` с фильтрами `q` и `city`, карточка по slug,
+  меню и разрешённые медиа повторно проверяют публикацию и подписку. Скрытие из
+  каталога исключает поиск. Прямая ссылка и старые зарезервированные псевдонимы
+  сохраняют доступ. Запасной `~id` доступен только для записи без slug в каталоге.
+  В публичном ответе нет личного статуса, рабочих интервалов сотрудников, ролей
+  пользователя, рабочих настроек или команд заказа.
+- Полное личное устройство допускается по списку методов и путей в
+  `BrowserStore.personalBookingRequest`. Чтение собственных броней и архива, слоты,
+  планы, создание, перенос, подтверждение и отмена используют действующие проверки
+  в обработчиках. Переписка ограничена своей бронью и `BOOKING_THREAD`.
+  Другой гость, рабочий токен и `guestOnly` этим доступом не обладают.
+  Сопоставление владельца выполняется по внутреннему UserId. Действующая
+  Telegram-привязка проверяется отдельно. Новых ролей и прав сотрудников нет.
+
 ## Рабочий доступ и табель · HT-WEB-001
 
 Сервер проверяет текущую роль, заведение, авторизацию и допуск. Действуют прежние ограничения
@@ -653,7 +669,7 @@ Target decision: remove `ADMIN` from the product model and keep it only as a com
   rolls back both current slug and newly reserved alias. Audit contains actor/entity and public
   slug/visibility values, no address, token, initData or Telegram payload.
 - `/v/{slug}` exposes only published, subscription-allowed name/address with HTML escaping,
-  no-store/CSP and config-derived Telegram targets. Host, forwarded host and redirect parameters
+  no-store/CSP and config-derived Web and Telegram targets. Host, forwarded host and redirect parameters
   never choose a target. Existing Guest APIs/catalog remain authenticated.
 - `venue_<base36-id>` is a browsing pointer, not a table token or authority. Authenticated
   `/api/guest/venue-entry/{payload}` repeats normal guest availability. New/old aliases and direct

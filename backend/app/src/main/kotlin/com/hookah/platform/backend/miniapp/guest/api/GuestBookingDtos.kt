@@ -60,6 +60,7 @@ data class GuestBookingResponse(
     val arrivalDeadlineTimeDisplay: String? = null,
     val canChange: Boolean? = null,
     val canCancel: Boolean? = null,
+    val openPeriodAgreed: Boolean = false,
 )
 
 @Serializable

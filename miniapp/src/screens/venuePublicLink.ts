@@ -14,6 +14,12 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
   const controller = new AbortController()
   const section = el('section', { className: 'card venue-public-link' })
   const title = el('h3', { text: 'Карточка в Telegram' })
+  const web = el('input', { className: 'venue-input' })
+  web.readOnly = true
+  web.setAttribute('aria-label', 'Страница заведения на сайте')
+  const copyWeb = el('button', { text: 'Скопировать ссылку на сайт' })
+  const site = append(el('div'), el('h3', { text: 'Страница заведения' }), web, copyWeb)
+  site.hidden = true
   const identity = el('p')
   const telegramLink = document.createElement('input')
   telegramLink.readOnly = true
@@ -38,7 +44,7 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
   const hint = el('p', { text: 'Не показывать в каталоге: заведение остаётся доступно по ссылке при выполнении условий публикации. Ссылка не даёт права заказывать к столу.' })
   const save = el('button', { text: 'Сохранить настройки ссылки' })
   append(extra, slug, label, hint, save)
-  append(section, title, identity, telegramLink, copyTelegram, telegramHint, status, availability, extra)
+  append(section, site, title, identity, telegramLink, copyTelegram, telegramHint, status, availability, extra)
   save.disabled = true
   root.appendChild(section)
   let settings: LinkSettings | null = null
@@ -66,6 +72,14 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
     return data.venueId === venueId && match?.[1] === venueId.toString(36) ? url : ''
   }
   const showLinks = (data: LinkSettings) => {
+    web.value = ''
+    if (data.guestAvailable && data.venueId === venueId && data.url) {
+      try {
+        const address = new URL(data.url)
+        if (address.protocol === 'https:' && !address.username && !address.password) web.value = address.href
+      } catch { /* An unavailable address cannot be shared. */ }
+    }
+    site.hidden = !web.value
     const url = directLink(data)
     telegramLink.value = url
     telegramLink.hidden = !url
@@ -86,6 +100,8 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
     // Preserve the editable slug and listing draft. Only a fresh read can re-enable copying.
     requestId++
     refreshAfterSave = false
+    site.hidden = true
+    web.value = ''
     copyTelegram.disabled = true
     telegramLink.hidden = true
     telegramHint.textContent = ''
@@ -115,6 +131,9 @@ export function mountVenuePublicLink(root: HTMLElement, backendUrl: string, isDe
       status.textContent = 'Выделили ссылку. Нажмите и удерживайте поле, затем выберите «Скопировать».'
     }
   }
+  copyWeb.addEventListener('click', () => {
+    if (!site.hidden && web.value && settings?.guestAvailable && !saving) void copyUrl(web.value, web)
+  })
   copyTelegram.addEventListener('click', async () => {
     if (copyTelegram.disabled || !settings?.guestAvailable) return
     const url = directLink(settings)

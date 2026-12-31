@@ -1,3 +1,5 @@
+import { openWebBookings, type GuestDestination } from './webBookings'
+import { guestLink } from './webGuest'
 import './webAccess.css'
 import { startNamespace, type WorkTarget } from './venueStart'
 import { accountControls, accountLabel, browserExitHelp, requestBrowserSetup } from './workAccess'
@@ -87,7 +89,7 @@ function explanation(error: unknown) {
     : error.status === 403 ? messages.FORBIDDEN : 'Ответ не получен. Проверьте соединение и состояние аккаунта перед повтором.')
 }
 
-export function mountWebAccess(root: HTMLElement, telegram = false, connect?: string, requested?: WorkTarget) {
+export function mountWebAccess(root: HTMLElement, telegram = false, connect?: string, requested?: WorkTarget, booking?: GuestDestination) {
   let page = new AbortController()
   let release = () => {}
   let connecting = false
@@ -164,7 +166,7 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     destination = undefined
     clearBrowserWork()
     forgetDevice()
-    if (!telegram) history.replaceState(null, '', location.pathname + (location.hash === '#/account' ? '#/account' : '#/venue'))
+    if (!telegram && !booking) history.replaceState(null, '', location.pathname + (location.hash === '#/account' ? '#/account' : '#/venue'))
   }
   function exit(message = '', confirmedLogout = false) {
     ending = undefined
@@ -296,6 +298,13 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
   function login(next?: Action, message = '', confirmedLogout = false) {
     const confirm = !!next
     const box = screen(confirm ? 'Подтвердите вход' : 'Вход на сайт', confirm ? home : undefined)
+    const guestEntry = !!booking || location.hash === '#/account'
+    if (!confirm && guestEntry) {
+      if (booking?.slug) box.append(guestLink('← К заведению', '#/v/' + booking.slug))
+      box.append(note('Зарегистрируйтесь и бронируйте самостоятельно. Telegram и приглашение не нужны.'))
+      identityOptions(box, 'login')
+      box.append(el('h2', { text: 'Уже есть аккаунт?' }))
+    }
     if (confirmedLogout) {
       const success = el('p', { className: 'access-success', text: message })
       success.setAttribute('role', 'status')
@@ -415,14 +424,12 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     if (!confirm) {
       const back = el('a', { text: '← К выбору входа' })
       back.href = '#/'
-      const guestEntry = location.hash === '#/account'
-      if (guestEntry) identityOptions(box, 'login')
       const telegramHelp = el('details', { className: 'access-phone' })
       telegramHelp.append(el('summary', { text: 'Уже пользуетесь Telegram Mini App?' }),
         note('В том же аккаунте Telegram откройте профиль гостя или «Разделы» в кабинете заведения. Нажмите «Настроить вход на сайте» и заново откройте Mini App из бота в течение 10 минут.'),
         note('Выберите «Способы входа и устройства» и настройте пароль. Вернитесь сюда и войдите с новым кодом из приложения. Новый аккаунт и приглашение не нужны.'))
       const links = el('div', { className: 'access-assist' })
-      links.append(button('У меня есть приглашение', () => setup('INVITE'), 'access-link'),
+      links.append(button(guestEntry ? 'Приглашение для персонала' : 'У меня есть приглашение', () => setup('INVITE'), 'access-link'),
         button('Восстановить доступ', () => setup('RECOVERY'), 'access-link'))
       box.append(telegramHelp, links)
       if (!guestEntry) identityOptions(box, 'login')
@@ -442,8 +449,8 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     const box = screen(title, back)
     const code = field(recovery ? 'Резервный код' : 'Код приглашения', 'password')
     const remember = trust()
-    if (upgrade) box.append(note('Способ входа будет добавлен в ваш гостевой аккаунт. История сохранится. В других браузерах придётся войти заново. Для работы в заведении понадобится приглашение.'))
-    else if (guest) box.append(note('Создайте личный аккаунт. Для доступа к заведению потребуется приглашение.'), remember.row)
+    if (upgrade) box.append(note('Способ входа будет добавлен в ваш гостевой аккаунт. История сохранится. В других браузерах придётся войти заново. Приглашение нужно только персоналу.'))
+    else if (guest) box.append(note('С личным аккаунтом можно бронировать без Telegram и приглашения.'), remember.row)
     else if (recovery) {
       box.append(note('Нужен резервный код. Если к этому профилю уже привязан Telegram и вы можете открыть его Mini App, выберите там «Настроить вход на сайте». Так вы сохраните ключи.'),
         note('Восстановление заменит все ключи, пароль и резервные коды. Другие способы входа на сайте отключатся. Во всех браузерах завершатся вход и работа. Привязка Telegram, роли, история и кассовая смена сохранятся.'), code.row, remember.row)
@@ -754,6 +761,11 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
     if (telegram) { security(); return }
     const identity = device()
     if (!identity) { login(); return }
+    if (booking && !identity.guestOnly) {
+      resetPage()
+      release = openWebBookings(root, booking, page.signal)
+      return
+    }
     const guest = identity.guestOnly || identity.hasVenue === false || location.hash === '#/account'
     const box = screen('Личный кабинет', undefined, !guest)
     if (guest) {
@@ -761,6 +773,9 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       root.dataset.accountArea = 'guest'
       box.append(el('strong', { className: 'access-actor', text: accountLabel(identity.displayName) }),
         note(identity.guestOnly ? 'Сайт · Только гостевой доступ' : 'Сайт · Личный кабинет'))
+      if (!identity.guestOnly) box.append(guestLink('Мои брони', '#/bookings', 'visit-primary'))
+      else if (booking) box.append(note('Для бронирования нужен полный вход. Настройте ключ или пароль с кодом, если это доступно. Иначе выйдите и войдите подтверждённым способом.'))
+      box.append(guestLink('Найти заведение', '#/guest'))
       identityOptions(box, 'guest')
       box.append(note('Выход закроет этот аккаунт во всех вкладках браузера. Другие устройства, Mini App и кассовая смена останутся без изменений.'))
       return
@@ -879,6 +894,10 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
   }
   function handleDenial(statusCode: number) {
     if (recovering || disposed) return
+    if (booking) {
+      exit('Доступ к брони изменился. Войдите в свой профиль и проверьте результат в «Мои брони».')
+      return
+    }
     recovering = true
     destination = undefined
     clearBrowserWork()
@@ -926,7 +945,9 @@ export function mountWebAccess(root: HTMLElement, telegram = false, connect?: st
       if (!active(signal)) return
       watchExpiry()
       root.hidden = false
-      if (!working && (reconnectPersonal || root.classList.contains('access-wide') || root.dataset.accountArea === 'guest')) home()
+      if (booking && !reconnectPersonal && root.classList.contains('visit-site')) {
+        root.dispatchEvent(new Event('bookingresume'))
+      } else if (!working && (reconnectPersonal || root.classList.contains('access-wide') || root.dataset.accountArea === 'guest')) home()
     }).catch(error => {
       if (!active(signal)) return
       if (error instanceof WebFailure && [401, 403].includes(error.status)) exit(messages.UNAUTHORIZED)

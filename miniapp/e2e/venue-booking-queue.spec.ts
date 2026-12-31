@@ -870,3 +870,43 @@ for (const width of [320, 360, 390]) {
     await expect(toast).toHaveCount(0)
   })
 }
+
+test('booking queue reacts to a message and staff retry survives a status refresh without duplication', async ({ page }) => {
+  const api = await install(page)
+  await open(page)
+  await expect(booking(page, 21)).toHaveAttribute('data-unread-count', '2')
+  api.guestMessage()
+  await expect(booking(page, 21)).toHaveAttribute('data-unread-count', '3')
+  expect(api.markReadCalls()).toBe(0)
+  await expand(page, 21)
+  await booking(page, 21).getByRole('button', { name: 'Открыть переписку' }).click()
+  const detail = page.locator('.venue-messages-detail')
+  await expect(detail).toContainText('Будем вовремя.')
+  const thread = {
+    threadId: 92, bookingId: 21, venueId: 1, threadType: 'BOOKING_THREAD', assigneeScope: 'VENUE',
+    category: 'BOOKING', title: 'Бронь №21', status: 'OPEN', unreadCount: 0, updatedAt: asOf, lastMessageAt: asOf,
+    booking: { ...visit(21, 'changed', '17:30') }
+  }
+  const message = { messageId: 145, threadId: 92, authorRole: 'VENUE', text: 'Стол у окна', createdAt: asOf }
+  const keys: string[] = []
+  await page.route('**/api/venue/1/support/threads/92/messages', route => {
+    keys.push(route.request().postDataJSON().clientMessageId)
+    return keys.length === 1 ? route.abort('failed') : route.fulfill({ json: { thread, message } })
+  })
+  const reply = detail.getByLabel('Ответ гостю')
+  const send = detail.getByRole('button', { name: 'Отправить' })
+  await reply.fill(message.text)
+  await send.click()
+  await expect(detail).toContainText('Текст сохранён')
+  await page.route('**/api/venue/1/support/threads/92?*', route => route.fulfill({ json: { thread, messages: [message] } }))
+  await page.route('**/api/venue/1/support/booking-threads?*', route => route.fulfill({
+    json: { items: [{ bookingId: 21, status: 'WITH_THREAD', thread }] }
+  }))
+  await expect(detail).toContainText('предложено другое время')
+  await expect(reply).toHaveValue(message.text)
+  await send.click()
+  await expect(reply).toHaveValue('')
+  expect(keys[0]).toBeTruthy()
+  expect(keys).toEqual([keys[0], keys[0]])
+  await expect(detail.locator('.venue-support-messages').getByText(/Стол у окна/)).toHaveCount(1)
+})

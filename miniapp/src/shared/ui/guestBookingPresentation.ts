@@ -69,7 +69,7 @@ export function guestBookingStatusText(booking: GuestBookingResponse): string {
     case 'confirmed':
       return '✅ Бронь подтверждена заведением'
     case 'changed':
-      return '🔄 Бронь перенесена заведением'
+      return '🔄 Заведение предложило другое время'
     case 'pending':
       return '⏳ Ожидает подтверждения заведения'
     default:

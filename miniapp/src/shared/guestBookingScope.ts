@@ -1,11 +1,14 @@
+import { browserActor, captureDevice, isBrowserEntry } from './api/webDevice'
 import { getTelegramContext } from './telegram'
 
 export function guestBookingScope() {
   const { telegramUserId, initData } = getTelegramContext()
-  return { telegramUserId, initData }
+  const actor = browserActor()
+  return { telegramUserId, initData, actor, current: isBrowserEntry() ? captureDevice() : null }
 }
 
 export function matchesGuestBookingScope(scope: ReturnType<typeof guestBookingScope>) {
+  if (scope.current) return scope.current() && scope.actor !== null && scope.actor === browserActor()
   const current = guestBookingScope()
   return current.initData === scope.initData &&
     (scope.telegramUserId === null || current.telegramUserId === scope.telegramUserId)
